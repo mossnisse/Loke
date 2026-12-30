@@ -30,7 +30,7 @@ L0641
 `halves` cannot be used here: a mutable reborrow of it is still in use
 L0511
 @72:13
-this write of `values` is not compatible with the mutable slice of it that is still in use
+`values` cannot be borrowed mutably here: a mutable slice of it is still in use
 L0641
 @73:15
 `halves` cannot be used here: a mutable reborrow of it is still in use

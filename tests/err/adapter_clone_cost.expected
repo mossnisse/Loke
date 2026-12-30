@@ -18,4 +18,4 @@ warning[L0507]
 this iteration adapter clones `walks`, which may allocate
 L0310
 @147:38
-this constant is not a value of `int`
+a `string` constant is not a value of `int`

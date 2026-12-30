@@ -12,7 +12,7 @@ L0512
 `q` cannot be modified here: a read-only borrow of it is still in use
 L0512
 @43:21
-`q` cannot be modified here: a read-only iterator of it is still in use
+`q` cannot be modified here: the `foreach` over it is still running
 L0513
 @59:6
 this slice is used after `local`, the local it borrows, has ended
@@ -33,13 +33,13 @@ L0355
 `Priority_Queue(int, Ascending(int))` is not comparable
 L0392
 @102:2
-no overload of method `push` applies to these arguments
+method `push` does not take these arguments
 L0392
 @103:6
-no overload of method `try_push` applies to these arguments
+method `try_push` does not take these arguments
 L0392
 @104:6
-no overload of method `push_pop` applies to these arguments
+method `push_pop` does not take these arguments
 L0363
 @105:12
 `Priority_Queue(Token, By_Id)` has no field or member `clone`

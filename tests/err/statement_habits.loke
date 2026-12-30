@@ -1,0 +1,106 @@
+// What a declaration, a loop, a switch, or a constant written with a wrong expectation is
+// told besides what is wrong, and where nothing is said because it would mislead.
+package main;
+
+import "core:fmt";
+import "core:os";
+import "core:strconv";
+
+LIMIT :: 10;
+Point :: struct { x, y: int }
+Mode :: enum { Fast, Slow, Slowest = 1 }
+Color :: enum { Red, Green }
+Shape :: union { circle: f64, square: int, empty }
+
+impl Point {
+	ORIGIN :: Point{0, 0};
+	parse :: proc(text: string_view) -> Point { return {}; }
+	step :: proc(self) { self.x += 1; }
+	jump :: proc(self: ^mut Point) { self.x += 10; }
+	total :: proc(p: Point) -> int { return p.x + p.y; }
+}
+impl Pointt { }
+
+loops :: proc(n: int, xs: []int, maybe: Option(int), p: ^[]int, on: bool) {
+	foreach (i in n) { }
+	foreach (i in n + 1) { }
+	foreach (i in -3) { }
+	foreach (i in 0 ..< xs) { }
+	foreach (x in maybe) { }
+	foreach (x in p) { }
+	foreach (x in on) { }
+	foreach (x in xs.iter()) { }
+	foreach (x in xs.enumerate()) { }
+	foreach (i in range(3)) { }
+	foreach (i in 0 ..< 3) { i += 1; }
+}
+
+forever :: proc() -> int {
+	for (true) { }
+}
+sometimes :: proc(on: bool) -> int {
+	for (on) { }
+}
+
+switches :: proc(n: int, name: string, shape: Shape, maybe: Option(int)) {
+	switch (n) {
+	case 1, 2:
+	case 2:
+	}
+	switch (name) {
+	case "a":
+	case "a":
+	case:
+	case:
+	}
+	switch (shape) {
+	case Shape.circle(r):
+	case int:
+	case Empty:
+	case 3:
+	}
+	switch (maybe) {
+	case Some(x):
+	case .none:
+	}
+}
+
+destinations :: proc() {
+	LIMIT = 11;
+	Point = 3;
+	loops = switches;
+	loops;
+	os.exit;
+	forever;
+}
+
+members :: proc(point: Point) -> (sum: int, count: int) {
+	_ = point.parse("1");
+	_ = point.ORIGIN;
+	point.jump();
+	_ = point.total();
+	_ = Color.Blue;
+	color: Color = .Blue;
+	shape: Shape = .triangle(1);
+	shape = Shape.circle;
+	sum = 1;
+	return {1, 2};
+}
+
+elsewhere :: proc() {
+	println("a");
+	printf("a");
+	_ = os.getenv("HOME");
+	_ = os.ReadFile("a");
+	_ = strconv.atoi("1");
+	unreachable();
+	T := type_of(LIMIT);
+}
+
+twice :: proc(n: int) -> int { return n * 2; }
+static_assert(size_of(Point) == 8);
+static_assert(twice(2) == LIMIT, "doubling");
+static_assert(Color.Red == .Green);
+static_assert(1);
+
+main :: proc() { }

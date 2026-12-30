@@ -1,0 +1,36 @@
+#!/usr/bin/env lokec
+// Characters, literals, and comments as other languages write them, or as text pasted
+// from a page holds them. Each is one error, and what follows it is still read.
+package main;
+
+#include <stdio.h>
+#define LIMIT 10
+#[test]
+
+# It's a comment, isn't it?
+main :: proc() {
+	#partial switch (1) { }
+	a := “quoted” + 1;
+	größe := 3;
+	b := a ≤ größe;
+	c :=  4;
+	d := 10u8 + 1.5f;
+	e := 0XFF + 0o18 + 0b12 + 1'000'000;
+	f := "\d" + "\033[0m" + "\u{1F600}" + "C:\users";
+	g := 'word' + '';
+	h := """two
+lines""";
+	report("never closed);
+	i := "nor is
+this";
+	j := 5. + .5;
+	k := f"{a}" + r"raw";
+	l := a $ 1; // the last of them
+}
+
+sentinel :: proc() { }
+
+rest :: proc() {
+	/* one /* two */
+	return;
+}

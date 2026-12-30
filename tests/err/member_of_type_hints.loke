@@ -1,0 +1,41 @@
+// A name selected from the wrong side: from a value what belongs to its type, from a
+// type what belongs to a value, or as a method what is a procedure or a field.
+package main;
+
+Point :: struct { x, y: int }
+
+impl Point {
+	origin :: Point{0, 0};
+	make :: proc() -> Point { return {1, 2}; }
+	scaled :: proc(p: Point, by: int) -> Point { return {p.x * by, p.y * by}; }
+	sum :: proc(self) -> int { return self.x + self.y; }
+}
+
+Stack :: struct($T: type) { items: [dynamic]T }
+
+impl Stack($T) {
+	make :: proc() -> Stack(T) { return {}; }
+}
+
+length :: proc(p: Point) -> int { return p.x; }
+grow :: proc(p: inout Point, by: int) { p.x += by; }
+shout :: proc(text: string) {}
+
+main :: proc() {
+	p := Point{1, 2};
+	_ = p.origin;
+	_ = p.make();
+	_ = p.scaled(2);
+	_ = Point.x;
+	_ = Point.sum();
+	_ = p.x();
+
+	p.length();
+	(&p).length();
+	p.grow(2);
+	// `shout` takes no `Point`, so it is not offered.
+	p.shout();
+
+	numbers: Stack(int) = {};
+	numbers.make();
+}

@@ -1,0 +1,27 @@
+L0250
+@4:11
+expected the import path, as a string literal
+a package is imported by its path, as in `import "core:fmt";`
+L0250
+@5:12
+expected the import path, as a string literal
+a package is imported by its path, as in `import "core:fmt";`
+L0250
+@6:18
+expected `;` after the import
+a name for the package comes before its path: `import system "core:os";`
+L0250
+@7:8
+expected the import path, as a string literal
+a package is imported by its path, as in `import "core:fmt";`
+L0249
+@11:2
+expected `(` to open the attribute group
+an attribute is written in parentheses: `@(test)`
+L0249
+@13:2
+expected `(` to open the attribute group
+an attribute is written in parentheses: `@(name)`, or `@(name=value)`
+L0249
+@15:12
+an attribute's value follows `=`: `@(name=value)`

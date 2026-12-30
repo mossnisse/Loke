@@ -525,7 +525,6 @@ variadic_lend_rank :: proc(k: ^Checker, arg: Arg_Info, element, want: Type_Id) -
 
 // The arguments a method call writes, or that a procedure takes from it: its receiver is
 // not one to count.
-@(private = "file")
 receivers :: proc(args: []Arg_Info) -> int {
 	return len(args) > 0 && args[0].is_receiver ? 1 : 0
 }
@@ -1063,7 +1062,11 @@ report_no_match :: proc(
 			}
 		}
 	}
-	errorf(k.c, span, "L0392", "no overload of %s applies to these arguments", description)
+	if len(all) == 1 {
+		errorf(k.c, span, "L0392", "%s does not take these arguments", description)
+	} else {
+		errorf(k.c, span, "L0392", "no overload of %s applies to these arguments", description)
+	}
 	for cand in all {
 		sym := symbol_of(k.c, cand.symbol)
 		if sym == nil {

@@ -1,15 +1,15 @@
 L0500
 @13:5
-`xs` cannot be used here: it has already been moved, dropped, or released
+`xs` cannot be used here: it has already been moved
 L0500
 @19:5
-`xs` cannot be used here: it has already been moved, dropped, or released
+`xs` cannot be used here: it has already been moved
 L0500
 @25:5
-`xs` cannot be used here: it has already been moved, dropped, or released
+`xs` cannot be used here: it has already been moved
 L0500
 @31:27
-`b` cannot be used here: it has already been moved, dropped, or released
+`b` cannot be used here: it has already been moved
 L0500
 @37:26
-`a` cannot be used here: it has already been moved, dropped, or released
+`a` cannot be used here: it has already been moved

@@ -18,7 +18,7 @@ L0358
 a case binding names storage the subject still owns and cannot be an assignment destination
 L0690
 @62:35
-`move` views the payload of a switch over a place, which still owns it; `switch (move(...))` hands it over first
+`move` needs a variable this procedure owns: `first` views the payload of a switch over a place, which still owns it; `switch (move(...))` hands it over first
 L0359
 @68:10
 this expression cannot be switched with a mutable payload binding

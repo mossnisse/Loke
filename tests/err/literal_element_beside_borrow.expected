@@ -3,7 +3,7 @@ L0511
 this read of `n` is not compatible with the mutable pointer of it that is still in use
 L0511
 @23:24
-this write of `n` is not compatible with the read-only pointer of it that is still in use
+`n` cannot be borrowed mutably here: a read-only pointer of it is still in use
 L0511
 @30:32
 this read of `n` is not compatible with the mutable pointer of it that is still in use

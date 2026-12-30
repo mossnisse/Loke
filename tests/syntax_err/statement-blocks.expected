@@ -8,7 +8,7 @@ L0246
 @12:6
 a control-flow header takes one expression
 L0216
-@14:1
+@13:5
 expected `;` after the statement
 L0214
 @24:1

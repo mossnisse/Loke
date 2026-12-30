@@ -1,0 +1,20 @@
+L0327
+@4:1
+cannot find package `helpers`
+`helpers.loke` is a file, and an import names the directory of a package
+the files of one directory are one package, which `lokec <directory>` builds together, and need no import of each other
+L0327
+@5:1
+cannot find package `./helpers.loke`
+`./helpers.loke` is a file, and an import names the directory of a package
+the files of one directory are one package, which `lokec <directory>` builds together, and need no import of each other
+L0327
+@6:1
+cannot find package `shapes/circle.loke`
+`shapes/circle.loke` is a file, and an import names the directory of a package
+L0327
+@7:1
+cannot find package `nowhere`
+L0329
+@8:1
+an import path cannot be empty

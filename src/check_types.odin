@@ -823,7 +823,19 @@ gate_type :: proc(k: ^Checker, type: Type_Id, span: Span) -> bool {
 		// design.md "Interfaces as reusable constraints".
 		if interface := interface_component(k.c, type); interface != INVALID_TYPE {
 			name := type_name(k.c, interface)
-			errorf(k.c, span, "L0441", "`%s` is an interface, which is compile-time metadata; write `dyn %s` for a runtime value", name, name)
+			info := interface_info_for(k, type_of(k.c, interface).symbol)
+			more := info != nil && len(info.params) > 1
+			if info != nil && dyn_compatible(k, info) {
+				errorf(
+					k.c, span, "L0441", "`%s` is an interface, not the type of a value; `dyn %s%s` is a view of any value that satisfies it",
+					name, name, more ? "(...)" : "",
+				)
+			} else {
+				errorf(
+					k.c, span, "L0441", "`%s` is an interface, not the type of a value; a generic procedure bounds its `$T` by it, with `where %s(T%s)`",
+					name, name, more ? ", ..." : "",
+				)
+			}
 			return false
 		}
 		// A component that never resolved was already reported.

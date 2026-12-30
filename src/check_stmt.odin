@@ -246,6 +246,7 @@ check_stmt :: proc(k: ^Checker, stmt: Stmt) -> Flow_Info {
 			if expr != nil && !expr_has_error(expr) && k.c.error_count == errors && !expression_statement_has_effect(k.c, expr) {
 				errorf(k.c, expr_span(expr), "L0313", "this expression statement has no effect")
 				note_prefix_step(k.c, expr)
+				note_uncalled_procedure(k.c, expr)
 			}
 			report_discarded_required_results(k, expr)
 		}
@@ -1570,9 +1571,17 @@ report_not_assignable :: proc(k: ^Checker, base: ^Expr_Base, what: string) {
 	switch base.immutable {
 	case .Constant:
 		errorf(k.c, base.span, "L0358", "a constant cannot be %s", what)
+		if sym := symbol_of(k.c, base.resolution.symbol); sym != nil && sym.kind == .Const && sym.pkg == k.pkg {
+			name := identifier_text(k.c, sym.name)
+			add_notef(k.c, sym.span, "`::` declares `%s` a constant here; a variable is declared by `%s := value;`", name, name)
+		}
 	case .Value_Parameter:
 		errorf(k.c, base.span, "L0358", "a value parameter is immutable and cannot be %s", what)
-		add_notef(k.c, NO_SPAN, "copy it into a variable to change the copy, or declare it `inout` to change the caller's")
+		if text := span_text(k.c, base.span); text == "self" || strings.has_prefix(text, "self.") {
+			add_notef(k.c, NO_SPAN, "a method that changes the value it is called on declares `self: inout`")
+		} else {
+			add_notef(k.c, NO_SPAN, "copy it into a variable to change the copy, or declare it `inout` to change the caller's")
+		}
 	case .Loop_Binding:
 		errorf(
 			k.c, base.span, "L0358",
@@ -1586,7 +1595,7 @@ report_not_assignable :: proc(k: ^Checker, base: ^Expr_Base, what: string) {
 			what,
 		)
 	case .Read_Only_Name:
-		errorf(k.c, base.span, "L0358", "this name is read-only and cannot be %s", what)
+		errorf(k.c, base.span, "L0358", "`%s` is read-only and cannot be %s", span_text(k.c, base.span), what)
 	case .Captured_Copy:
 		errorf(
 			k.c, base.span, "L0358",
@@ -1612,7 +1621,13 @@ report_not_assignable :: proc(k: ^Checker, base: ^Expr_Base, what: string) {
 			what,
 		)
 	case .None, .Not_A_Place:
-		errorf(k.c, base.span, "L0359", "this expression cannot be %s", what)
+		named := "this expression"
+		if sym := symbol_of(k.c, base.resolution.symbol); base.value_category == .Type {
+			named = concat(k.c, "the type `", type_name(k.c, base.denoted_type), "`")
+		} else if sym != nil && sym.kind == .Proc && type_kind(k.c, base.type) == .Proc {
+			named = concat(k.c, "the procedure `", identifier_text(k.c, sym.name), "`")
+		}
+		errorf(k.c, base.span, "L0359", "%s cannot be %s", named, what)
 	}
 }
 
@@ -1648,8 +1663,7 @@ check_if :: proc(k: ^Checker, s: ^Stmt_If) -> Flow_Info {
 }
 
 // A statement's or a conditional expression's condition, which must be `bool`.
-// A constant that is not one is reported once, by `materialize`. False only when
-// the condition has no type at all; a missing `for` condition is none to check.
+// False only when the condition has no type at all; a missing `for` condition is none to check.
 check_condition :: proc(k: ^Checker, cond: Expr) -> bool {
 	if cond == nil {
 		return true
@@ -1658,11 +1672,16 @@ check_condition :: proc(k: ^Checker, cond: Expr) -> bool {
 	if type == INVALID_TYPE {
 		return false
 	}
-	if materialize(k, cond, TYPE_BOOL) && !type_is_boolean(k.c, expr_base(cond).type) {
+	base := expr_base(cond)
+	// A constant of another kind is told its kind, not that its value is no `bool`.
+	other_constant := base_is_const(base) && type_is_untyped(k.c, type) && type_kind(k.c, type) != .Untyped_Bool
+	if other_constant || materialize(k, cond, TYPE_BOOL) && !type_is_boolean(k.c, base.type) {
 		errorf(k.c, expr_span(cond), "L0355", "a condition must be `bool`, found `%s`", type_name(k.c, type))
 		#partial switch underlying_kind(k.c, type) {
+		case .Untyped_Int:
+			add_notef(k.c, NO_SPAN, "the constant conditions are `true` and `false`")
 		case .Int, .Float:
-			add_notef(k.c, NO_SPAN, "a number is compared, as in `value != 0`")
+			note_number_tested(k, type)
 			fix_followed(k.c, cond, " != 0")
 		case .Pointer:
 			add_notef(k.c, NO_SPAN, "a `%s` always points at something; one that may not is an `Option`", type_name(k.c, type))

@@ -1,9 +1,9 @@
 L0511
 @18:21
-this write of `d` is not compatible with the read-only borrow of it that is still in use
+`d` cannot be borrowed mutably here: a read-only borrow of it is still in use
 L0511
 @23:25
-this write of `d` is not compatible with the read-only borrow of it that is still in use
+`d` cannot be borrowed mutably here: a read-only borrow of it is still in use
 L0641
 @27:22
 `p` cannot be used here: a read-only reborrow of it is still in use

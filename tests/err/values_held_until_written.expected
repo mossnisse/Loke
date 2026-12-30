@@ -24,7 +24,7 @@ L0512
 `b` cannot be assigned here: a read-only pointer of it is still in use
 L0511
 @22:49
-this write of `x` is not compatible with the mutable pointer of it that is still in use
+`x` cannot be borrowed mutably here: a mutable pointer of it is still in use
 L0641
 @23:52
 `xs` cannot be used here: a mutable reborrow of it is still in use

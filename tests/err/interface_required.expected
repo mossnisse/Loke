@@ -21,7 +21,7 @@ does not satisfy `Named(Flag)`
 L0444
 @66:2
 does not satisfy `Named(Labelled)`
-`Labelled` has no method `describe` with this signature
+this requirement does not hold: `Labelled.describe` is a `proc(Labelled) -> bool`, and this asks for a `proc(Labelled) -> int`
 L0444
 @67:6
 while instantiating `sum(Flag)`

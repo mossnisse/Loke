@@ -4,7 +4,7 @@ L0308
 `m[key]` reads one value; `m.lookup_value(key)` yields `Option(V)`
 L0428
 @22:7
-`or_else` needs a union with a designated failure variant on its left, found `int`
+`or_else` needs an `Option`, a `Result`, or another union with a failure variant on its left, found `int`
 L0425
 @26:7
 `as` on a union names one variant as `.name`

@@ -469,6 +469,7 @@ check_variant_make :: proc(k: ^Checker, v: ^Expr_Call, descriptor: []Const_Value
 report_compile_time_only :: proc(k: ^Checker, type: Type_Id, span: Span) {
 	if type_underlying(k.c, type) == TYPE_TYPE {
 		errorf(k.c, span, "L0378", "`type` is compile-time only and cannot be stored in a variable")
+		add_notef(k.c, NO_SPAN, "a type is given a name by `Name :: ...;`")
 		return
 	}
 	errorf(

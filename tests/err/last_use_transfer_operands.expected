@@ -17,4 +17,4 @@ cleaning up `arena` would end the region backing `outer`, which is still live he
 
 L0503
 @58:14
-`Connection` is move-only, so this aggregate literal cannot copy it; write `move(...)` to transfer ownership instead
+`Connection` is move-only, so this aggregate literal cannot copy it; write `move(c)` to transfer ownership instead

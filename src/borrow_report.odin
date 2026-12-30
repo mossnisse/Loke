@@ -7,6 +7,7 @@ package lokec
 import "core:fmt"
 import "core:mem"
 import "core:slice"
+import "core:strings"
 
 @(private)
 report_provenance :: proc(state: ^Prov_Solve) {
@@ -62,9 +63,10 @@ report_provenance :: proc(state: ^Prov_Solve) {
 				if !already {
 					check_prov_event(state, event)
 					// design.md "Weakening and reborrows": the event is at its argument,
-					// but the loan it takes starts after the later arguments.
-					if starts_call && len(state.k.c.diagnostics) > before {
-						add_notef(state.k.c, event.reserved_call, "the argument's loan is taken when this call starts, after its later arguments")
+					// but the loan it takes starts after the later arguments, which is to
+					// be said where one of them took what it conflicts with.
+					if starts_call && len(state.k.c.diagnostics) > before && noted_within_arguments(state.k.c, event.reserved_call) {
+						add_notef(state.k.c, event.reserved_call, "this call takes its borrow when it starts, after its later arguments are evaluated")
 					}
 				}
 				if placed && (already || len(state.k.c.diagnostics) > before) {
@@ -96,6 +98,22 @@ report_at_call :: proc(c: ^Compiler, mark: int, event: Prov_Event) {
 			inject_at(&d.notes, 0, Note{span = event.span, message = fmt.aprintf("in the default of `%s`, which this call uses", parameter)})
 		}
 	}
+}
+
+@(private = "file")
+span_within :: proc(inner, outer: Span) -> bool {
+	return inner.file == outer.file && inner.lo >= outer.lo && inner.hi <= outer.hi
+}
+
+// Whether the last diagnostic has a note at an argument of `call`.
+@(private = "file")
+noted_within_arguments :: proc(c: ^Compiler, call: Span) -> bool {
+	for note in c.diagnostics[len(c.diagnostics) - 1].notes {
+		if note.span.lo > call.lo && span_within(note.span, call) {
+			return true
+		}
+	}
+	return false
 }
 
 // Whether a diagnostic was reported inside `span`, as for an argument of the call
@@ -260,6 +278,15 @@ check_escape :: proc(state: ^Prov_Solve, event: Prov_Event) {
 		}
 		state.diagnostic_precision |= state.precision.now[slot]
 		// As in `report_borrow_conflict`.
+		if state.diagnostic_precision == {} && root_is_lent_parameter(c, root) {
+			errorf(c, event.span, "L0526", "this %s cannot be returned: %s is a parameter, lent only for the call", loan.what, root_phrase(root))
+			add_notef(c, root.span, "%s", returnable_parameter(c, symbol_of(c, root.symbol)))
+			if loan.span != event.span {
+				add_notef(c, loan.span, "the %s is created here", loan.what)
+			}
+			add_plain_call_note(state, loan)
+			return
+		}
 		escaping := "this %s cannot be returned: %s ends %s"
 		if state.diagnostic_precision != {} {
 			escaping = "this %s may depend on %s, which ends %s"
@@ -270,6 +297,30 @@ check_escape :: proc(state: ^Prov_Solve, event: Prov_Event) {
 		add_plain_call_note(state, loan)
 		return
 	}
+}
+
+// Whether a root is the storage of a parameter passed by value, which the caller lends
+// for the call. One that is a carrier is a copy the procedure holds.
+@(private = "file")
+root_is_lent_parameter :: proc(c: ^Compiler, root: Prov_Root) -> bool {
+	sym := symbol_of(c, root.symbol)
+	return sym != nil && sym.kind == .Parameter && sym.mode == .Value && !type_is_carrier(c, sym.type)
+}
+
+// How a by-value parameter is declared for a borrow of the caller's value to be returned.
+@(private = "file")
+returnable_parameter :: proc(c: ^Compiler, sym: ^Symbol) -> string {
+	name := identifier_text(c, sym.name)
+	if name == "self" {
+		return "declare it `self: ^` to return a borrow of the caller's value"
+	}
+	#partial switch underlying_kind(c, sym.type) {
+	case .String:
+		return fmt.tprintf("declare it `%s: string_view` to return a view of the caller's text", name)
+	case .Dynamic_Array:
+		return fmt.tprintf("declare it `%s: []%s` to return a borrow of the caller's elements", name, type_name(c, type_of(c, sym.type).element))
+	}
+	return fmt.tprintf("declare it `%s: ^%s` to return a borrow of the caller's value", name, type_name(c, sym.type))
 }
 
 // An owner stored in longer-lived storage than its region.
@@ -890,6 +941,10 @@ report_borrow_conflict :: proc(state: ^Prov_Solve, event: Prov_Event, loan: Prov
 	// A read that reserves the place for a call conflicts as what the call does
 	// when it starts (`Prov_Event.starts`).
 	access_kind := event.starts != .Read ? event.starts : event.access
+	if span_within(event.span, loan.loop) {
+		report_loop_conflict(state, event, access_kind, root, loan, later)
+		return
+	}
 	if access_kind == .Invalidate {
 		errorf(
 			k.c, event.span, "L0512", invalidated,
@@ -898,6 +953,8 @@ report_borrow_conflict :: proc(state: ^Prov_Solve, event: Prov_Event, loan: Prov
 	} else if access_kind == .Read && event.verb != "" {
 		// design.md "Global write effects": a call's read of a global.
 		errorf(k.c, event.span, "L0511", invalidated, root_label(root), event.verb, "mutable", loan.what)
+	} else if access_kind == .Write && event.verb != "" && !path_is_synchronized(event.path) && !path_is_synchronized(loan.path) {
+		errorf(k.c, event.span, "L0511", invalidated, root_label(root), event.verb, capability_text(loan.mutable, loan.reserved), loan.what)
 	} else {
 		// design.md "@(synchronized)": such an access counts as a write, and a
 		// borrow of the field as a mutable one, whatever was written.
@@ -910,7 +967,10 @@ report_borrow_conflict :: proc(state: ^Prov_Solve, event: Prov_Event, loan: Prov
 			access, root_label(root), path_is_synchronized(loan.path) ? "exclusive" : capability_text(loan.mutable, loan.reserved), loan.what,
 		)
 	}
-	add_borrow_notes(state, root, loan, later)
+	add_borrow_notes(state, event.span, root, loan, later)
+	if !merged && indexed_at_run_time(k.c, root, event, loan) {
+		add_notef(k.c, NO_SPAN, "elements of %s chosen by an index known only when the program runs may be the same one", root_label(root))
+	}
 	if event.owned_only {
 		add_notef(
 			k.c, root.span,
@@ -919,6 +979,47 @@ report_borrow_conflict :: proc(state: ^Prov_Solve, event: Prov_Event, loan: Prov
 		)
 	}
 	note_last_use_move(k.c, event.verb)
+}
+
+// Whether an access and a pointer are to elements of one array, one of which an index
+// chooses at run time. A slice's bounds may leave its range as unknown and are no index.
+@(private = "file")
+indexed_at_run_time :: proc(c: ^Compiler, root: Prov_Root, event: Prov_Event, loan: Prov_Loan) -> bool {
+	sym := symbol_of(c, root.symbol)
+	written := event.span.file == NO_FILE ? "" : c.sources[event.span.file].text[event.span.lo:event.span.hi]
+	if sym == nil || loan.what != "pointer" || strings.contains(written, ":") {
+		return false
+	}
+	for index in 0 ..< min(len(event.path), len(loan.path)) {
+		if event.path[index].kind == .Wild || loan.path[index].kind == .Wild {
+			at, _ := prov_type_along(c, sym.type, loan.path[:index])
+			kind := underlying_kind(c, at)
+			return kind == .Array || kind == .Dynamic_Array
+		}
+	}
+	return false
+}
+
+// An access in the body of the `foreach` over what it reaches, which lends the loop its
+// elements until the loop ends, or until the last use of one where the loop is left.
+@(private = "file")
+report_loop_conflict :: proc(state: ^Prov_Solve, event: Prov_Event, access: Access_Kind, root: Prov_Root, loan: Prov_Loan, later: Span) {
+	c := state.k.c
+	label := root_label(root)
+	verb := event.verb
+	if verb == "" {
+		verb = access == .Read ? "read" : access == .Write ? "written" : "invalidated"
+	}
+	over := state.diagnostic_precision != {} ? "a `foreach` that may be over it" : len(loan.path) > 0 ? "the `foreach` over part of it" : "the `foreach` over it"
+	errorf(
+		c, event.span, access == .Invalidate ? "L0512" : "L0511", "%s cannot be %s here: %s%s is still running",
+		label, verb, over, loan.mutable ? " with `&mut`" : "",
+	)
+	add_notef(c, loan.span, "the loop borrows %s here until it ends; %s it before or after the loop", label, access == .Read ? "read" : "change")
+	if later != loan.span && later != event.span {
+		add_use_note(state, later)
+	}
+	note_last_use_move(c, event.verb)
 }
 
 // A move the program did not write needs saying where it came from.
@@ -1057,9 +1158,13 @@ add_root_notes :: proc(state: ^Prov_Solve, root: Prov_Root, loan: Prov_Loan) {
 	if root_is_step(state.graph, root) {
 		add_step_note(state, root)
 	} else if root.symbol != INVALID_SYMBOL && root.span.file != NO_FILE {
-		add_notef(state.k.c, root.span, "%s is declared here", root_label(root))
+		lent := root_is_lent_parameter(state.k.c, root)
+		add_notef(state.k.c, root.span, "%s is %s", root_label(root), lent ? "a parameter, lent only for the call" : "declared here")
 	}
-	add_notef(state.k.c, loan.span, "the %s is created here", loan.what)
+	// What a parameter was given is borrowed before the call.
+	if loan.span != root.span {
+		add_notef(state.k.c, loan.span, "the %s is created here", loan.what)
+	}
 }
 
 // design.md "By-reference iteration": what an `&mut` element lends ends with its step.
@@ -1094,19 +1199,21 @@ add_plain_call_note :: proc(state: ^Prov_Solve, loan: Prov_Loan) {
 }
 
 @(private = "file")
-add_borrow_notes :: proc(state: ^Prov_Solve, root: Prov_Root, loan: Prov_Loan, later: Span) {
+add_borrow_notes :: proc(state: ^Prov_Solve, span: Span, root: Prov_Root, loan: Prov_Loan, later: Span) {
 	k := state.k
 	if root.symbol != INVALID_SYMBOL && root.span.file != NO_FILE {
 		add_notef(
 			k.c,
 			root.span,
-			"%s is the %s this %s borrows",
+			"%s is the %s %s",
 			root_label(root),
 			root_noun(state.graph, root),
-			loan.what,
+			loan.what == "borrow" ? "borrowed" : fmt.tprintf("this %s borrows", loan.what),
 		)
 	}
-	add_notef(k.c, loan.span, "the %s is created here", loan.what)
+	// A borrow a loop takes again, while what an earlier step took is still held.
+	again := loan.span == span && block_reaches(state.graph, state.reporting.block, state.reporting.block)
+	add_notef(k.c, loan.span, "the %s is created here%s", loan.what, again ? " too, on an earlier step of the loop" : "")
 	add_use_note(state, later, loan.reserved)
 }
 

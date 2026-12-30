@@ -1,9 +1,9 @@
 L0511
 @11:37
-this write of `xs` may overlap the mutable pointer of it that is still in use
+`xs` cannot be borrowed mutably here: a mutable pointer of it may still be in use
 L0511
 @16:37
-this write of `xs` may overlap the mutable pointer of it that is still in use
+`xs` cannot be borrowed mutably here: a mutable pointer of it may still be in use
 L0511
 @21:37
-this write of `xs` may overlap the mutable pointer of it that is still in use
+`xs` cannot be borrowed mutably here: a mutable pointer of it may still be in use

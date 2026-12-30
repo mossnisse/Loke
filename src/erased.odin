@@ -60,6 +60,27 @@ satisfied_view_interface :: proc(k: ^Checker, concrete, view: Type_Id, span: Spa
 	return info
 }
 
+// A value, or a pointer to one, where a `dyn` view of it is wanted.
+note_dyn_pointer :: proc(k: ^Checker, e: Expr, found, target: Type_Id) {
+	if !type_is_dyn(k.c, target) || dyn_proc_signature(k.c, target) != INVALID_TYPE || type_is_dyn(k.c, found) {
+		return
+	}
+	base, writes := expr_base(e), dyn_is_mutable(k.c, target)
+	concrete, sign := found, writes ? "&mut " : "&"
+	if info := underlying_info(k.c, found); info != nil && info.kind == .Pointer {
+		if writes && !info.mutable {
+			return
+		}
+		concrete, sign = info.element, ""
+	} else if !base.addressable || writes && !base.assignable {
+		return
+	}
+	if satisfied_view_interface(k, concrete, target, expr_span(e), report = false) != nil {
+		opening := fmt.tprintf("(%s)(%s", type_name(k.c, target), sign)
+		add_notef(k.c, NO_SPAN, "a view is made from a pointer to the value: `%s%s)`", opening, source_excerpt(k.c, e))
+	}
+}
+
 // The witness by which `concrete` is viewed as the `dyn` type `view`, or nil once
 // it has reported why there is none.
 @(private = "file")
@@ -542,7 +563,6 @@ request_base_witnesses :: proc(k: ^Checker, witness: ^Witness, view: Type_Id) {
 }
 
 // design.md "Dyn compatibility", computed once per declaration.
-@(private = "file")
 dyn_compatible :: proc(k: ^Checker, info: ^Interface_Info) -> bool {
 	if info.dyn_computed {
 		return info.dyn_ok
@@ -846,7 +866,7 @@ dyn_interface :: proc(k: ^Checker, v: ^Type_Dyn, callee: Expr) -> ^Interface_Inf
 	info := interface_info_for(k, named)
 	if info == nil {
 		if named != INVALID_SYMBOL || resolve_type_reporting(k, callee) != INVALID_TYPE {
-			errorf(k.c, expr_span(v.interface_expr), "L0463", "`dyn` needs an interface")
+			errorf(k.c, expr_span(v.interface_expr), "L0463", "`dyn` needs an interface, and `%s` is not one", source_excerpt(k.c, callee))
 		}
 		return nil
 	}
@@ -935,9 +955,13 @@ check_dyn_conversion :: proc(k: ^Checker, v: ^Expr_Call, target: Type_Id) {
 			k.c,
 			expr_span(v.args[0].value),
 			"L0464",
-			"a `dyn` conversion takes `^Concrete`, found `%s`",
+			"a `dyn` conversion takes a pointer to the value, found `%s`",
 			type_name(k.c, source),
 		)
+		if base := expr_base(v.args[0].value); base.addressable && base.value_category == .Place {
+			sign := dyn_is_mutable(k.c, target) ? "&mut " : "&"
+			add_notef(k.c, NO_SPAN, "a pointer to it is written `%s%s`", sign, source_excerpt(k.c, v.args[0].value))
+		}
 		return
 	}
 	if dyn_is_mutable(k.c, target) && !pointer.mutable {

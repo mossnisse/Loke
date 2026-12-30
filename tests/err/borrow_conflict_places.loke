@@ -1,0 +1,63 @@
+// What a borrow conflict says of the two places and times: a loop still going, a borrow
+// an earlier step took, an index known only at run time, and a parameter lent for the
+// call (design.md "Capabilities and the one rule", "Borrowing iteration").
+package main;
+import "core:fmt";
+
+Item :: struct { tags: [dynamic]string }
+own :: proc(xs: move [dynamic]int) {}
+bump :: proc(p: ^mut int) { p^ += 1; }
+
+grown_in_its_loop :: proc() {
+	xs := [dynamic]int{1};
+	foreach (x in xs) { if (x > 0) { xs.append(2); } }
+}
+part_grown_in_its_loop :: proc() {
+	item := Item{};
+	foreach (tag in item.tags) { item.tags.append("again"); }
+}
+moved_in_its_loop :: proc() {
+	xs := [dynamic]int{1};
+	foreach (x in xs) { own(move(xs)); break; fmt.println(x); }
+	ys := [dynamic]int{1};
+	foreach (y in ys) { own(move(ys)); fmt.println(y); break; }
+}
+read_in_its_mutable_loop :: proc() {
+	xs := [dynamic]int{1};
+	foreach (&mut x in xs) { x = xs.len(); }
+}
+
+lent_on_each_step :: proc() {
+	n := 0;
+	parallel { foreach (_ in 0 ..< 4) { spawn bump(&mut n); } }
+}
+lent_twice :: proc() {
+	n := 0;
+	a := &mut n;
+	b := &mut n;
+	a^ = 1;
+	b^ = 2;
+}
+
+chosen_at_run_time :: proc(i, j: int) {
+	xs := [3]int{1, 2, 3};
+	a := &mut xs[i];
+	b := &mut xs[j];
+	a^ = b^;
+}
+// Not an index the program chooses.
+whole_beside_element :: proc() {
+	xs := [3]int{1, 2, 3};
+	a := &mut xs[0];
+	b := xs[mut :];
+	a^ = b[1];
+}
+
+element_of_parameter :: proc(xs: [dynamic]int) -> ^int { return &xs[0]; }
+view_of_parameter :: proc(text: string) -> string_view { return text[1:]; }
+field_of_parameter :: proc(item: Item) -> []string { view := item.tags[:]; return view; }
+
+Words :: struct { all: [dynamic]string_view }
+stored_view_of_parameter :: proc(words: inout Words, text: string) { words.all.append(text); }
+
+main :: proc() {}

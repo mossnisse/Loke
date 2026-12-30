@@ -291,6 +291,12 @@ capture_in_body :: proc(k: ^Checker, symbol_id: Symbol_Id) -> (Capture_Field, bo
 	return placeholder.field, true
 }
 
+// Whether `place` is a name the rewrite made the receiver's field, a copy's or a move's.
+place_is_capture :: proc(place: Expr) -> bool {
+	selected, is_field := place.(^Expr_Selector)
+	return is_field && strings.has_prefix(selected.name.text, CAPTURE_FIELD_PREFIX)
+}
+
 // Whether a name the rewrite left alone, such as a task's result, is a capture.
 names_capture :: proc(k: ^Checker, name: ^Expr_Ident) -> bool {
 	_, captured := capture_in_body(k, lookup_symbol(k.scope, identifier_of(k.c, name)))

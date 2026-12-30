@@ -73,8 +73,8 @@ check_switch_subject :: proc(k: ^Checker, s: ^Stmt_Switch) -> Flow_Info {
 		return Flow_Info{}
 	}
 	cases := Case_Values {
-		integers = new_integer_map(struct {}, 0, context.temp_allocator),
-		others   = make([dynamic]Const_Value, context.temp_allocator),
+		integers = new_integer_map(Span, 0, context.temp_allocator),
+		others   = make([dynamic]Covered_Value, context.temp_allocator),
 		covered  = make(map[Symbol_Id]bool, 0, context.temp_allocator),
 	}
 	has_default := check_default_cases(k, s)
@@ -97,15 +97,25 @@ check_switch_subject :: proc(k: ^Checker, s: ^Stmt_Switch) -> Flow_Info {
 // Whether a switch has a default case, of which it may have one.
 @(private = "file")
 check_default_cases :: proc(k: ^Checker, s: ^Stmt_Switch) -> (has_default: bool) {
+	first: Span
 	for entry in s.cases {
 		if len(entry.values) == 0 {
 			if has_default {
 				errorf(k.c, entry.span, "L0367", "this switch already has a default case")
+				add_notef(k.c, first, "it is here")
+			} else {
+				first = entry.span
 			}
 			has_default = true
 		}
 	}
 	return
+}
+
+@(private = "file")
+note_default_case :: proc(c: ^Compiler, s: ^Stmt_Switch) {
+	add_notef(c, NO_SPAN, "a case with no value, `case:`, takes every other one")
+	fix_uncovered(c, s, {"case:"})
 }
 
 // Names the first three of what a switch leaves out, as one diagnostic.
@@ -114,13 +124,17 @@ report_uncovered :: proc(k: ^Checker, s: ^Stmt_Switch, subject: Type_Id, code: s
 	listed := strings.join(missing[:min(len(missing), 3)], ", ", k.c.semantic_allocator)
 	more := len(missing) > 3 ? ", ..." : ""
 	errorf(k.c, s.span, code, "this switch over `%s` does not cover %s%s", type_name(k.c, subject), listed, more)
-	fix_uncovered(k.c, s, missing)
+	headers := make([]string, len(missing), context.temp_allocator)
+	for name, index in missing {
+		headers[index] = fmt.tprintf("case %s%s:", strings.has_prefix(name, ".") ? "" : ".", name)
+	}
+	fix_uncovered(k.c, s, headers)
 }
 
-// An empty case for each of `missing`, on a line of its own before the `}` that ends the
+// An empty case for each of `headers`, on a line of its own before the `}` that ends the
 // switch, as far in as the last case written so, or else as the `}`.
 @(private = "file")
-fix_uncovered :: proc(c: ^Compiler, s: ^Stmt_Switch, missing: []string) {
+fix_uncovered :: proc(c: ^Compiler, s: ^Stmt_Switch, headers: []string) {
 	text := span_text(c, s.span)
 	if len(s.cases) == 0 || !strings.has_suffix(text, "}") {
 		return
@@ -138,20 +152,28 @@ fix_uncovered :: proc(c: ^Compiler, s: ^Stmt_Switch, missing: []string) {
 	}
 	line := strings.contains(text, "\r\n") ? "\r\n" : "\n"
 	b := strings.builder_make(context.temp_allocator)
-	for name in missing {
-		fmt.sbprintf(&b, "%scase %s%s:%s", indent, strings.has_prefix(name, ".") ? "" : ".", name, line)
+	for header in headers {
+		strings.write_string(&b, indent)
+		strings.write_string(&b, header)
+		strings.write_string(&b, line)
 	}
 	at := u32(brace - len(closing))
-	add_fix(c, len(missing) == 1 ? "Add the missing case" : "Add the missing cases", Text_Edit{Span{s.span.file, at, at}, strings.to_string(b)})
+	add_fix(c, len(headers) == 1 ? "Add the missing case" : "Add the missing cases", Text_Edit{Span{s.span.file, at, at}, strings.to_string(b)})
 }
 
 // What a value switch's cases have named. A generated switch can have thousands,
 // so an integer's repeat is looked up, as the enum member it covers is.
 @(private = "file")
 Case_Values :: struct {
-	integers: Integer_Set,
-	others:   [dynamic]Const_Value,
+	integers: Integer_Map(Span),
+	others:   [dynamic]Covered_Value,
 	covered:  map[Symbol_Id]bool,
+}
+
+@(private = "file")
+Covered_Value :: struct {
+	value: Const_Value,
+	span:  Span,
 }
 
 // False when `value` names nothing, which is reported.
@@ -185,8 +207,9 @@ check_case_value :: proc(k: ^Checker, value: Expr, subject: Type_Id, cases: ^Cas
 	if !base_is_const(base) {
 		return true // an ordered dynamic case, compared in source order
 	}
-	if case_value_repeats(k.c, cases, base.const_value) {
+	if earlier, repeats := case_value_repeats(k.c, cases, base.const_value, expr_span(value)); repeats {
 		errorf(k.c, expr_span(value), "L0367", "this value is already covered by an earlier case")
+		add_notef(k.c, earlier, "it is covered here")
 		return true
 	}
 	if type_is_enum(k.c, subject) {
@@ -197,18 +220,22 @@ check_case_value :: proc(k: ^Checker, value: Expr, subject: Type_Id, cases: ^Cas
 	return true
 }
 
+// Where an earlier case names `value`; otherwise records that the one at `span` does.
 @(private = "file")
-case_value_repeats :: proc(c: ^Compiler, cases: ^Case_Values, value: Const_Value) -> bool {
+case_value_repeats :: proc(c: ^Compiler, cases: ^Case_Values, value: Const_Value, span: Span) -> (earlier: Span, repeats: bool) {
 	if const_is_integral(value) {
-		return !integer_set_add(c, &cases.integers, value.integer)
+		if earlier, repeats = integer_map_find(c, &cases.integers, value.integer); !repeats {
+			integer_map_add(c, &cases.integers, value.integer, span)
+		}
+		return
 	}
 	for previous in cases.others {
-		if equal, ok := fold_comparison(c, .Eq_Eq, previous, value); ok && equal {
-			return true
+		if equal, ok := fold_comparison(c, .Eq_Eq, previous.value, value); ok && equal {
+			return previous.span, true
 		}
 	}
-	append(&cases.others, value)
-	return false
+	append(&cases.others, Covered_Value{value, span})
+	return
 }
 
 // design.md "Exhaustive switch": without a default, a value switch must be over
@@ -218,6 +245,7 @@ case_value_repeats :: proc(c: ^Compiler, cases: ^Case_Values, value: Const_Value
 check_exhaustive :: proc(k: ^Checker, s: ^Stmt_Switch, subject: Type_Id, covered: map[Symbol_Id]bool) -> (complete: bool) {
 	if !type_is_enum(k.c, subject) {
 		errorf(k.c, s.span, "L0366", "a switch over `%s` needs a default case", type_name(k.c, subject))
+		note_default_case(k.c, s)
 		return false
 	}
 	if type_own_equality(k.c, subject) != INVALID_SYMBOL {
@@ -226,6 +254,7 @@ check_exhaustive :: proc(k: ^Checker, s: ^Stmt_Switch, subject: Type_Id, covered
 			"a switch over `%s` needs a default case: the enum's own `==` compares its cases, and may match none",
 			type_name(k.c, subject),
 		)
+		note_default_case(k.c, s)
 		return false
 	}
 	missing := make([dynamic]string, context.temp_allocator)
@@ -544,6 +573,7 @@ case_variant_index :: proc(k: ^Checker, subject: Type_Id, value: Expr) -> int {
 	if !is_selector || sel.operand != nil {
 		if !report_nested_pattern(k, subject, value) {
 			errorf(k.c, expr_span(value), "L0426", "a union case names a variant: `case .name:`")
+			note_intended_variant(k, subject, value)
 		}
 		return -1
 	}
@@ -557,6 +587,46 @@ case_variant_index :: proc(k: ^Checker, subject: Type_Id, value: Expr) -> int {
 	sel.variant_index = index
 	sel.resolution = Resolution{kind = .Builtin_Operator}
 	return index
+}
+
+// The variant that a case without its leading dot, `Shape.circle(r)` or `circle(r)`, or one
+// that names a payload's type, was written for.
+@(private = "file")
+note_intended_variant :: proc(k: ^Checker, subject: Type_Id, value: Expr) {
+	named, binding := value, ""
+	if call, is_call := value.(^Expr_Call); is_call {
+		named = call.callee
+		binding = span_text(k.c, Span{call.span.file, expr_span(named).hi, call.span.hi})
+	}
+	name: string
+	#partial switch v in named {
+	case ^Expr_Ident:    name = v.name
+	case ^Expr_Selector: name = v.name.text
+	}
+	info := underlying_info(k.c, subject)
+	for variant in info.variant_names {
+		// `Some(x)` is another language's `.some(x)`.
+		if text := identifier_text(k.c, variant); strings.equal_fold(text, name) {
+			add_notef(k.c, NO_SPAN, "it is written `case .%s%s:`", text, binding)
+			fix_with(k.c, expr_span(named), strings.concatenate({".", text}, context.temp_allocator))
+			return
+		}
+	}
+	type := resolve_type_syntax(k, value)
+	if type == INVALID_TYPE {
+		return
+	}
+	found := -1
+	for payload, index in info.variants {
+		if payload == type {
+			if found >= 0 { return }
+			found = index
+		}
+	}
+	if found >= 0 {
+		name = union_variant_name(k.c, subject, found)
+		add_notef(k.c, NO_SPAN, "the variant that holds `%s` is matched by `case .%s(value):`", type_name(k.c, type), name)
+	}
 }
 
 // design.md "Inspecting a union": patterns do not nest, so `.some(.Put)` and

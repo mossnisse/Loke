@@ -12,4 +12,4 @@ L0444
 `dyn Mixed` does not satisfy `Mixed(dyn Mixed)`
 L0392
 @62:14
-no overload of `generic_mut_tag` applies to these arguments
+`generic_mut_tag` does not take these arguments

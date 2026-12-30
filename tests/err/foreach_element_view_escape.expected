@@ -6,7 +6,7 @@ L0526
 this iterator cannot be returned: the temporary it borrows ends when this procedure returns
 L0512
 @33:3
-`view` cannot be assigned here: a read-only iterator of it is still in use
+`view` cannot be assigned here: the `foreach` over it is still running
 L0641
 @41:2
 `items` cannot be used here: a read-only reborrow of it is still in use

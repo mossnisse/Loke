@@ -1,13 +1,13 @@
 L0209
-@6:1
+@5:7
 expected `;` after the declaration
 L0209
-@10:1
+@8:11
 L0209
-@11:1
+@10:24
 expected `;` after the declaration
 L0209
-@15:2
+@14:8
 L0215
-@17:1
+@16:8
 expected `;` after `return`

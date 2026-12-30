@@ -1,6 +1,6 @@
 L0511
 @34:18
-this write of `total` is not compatible with the mutable pointer of it that is still in use
+`total` cannot be borrowed mutably here: a mutable pointer of it is still in use
 a task holds it until this `parallel` block joins
 L0511
 @40:15
@@ -25,7 +25,7 @@ L0641
 a task holds it until this `parallel` block joins
 L0511
 @89:15
-this write of `total` is not compatible with the mutable pointer of it that is still in use
+`total` cannot be borrowed mutably here: a mutable pointer of it is still in use
 a task holds it until this `parallel` block joins
 L0512
 @101:18

@@ -6,7 +6,7 @@ L0385
 neither side of this comparison has a type of its own
 L0385
 @16:11
-`.some` needs an expected union type here
+nothing here says what type `.some` belongs to; write it first, as in `Type.some`
 L0363
 @17:20
 `Colour` has no member `some`
@@ -18,7 +18,7 @@ L0352
 256 is not representable by `u8`
 L0310
 @22:12
-this constant is not a value of `int`
+a `string` constant is not a value of `int`
 L0425
 @23:15
 `Option(int).none` carries no payload

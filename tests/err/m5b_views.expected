@@ -3,7 +3,7 @@ L0512
 `value` cannot be assigned here: a read-only pointer of it is still in use
 L0511
 @47:13
-this write of `value` is not compatible with the read-only pointer of it that is still in use
+`value` cannot be borrowed mutably here: a read-only pointer of it is still in use
 L0513
 @60:14
 this pointer is used after `inner`, the local it borrows, has ended

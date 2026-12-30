@@ -8,12 +8,20 @@ main :: proc() {
 	foreach (item in 0 ..< 1) {
 		_ = move(item);
 		_ = item;
+	}
+	foreach (item in 0 ..< 1) {
+		_ = move(item);
 		drop(item);
 	}
 	switch (Option(int).some(7)) {
 	case .some(value):
 		drop(value);
 		_ = value;
+	case .none:
+	}
+	switch (Option(int).some(7)) {
+	case .some(value):
+		drop(value);
 		drop(value);
 	case .none:
 	}

@@ -1,0 +1,48 @@
+// Loops, arms, and operators another language writes otherwise. Each is one error, and
+// the body after it is still a body.
+package main;
+
+loops :: proc(xs: []int) {
+	for { use(1); }
+	for (x : xs) { use(x); }
+	for (int x : xs) { use(x); }
+	for (x of xs) { use(x); }
+	for i, x := range xs { use(x); }
+	foreach (x : xs) { use(x); }
+	foreach (int x in xs) { use(x); }
+	foreach (x: int in xs) { use(x); }
+	foreach (xs as x) { use(x); }
+	outer: for (;;) { break outer; }
+	for (x: int = 0; x < 3; x += 1) { use(x); }
+}
+
+arms :: proc(x: int) {
+	switch (x) {
+	case 1 => use(1);
+	case 2 -> use(2);
+	case 3 { use(3); }
+	case 4
+		use(4);
+	default => use(5);
+	}
+	switch (x) { case 1: use(1); else: use(2); }
+	switch (x) { 1 => use(1) }
+	if (x == 1) { use(1); }; else { use(2); }
+}
+
+operators :: proc(x: int) {
+	a := x ** 2;
+	b := x === 2;
+	c := x ?? 1;
+	d := (int)x;
+	e := |y| y + 1;
+	f := y => y + 1;
+	g := if (x == 1) 1 else 2;
+	x &&= true;
+	goto done;
+	return x x;
+}
+
+sentinel :: proc() { }
+
+use(1);

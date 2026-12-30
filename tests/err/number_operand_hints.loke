@@ -1,0 +1,33 @@
+// Two number types meet only where one operand is converted. The report names the
+// conversion that keeps every value, or both where neither does, and none where the
+// only one there is would drop a fraction.
+package main;
+
+import "core:fmt";
+
+Metres :: distinct int;
+
+main :: proc() {
+	count, wide, narrow: int = 3, 5, 0;
+	price, small: f64 = 2.5, 0.5;
+	half: f32 = 0.5;
+	short: i32 = 7;
+	big: u64 = 9;
+	byte: u8 = 1;
+	letter := 'a';
+	far: Metres = 4;
+	near: Metres = 2;
+
+	fmt.println(count * price);
+	fmt.println(price < count);
+	fmt.println(half + price);
+	fmt.println(short + count);
+	fmt.println(byte + short);
+	fmt.println(count + big);
+	fmt.println(letter - count);
+	fmt.println(count % price);
+	fmt.println(far + count);
+	fmt.println(far + near);
+	fmt.println(wide if narrow == 0 else price);
+	fmt.println(count && wide, !count);
+}

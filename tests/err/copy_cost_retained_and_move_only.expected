@@ -1,6 +1,6 @@
 L0503
 @22:22
-`Holding` is move-only, so this aggregate literal cannot copy it; write `move(...)` to transfer ownership instead
+`Holding` is move-only, so this aggregate literal cannot copy it; write `move(a)` to transfer ownership instead
 
 L0503
 @28:17
@@ -8,4 +8,4 @@ field `held` is `Holding`, which is move-only, so this destructure cannot copy i
 
 L0503
 @34:7
-`Holding` is move-only, so this binding cannot copy it; write `move(...)` to transfer ownership instead
+`Holding` is move-only, so this binding cannot copy it; write `move(a)` to transfer ownership instead

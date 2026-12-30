@@ -10,4 +10,4 @@ L0644
 @13:32
 L0511
 @17:13
-this write of `a` is not compatible with the read-only pointer of it that is still in use
+`a` cannot be borrowed mutably here: a read-only pointer of it is still in use

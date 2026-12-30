@@ -1,0 +1,66 @@
+// A use of a local that holds no value says where the value went, or where the local
+// was declared without one (design.md "Variable declarations", "Owners and `drop`").
+// Uses after one move are one mistake, reported once.
+package main;
+import "core:fmt";
+
+@(move_only) Handle :: struct { fd: int }
+own :: proc(xs: move [dynamic]int) {}
+keep :: proc(h: move Handle) {}
+five :: proc() -> int { return 5; }
+
+moved_before :: proc() {
+	xs := [dynamic]int{1};
+	own(move(xs));
+	fmt.println(xs.len());
+	fmt.println(xs);
+}
+
+moved_in_a_loop :: proc() {
+	xs := [dynamic]int{1};
+	foreach (_ in 0 ..< 3) { own(move(xs)); }
+}
+
+moved_later_in_a_loop :: proc() {
+	xs := [dynamic]int{1};
+	foreach (_ in 0 ..< 3) {
+		fmt.println(xs);
+		own(move(xs));
+	}
+}
+
+moved_on_one_path :: proc(give: bool) {
+	xs := [dynamic]int{1};
+	if (give) { own(move(xs)); } else { drop(xs); }
+	if (give) { xs = {}; }
+	fmt.println(xs);
+}
+
+// A move-only value has no copy to offer.
+move_only :: proc() {
+	h := Handle{1};
+	keep(move(h));
+	fmt.println(h.fd);
+}
+
+// The deferred statement runs after the move on every exit: one mistake.
+read_by_a_defer :: proc() {
+	xs := [dynamic]int{1};
+	defer fmt.println(xs);
+	own(move(xs));
+}
+
+given_on_one_path :: proc(give: bool) {
+	n: int;
+	if (give) { n = 1; }
+	fmt.println(n);
+	fmt.println(n);
+}
+
+result_replaces_a_value :: proc() {
+	total := 0;
+	parallel { spawn total = five(); }
+	fmt.println(total);
+}
+
+main :: proc() {}

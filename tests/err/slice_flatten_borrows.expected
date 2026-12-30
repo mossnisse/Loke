@@ -6,4 +6,4 @@ L0511
 this write of `grid` is not compatible with the mutable slice of it that is still in use
 L0392
 @22:6
-no overload of `flatten_mut` applies to these arguments
+`flatten_mut` does not take these arguments

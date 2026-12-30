@@ -12,7 +12,7 @@ L0641
 `xs` cannot be used here: a mutable reborrow of it is still in use
 L0511
 @43:20
-this write of `values` is not compatible with the mutable slice of it that is still in use
+`values` cannot be borrowed mutably here: a mutable slice of it is still in use
 L0641
 @51:4
 `rows` cannot be used here: a mutable reborrow of it is still in use

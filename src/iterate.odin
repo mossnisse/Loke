@@ -92,6 +92,22 @@ require_range_endpoint :: proc(k: ^Checker, element: Type_Id, span: Span) -> boo
 	return false
 }
 
+// An endpoint of a type that is no number is wrong whatever the other one is, and is
+// often a container meant for its length.
+@(private = "file")
+require_countable_endpoint :: proc(k: ^Checker, endpoint: Expr) -> bool {
+	type := expr_base(endpoint).type
+	if type_is_untyped(k.c, type) || type_is_numeric(k.c, type) || require_range_endpoint(k, type, expr_span(endpoint)) {
+		return true
+	}
+	#partial switch underlying_kind(k.c, type) {
+	case .Array, .Slice, .Dynamic_Array, .Map, .String, .String_View:
+		add_notef(k.c, NO_SPAN, "its length is `%s.len()`", source_excerpt(k.c, endpoint))
+		fix_followed(k.c, endpoint, ".len()")
+	}
+	return false
+}
+
 // `a ..< b` and `a ..= b` as a value. An expected `Range(T)` gives two
 // unfixed endpoints their type.
 check_range :: proc(k: ^Checker, v: ^Expr_Range, expected := INVALID_TYPE) {
@@ -100,6 +116,11 @@ check_range :: proc(k: ^Checker, v: ^Expr_Range, expected := INVALID_TYPE) {
 	high := check_single_expr(k, v.hi)
 	if low == INVALID_TYPE || high == INVALID_TYPE {
 		return
+	}
+	for endpoint in ([]Expr{v.lo, v.hi}) {
+		if !require_countable_endpoint(k, endpoint) {
+			return
+		}
 	}
 	hint := INVALID_TYPE
 	if info := type_of(k.c, expected); expected != INVALID_TYPE && info != nil && info.is_range {

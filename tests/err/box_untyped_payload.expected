@@ -24,7 +24,7 @@ L0352
 300 is not representable by `u8`
 L0352
 @20:23
-1 is not representable by `string`
+1 is not a value of `string`
 L0353
 @21:20
 a float does not convert implicitly to `int`; an explicit `int(...)` truncates it

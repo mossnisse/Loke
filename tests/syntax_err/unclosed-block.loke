@@ -1,0 +1,14 @@
+// The block whose `}` is missing is told by the indentation of the one that closes it.
+package main;
+
+sentinel :: proc() { }
+
+search :: proc(values: []int) -> int {
+	foreach (value in values) {
+		if (value > 1) {
+			return value;
+	}
+	return 0;
+}
+
+after :: proc() { }

@@ -77,7 +77,10 @@ load_source :: proc(c: ^Compiler, path: string) -> (index: u32, ok: bool) {
 	}
 	data, err := os.read_entire_file(path, context.allocator)
 	if err != nil {
-		errorf(c, NO_SPAN, "L0001", "cannot read file `%s`", path)
+		errorf(c, NO_SPAN, "L0001", "cannot read file `%s`%s", path, os.exists(path) ? "" : ": it does not exist")
+		if extended := strings.concatenate({path, ".loke"}, context.temp_allocator); os.is_file(extended) {
+			add_notef(c, NO_SPAN, "did you mean `%s`?", extended)
+		}
 		return 0, false
 	}
 	return add_loaded_source(c, path, data)

@@ -9,7 +9,7 @@ L0513
 this slice is used after this slice literal has ended
 L0511
 @45:32
-this write of `a` is not compatible with the mutable pointer of it that is still in use
+`a` cannot be borrowed mutably here: a mutable pointer of it is still in use
 L0511
 @52:7
 this read of `a` is not compatible with the mutable pointer of it that is still in use

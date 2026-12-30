@@ -122,6 +122,15 @@ attribute_spec :: proc(name: string) -> (Attr_Spec, bool) {
 	return {}, false
 }
 
+// The names `attribute_spec` knows, for a report of one it does not.
+@(rodata)
+ATTRIBUTE_NAMES := [?]string {
+	"align", "allocator_reset", "by_ptr", "c_vararg", "cold", "concurrent_regions", "cpu_dispatch", "cross_thread",
+	"default_allocator", "default_calling_convention", "default_logger", "deprecated", "escape", "export", "failure",
+	"fieldwise_copy", "intrinsic", "link_name", "move_only", "packed", "positional", "private", "public", "require_results",
+	"required", "stack_size", "subsystem", "synchronized", "test", "thread_affine", "wakes_on_drop", "zero",
+}
+
 // How a diagnostic names each position and scope.
 @(private = "file", rodata)
 ATTR_POS_NAMES := [Attr_Pos]string {
@@ -195,6 +204,7 @@ validate_attribute_list :: proc(
 		spec, known := attribute_spec(name)
 		if !known {
 			errorf(k.c, attribute.span, "L0606", "unknown attribute `@(%s)`", name)
+			note_near_attribute(k.c, attribute.path[0], pos)
 			continue
 		}
 		if has_attribute(attributes[:index], name) {

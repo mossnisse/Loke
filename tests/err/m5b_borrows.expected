@@ -6,10 +6,10 @@ L0511
 this write of `xs` is not compatible with the read-only slice of it that is still in use
 L0511
 @39:9
-this write of `p` is not compatible with the mutable pointer of it that is still in use
+`p` cannot be borrowed mutably here: a mutable pointer of it is still in use
 L0511
 @47:11
-this write of `p` is not compatible with the mutable pointer of it that is still in use
+`p` cannot be borrowed mutably here: a mutable pointer of it is still in use
 L0511
 @55:2
 this write of `xs` is not compatible with the mutable slice of it that is still in use

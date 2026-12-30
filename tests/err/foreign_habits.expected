@@ -54,7 +54,7 @@ L0479
 a slice literal must be written with its type, as in `[]int{ ... }`
 L0392
 @38:2
-no overload of method `sort` applies to these arguments
+method `sort` does not take these arguments
 `sort` does not apply: it takes 0 arguments, found 1
 `core:slice` sorts by an order of your own: `slice.sort_by(values[mut :], less)`
 L0368

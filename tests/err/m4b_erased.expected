@@ -3,7 +3,7 @@ L0444
 does not satisfy `Drawable(Opaque)`
 L0464
 @36:26
-a `dyn` conversion takes `^Concrete`
+a `dyn` conversion takes a pointer to the value, found `Circle`
 L0463
 @39:5
 every runtime operation must be a named `slot`

@@ -442,6 +442,28 @@ check_reports_without_building :: proc(t: ^testing.T) {
 	testing.expect(t, !os.exists("examples/hello.exe") && !os.exists("examples/hello"), "-check built the program")
 }
 
+// What a command line written for another tool, or a slip in one, is told.
+@(test)
+command_line_mistakes_are_explained :: proc(t: ^testing.T) {
+	HELLO :: "examples/hello.loke"
+	Case :: struct { arguments: [2]string, says: string }
+	for c in ([]Case{
+		{{HELLO, "-chek"}, "unknown option `-chek`; did you mean `-check`?"},
+		{{HELLO, "--check"}, "did you mean `-check`?"},
+		{{HELLO, "-opt"}, "did you mean `-opt=none|minimal|size|speed|aggressive`?"},
+		{{HELLO, "-define"}, "did you mean `-define:NAME=VALUE`?"},
+		{{HELLO, "-DNAME=1"}, "a build value is set by `-define:NAME=VALUE`"},
+		{{HELLO, "-O2"}, "`-opt=speed` optimizes"},
+		{{HELLO, "-run"}, "the executable it writes runs it"},
+		{{"build", HELLO}, "`lokec` has no commands, so write `lokec examples/hello.loke`"},
+		{{"test", HELLO}, "`lokec` has no commands, so write `lokec examples/hello.loke -test`"},
+		{{HELLO, "examples/tour.loke"}, "more than one input, `examples/hello.loke` and `examples/tour.loke`; a package of several files is given as their directory"},
+	}) {
+		expect_diagnostic(t, {compiler_path(), c.arguments[0], c.arguments[1]}, 2, "error: ", c.says)
+	}
+	expect_diagnostic(t, {compiler_path(), "examples/hello"}, 1, "L0001", "did you mean `examples/hello.loke`?")
+}
+
 @(test)
 driver_rejects_invalid_modes :: proc(t: ^testing.T) {
 	toolchain, toolchain_stdout, toolchain_stderr, toolchain_err := exec(
@@ -776,6 +798,13 @@ unreachable_inputs_and_outputs_are_named :: proc(t: ^testing.T) {
 		2,
 		"L0401",
 		"module.ll",
+	)
+	expect_diagnostic(
+		t,
+		{compiler_path(), "examples/hello.loke", "-emit-ll", "-o", unwritable},
+		2,
+		"L0401",
+		"there is no directory `",
 	)
 
 	// Written here rather than kept as a corpus case: no corpus compiles a
@@ -4320,7 +4349,7 @@ example_lexer_agrees_with_lokec :: proc(t: ^testing.T) {
 		return
 	}
 	files := make([dynamic]string, context.temp_allocator)
-	patterns := []string{"tests/err/lex_*.loke", "tests/syntax_err/unterminated-literals.loke", "examples/*.loke"}
+	patterns := []string{"tests/err/lex_*.loke", "tests/syntax_err/unterminated-literals.loke", "tests/syntax_err/lexical-spellings.loke", "examples/*.loke"}
 	for pattern in patterns {
 		found, _ := filepath.glob(pattern, context.temp_allocator)
 		append(&files, ..found)

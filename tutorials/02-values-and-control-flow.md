@@ -79,11 +79,12 @@ length_of_day :: proc() -> int { return 14; }
 ```
 
 ```text error=dead
-error[L0500]: `message` cannot be used here: it is live on only some of the paths that reach this point
+error[L0500]: `message` cannot be used here: it has no value yet on some of the paths that reach this point
   --> dead.loke:10:14
    |
 10 | 	fmt.println(message);  // error: `message` may have no value here
    | 	            ^^^^^^^
+  = note: dead.loke:6:2: `message` is declared here without one; `= {}` starts it as the zero value
 ```
 
 When the `if` is false, `message` never gets a value. Give it one on every path,

@@ -9,7 +9,7 @@ L0310
 cannot initialise `dyn mut Named` with `dyn Derived`
 L0464
 @26:23
-a `dyn` conversion takes `^Concrete`, found `dyn Derived`
+a `dyn` conversion takes a pointer to the value, found `dyn Derived`
 L0310
 @27:17
 cannot initialise `dyn Other` with `dyn Derived`

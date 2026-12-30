@@ -170,7 +170,7 @@ main :: proc() {
 `int`. `lokec mistake.loke` says so and builds nothing:
 
 ```text error=mistake
-error[L0310]: this constant is not a value of `int`
+error[L0310]: a `string` constant is not a value of `int`
  --> mistake.loke:6:15
   |
 6 | 	count: int = "three";  // error: "three" is not an `int`

@@ -1,18 +1,19 @@
-L0352
+L0355
 @6:12
-5 is not representable by `bool`
+a condition must be `bool`, found `untyped int`
+the constant conditions are `true` and `false`
 
 L0355
 @8:12
 a condition must be `bool`, found `int`
 
-L0352
+L0355
 @9:6
-0 is not representable by `bool`
+a condition must be `bool`, found `untyped int`
 
-L0352
+L0355
 @10:9
-2 is not representable by `bool`
+a condition must be `bool`, found `untyped int`
 
 L0355
 @11:6

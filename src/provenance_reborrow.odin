@@ -237,7 +237,8 @@ prov_reborrow_held :: proc(graph: ^Flow_Graph, slots: []int, destination: Prov_H
 			if settles && !path_is_synchronized(graph.loans[int(borrow.loan)].path) {
 				graph.loans[int(borrow.loan)].mutable = false
 				if borrow.access.event >= 0 {
-					graph.blocks[borrow.access.block].prov[borrow.access.event].access = .Read
+					access := &graph.blocks[borrow.access.block].prov[borrow.access.event]
+					access.access, access.verb = .Read, ""
 				}
 			}
 			continue

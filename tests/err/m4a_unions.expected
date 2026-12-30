@@ -24,10 +24,10 @@ L0423
 `@(failure=missing)` names no variant of this union
 L0429
 @29:17
-`or_return` needs this procedure's result to be a union with a designated failure variant, found `(first: int, second: int)`
+`or_return` needs this procedure to return an `Option`, a `Result`, or another union with a failure variant, found `(first: int, second: int)`
 L0429
 @35:19
-`or_return` needs this procedure's result to be a union with a designated failure variant, found `int`
+`or_return` needs this procedure to return an `Option`, a `Result`, or another union with a failure variant, found `int`
 L0425
 @42:13
 `Value.number` takes exactly one payload argument, found 0
@@ -42,7 +42,7 @@ L0425
 `Value.flag` carries a payload: write `.flag(value)`
 L0352
 @46:13
-1 is not representable by `Value`
+1 is not a value of `Value`
 L0425
 @47:17
 `Three_Way.c` carries no payload: write it without a call
@@ -60,7 +60,7 @@ L0426
 `Value` has no variant `missing`
 L0428
 @75:7
-`or_else` needs a union with a designated failure variant on its left, found `bool`
+`or_else` needs an `Option`, a `Result`, or another union with a failure variant on its left, found `bool`
 L0425
 @78:25
 `Result(i32, bool).ok` carries a payload: write `.ok(value)`

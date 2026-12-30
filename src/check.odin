@@ -506,6 +506,17 @@ validate_executable :: proc(c: ^Compiler, package_id: Package_Id) {
 	entry := lookup_symbol(pkg.scope, intern_identifier(c, "main"))
 	if entry == INVALID_SYMBOL {
 		errorf(c, NO_SPAN, "L0302", "package `main` has no `main` procedure")
+		cased: ^Symbol
+		for id, symbol in pkg.scope.names {
+			if strings.equal_fold(identifier_text(c, id), "main") && (cased == nil || symbol_of(c, symbol).span.lo < cased.span.lo) {
+				cased = symbol_of(c, symbol)
+			}
+		}
+		if cased != nil {
+			add_notef(c, cased.span, "a program starts at `main`, and this is `%s`", identifier_text(c, cased.name))
+		} else {
+			add_notef(c, NO_SPAN, "a program starts at `%s`", "main :: proc() { ... }")
+		}
 	} else if symbol := symbol_of(c, entry); symbol == nil || symbol.kind != .Proc {
 		span := symbol == nil ? NO_SPAN : symbol.span
 		errorf(c, span, "L0303", "`main` must be a procedure: `%s`", "main :: proc() { ... }")
@@ -519,6 +530,11 @@ validate_executable :: proc(c: ^Compiler, package_id: Package_Id) {
 			"`main` takes no parameters and returns nothing, an `i32` status, or a fallible union such as `Status(E)`: `%s`",
 			"main :: proc() -> i32 { ... }",
 		)
+		if info != nil && len(info.parameters) != 0 {
+			add_notef(c, NO_SPAN, "the program's arguments are `args` of `core:os`, as in `foreach (arg in os.args)`")
+		} else if info != nil && info.result != INVALID_TYPE {
+			add_notef(c, NO_SPAN, "it returns `%s` here", type_name(c, info.result))
+		}
 	} else if info.result_inout || convention_is_foreign(info.convention) {
 		// The startup wrapper calls an ordinary `loke` procedure for an `i32` value.
 		errorf(c, symbol.span, "L0303", "`main` is an ordinary `loke` procedure returning its status by value: `%s`", "main :: proc() -> i32 { ... }")
@@ -2174,7 +2190,7 @@ check_proc :: proc(k: ^Checker, d: ^Decl, literal: ^Expr_Proc) {
 			return
 		}
 	}
-	if (!symbol.signature_error && compile_time_only_procedure(k.c, symbol)) || runtime_signature_ok(k, symbol, literal.span) {
+	if (!symbol.signature_error && compile_time_only_procedure(k.c, symbol)) || runtime_signature_ok(k, symbol, literal) {
 		check_proc_body(k, literal)
 	}
 }
@@ -2231,16 +2247,36 @@ compile_time_only_procedure :: proc(c: ^Compiler, symbol: ^Symbol) -> bool {
 }
 
 // Whether the signature can be a runtime procedure value.
-runtime_signature_ok :: proc(k: ^Checker, symbol: ^Symbol, span: Span) -> bool {
+runtime_signature_ok :: proc(k: ^Checker, symbol: ^Symbol, literal: ^Expr_Proc) -> bool {
 	if symbol.signature_error {
 		return false // resolving the signature already said what is wrong with it
 	}
 	// `type` is a supported shape for `$` parameters, but never a runtime one.
 	if offender := compile_time_only_component(k.c, symbol.proc_type); offender != INVALID_TYPE {
-		report_compile_time_only(k, offender, span)
+		report_compile_time_only(k, offender, literal.span)
 		return false
 	}
-	return gate_type(k, symbol.proc_type, span)
+	return gate_type(k, symbol.proc_type, interface_written_in(k, symbol, literal))
+}
+
+// Where the signature writes an interface as a type, or else all of the procedure.
+@(private = "file")
+interface_written_in :: proc(k: ^Checker, symbol: ^Symbol, literal: ^Expr_Proc) -> Span {
+	if type_is_supported(k.c, symbol.proc_type) {
+		return literal.span
+	}
+	signature := literal.signature
+	for parameter in signature.params {
+		for id in parameter.symbols {
+			if sym := symbol_of(k.c, id); parameter.type != nil && sym != nil && interface_component(k.c, sym.type) != INVALID_TYPE {
+				return expr_span(parameter.type)
+			}
+		}
+	}
+	if result := signature.result; result != nil && result.type != nil && interface_component(k.c, symbol.result) != INVALID_TYPE {
+		return expr_span(result.type)
+	}
+	return literal.span
 }
 
 check_proc_body :: proc(k: ^Checker, literal: ^Expr_Proc) {
@@ -2286,9 +2322,23 @@ check_proc_body :: proc(k: ^Checker, literal: ^Expr_Proc) {
 	}
 	if symbol.result != INVALID_TYPE && flow.can_fall_through {
 		errorf(k.c, literal.span, "L0365", "this procedure can end without returning a value")
+		note_condition_always_true(k.c, literal.body)
 	}
 	if symbol.diverges && flow.can_fall_through {
 		errorf(k.c, literal.span, "L0710", "this procedure is declared `-> !` but can reach its end")
+	}
+}
+
+// A body that ends in `for (true)`, whose condition is not read to tell where it ends.
+@(private = "file")
+note_condition_always_true :: proc(c: ^Compiler, body: ^Block) {
+	if len(body.stmts) == 0 {
+		return
+	}
+	if loop, is_loop := body.stmts[len(body.stmts) - 1].(^Stmt_For); is_loop && loop.cond != nil {
+		if value := expr_base(loop.cond).const_value; value.kind == .Boolean && value.boolean {
+			add_notef(c, expr_span(loop.cond), "a loop with a condition may end; one that never does is written `for (;;)`")
+		}
 	}
 }
 

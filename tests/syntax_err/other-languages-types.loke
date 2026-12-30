@@ -1,0 +1,46 @@
+// Types, signatures, and declarations another language writes otherwise. Each is one
+// error that names what Loke writes.
+package main;
+
+Point struct { x: int }
+main proc() { }
+int add(int a) { return a; }
+type Alias = int;
+
+go_result :: proc(a: int) int { return a; }
+colon_result :: proc(a: int): int { return a; }
+arrow_result :: proc(a: int) => int { return a; }
+no_result :: proc() -> { }
+two_results :: proc() -> int, string { return 1, ""; }
+no_parameters :: proc { }
+receiver :: proc(&self) { }
+changed :: proc(mut a: int) { }
+changed_type :: proc(a: mut int) { }
+variadic :: proc(a: int...) { }
+bracketed :: struct[T] { value: T }
+bracketed_too :: proc[T](a: T) -> T { return a; }
+
+Colour :: enum { red: 1, green }
+Shape :: union { circle(f64), rect(f64, f64) }
+
+fields :: proc() {
+	a: *int;
+	b: &int;
+	c: int[];
+	int d[10];
+	e: map[string, int];
+	f: map<string, int>;
+	g: [int; 3];
+	h: [..]int;
+	i: [*]u8;
+	j: Box<int>;
+	k: int | string;
+}
+
+// A typed constant, and a type followed by an element of its own, are Loke's.
+handler : proc(a: int) : on_event;
+Table :: struct { compare: proc(a: int) -> int, other: int }
+
+mode_first :: proc(inout a: int, move b: string) { }
+
+sentinel :: proc() { }

@@ -1,0 +1,118 @@
+L0206
+@5:1
+expected a declaration
+a type is declared `Name :: struct { ... }`, and so with `union`, `enum`, and `interface`
+L0206
+@6:1
+expected a declaration
+a procedure is declared `name :: proc(...) -> Result { ... }`
+L0206
+@7:1
+expected a declaration
+a procedure is declared `name :: proc(...) -> Result { ... }`
+L0206
+@8:1
+expected a declaration
+another name for a type is declared `Name :: Type;`
+L0211
+@10:27
+the result of a procedure follows `->`: `proc(...) -> int`
+L0211
+@11:29
+the result of a procedure follows `->`: `proc(...) -> int`
+L0211
+@12:30
+the result of a procedure follows `->`: `proc(...) -> int`
+L0210
+@13:24
+expected a type
+a procedure that returns nothing is written without `->` and a result
+L0209
+@14:29
+expected `;` after the declaration
+a procedure returns one value; several are the fields of a record: `-> (count: int, name: string)`
+L0244
+@15:25
+a procedure group names at least one procedure
+a procedure without parameters is written `proc() { ... }`
+L0237
+@16:18
+expected a parameter name
+a method declares its receiver first: `name :: proc(self: ^) { ... }`, or `self: inout` to change it
+L0237
+@17:17
+expected a parameter name
+a parameter that its procedure changes is written `name: inout T`
+L0210
+@18:25
+expected a type
+`mut` stands in a type only after its `^` or `[]`, as in `^mut T`; a parameter that its procedure changes is `name: inout T`
+L0253
+@19:24
+expected `,` or `)` after the parameter
+a parameter that takes any number of arguments is written `values: ..T`
+L0240
+@20:21
+a generic parameter is written `$T: type`
+L0211
+@21:22
+a procedure lists no generic parameters
+a generic parameter is marked by `$` where it is first named: `proc(values: []$T) -> T`, or `struct($T: type) { ... }`
+L0253
+@23:21
+the value of an enum member follows `=`: `red = value`
+L0253
+@24:24
+what a variant holds follows `:`: `circle: f64`
+L0253
+@24:35
+what a variant holds follows `:`: `rect: (x: int, y: int)`
+L0210
+@27:5
+expected a type
+a pointer type is written `^T`, and what `p` points to is `p^`
+L0210
+@28:5
+expected a type
+a pointer type is written `^T`, and what `p` points to is `p^`
+L0209
+@29:8
+expected `;` after the declaration
+an array's length comes before the type of its elements: `[10]int`, or `[]int` for a slice
+L0207
+@30:2
+a name comes before its type: `d: [10]int`
+L0229
+@31:15
+expected `]` after the map key type
+a map type is written `map[Key]Value`
+L0229
+@32:8
+expected `[` after `map`
+a map type is written `map[Key]Value`
+L0231
+@33:9
+expected `]` after the array length
+an array type is written `[3]int`, and a value of it `[3]int{1, 2, 3}`
+L0231
+@34:6
+a growable array is written `[dynamic]T`
+L0231
+@35:6
+a C pointer, which is indexed, is written `[^]T`
+L0209
+@36:8
+expected `;` after the declaration
+the arguments of a generic type are written in parentheses: `Box(...)`
+L0209
+@37:9
+expected `;` after the declaration
+a type that is one of several is a union with labels: `(number: int | text: string)`
+L0237
+@44:20
+expected a parameter name
+a parameter that its procedure changes is written `name: inout T`
+L0237
+@44:34
+expected a parameter name
+a parameter that takes its value over is written `name: move T`

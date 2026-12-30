@@ -1636,6 +1636,8 @@ Inference :: struct {
 	compile_omitted: int,
 	scope:        ^Scope,
 	reason:       string,
+	// No argument was left for a parameter that needs one, which `reason` names.
+	missing:      bool,
 	// design.md "Arguments typed after inference": the waiting argument whose
 	// parameter type still names an unbound `$` name, which `reason` explains.
 	unbound_wait: bool,
@@ -1974,7 +1976,7 @@ infer_generic_arguments :: proc(k: ^Checker, template: ^Generic_Template, args: 
 		if template.impl_type != INVALID_TYPE && parameter_splits_receiver(parameter, parameter_index) {
 			position += 1
 			if _, found := claim_argument(args, names[0].name.id, &walk.next, walk.claimed); !found {
-				return refuse(k, &result, NEEDS_MORE_ARGUMENTS)
+				return refuse(k, &result, "it needs an argument for `self`")
 			}
 			names = names[1:]
 		}
@@ -1988,7 +1990,7 @@ infer_generic_arguments :: proc(k: ^Checker, template: ^Generic_Template, args: 
 		for entry in names {
 			position += 1
 			result.reason = infer_parameter_argument(k, &walk, &result, parameter, entry, position)
-			if result.reason == NEEDS_MORE_ARGUMENTS {
+			if result.missing {
 				// One it names as well as gives by position left this parameter short.
 				for arg, index in args {
 					earlier := parameter_position_named(literal, arg.name)
@@ -2032,9 +2034,6 @@ infer_generic_arguments :: proc(k: ^Checker, template: ^Generic_Template, args: 
 	return result
 }
 
-@(private = "file")
-NEEDS_MORE_ARGUMENTS :: "it needs more arguments than were supplied"
-
 // The argument one named parameter claims, matched against its written type or
 // bound to its `$` name, or an omitted `$` parameter's default bound. Why not, or
 // empty.
@@ -2044,7 +2043,8 @@ infer_parameter_argument :: proc(
 ) -> string {
 	index, found := claim_argument(walk.args, entry.name.id, &walk.next, walk.claimed, walk.spread_ends_fixed)
 	if !found && parameter.default == nil {
-		return NEEDS_MORE_ARGUMENTS
+		result.missing = true
+		return fmt.aprintf("it needs an argument for `%s`", entry.name.text, allocator = k.c.semantic_allocator)
 	}
 	if entry.is_poly {
 		// A `$` parameter's type, and an omitted one's default, read what is
@@ -2088,7 +2088,7 @@ infer_parameter_argument :: proc(
 			return fmt.aprintf("`nil` has no type to infer parameter %d from", position, allocator = k.c.semantic_allocator)
 		}
 		return fmt.aprintf(
-			"`%s` does not match the shape of parameter %d", type_name(k.c, arg.type), position,
+			"argument %d is `%s` where `%s` is wanted", index + 1 - receivers(walk.args), type_name(k.c, arg.type), source_excerpt(k.c, parameter.type),
 			allocator = k.c.semantic_allocator,
 		)
 	}
@@ -2380,7 +2380,7 @@ bind_compile_time_argument :: proc(
 		// A procedure's name is a constant that no fold has made one.
 		id := named_value_symbol(arg.expr)
 		if sym := symbol_of(k.c, id); sym == nil || sym.kind != .Proc {
-			return "a `$` parameter needs a compile-time constant argument"
+			return fmt.aprintf("`$%s` needs a value known at compile time", name.text, allocator = k.c.semantic_allocator)
 		}
 		value = keep_procedure_const(k.c, id)
 	}

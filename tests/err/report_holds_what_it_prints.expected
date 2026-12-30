@@ -30,7 +30,7 @@ L0641
 `p` cannot be used here: a read-only reborrow of it is still in use
 L0511
 @46:32
-this write of `node` is not compatible with the read-only view of it that is still in use
+`node` cannot be borrowed mutably here: a read-only view of it is still in use
 L0641
 @50:32
 `node` cannot be used here: a read-only reborrow of it is still in use
@@ -60,7 +60,7 @@ L0641
 `p` cannot be used here: a read-only reborrow of it is still in use
 L0511
 @71:32
-this write of `x` is not compatible with the mutable pointer of it that is still in use
+`x` cannot be borrowed mutably here: a mutable pointer of it is still in use
 L0641
 @73:70
 `p` cannot be used here: a mutable reborrow of it is still in use
@@ -69,19 +69,19 @@ L0641
 `p` cannot be used here: a mutable reborrow of it is still in use
 L0511
 @77:36
-this write of `r` is not compatible with the read-only view of it that is still in use
+`r` cannot be borrowed mutably here: a read-only view of it is still in use
 L0511
 @83:29
-this write of `x` is not compatible with the mutable pointer of it that is still in use
+`x` cannot be borrowed mutably here: a mutable pointer of it is still in use
 L0511
 @89:30
-this write of `x` is not compatible with the mutable pointer of it that is still in use
+`x` cannot be borrowed mutably here: a mutable pointer of it is still in use
 L0511
 @96:30
-this write of `x` is not compatible with the mutable pointer of it that is still in use
+`x` cannot be borrowed mutably here: a mutable pointer of it is still in use
 L0511
 @102:29
-this write of `x` is not compatible with the mutable pointer of it that is still in use
+`x` cannot be borrowed mutably here: a mutable pointer of it is still in use
 L0641
 @106:2
 `p` cannot be used here: a mutable reborrow of it is still in use

@@ -1,12 +1,12 @@
 L0511
 @31:13
-this write of `c` is not compatible with the reserved borrow of it that is still in use
+`c` cannot be borrowed mutably here: a reserved borrow of it is still in use
 L0511
 @32:20
-this write of `c` is not compatible with the reserved borrow of it that is still in use
+`c` cannot be borrowed mutably here: a reserved borrow of it is still in use
 L0511
 @33:20
-this write of `c` is not compatible with the reserved pointer of it that is still in use
+`c` cannot be borrowed mutably here: a reserved pointer of it is still in use
 L0512
 @41:2
 `xs` cannot be modified here: a read-only slice of it is still in use
@@ -18,11 +18,11 @@ L0512
 `c` cannot be modified here: a read-only pointer of it is still in use
 L0511
 @44:17
-this write of `c` is not compatible with the read-only pointer of it that is still in use
-reserved_call_loans.loke:44:2: the argument's loan is taken when this call starts, after its later arguments
+`c` cannot be borrowed mutably here: a read-only pointer of it is still in use
+reserved_call_loans.loke:44:2: this call takes its borrow when it starts, after its later arguments are evaluated
 L0511
 @45:12
-this write of `c` is not compatible with the read-only pointer of it that is still in use
+`c` cannot be borrowed mutably here: a read-only pointer of it is still in use
 L0641
 @50:14
 `p` cannot be used here: a reserved reborrow of it is still in use
@@ -59,7 +59,7 @@ L0641
 `pair` cannot be used here: a mutable reborrow of it is still in use
 L0500
 @76:27
-`c` cannot be used here: it has already been moved, dropped, or released
+`c` cannot be used here: it has already been moved
 L0641
 @81:16
 `p` cannot be used here: a mutable reborrow of it is still in use
@@ -84,7 +84,7 @@ L0641
 L0641
 @108:2
 `cs` cannot be used here: a read-only reborrow of it is still in use
-reserved_call_loans.loke:108:2: the argument's loan is taken when this call starts, after its later arguments
+reserved_call_loans.loke:108:2: this call takes its borrow when it starts, after its later arguments are evaluated
 L0641
 @109:19
 `m` cannot be used here: a read-only reborrow of it is still in use

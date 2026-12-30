@@ -909,6 +909,19 @@ check_slot_requirement :: proc(
 	if private_slot_member(k, subject, name) != nil {
 		return private_slot_failure(k, requirement.span, subject, name)
 	}
+	for candidate in slot_candidates(k, subject, name, info.pkg) {
+		sym := symbol_of(k.c, candidate)
+		if sym == nil || sym.kind != .Proc || !sym.has_receiver {
+			continue
+		}
+		has, wants := type_name(k.c, sym.proc_type), type_name(k.c, slot)
+		if has != wants {
+			return requirement_failuref(
+				k, requirement.span, "`%s.%s` is a `%s`, and this asks for a `%s`",
+				type_name(k.c, subject), identifier_text(k.c, name), has, wants,
+			)
+		}
+	}
 	return requirement_failuref(
 		k, requirement.span, "`%s` has no method `%s` with this signature",
 		type_name(k.c, subject), identifier_text(k.c, name),

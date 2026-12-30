@@ -1,0 +1,106 @@
+// A value given in the wrong form, and the form that is asked for.
+package main;
+
+import "core:fmt";
+import "core:strconv";
+
+Point :: struct { x, y: int }
+Sample :: struct { id: int, data: []int }
+Metres :: distinct int;
+Colour :: enum { Red, Green }
+Figure :: union { circle: f64, square: f64, empty }
+
+Shape :: interface($T: type) {
+	slot area: proc(self) -> f64;
+	slot grow: proc(self: inout);
+}
+
+Square :: struct { side: f64 }
+
+impl Square {
+	area :: proc(self) -> f64 { return self.side * self.side; }
+	grow :: proc(self: inout) { self.side += 1; }
+}
+
+Line :: struct { length: int }
+
+impl Line {
+	area :: proc(self) -> int { return self.length; }
+	grow :: proc(self: inout) {}
+}
+
+answer :: proc() -> int { return 42; }
+double :: proc(n: int) -> int { return n * 2; }
+total :: proc(values: ..int) -> int { return values.len(); }
+show :: proc(shape: dyn Shape) {}
+change :: proc(shape: dyn mut Shape) {}
+store :: proc(text: string) {}
+bump :: proc(n: inout int) { n += 1; }
+move_to :: proc(p: ^mut Point) { p.x = 0; }
+repeat :: proc(text: string, count: int) {}
+first :: proc(values: []$T, $N: int) -> T { return values[0]; }
+
+calls :: proc() {
+	n: int = answer;
+	m := double + 1;
+	list := []int{1, 2};
+	_ = total(list);
+	_ = total(1, list);
+	bump(&n);
+	p := Point{1, 2};
+	move_to(inout p);
+	repeat("a", times = 3);
+	_ = first(5, 1);
+	_ = first(list);
+	_ = first(list, n);
+	fmt.println(m, p);
+}
+
+views :: proc() {
+	square := Square{2};
+	show(square);
+	show(&square);
+	change(square);
+	line := Line{2};
+	// `Line` satisfies no `Shape`, so no view of one is offered.
+	show(&line);
+	_ = (dyn Shape)(square);
+	_ = (dyn Shape)(&line);
+	_: dyn Square = &square;
+	text := "abc";
+	store(text[0:1]);
+	written: string = line.length;
+	length: int = text;
+}
+
+values :: proc() {
+	boxed: Box(Point) = Point{1, 2};
+	held := box(Point{1, 2});
+	plain: Point = held;
+	colour: Colour = "Red";
+	none: Colour = nil;
+	flag := bool(plain.x);
+	number := int(flag);
+	point := Point(1);
+	untyped := {1, 2};
+	member := .Red;
+	wrong: int = .Red;
+	fmt.println({1, 2}, boxed, colour, none, number, point);
+}
+
+operators :: proc() {
+	a, b: Point = {1, 2}, {3, 4};
+	s, t: Sample = {}, {};
+	list := []int{1, 2, 3};
+	_ = a + b;
+	_ = a < b;
+	_ = s == t;
+	_ = list == list;
+	_ = list[0..<2];
+	shape: Figure = .triangle(1);
+	_ = Point{z = 1};
+}
+
+main :: proc() {
+	number := strconv.parse_int("4") or_return;
+}

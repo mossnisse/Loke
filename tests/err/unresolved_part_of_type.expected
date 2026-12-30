@@ -30,4 +30,4 @@ L0306
 unknown type `Shade`
 L0352
 @40:17
-1 is not representable by `string`
+1 is not a value of `string`

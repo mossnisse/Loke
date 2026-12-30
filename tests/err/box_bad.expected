@@ -12,7 +12,7 @@ L0424
 `Box(int)` has no zero value, so it cannot be produced by `{}`
 L0503
 @12:11
-`Ticket` is move-only, so this box cannot copy it; write `move(...)` to transfer ownership instead
+`Ticket` is move-only, so this box cannot copy it; write `move(t)` to transfer ownership instead
 L0715
 @14:7
 `unbox` consumes its box; write `move(...).unbox()` to give the box up

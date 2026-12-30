@@ -20,17 +20,17 @@ L0362
 write `p^[...]` to slice the `[2]int` it leads to
 L0392
 @37:2
-no overload of operator `[]` applies to these arguments
+operator `[]` does not take these arguments
 `slot` does not apply: argument 1 is `untyped int` where `string_view` is wanted
 `at` takes this index, but returns a value, and a location is needed here
 L0392
 @38:6
-no overload of operator `[]` applies to these arguments
+operator `[]` does not take these arguments
 `at` does not apply: argument 1 is `untyped string` where `int` is wanted
 `slot` takes this index, but is for a location, and a value is read here
 L0392
 @40:2
-no overload of operator `[]` applies to these arguments
+operator `[]` does not take these arguments
 `slot` does not apply: argument 1 is `untyped string` where `int` is wanted
 `store` is for a type with no `operator([])` returning `inout`
 L0477

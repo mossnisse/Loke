@@ -1,0 +1,76 @@
+L0497
+@18:59
+`move` takes a whole variable, which `it.tags` is not; write `exchange(inout it.tags, {})` to take it out
+L0497
+@19:72
+`move` takes a whole variable, which `rows[0]` is not; write `rows.remove(0)` to take it out
+L0497
+@20:70
+`move` takes a whole variable, which `tags^` is not; write `exchange(inout tags^, {})` to take it out
+L0497
+@21:39
+`move` names a variable, and this is a value none holds; it is handed over as it is, without `move`
+L0497
+@22:67
+`move` takes a whole variable, which `tags^` is not
+L0497
+@23:53
+`drop` takes a whole variable, which `it.tags` is not; `it.tags = {}` drops its value and leaves the zero value
+L0499
+@24:59
+`move` needs a variable this procedure owns: `tags` belongs to the caller; declare the parameter `move` to own it
+taking_from_a_place.loke:24:25: declared here
+L0499
+@25:61
+`move` needs a variable this procedure owns: `tags` belongs to the caller; write `exchange(inout tags, {})` to take it out
+taking_from_a_place.loke:25:21: declared here
+L0499
+@26:59
+`drop` needs a variable this procedure owns: `tags` belongs to the caller; `tags = {}` drops its value and leaves the zero value
+taking_from_a_place.loke:26:23: declared here
+L0497
+@29:48
+`move` needs a variable this procedure owns: `tags` stays with the literal that captured it, which may be called again; capture it with `&mut` to take its value out
+L0503
+@33:81
+`Handle` is move-only, so this variadic argument cannot copy it; write `move(h)` to transfer ownership instead
+L0503
+@34:58
+`Handle` is move-only, so this binding cannot copy it; write `hs.remove(0)` to take it out
+L0503
+@35:64
+`Handle` is move-only, so this binding cannot copy it; write `exchange(inout c.handle, {})` to take it out
+L0503
+@36:32
+`Handle` is move-only, so this binding cannot copy it; write `exchange(inout spare, {})` to take it out
+L0503
+@37:44
+`Handle` is move-only, so this binding cannot copy it
+taking_from_a_place.loke:37:26: `h` belongs to the caller; declare the parameter `move` to own it
+L0503
+@38:66
+`Handle` is move-only, so `or_else` cannot copy it out of a place; write `exchange(inout c.spare, {})` to take it out
+L0502
+@39:78
+`Handle` is move-only, so a borrowed value of it cannot be returned by value; write `exchange(inout c.handle, {})` to take it out
+L0502
+@40:58
+`Handle` is move-only, so a borrowed value of it cannot be returned by value; return a `move` parameter or a local instead
+taking_from_a_place.loke:40:28: `h` belongs to the caller; declare the parameter `move` to own it
+L0501
+@42:46
+`close` consumes its receiver, so the call is written `move(h).close(...)`
+L0501
+@43:59
+`close` consumes its receiver, so the call is written `exchange(inout c.handle, {}).close(...)`
+L0501
+@44:73
+`close` consumes its receiver, which this procedure does not own
+taking_from_a_place.loke:44:62: `h` views an element a `foreach` source still owns; take the element out of the source instead
+L0501
+@45:51
+`tags` is a `move` parameter, so this argument is written `exchange(inout it.tags, {})`, or `.clone()` for a copy
+L0501
+@46:55
+`tags` is a `move` parameter, so this argument is a value this procedure owns, or `.clone()` for a copy
+taking_from_a_place.loke:46:26: `tags` belongs to the caller; declare the parameter `move` to own it

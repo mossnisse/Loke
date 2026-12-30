@@ -17,6 +17,16 @@ corrections_edit_the_source :: proc(t: ^testing.T) {
 		{"Write `width`", "S :: struct { width: int }\nmain :: proc() { s := S{widht = 1}; }", "S :: struct { width: int }\nmain :: proc() { s := S{width = 1}; }"},
 		{"Write `self.n`", "S :: struct { n: int }\nimpl S { get :: proc(self: ^) -> int { return n; } }", "S :: struct { n: int }\nimpl S { get :: proc(self: ^) -> int { return self.n; } }"},
 		{"Write `Color.Red`", "Color :: enum { Red, Green }\nmain :: proc() { c := Red; }", "Color :: enum { Red, Green }\nmain :: proc() { c := Color.Red; }"},
+		{"Write `0 ..< n`", "main :: proc() { n := 3; foreach (i in n) { } }", "main :: proc() { n := 3; foreach (i in 0 ..< n) { } }"},
+		{"Write `xs.len()`", "main :: proc() { xs := [1]int{1}; foreach (i in 0 ..< xs) { } }", "main :: proc() { xs := [1]int{1}; foreach (i in 0 ..< xs.len()) { } }"},
+		{"Write `S.make`", "S :: struct { }\nimpl S { make :: proc() { } }\nmain :: proc() { s := S{}; s.make(); }", "S :: struct { }\nimpl S { make :: proc() { } }\nmain :: proc() { s := S{}; S.make(); }"},
+		{"Write `.circle`", "U :: union { circle: int }\nmain :: proc() { u := U.circle(1); switch (u) { case U.circle(r): } }", "U :: union { circle: int }\nmain :: proc() { u := U.circle(1); switch (u) { case .circle(r): } }"},
+		{"Write `f()`", "f :: proc() { }\nmain :: proc() { f; }", "f :: proc() { }\nmain :: proc() { f(); }"},
+		{
+			"Add the missing case",
+			"main :: proc() {\n\tn := 1;\n\tswitch (n) {\n\tcase 1:\n\t}\n}",
+			"main :: proc() {\n\tn := 1;\n\tswitch (n) {\n\tcase 1:\n\tcase:\n\t}\n}",
+		},
 		{"Declare `total`", "main :: proc() {\n\ttotal = 1;\n}", "main :: proc() {\n\ttotal := 1;\n}"},
 		{"Write `i32(a + b)`", "main :: proc() { a, b := 1, 2; c: i32 = a + b; }", "main :: proc() { a, b := 1, 2; c: i32 = i32(a + b); }"},
 		{"Write `int(1.5)`", "main :: proc() { c: int = 1.5; }", "main :: proc() { c: int = int(1.5); }"},
@@ -166,7 +176,7 @@ check_corrections :: proc(t: ^testing.T, input: string, config: Compilation_Conf
 			when #config(LOKE_SHOW_CORRECTIONS, false) {
 				fmt.eprintfln("FIX %s:%d %s %q", input, line, diagnostic.code, fix.title)
 				for d in after {
-					if repeats(after, d) > repeats(before, d) {
+					if d.span.file != NO_FILE && repeats(after, d) > repeats(before, d) {
 						at, _ := line_col(&edited.compiler.sources[d.span.file], d.span.lo)
 						fmt.eprintfln("    now %s:%d %s | %s", d.code, at, d.message, strings.split_lines(edited.compiler.sources[d.span.file].text, context.temp_allocator)[at - 1])
 					}

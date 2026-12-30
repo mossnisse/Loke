@@ -1,6 +1,6 @@
 L0511
 @17:44
-this write of `s` is not compatible with the read-only borrow of it that is still in use
+`s` cannot be borrowed mutably here: a read-only borrow of it is still in use
 L0512
 @22:36
 `s` cannot be moved here: a read-only borrow of it is still in use

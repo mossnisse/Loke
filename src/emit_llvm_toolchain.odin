@@ -80,6 +80,9 @@ emit_package :: proc(c: ^Compiler, opts: Emission_Options) -> int {
 write_artifact :: proc(c: ^Compiler, path, text: string) -> bool {
 	if os.write_entire_file(path, transmute([]u8)text) != nil {
 		errorf(c, NO_SPAN, "L0401", "cannot write `%s`", path)
+		if dir := path_dir(path, context.temp_allocator); !os.is_dir(dir) {
+			add_notef(c, NO_SPAN, "there is no directory `%s`", dir)
+		}
 		return false
 	}
 	return true

@@ -206,6 +206,8 @@ Prov_Loan :: struct {
 	reserved: Prov_Reservation,
 	span:    Span,
 	what:    string,
+	// What a `foreach` goes over is lent to it: the whole statement.
+	loop:    Span,
 	// A `Param` loan of what the parameter already held when the call began, as
 	// opposed to one of its own storage (design.md "Retaining a borrow").
 	content: bool,

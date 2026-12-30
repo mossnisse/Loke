@@ -166,7 +166,7 @@ prov_subject_view :: proc(
 	if mutable && slot >= 0 && ok {
 		path = prov_payload_path(graph, path, variants, slot)
 		prov_walk_subscripts(graph, subject)
-		access_block, access_index := prov_access(graph, root, path, .Write, span)
+		access_block, access_index := prov_access(graph, root, path, .Write, span, BORROWED_VERB)
 		return prov_borrow(graph, root, path, true, span, "payload", access_block, access_index)
 	}
 	if mutable && slot >= 0 {

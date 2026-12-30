@@ -225,6 +225,9 @@ check_integer_index :: proc(k: ^Checker, e: Expr, bound := false) -> bool {
 			errorf(k.c, expr_span(e), "L0477", "a slice bound must be an integer or rune, found `%s`", type_name(k.c, type))
 		} else {
 			errorf(k.c, expr_span(e), "L0362", "an index must be an integer or rune, found `%s`", type_name(k.c, type))
+			if type_of(k.c, type).is_range {
+				add_notef(k.c, NO_SPAN, "a part of a sequence is written `values[low:high]`, without the element at `high`")
+			}
 		}
 		return false
 	}

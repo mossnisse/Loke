@@ -10,11 +10,11 @@ L0429
 `.parse` wraps `Parse_Error`, but this failure carries nothing
 L0385
 @30:23
-`.len` needs an expected union type here
+nothing here says what type `.len` belongs to; write it first, as in `Type.len`
 after `or_return`, `.len()` is its failure operand; to reach the success payload, write `(text() or_return).len()`
 L0352
 @35:25
-42 is not representable by `App_Error`
+42 is not a value of `App_Error`
 L0429
 @43:54
 this failure carries `Parse_Error`, and `Option(int).none` carries nothing

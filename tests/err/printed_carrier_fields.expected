@@ -30,7 +30,7 @@ L0641
 `h` cannot be used here: a read-only reborrow of it is still in use
 L0511
 @68:28
-this write of `held` is not compatible with the read-only view of it that is still in use
+`held` cannot be borrowed mutably here: a read-only view of it is still in use
 L0641
 @76:2
 `held` cannot be used here: a read-only reborrow of it is still in use

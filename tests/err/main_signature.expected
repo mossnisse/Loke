@@ -1,3 +1,4 @@
 L0303
 @3:1
 `main` takes no parameters and returns nothing, an `i32` status, or a fallible union
+the program's arguments are `args` of `core:os`, as in `foreach (arg in os.args)`

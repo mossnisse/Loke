@@ -1,6 +1,6 @@
 L0511
 @9:45
-this write of `items` is not compatible with the read-only slice of it that is still in use
+`items` cannot be borrowed mutably here: a read-only slice of it is still in use
 L0511
 @24:83
-this write of `buf` is not compatible with the mutable slice of it that is still in use
+`buf` cannot be borrowed mutably here: a mutable slice of it is still in use

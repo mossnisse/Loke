@@ -1,9 +1,9 @@
 L0511
 @24:93
-this write of `row` is not compatible with the read-only borrow of it that is still in use
+`row` cannot be borrowed mutably here: a read-only borrow of it is still in use
 L0511
 @28:56
-this write of `rows` is not compatible with the read-only borrow of it that is still in use
+`rows` cannot be borrowed mutably here: a read-only borrow of it is still in use
 L0512
 @31:84
 `b` cannot be moved here: a read-only borrow of it is still in use
@@ -21,13 +21,13 @@ L0641
 `cell` cannot be used here: a mutable reborrow of it is still in use
 L0511
 @42:107
-this write of `xs` is not compatible with the mutable slice of it that is still in use
+`xs` cannot be borrowed mutably here: a mutable slice of it is still in use
 L0511
 @43:110
-this write of `xs` is not compatible with the mutable slice of it that is still in use
+`xs` cannot be borrowed mutably here: a mutable slice of it is still in use
 L0511
 @44:72
-this write of `rows` is not compatible with the reserved borrow of it that is still in use
+`rows` cannot be borrowed mutably here: a reserved borrow of it is still in use
 L0511
 @45:57
-this write of `rows` is not compatible with the reserved borrow of it that is still in use
+`rows` cannot be borrowed mutably here: a reserved borrow of it is still in use

@@ -1,21 +1,21 @@
 L0511
 @25:85
-this write of `g` is not compatible with the mutable borrow of it that is still in use
+`g` cannot be borrowed mutably here: a mutable borrow of it is still in use
 L0511
 @26:81
-this write of `g` is not compatible with the mutable borrow of it that is still in use
+`g` cannot be borrowed mutably here: a mutable borrow of it is still in use
 L0511
 @27:79
-this write of `g` is not compatible with the mutable borrow of it that is still in use
+`g` cannot be borrowed mutably here: a mutable borrow of it is still in use
 L0511
 @28:77
-this write of `g` is not compatible with the mutable borrow of it that is still in use
+`g` cannot be borrowed mutably here: a mutable borrow of it is still in use
 L0511
 @30:68
 this write of `b` is not compatible with the mutable borrow of it that is still in use
 L0511
 @33:89
-this write of `g` is not compatible with the mutable borrow of it that is still in use
+`g` cannot be borrowed mutably here: a mutable borrow of it is still in use
 L0513
 @45:14
 this slice is used after `local`, the local it borrows, has ended

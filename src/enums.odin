@@ -46,6 +46,10 @@ resolve_enum_members :: proc(k: ^Checker, type: Type_Id, value: ^Type_Enum) {
 		field.symbol = new_binding_symbol(k, field.name, .Enum_Member)
 		if !integer_map_add(k.c, by_value, discriminant, field.symbol) {
 			errorf(k.c, field.name.span, "L0380", "enum variants must have distinct integer representations")
+			earlier, _ := integer_map_find(k.c, by_value, discriminant)
+			if other := symbol_of(k.c, earlier); other != nil {
+				add_notef(k.c, other.span, "`%s` is %s too", identifier_text(k.c, other.name), bi_text(k.c, discriminant))
+			}
 		}
 		if symbol := symbol_of(k.c, field.symbol); symbol != nil {
 			symbol.type = type

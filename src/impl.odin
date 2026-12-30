@@ -323,6 +323,9 @@ resolve_impl_subject :: proc(k: ^Checker, item: ^Item_Impl) -> Type_Id {
 	subject := resolve_type_syntax(k, item.type)
 	if subject == INVALID_TYPE && k.c.error_count == errors && !expr_has_error(item.type) {
 		errorf(k.c, expr_span(item.type), "L0406", "this `impl` subject does not name a type")
+		if name, is_name := item.type.(^Expr_Ident); is_name && lookup_symbol(k.scope, name.name_id) == INVALID_SYMBOL {
+			note_unknown_name(k, name.name, name.span, types_only = true)
+		}
 	}
 	return subject
 }
@@ -988,6 +991,14 @@ excluded_member :: proc(k: ^Checker, type: Type_Id, name: Identifier_Id) -> ^Sym
 		}
 	}
 	return nil
+}
+
+// The member `name` that `type` has and the observer does not see, so "no such member" can
+// say why.
+private_member :: proc(k: ^Checker, type: Type_Id, name: Identifier_Id) -> ^Symbol {
+	sym := symbol_of(k.c, member_named(k.c, impl_member_table(k, .Impl, type, lookup_package(k)), name))
+	hidden := sym != nil && !sym.public && !sym.bound_excluded && sym.hook == .None && !member_is_visible(k, sym)
+	return sym if hidden else nil
 }
 
 // The one visibility predicate, asked by every lookup path. The observer is the

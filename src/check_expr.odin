@@ -309,6 +309,8 @@ materialize_value_expr :: proc(k: ^Checker, e: Expr, target: Type_Id, what: Valu
 		note_union_widening(k, expr_span(e), final, target)
 		note_mutable_slicing(k, e, final, target)
 		note_named_callable(k, e, final, target)
+		note_uncalled(k, e, target)
+		note_dyn_pointer(k, e, final, target)
 		note_written_procedure_conversion(k, e, final, target)
 		note_written_conversion(k, e, final, target)
 		note_borrowing(k, e, final, target)
@@ -322,9 +324,14 @@ materialize_value_expr :: proc(k: ^Checker, e: Expr, target: Type_Id, what: Valu
 note_written_conversion :: proc(k: ^Checker, e: Expr, found, target: Type_Id) {
 	#partial switch underlying_kind(k.c, target) {
 	case .Int, .Float, .Rune, .String:
-		if convertible(k.c, found, target) {
+		if target == TYPE_STRING && underlying_kind(k.c, found) == .String_View {
+			add_notef(k.c, NO_SPAN, "`copy()` makes a `string` of a view's text")
+			fix_followed(k.c, e, ".copy()")
+		} else if convertible(k.c, found, target) {
 			add_notef(k.c, NO_SPAN, "a conversion is written: `%s(value)`", type_name(k.c, target))
 			fix_converted(k, e, target)
+		} else {
+			note_text_conversion(k, found, target)
 		}
 	}
 }
@@ -345,6 +352,12 @@ note_borrowing :: proc(k: ^Checker, e: Expr, found, target: Type_Id) {
 		sign := info.mutable ? "&mut " : "&"
 		add_notef(k.c, NO_SPAN, "a pointer to it is written `%s%s`", sign, source_excerpt(k.c, e))
 		fix_wrapped(k.c, e, sign, "")
+	case info.kind == .Box && info.element == found:
+		add_notef(k.c, NO_SPAN, "a value is put in a box by `box(value)`")
+		fix_wrapped(k.c, e, "box(", ")")
+	case given.kind == .Box && given.element == target:
+		add_notef(k.c, NO_SPAN, "what the box holds is read by `^`, as in `b^`")
+		fix_followed(k.c, e, "^")
 	case given.kind == .Pointer && given.element == target && is_borrow:
 		add_notef(k.c, NO_SPAN, "`&` makes a pointer to the value, `%s`", source_excerpt(k.c, borrow.operand))
 		add_fix(k.c, "Remove `&`", Text_Edit{Span{borrow.span.file, borrow.span.lo, expr_span(borrow.operand).lo}, ""})
@@ -745,8 +758,13 @@ check_implicit_selector :: proc(k: ^Checker, v: ^Expr_Selector, expected: Type_I
 			if owner := type_spelling_here(k, wanted.result); owner != "" {
 				fix_with(k.c, v.span, fmt.tprintf("%s.%s", owner, v.name.text))
 			}
+		} else if expected != INVALID_TYPE && !type_is_untyped(k.c, expected) {
+			errorf(
+				k.c, v.span, "L0385", "`.%s` names an enum's member or a union's variant, and `%s` is neither",
+				v.name.text, type_name(k.c, expected),
+			)
 		} else {
-			errorf(k.c, v.span, "L0385", "`.%s` needs an expected %s type here", v.name.text, callee ? "union" : "enum")
+			errorf(k.c, v.span, "L0385", "nothing here says what type `.%s` belongs to; write it first, as in `Type.%s`", v.name.text, v.name.text)
 		}
 		return
 	}
@@ -798,12 +816,16 @@ check_type_selector :: proc(k: ^Checker, v: ^Expr_Selector, subject: Type_Id, ca
 	if report_conflicting_constants(k, subject, name_identifier(k.c, v.name), v.span) {
 		return
 	}
-	if member_may_be_rejected(k.c, subject) {
+	if member_may_be_rejected(k.c, subject) || report_unreachable_member(k, v, subject, "L0408", on_value = false) {
+		return
+	}
+	if struct_field_named(k.c, subject, v.name.id) != INVALID_SYMBOL {
+		errorf(k.c, v.span, "L0408", "`%s` is a field, which a value of type `%s` has and the type itself does not", v.name.text, type_name(k.c, subject))
 		return
 	}
 	errorf(k.c, v.span, "L0408", "`%s` has no member `%s`", type_name(k.c, subject), v.name.text)
 	note_excluded_member(k, subject, v.name.text)
-	note_near_member(k, subject, v.name.text, v.name.span)
+	note_near_member(k, subject, v.name.text, v.name.span, on_type = true)
 	note_missing_callable_result(k, subject, v.name.text)
 }
 
@@ -881,12 +903,16 @@ check_value_selector :: proc(k: ^Checker, v: ^Expr_Selector, checked: Type_Id, c
 		errorf(k.c, v.span, "L0324", "the signature of `%s` depends on itself", v.name.text)
 		return
 	}
-	if member_may_be_rejected(k.c, operand) {
+	owner := through_pointer ? pointee_type : operand
+	if member_may_be_rejected(k.c, operand) || report_unreachable_member(k, v, owner, "L0363", on_value = true) {
 		return
 	}
 	errorf(k.c, v.span, "L0363", "`%s` has no field or member `%s`", type_name(k.c, operand), v.name.text)
 	note_excluded_member(k, operand, v.name.text)
 	note_near_member(k, operand, v.name.text, v.name.span)
+	if callee {
+		note_free_procedure(k, v, operand)
+	}
 }
 
 // design.md "Calling a value": the `call` method `x(args)` calls, found as
@@ -1098,6 +1124,48 @@ implicit_box_deref :: proc(k: ^Checker, operand: Expr, payload: Type_Id) -> Expr
 	n.boxed = true
 	owned_element_place(&n.base, payload, base)
 	return n
+}
+
+// Reports a member that `type` has and `v` does not reach: a private one of another
+// package, or, selected from a value, one without a receiver.
+@(private = "file")
+report_unreachable_member :: proc(k: ^Checker, v: ^Expr_Selector, type: Type_Id, code: string, on_value: bool) -> bool {
+	name := name_identifier(k.c, v.name)
+	if sym := private_member(k, type, name); sym != nil {
+		errorf(k.c, v.span, code, "`%s` of `%s` is not public, so it cannot be used here", v.name.text, type_name(k.c, type))
+		add_notef(k.c, sym.span, "declared here; add `@(public)` to export it")
+		return true
+	}
+	if !on_value {
+		return false
+	}
+	member := symbol_of(k.c, find_member(k, type, name))
+	if member == nil || member.has_receiver || member.synth != .None || member.hook != .None ||
+	   member.kind != .Proc && member.kind != .Const {
+		return false
+	}
+	owner := type_name(k.c, type)
+	errorf(k.c, v.span, code, "`%s` belongs to the type `%s`, not to a value of it", v.name.text, owner)
+	// One whose first parameter takes the value was probably written as a method.
+	if member.kind == .Proc && len(member.params) > 0 {
+		first := member.params[0]
+		if first == pointer_to(k.c, type, true) {
+			add_notef(k.c, member.span, "a method that changes its value declares `self: inout`; a `^mut` parameter is an ordinary one")
+			return true
+		}
+		if first == type || first == pointer_to(k.c, type, false) {
+			add_notef(k.c, member.span, "a method's first parameter is `self`; this one is called as `%s.%s(...)`", owner, v.name.text)
+			return true
+		}
+	}
+	if declaring_symbol(k.c, type_of(k.c, type)) == nil {
+		return true // a structural type, such as `[]int`, selects nothing by its spelling
+	}
+	add_notef(k.c, NO_SPAN, "it is written `%s.%s`", owner, v.name.text)
+	if spelling := type_spelling_here(k, type); spelling != "" && written_as_place(v.operand) {
+		fix_with(k.c, v.span, fmt.tprintf("%s.%s", spelling, v.name.text))
+	}
+	return true
 }
 
 // `Type.member`: an associated constant, an associated type, or a procedure
@@ -1795,6 +1863,7 @@ require_order :: proc(k: ^Checker, v: ^Expr_Binary, type: Type_Id) -> bool {
 	if blocker := record_order_blocker(k.c, type); blocker != "" {
 		add_notef(k.c, v.op_span, "an anonymous record is ordered when every field is; %s", blocker)
 	}
+	note_own_operator(k, .Lt, type)
 	return false
 }
 
@@ -1805,6 +1874,11 @@ require_equality :: proc(k: ^Checker, v: ^Expr_Binary, type: Type_Id) -> bool {
 	if !type_is_comparable(k.c, type) {
 		errorf(k.c, v.op_span, "L0355", "`%s` is not comparable", type_name(k.c, type))
 		note_tag_test(k, v, type)
+		if underlying_kind(k.c, type) == .Slice {
+			add_notef(k.c, NO_SPAN, "`core:slice` compares the elements: `slice.equal(a, b)`")
+		}
+		note_incomparable_field(k, type)
+		note_own_operator(k, .Eq_Eq, type)
 		return false
 	}
 	// A hidden inherent `==` must not be replaced by field-wise equality: one
@@ -1880,7 +1954,7 @@ unify_operands :: proc(k: ^Checker, lhs, rhs: Expr, op_span: Span, op: Token_Kin
 		// One that does not fit the other's type says why where it is converted, but
 		// what is no value of that kind at all says that the two do not meet.
 		if constant := left_untyped ? lt : rt; !joins && !constant_kind_suits(k.c, constant, joined) {
-			operand_mismatch(k, op_span, lt, rt, op)
+			operand_mismatch(k, op_span, lhs, rhs, op)
 			return INVALID_TYPE, false
 		}
 	// design.md "Implicit type conversions": a named procedure beside a value of
@@ -1890,7 +1964,7 @@ unify_operands :: proc(k: ^Checker, lhs, rhs: Expr, op_span: Span, op: Token_Kin
 	case !joins && procedure_constant_converts(k.c, lhs, rt):
 		return rt, true
 	case !joins:
-		operand_mismatch(k, op_span, lt, rt, op)
+		operand_mismatch(k, op_span, lhs, rhs, op)
 		return INVALID_TYPE, false
 	case type_kind(k.c, joined) == .Proc:
 		return joined, true // one signature, whatever contract each infers
@@ -2055,7 +2129,7 @@ check_proc_literal :: proc(k: ^Checker, v: ^Expr_Proc) {
 	}
 	symbol.proc_literal = v
 	// design.md "`type` and `typeid`": a literal is always a runtime value.
-	if !runtime_signature_ok(k, symbol, v.span) {
+	if !runtime_signature_ok(k, symbol, v) {
 		return
 	}
 	v.type = symbol.proc_type
@@ -2090,6 +2164,10 @@ materialize :: proc(k: ^Checker, e: Expr, target: Type_Id) -> bool {
 		return false
 	}
 	if type_is_enum(k.c, target) && type_is_untyped(k.c, base.type) {
+		if type_kind(k.c, base.type) != .Untyped_Int {
+			report_unrepresentable(k, base, target)
+			return false
+		}
 		errorf(k.c, base.span, "L0310", "an enum requires a variant; use `%s.from_int(value)` to validate a backing integer", type_name(k.c, target))
 		return false
 	}
@@ -2249,8 +2327,8 @@ report_unrepresentable :: proc(k: ^Checker, base: ^Expr_Base, target: Type_Id) {
 			return
 		}
 		errorf(
-			k.c, base.span, "L0352",
-			"%s is not representable by `%s`", bi_text(k.c, base.const_value.integer), type_name(k.c, target),
+			k.c, base.span, "L0352", "%s is not %s `%s`", bi_text(k.c, base.const_value.integer),
+			type_holds_numbers(k.c, target) ? "representable by" : "a value of", type_name(k.c, target),
 		)
 	case .Float:
 		if type_is_integer(k.c, target) || type_is_rune(k.c, target) {
@@ -2265,7 +2343,10 @@ report_unrepresentable :: proc(k: ^Checker, base: ^Expr_Base, target: Type_Id) {
 			errorf(k.c, base.span, "L0353", "the constant is too large for `%s`", type_name(k.c, target))
 			return
 		}
-		errorf(k.c, base.span, "L0353", "%v is not representable by `%s`", base.const_value.float, type_name(k.c, target))
+		errorf(
+			k.c, base.span, "L0353", "%v is not %s `%s`", base.const_value.float,
+			type_holds_numbers(k.c, target) ? "representable by" : "a value of", type_name(k.c, target),
+		)
 	case .Nil:
 		errorf(k.c, base.span, "L0310", "`nil` is not a value of `%s`", type_name(k.c, target))
 		// design.md "Zero values": `nil` names only a null address.
@@ -2290,12 +2371,21 @@ report_unrepresentable :: proc(k: ^Checker, base: ^Expr_Base, target: Type_Id) {
 		}
 		fallthrough
 	case .Boolean, .Type, .Procedure, .Address, .Aggregate, .Invalid:
-		errorf(k.c, base.span, "L0310", "this constant is not a value of `%s`", type_name(k.c, target))
+		errorf(
+			k.c, base.span, "L0310", "a `%s` constant is not a value of `%s`",
+			type_name(k.c, default_type(k.c, base.type)), type_name(k.c, target),
+		)
 		if base.const_value.kind == .String && type_is_rune(k.c, target) && utf8.rune_count_in_string(base.const_value.text) == 1 {
 			add_notef(k.c, NO_SPAN, "a rune is written in single quotes")
 			fix_quotes(k.c, base.span, "'")
 		}
 	}
+}
+
+// Whether a number is out of `type`'s range rather than no value of it at all.
+@(private = "file")
+type_holds_numbers :: proc(c: ^Compiler, type: Type_Id) -> bool {
+	return type_is_numeric(c, type) || type_is_simd(c, type)
 }
 
 // A literal's text between other quotes, where none inside it needs a `\`.
@@ -2426,6 +2516,9 @@ package_holding_file :: proc(c: ^Compiler, likely: Package_Id, file: u32) -> ^Pa
 @(private = "file")
 operator_mismatch :: proc(k: ^Checker, span: Span, op: Token_Kind, type: Type_Id) {
 	errorf(k.c, span, "L0317", "`%s` does not apply to `%s`", operator_text(op), type_name(k.c, type))
+	if op == .Not {
+		note_number_tested(k, type)
+	}
 }
 
 @(private = "file")
@@ -2442,13 +2535,20 @@ operator_mismatch2 :: proc(k: ^Checker, span: Span, op: Token_Kind, lhs, rhs: Ty
 		type_name(k.c, lhs),
 		type_name(k.c, rhs),
 	)
-	if op == .Percent {
+	#partial switch op {
+	case .Percent:
 		note_float_remainder(k, lhs, rhs)
+	case .And_And, .Or_Or:
+		note_number_tested(k, type_is_boolean(k.c, lhs) ? rhs : lhs)
+	}
+	if lhs == rhs {
+		note_own_operator(k, op, lhs)
 	}
 }
 
 @(private = "file")
-operand_mismatch :: proc(k: ^Checker, span: Span, lhs, rhs: Type_Id, op: Token_Kind) {
+operand_mismatch :: proc(k: ^Checker, span: Span, left, right: Expr, op: Token_Kind) {
+	lhs, rhs := expr_base(left).type, expr_base(right).type
 	if part_was_rejected(k.c, lhs) || part_was_rejected(k.c, rhs) {
 		return
 	}
@@ -2461,7 +2561,8 @@ operand_mismatch :: proc(k: ^Checker, span: Span, lhs, rhs: Type_Id, op: Token_K
 		type_name(k.c, rhs),
 	)
 	note_types_named_alike(k.c, lhs, rhs)
-	note_operand_kinds(k, lhs, rhs, op)
+	note_operand_kinds(k, left, right, op)
+	note_mixed_numbers(k, left, right, op)
 }
 
 // ------------------------------------------------------------------ helpers --

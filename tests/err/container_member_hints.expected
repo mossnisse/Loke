@@ -20,11 +20,11 @@ L0363
 the element count, or a text's length in bytes, is `len()`
 L0352
 @19:23
-5 is not representable by `Option(int)`
+5 is not a value of `Option(int)`
 `Option(int)` holds it as `.some(value)`
 L0310
 @20:37
-this constant is not a value of `Result(string_view, int)`
+a `string` constant is not a value of `Result(string_view, int)`
 `Result(string_view, int)` holds it as `.ok(value)`
 L0310
 @21:15
@@ -36,4 +36,4 @@ cannot initialise `string_view` with `Result(string_view, int)`
 `or_else` or `or_return` takes out what the `Result(string_view, int)` holds, and a `switch` tells its cases apart
 L0352
 @23:22
-5 is not representable by `string_view`
+5 is not a value of `string_view`

@@ -1,0 +1,60 @@
+L0512
+@13:35
+`xs` cannot be modified here: the `foreach` over it is still running
+borrow_conflict_places.loke:13:16: the loop borrows `xs` here until it ends; change it before or after the loop
+L0512
+@17:31
+`item` cannot be modified here: the `foreach` over part of it is still running
+borrow_conflict_places.loke:17:18: the loop borrows `item` here until it ends; change it before or after the loop
+L0512
+@23:26
+`ys` cannot be moved here: the `foreach` over it is still running
+borrow_conflict_places.loke:23:16: the loop borrows `ys` here until it ends; change it before or after the loop
+borrow_conflict_places.loke:23:49: and is still used here, which keeps it live
+L0511
+@27:31
+`xs` cannot be read here: the `foreach` over it with `&mut` is still running
+borrow_conflict_places.loke:27:21: the loop borrows `xs` here until it ends; read it before or after the loop
+borrow_conflict_places.loke:27:27: and is still used here, which keeps it live
+L0511
+@32:49
+`n` cannot be borrowed mutably here: a mutable pointer of it is still in use
+borrow_conflict_places.loke:31:2: `n` is the local this pointer borrows
+borrow_conflict_places.loke:32:49: the pointer is created here too, on an earlier step of the loop
+borrow_conflict_places.loke:32:2: and a task holds it until this `parallel` block joins, which keeps it live
+L0511
+@37:7
+`n` cannot be borrowed mutably here: a mutable pointer of it is still in use
+borrow_conflict_places.loke:35:2: `n` is the local this pointer borrows
+borrow_conflict_places.loke:36:7: the pointer is created here
+borrow_conflict_places.loke:38:2: and is still used here, which keeps it live
+L0511
+@45:7
+`xs` cannot be borrowed mutably here: a mutable pointer of it is still in use
+borrow_conflict_places.loke:43:2: `xs` is the local this pointer borrows
+borrow_conflict_places.loke:44:7: the pointer is created here
+borrow_conflict_places.loke:46:2: and is still used here, which keeps it live
+elements of `xs` chosen by an index known only when the program runs may be the same one
+L0511
+@52:7
+`xs` cannot be borrowed mutably here: a mutable pointer of it is still in use
+borrow_conflict_places.loke:50:2: `xs` is the local this pointer borrows
+borrow_conflict_places.loke:51:7: the pointer is created here
+borrow_conflict_places.loke:53:2: and is still used here, which keeps it live
+L0526
+@56:65
+this pointer cannot be returned: `xs` is a parameter, lent only for the call
+borrow_conflict_places.loke:56:30: declare it `xs: []int` to return a borrow of the caller's elements
+L0526
+@57:65
+this string view cannot be returned: `text` is a parameter, lent only for the call
+borrow_conflict_places.loke:57:27: declare it `text: string_view` to return a view of the caller's text
+L0526
+@58:83
+this slice cannot be returned: `item` is a parameter, lent only for the call
+borrow_conflict_places.loke:58:28: declare it `item: ^Item` to return a borrow of the caller's value
+borrow_conflict_places.loke:58:62: the slice is created here
+L0647
+@61:70
+this string view borrows `text`, which does not outlive `words`: storage the caller owns
+borrow_conflict_places.loke:61:54: `text` is a parameter, lent only for the call

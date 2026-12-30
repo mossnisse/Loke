@@ -15,4 +15,4 @@ L0500
 a panic in this statement runs the deferred statement
 L0500
 @109:23
-live on only some of the paths
+`items` cannot be used here: it has already been moved on some of the paths that reach this point

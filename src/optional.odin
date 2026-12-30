@@ -62,6 +62,10 @@ note_optional_replacement :: proc(k: ^Checker, e: Expr) {
 	}
 }
 
+// design.md "The failure protocol and `@(failure=)`", in the words of a report.
+@(private = "file")
+FALLIBLE :: "an `Option`, a `Result`, or another union with a failure variant"
+
 check_or_else :: proc(k: ^Checker, v: ^Expr_Or_Else) {
 	if check_expr(k, v.value) == INVALID_TYPE {
 		return
@@ -72,7 +76,7 @@ check_or_else :: proc(k: ^Checker, v: ^Expr_Or_Else) {
 			k.c,
 			expr_span(v.value),
 			"L0428",
-			"`or_else` needs a union with a designated failure variant on its left, found `%s`",
+			"`or_else` needs " + FALLIBLE + " on its left, found `%s`",
 			type_name(k.c, expr_base(v.value).type),
 		)
 		note_optional_replacement(k, v.value)
@@ -83,12 +87,7 @@ check_or_else :: proc(k: ^Checker, v: ^Expr_Or_Else) {
 	payload := payload_value_type(k.c, shape.success_type)
 	v.borrows = expr_base(v.value).value_category == .Place
 	if v.borrows && type_clone_disabled(k.c, payload) {
-		errorf(
-			k.c, expr_span(v.value), "L0503",
-			"`%s` is move-only, so `or_else` cannot copy it out of a place; write `move(...)`",
-			type_name(k.c, payload),
-		)
-		fix_moved(k.c, v.value)
+		report_move_only_copy(k, v.value, expr_span(v.value), payload, "`or_else` cannot copy it out of a place")
 		return
 	}
 	if v.borrows {
@@ -141,7 +140,7 @@ check_or_return :: proc(k: ^Checker, v: ^Expr_Postfix) {
 			k.c,
 			v.op_span,
 			"L0429",
-			"`or_return` needs a union with a designated failure variant, found `%s`",
+			"`or_return` needs " + FALLIBLE + " on its left, found `%s`",
 			type_name(k.c, base.type),
 		)
 		note_anonymous_union_is_data(k, base.type, v.op_span)
@@ -169,12 +168,7 @@ check_or_return :: proc(k: ^Checker, v: ^Expr_Postfix) {
 				continue
 			}
 			if type_clone_disabled(k.c, candidate) {
-				errorf(
-					k.c, v.op_span, "L0503",
-					"`%s` is move-only, so `or_return` cannot copy it out of a place; write `move(...)`",
-					type_name(k.c, candidate),
-				)
-				fix_moved(k.c, v.operand)
+				report_move_only_copy(k, v.operand, v.op_span, candidate, "`or_return` cannot copy it out of a place")
 				return
 			}
 			contribute_lifecycle_members(k, candidate)
@@ -311,11 +305,22 @@ or_return_replaces :: proc(k: ^Checker, failure: Expr, into: Type_Id) -> bool {
 	return k.c.error_count == errors && type != INVALID_TYPE && expr_assignable(k.c, trial, into)
 }
 
+// The least result that holds the failure of `v`'s operand.
+@(private = "file")
+or_return_result_text :: proc(k: ^Checker, v: ^Expr_Postfix) -> string {
+	shape, _ := fallible_of(k.c, expr_base(v.operand).type)
+	return shape.failure_type == TYPE_VOID ? "`Option(T)`" : fmt.tprintf("`Status(%s)`", type_name(k.c, shape.failure_type))
+}
+
 // The procedure's result a failure is returned as, or a report that it has none.
 @(private = "file")
 or_return_target :: proc(k: ^Checker, v: ^Expr_Postfix) -> (Fallible, bool) {
 	if k.result_type == INVALID_TYPE {
-		errorf(k.c, v.op_span, "L0429", "`or_return` needs a result to propagate the failure into")
+		errorf(k.c, v.op_span, "L0429", "`or_return` returns the failure to the caller, and this procedure returns nothing")
+		add_notef(
+			k.c, NO_SPAN, "handle the failure here with `or_else` or a `switch`, or give the procedure a result that can hold it, such as %s",
+			or_return_result_text(k, v),
+		)
 		return Fallible{}, false
 	}
 	target, target_fallible := fallible_of(k.c, k.result_type)
@@ -324,7 +329,7 @@ or_return_target :: proc(k: ^Checker, v: ^Expr_Postfix) -> (Fallible, bool) {
 			k.c,
 			v.op_span,
 			"L0429",
-			"`or_return` needs this procedure's result to be a union with a designated failure variant, found `%s`",
+			"`or_return` needs this procedure to return " + FALLIBLE + ", found `%s`",
 			type_name(k.c, k.result_type),
 		)
 		return target, false

@@ -18,7 +18,7 @@ L0361
 index -1 is out of range for `[4]int`
 L0385
 @19:7
-needs an expected enum type here
+nothing here says what type `.Green` belongs to; write it first, as in `Type.Green`
 L0363
 @23:14
 `int` has no field or member `x`

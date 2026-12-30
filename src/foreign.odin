@@ -67,6 +67,11 @@ check_foreign_block :: proc(k: ^Checker, block: ^Item_Foreign_Block) {
 			}
 		} else if d.kind == .Var {
 			check_decl(k, d) // `check_foreign_global`, unless a read already ran it
+		} else if signature, is_signature := decl_value(d).(^Type_Proc); is_signature && len(d.names) == 1 {
+			errorf(k.c, d.span, "L0625", "a foreign procedure's declaration ends with `---`: `%s :: proc(...) ---;`", d.names[0].text)
+			fix_with(k.c, end_of(signature.span), " ---")
+			// Checked, it would name a type, which each call would convert to.
+			d.check_state, d.check_failed = .Checked, true
 		} else if !d.has_error {
 			errorf(k.c, d.span, "L0625", "a foreign block declares only `---` procedures and `x: T;` variables")
 		}

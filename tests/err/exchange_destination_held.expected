@@ -3,7 +3,7 @@ L0512
 `x` cannot be exchanged here: a read-only pointer of it is still in use
 L0511
 @47:42
-this write of `xs` is not compatible with the reserved borrow of it that is still in use
+`xs` cannot be borrowed mutably here: a reserved borrow of it is still in use
 L0641
 @48:41
 `t` cannot be used here: a reserved reborrow of it is still in use

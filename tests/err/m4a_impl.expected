@@ -24,7 +24,8 @@ L0412
 `from_scalar` implements `hook(convert)` and is not directly accessible; use `T(value)`
 L0363
 @49:2
-`Complex` has no field or member `bump`
+`bump` belongs to the type `Complex`, not to a value of it
+a method that changes its value declares `self: inout`; a `^mut` parameter is an ordinary one
 L0358
 @51:2
 a constant cannot be the receiver of a mutating method

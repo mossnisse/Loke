@@ -12,4 +12,4 @@ L0318
 `<<` does not apply to `untyped float` and `int`
 L0352
 @13:14
-1 is not representable by `string`
+1 is not a value of `string`

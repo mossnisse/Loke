@@ -27,13 +27,13 @@ L0444
 `int` does not satisfy `Callable(int, proc(int, int) -> bool)`
 L0392
 @58:2
-no overload of method `insert` applies to these arguments
+method `insert` does not take these arguments
 L0363
 @59:12
 `Ordered_Map_By(int, Token, Ascending(int))` has no field or member `clone`
 L0503
 @60:10
-`Token` is move-only, so this binding cannot copy it; write `move(...)` to transfer ownership instead
+`Token` is move-only, so this binding cannot copy it; write `exchange(inout m[1], {})` to take it out
 L0363
 @61:6
 `Ordered_Map_By(int, Token, Ascending(int))` has no field or member `lookup_value`

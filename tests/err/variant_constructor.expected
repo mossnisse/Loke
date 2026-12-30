@@ -3,7 +3,7 @@ L0425
 a variant used as a procedure names its union: write `App_Error.parse`
 L0501
 @20:11
-this parameter is a `move` parameter, so this argument is written `move(...)`
+this parameter is a `move` parameter, so this argument is written `move(error)`, or `.clone()` for a copy
 L0425
 @25:7
 `App_Error.io` carries a payload: write `.io(value)`

@@ -18,4 +18,4 @@ L0210
 expected a type
 L0352
 @21:17
-1 is not representable by `string`
+1 is not a value of `string`

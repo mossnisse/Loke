@@ -3,10 +3,10 @@ L0501
 so a place is written `unsafe.forget(move(...))`
 L0500
 @27:16
-has already been moved, dropped, or released
+`twice` cannot be moved here: it has already been moved
 L0500
 @31:14
-has already been moved, dropped, or released
+`used` cannot be used here: it has already been moved
 L0650
 @36:16
 `^int` owns nothing and carries a borrow

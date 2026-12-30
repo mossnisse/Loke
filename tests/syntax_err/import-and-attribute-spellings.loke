@@ -1,0 +1,18 @@
+// An import that names no path is one error, not a second about the path.
+package main;
+
+import fmt;
+import core:fmt;
+import "core:os" as system;
+import (
+	"core:fmt"
+)
+
+@test
+first :: proc() { }
+@align(8)
+Second :: struct { x: int }
+@(link_name: "third", export)
+third :: proc() { }
+
+sentinel :: proc() { }

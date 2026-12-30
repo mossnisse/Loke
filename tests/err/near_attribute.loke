@@ -1,0 +1,10 @@
+package main;
+
+@(pubic)
+first :: proc() { }
+
+// Only an attribute that a procedure takes is suggested.
+@(aligns=8)
+second :: proc() { }
+
+main :: proc() { }

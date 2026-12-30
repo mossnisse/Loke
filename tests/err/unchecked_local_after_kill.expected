@@ -1,14 +1,14 @@
 L0500
 @11:9
-it has already been moved, dropped, or released
+`x` cannot be used here: it has already been dropped
 
 L0500
 @20:9
-it is live on only some of the paths that reach this point
+`x` cannot be used here: it has already been moved on some of the paths that reach this point
 
 L0500
 @29:9
-it has no value yet on some of the paths that reach this point, and has been moved, dropped, or released on the others
+`x` cannot be used here: it has no value yet on some of the paths that reach this point, and has been dropped on others
 
 L0500
 @50:10
@@ -16,4 +16,4 @@ L0500
 
 L0500
 @60:9
-it has no value yet on some of the paths that reach this point, and has been moved, dropped, or released on the others
+`x` cannot be used here: it has no value yet on some of the paths that reach this point, and has been dropped on others

@@ -1,0 +1,147 @@
+L0310
+@44:11
+cannot initialise `int` with `proc() -> int`
+this is the procedure itself; its result is `answer()`
+L0354
+@45:14
+mismatched operand types `proc(int) -> int` and `untyped int`
+this is the procedure itself; its result is `double(...)`
+L0310
+@47:12
+cannot pass `[]int` as `int`
+`..list` passes each of its elements
+L0310
+@48:15
+cannot pass `[]int` as `int`
+`..list` passes each of its elements
+L0370
+@49:7
+this parameter is `inout`; write `inout` at the call site
+it takes the variable, not a pointer to it: `inout n`
+L0370
+@51:10
+this parameter is not `inout`
+it takes a pointer, `^mut Point`, which is written `&mut p`
+L0371
+@52:14
+no parameter named `times`
+it takes `text`, `count`
+L0392
+@53:6
+`first` does not take these arguments
+`first` does not apply: argument 1 is `untyped int` where `[]$T` is wanted
+L0392
+@54:6
+`first` does not take these arguments
+`first` does not apply: it needs an argument for `N`
+L0392
+@55:6
+`first` does not take these arguments
+`first` does not apply: `$N` needs a value known at compile time
+L0310
+@61:7
+cannot pass `Square` as `dyn Shape`
+a view is made from a pointer to the value: `(dyn Shape)(&square)`
+L0310
+@62:7
+cannot pass `^Square` as `dyn Shape`
+a view is made from a pointer to the value: `(dyn Shape)(&square)`
+L0310
+@63:9
+cannot pass `Square` as `dyn mut Shape`
+a view is made from a pointer to the value: `(dyn mut Shape)(&mut square)`
+L0310
+@66:7
+cannot pass `^Line` as `dyn Shape`
+!`(dyn Shape)(&line)`
+L0464
+@67:18
+a `dyn` conversion takes a pointer to the value, found `Square`
+a pointer to it is written `&square`
+L0444
+@68:6
+`Line` does not satisfy `Shape(Line)`
+this requirement does not hold: `Line.area` is a `proc(Line) -> int`, and this asks for a `proc(Line) -> f64`
+L0463
+@69:9
+`dyn` needs an interface, and `Square` is not one
+L0310
+@71:8
+cannot pass `string_view` as `string`
+`copy()` makes a `string` of a view's text
+L0310
+@72:20
+cannot initialise `string` with `int`
+`core:fmt` writes a value as text: `fmt.to_string(allocator, value)`
+L0310
+@73:16
+cannot initialise `int` with `string`
+`core:strconv` reads a number from text, as in `strconv.parse_int(text)`
+L0310
+@77:22
+cannot initialise `Box(Point)` with `Point`
+a value is put in a box by `box(value)`
+L0310
+@79:17
+cannot initialise `Point` with `Box(Point)`
+what the box holds is read by `^`, as in `b^`
+L0310
+@80:19
+a `string` constant is not a value of `Colour`
+L0310
+@81:17
+`nil` is not a value of `Colour`
+the zero value of `Colour` is written `{}`
+L0373
+@82:15
+`int` cannot be converted to `bool`
+a number is compared, as in `value != 0`
+L0373
+@84:17
+`untyped int` cannot be converted to `Point`
+a value of its fields is written `Point{...}`
+L0376
+@85:13
+nothing here says what type this literal has; write it first, as in `Point{1, 2}`
+L0385
+@86:12
+nothing here says what type `.Red` belongs to; write it first, as in `Type.Red`
+L0385
+@87:15
+`.Red` names an enum's member or a union's variant, and `int` is neither
+L0376
+@88:14
+nothing here says what type this literal has; write it first, as in `Point{1, 2}`
+L0318
+@95:8
+`+` does not apply to `Point` and `Point`
+an `impl Point` block can declare it: `name :: operator(+) proc(left, right: Point) -> Point { ... }`
+L0355
+@96:8
+`<` does not order `Point`
+an `impl Point` block can declare it: `name :: operator(<) proc(left, right: Point) -> bool { ... }`
+L0355
+@97:8
+`Sample` is not comparable
+it is compared field by field, and `data: []int` is not comparable
+an `impl Sample` block can declare it: `name :: operator(==) proc(left, right: Sample) -> bool { ... }`
+L0355
+@98:11
+`[]int` is not comparable
+`core:slice` compares the elements: `slice.equal(a, b)`
+L0362
+@99:11
+an index must be an integer or rune, found `Range(int)`
+a part of a sequence is written `values[low:high]`, without the element at `high`
+L0425
+@100:18
+`Figure` has no variant `triangle`
+it has `circle`, `square`, `empty`
+L0363
+@101:12
+`Point` has no field `z`
+it has `x`, `y`
+L0429
+@105:35
+`or_return` returns the failure to the caller, and this procedure returns nothing
+handle the failure here with `or_else` or a `switch`, or give the procedure a result that can hold it, such as `Status(Parse_Error)`

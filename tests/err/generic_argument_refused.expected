@@ -3,13 +3,13 @@ L0315
 unknown name `Sortabel`
 L0392
 @25:6
-no overload of `two` applies to these arguments
+`two` does not take these arguments
 L0392
 @26:6
-no overload of `mix` applies to these arguments
+`mix` does not take these arguments
 L0392
 @27:6
-no overload of `rest` applies to these arguments
+`rest` does not take these arguments
 L0432
 @28:10
 `2` has type `Meters`, and the generic parameter's type is `Feet`

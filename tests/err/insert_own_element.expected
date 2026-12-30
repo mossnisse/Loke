@@ -1,24 +1,24 @@
 L0511
 @35:30
-this write of `ys` is not compatible with the read-only borrow of it that is still in use
+`ys` cannot be borrowed mutably here: a read-only borrow of it is still in use
 L0512
 @36:23
 `shared` cannot be modified by `wipe_shared` here: a read-only borrow of it is still in use
 L0511
 @37:46
-this write of `ys` is not compatible with the read-only borrow of it that is still in use
+`ys` cannot be borrowed mutably here: a read-only borrow of it is still in use
 L0641
 @38:47
 `p` cannot be used here: a read-only reborrow of it is still in use
 L0511
 @39:46
-this write of `xs` is not compatible with the reserved borrow of it that is still in use
+`xs` cannot be borrowed mutably here: a reserved borrow of it is still in use
 L0511
 @41:32
-this write of `ys` is not compatible with the read-only slice of it that is still in use
+`ys` cannot be borrowed mutably here: a read-only slice of it is still in use
 L0511
 @42:35
-this write of `xs` is not compatible with the reserved borrow of it that is still in use
+`xs` cannot be borrowed mutably here: a reserved borrow of it is still in use
 L0512
 @44:28
 `local` cannot be moved here: a read-only borrow of it is still in use
@@ -39,4 +39,4 @@ L0512
 `keys` cannot be modified here: a read-only borrow of it is still in use
 L0511
 @71:17
-this write of `xs` is not compatible with the read-only borrow of it that is still in use
+`xs` cannot be borrowed mutably here: a read-only borrow of it is still in use

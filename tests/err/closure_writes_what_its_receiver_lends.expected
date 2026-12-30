@@ -1,6 +1,6 @@
 L0511
 @17:45
-this write of `self` is not compatible with the read-only borrow of it that is still in use
+`self` cannot be borrowed mutably here: a read-only borrow of it is still in use
 L0641
 @23:11
 this value cannot be used here: a read-only reborrow of it that may cover this place is still in use
@@ -15,7 +15,7 @@ L0641
 `list` cannot be used here: a read-only reborrow of it is still in use
 L0511
 @35:43
-this write of `best` is not compatible with the read-only pointer of it that is still in use
+`best` cannot be borrowed mutably here: a read-only pointer of it is still in use
 L0641
 @42:6
 this value cannot be used here: a read-only reborrow of it is still in use

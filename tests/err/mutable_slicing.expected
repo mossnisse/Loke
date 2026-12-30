@@ -4,7 +4,7 @@ cannot pass `[]int` as `[]mut int`
 write `a[mut lo:hi]` for a mutable slice
 L0392
 @22:2
-no overload of `sort` applies to these arguments
+`sort` does not take these arguments
 L0310
 @23:20
 cannot initialise `[]mut int` with `[]int`

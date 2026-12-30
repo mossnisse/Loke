@@ -2028,6 +2028,10 @@ prov_invalidate :: proc(graph: ^Flow_Graph, place: Expr, span: Span, verb: strin
 	return prov_write_through_place(graph, place, span)
 }
 
+// The verb a diagnostic uses for the access a new mutable borrow makes.
+@(private)
+BORROWED_VERB :: "borrowed mutably"
+
 // A borrow of `operand` as a place, for `&operand` and `return inout operand`.
 @(private)
 prov_borrow_place :: proc(graph: ^Flow_Graph, operand: Expr, mutable: bool, span: Span, what: string) -> []int {
@@ -2051,7 +2055,7 @@ prov_borrow_named :: proc(
 	graph: ^Flow_Graph, root: Root_Id, path: []Proj_Step, operand: Expr, bounds: ^Expr_Slice, mutable: bool, span: Span, what: string,
 ) -> []int {
 	full := prov_borrowed_path(graph, path, bounds)
-	access_block, access_index := prov_access(graph, root, full, mutable ? .Write : .Read, span)
+	access_block, access_index := prov_access(graph, root, full, mutable ? .Write : .Read, span, mutable ? BORROWED_VERB : "")
 	if held := prov_carrier_slots(graph, operand); len(held) > 0 && bounds == nil {
 		prov_emit(graph, Prov_Event{kind = .Live, sources = held, span = span, reads_only = !mutable})
 	}
@@ -2154,7 +2158,7 @@ prov_reserve_borrow :: proc(graph: ^Flow_Graph, argument: Expr) -> (hold: []int,
 		if bounds != nil {
 			prov_walk_slice_bounds(graph, bounds)
 		}
-		hold = prov_reserve_place(graph, root, prov_borrowed_path(graph, path, bounds), .Write, span, "", span, what)
+		hold = prov_reserve_place(graph, root, prov_borrowed_path(graph, path, bounds), .Write, span, BORROWED_VERB, span, what)
 		if held := prov_carrier_slots(graph, place); len(held) > 0 && bounds == nil {
 			prov_emit(graph, Prov_Event{kind = .Live, sources = held, span = span, reads_only = true})
 		}
@@ -2339,8 +2343,10 @@ prov_iterate :: proc(graph: ^Flow_Graph, s: ^Stmt_Foreach, iterated: []int) -> [
 		}
 		return iterated
 	}
-	prov_keeps_storage(graph, prov_access(graph, root, path, mutable ? .Write : .Read, span))
-	return prov_join(graph, iterated, prov_borrow(graph, root, path, mutable, span, "iterator"))
+	prov_keeps_storage(graph, prov_access(graph, root, path, mutable ? .Write : .Read, span, mutable ? BORROWED_VERB : ""))
+	lent := prov_borrow(graph, root, path, mutable, span, "iterator")
+	graph.loans[int(prov_slot_fresh_loan(graph, lent[0]))].loop = s.span
+	return prov_join(graph, iterated, lent)
 }
 
 // A value nothing can name is dropped with the scope being entered, like an

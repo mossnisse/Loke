@@ -1,0 +1,10 @@
+package main;
+
+// An import names a directory, so a source file is none, with its extension or without.
+import "helpers";
+import "./helpers.loke";
+import "shapes/circle.loke";
+import "nowhere";
+import "";
+
+main :: proc() { }

@@ -3,34 +3,34 @@ L0502
 `Only` is move-only, so a borrowed value of it cannot be returned by value; return a `move` parameter or a local instead
 L0499
 @35:7
-`drop` borrows `value`, so this body does not own it; `move` at the call site is what transfers ownership
+`drop` needs a variable this procedure owns: `value` belongs to the caller; declare the parameter `move` to own it
 L0500
 @43:14
-`a` cannot be used here: it has already been moved, dropped, or released
+`a` cannot be used here: it has already been moved
 L0500
 @47:2
-`c` cannot be dropped here: it has already been moved, dropped, or released
+`c` cannot be dropped here: it has already been dropped
 L0497
 @55:7
-`drop` names a variable; move the owner out of the aggregate first, or drop the whole value
+`drop` takes a whole variable, which `p.first` is not; `p.first = {}` drops its value and leaves the zero value
 L0498
 @58:7
 `drop` cannot be applied to file-scope storage, which is always live
 L0501
 @64:19
-`value` is a `move` parameter, so this argument is written `move(...)`
+`value` is a `move` parameter, so this argument is written `move(e)`
 L0503
 @68:7
-`Only` is move-only, so this binding cannot copy it; write `move(...)` to transfer ownership instead
+`Only` is move-only, so this binding cannot copy it; write `move(f)` to transfer ownership instead
 L0503
 @69:6
-`Only` is move-only, so this assignment cannot copy it; write `move(...)` to transfer ownership instead
+`Only` is move-only, so this assignment cannot copy it; write `move(f)` to transfer ownership instead
 L0505
 @91:16
 `exchange` replaces the destination, so it is written `exchange(inout place, replacement)`
 L0500
 @93:7
-`h` cannot be exchanged here: it has already been moved, dropped, or released
+`h` cannot be exchanged here: it has already been dropped
 L0498
 @99:7
 `drop` cannot be applied to `static` storage, which is always live
@@ -42,7 +42,7 @@ L0344
 `borrow` cannot be called at compile time
 L0500
 @108:14
-`d` cannot be used here: it is live on only some of the paths that reach this point
+`d` cannot be used here: it has already been dropped on some of the paths that reach this point
 L0501
 @113:23
-`value` is a `move` parameter, so this argument is written `move(...)`
+`value` is a `move` parameter, so this argument is written `move(o)`

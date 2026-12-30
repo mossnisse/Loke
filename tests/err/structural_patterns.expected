@@ -6,16 +6,16 @@ L0437
 `$T` is not bound here
 L0392
 @19:2
-`same` does not apply: `(a: int, b: string_view)` does not match the shape of parameter 1
+`same` does not apply: argument 1 is `(a: int, b: string_view)` where `(a: $T, b: $T)` is wanted
 L0392
 @21:2
-`labelled` does not apply: `(a: int, b: int)` does not match the shape of parameter 1
+`labelled` does not apply: argument 1 is `(a: int, b: int)` where `(x: $T, y: $T)` is wanted
 L0392
 @23:2
-`optional` does not apply: `Maybe` does not match the shape of parameter 1
+`optional` does not apply: argument 1 is `Maybe` where `(some: $T | none:)` is wanted
 L0392
 @25:2
-`optional` does not apply: `(some: int | none: | more:)` does not match the shape of parameter 1
+`optional` does not apply: argument 1 is `(some: int | none: | more:)` where `(some: $T | none:)` is wanted
 L0437
 @27:2
 `$E` is not bound here

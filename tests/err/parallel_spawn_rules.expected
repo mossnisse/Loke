@@ -9,7 +9,7 @@ L0728
 `pending_answer` cannot take a task's result here: it already holds a value, or another task's result
 L0500
 @44:9
-`conditional_answer` cannot be used here: it is live on only some of the paths that reach this point
+`conditional_answer` cannot be used here: it has no value yet on some of the paths that reach this point
 L0727
 @47:9
 a deferred statement cannot `spawn`

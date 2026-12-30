@@ -3,7 +3,7 @@ L0512
 `row` cannot be overwritten here: a read-only pointer of it is still in use
 L0511
 @35:35
-this write of `xs` is not compatible with the reserved borrow of it that is still in use
+`xs` cannot be borrowed mutably here: a reserved borrow of it is still in use
 L0641
 @36:34
 `t` cannot be used here: a reserved reborrow of it is still in use

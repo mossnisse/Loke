@@ -6,13 +6,13 @@ L0512
 `m` cannot be modified here: a mutable borrow of it is still in use
 L0512
 @24:29
-`m` cannot be modified here: a read-only iterator of it is still in use
+`m` cannot be modified here: the `foreach` over it is still running
 L0512
 @29:2
 `m` cannot be modified here: a read-only borrow of it is still in use
 L0392
 @41:16
-no overload of operator `in` applies to these arguments
+operator `in` does not take these arguments
 L0473
 @45:10
 field `slot` of `Handle(int)` is not public, so it cannot be initialised here

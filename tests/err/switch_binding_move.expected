@@ -5,7 +5,7 @@ views the payload of a switch over a place
 bound here
 L0690
 @20:25
-`drop` views the payload
+`drop` needs a variable this procedure owns: `owned` views the payload of a switch over a place, which still owns it; `switch (move(...))` hands it over first
 L0512
 @51:2
 `outcome` cannot be assigned here: a read-only payload of it is still in use

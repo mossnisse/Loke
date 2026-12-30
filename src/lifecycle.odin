@@ -2,6 +2,7 @@
 // The special forms that move and drop are checked in `ownership_forms.odin`.
 package lokec
 
+import "core:fmt"
 import "core:slice"
 
 // ------------------------------------------------------------- liveness --
@@ -124,12 +125,16 @@ solve_liveness :: proc(k: ^Checker, graph: ^Flow_Graph, owners: []int) {
 	// A second walk with the fixed point in hand: this is where the events that
 	// need an answer — a use, a cleanup point — read their state.
 	assigned := make(map[Assigned_Destination]bool, allocator = graph.alloc)
-	for block in graph.blocks {
-		if !block.visited {
-			continue
+	reported := make(map[Flow_Point]bool, allocator = graph.alloc)
+	// A mistake a normal path makes is reported there, not on a panic's.
+	for unwinding in ([2]bool{false, true}) {
+		for block, id in graph.blocks {
+			if !block.visited || block.unwind != unwinding {
+				continue
+			}
+			copy(state, block.entry_state)
+			report_events(k, graph, Block_Id(id), state, owners, &assigned, &reported)
 		}
-		copy(state, block.entry_state)
-		report_events(k, graph, block, state, owners, &assigned)
 	}
 }
 
@@ -155,10 +160,11 @@ run_event :: proc(event: Flow_Event, state: []Path_States) {
 // The diagnostics and the cleanup obligations, with the solved entry state.
 @(private = "file")
 report_events :: proc(
-	k: ^Checker, graph: ^Flow_Graph, block: ^Flow_Block, state: []Path_States, owners: []int,
-	assigned: ^map[Assigned_Destination]bool,
+	k: ^Checker, graph: ^Flow_Graph, id: Block_Id, state: []Path_States, owners: []int,
+	assigned: ^map[Assigned_Destination]bool, reported: ^map[Flow_Point]bool,
 ) {
-	for event in block.events {
+	block := graph.blocks[id]
+	for event, index in block.events {
 		#partial switch event.kind {
 		case .Reset_Point:
 			record_reset_liveness(k, graph, event, state, owners)
@@ -168,7 +174,7 @@ report_events :: proc(
 			}
 		case .Kill:
 			if liveness(state[event.slot]) != .Live {
-				report_not_live(k, block, event, state[event.slot], &graph.tracked[event.slot])
+				report_not_live(k, graph, {id, index}, state[event.slot], reported)
 			}
 		case .Use:
 			// `x: T = ---` asserts that something else fills the storage, so an
@@ -177,7 +183,7 @@ report_events :: proc(
 			// holds. Those are `.Kill`, which needs it live.
 			local := graph.tracked[event.slot]
 			if liveness(state[event.slot]) != .Live && (!local.unchecked || .Ended in state[event.slot]) {
-				report_not_live(k, block, event, state[event.slot], &graph.tracked[event.slot])
+				report_not_live(k, graph, {id, index}, state[event.slot], reported)
 			}
 		case .Assign:
 			record_destination_state(graph, event, liveness(state[event.slot]), assigned)
@@ -191,7 +197,7 @@ report_events :: proc(
 		// point. What a deferred statement declares is its own: it starts and ends
 		// in the statement, which may have no other expansion to count its cleanup.
 		if !block.unwind || event.kind == .Cleanup && !event.unwinding {
-			report_normal_event(k, graph, event, state)
+			report_normal_event(k, graph, id, event, state)
 		}
 		run_event(event, state)
 	}
@@ -231,7 +237,7 @@ record_destination_state :: proc(
 
 // What only a normal path's event reports or counts.
 @(private = "file")
-report_normal_event :: proc(k: ^Checker, graph: ^Flow_Graph, event: Flow_Event, state: []Path_States) {
+report_normal_event :: proc(k: ^Checker, graph: ^Flow_Graph, id: Block_Id, event: Flow_Event, state: []Path_States) {
 	#partial switch event.kind {
 	case .Spawn_Result:
 		// design.md "Spawn statements": neither a live value nor another
@@ -240,6 +246,9 @@ report_normal_event :: proc(k: ^Checker, graph: ^Flow_Graph, event: Flow_Event, 
 			reason := live == .Conditional ? "it holds a value, or another task's result, on some of the paths that reach this point" :
 				"it already holds a value, or another task's result"
 			errorf(k.c, event.span, "L0728", "`%s` cannot take a task's result here: %s", event.name, reason)
+			if sym := symbol_of(k.c, graph.tracked[event.slot].symbol); sym != nil && sym.type != INVALID_TYPE && !block_reaches(graph, id, id) {
+				add_notef(k.c, sym.span, "a task gives its result to a local declared without a value, as `%s: %s;`", event.name, type_name(k.c, sym.type))
+			}
 		}
 	case .Cleanup:
 		// Every cleanup point of one local votes: any disagreement between
@@ -290,47 +299,155 @@ record_reset_liveness :: proc(k: ^Checker, graph: ^Flow_Graph, event: Flow_Event
 	table[event.reset] = live
 }
 
+// One event of a body's graph.
 @(private = "file")
-report_not_live :: proc(k: ^Checker, block: ^Flow_Block, event: Flow_Event, paths: Path_States, local: ^Tracked_Local) {
+Flow_Point :: struct {
+	block: Block_Id,
+	event: int,
+}
+
+// The events that ended the value of the local at `at` on the paths reaching it, the
+// nearest on each: the moves and drops a diagnostic there names.
+@(private = "file")
+value_ended_at :: proc(graph: ^Flow_Graph, at: Flow_Point) -> []Flow_Point {
+	slot := graph.blocks[at.block].events[at.event].slot
+	found := make([dynamic]Flow_Point, 0, 4, graph.alloc)
+	walked := make([]bool, len(graph.blocks), graph.alloc)
+	pending := make([dynamic]Flow_Point, 0, 8, graph.alloc)
+	append(&pending, at)
+	next: for len(pending) > 0 {
+		from := pop(&pending)
+		block := graph.blocks[from.block]
+		#reverse for event, index in block.events[:from.event] {
+			if event.slot != slot {
+				continue
+			}
+			#partial switch event.kind {
+			case .Kill:
+				append(&found, Flow_Point{from.block, index})
+				continue next
+			case .Init, .Assign, .Spawn_Result, .Declare, .Cleanup:
+				continue next
+			}
+		}
+		for before in block.preds {
+			if !walked[before] && graph.blocks[before].visited {
+				walked[before] = true
+				append(&pending, Flow_Point{before, len(graph.blocks[before].events)})
+			}
+		}
+	}
+	slice.sort_by(found[:], proc(a, b: Flow_Point) -> bool { return a.block < b.block || a.block == b.block && a.event < b.event })
+	return found[:]
+}
+
+// Whether control goes on from the end of block `from` to `to`, as it does from one in
+// a loop to itself.
+block_reaches :: proc(graph: ^Flow_Graph, from, to: Block_Id) -> bool {
+	walked := make([]bool, len(graph.blocks), graph.alloc)
+	pending := make([dynamic]Block_Id, 0, 8, graph.alloc)
+	append(&pending, from)
+	for len(pending) > 0 {
+		for after in graph.blocks[pop(&pending)].succs {
+			if after == to {
+				return true
+			}
+			if !walked[after] {
+				walked[after] = true
+				append(&pending, after)
+			}
+		}
+	}
+	return false
+}
+
+// A local used at `at` where some path leaves it no value. Uses after one move, or of
+// one local never given a value, are one mistake and reported once.
+@(private = "file")
+report_not_live :: proc(k: ^Checker, graph: ^Flow_Graph, at: Flow_Point, paths: Path_States, reported: ^map[Flow_Point]bool) {
+	block := graph.blocks[at.block]
+	event := block.events[at.event]
+	local := &graph.tracked[event.slot]
 	sym := symbol_of(k.c, local.symbol)
 	// One whose type was rejected has been reported at its declaration.
 	if sym != nil && sym.type == INVALID_TYPE && any_error_reported(k.c) {
 		return
 	}
-	never_written := paths == {.Unwritten}
-	if never_written && local.unwritten_reported {
+	if .Ended not_in paths {
+		if local.unwritten_reported {
+			return
+		}
+		local.unwritten_reported = true
+	}
+	ends := value_ended_at(graph, at) if .Ended in paths else nil
+	moved, dropped, repeats := false, false, len(ends) > 0
+	for end in ends {
+		if graph.blocks[end.block].events[end.event].verb == "dropped" { dropped = true } else { moved = true }
+		repeats &&= reported[end]
+	}
+	if repeats {
 		return
 	}
-	local.unwritten_reported ||= never_written
+	for end in ends { reported[end] = true }
+
 	action := event.verb == "" ? "used" : event.verb
+	ended := moved && dropped ? "moved or dropped" : moved ? "moved" : dropped ? "dropped" : "moved, dropped, or released"
 	// design.md "Variable declarations": a local starts dead, so one no path
 	// assigns holds no value rather than having lost one.
 	reason: string
-	switch {
-	case .Live in paths:
-		reason = "it is live on only some of the paths that reach this point"
-	case .Unwritten not_in paths:
-		reason = "it has already been moved, dropped, or released"
-	case .Ended in paths:
-		reason = "it has no value yet on some of the paths that reach this point, and has been moved, dropped, or released on the others"
-	case:
+	switch paths {
+	case {.Ended}:
+		reason = fmt.tprintf("it has already been %s", ended)
+	case {.Live, .Ended}:
+		reason = fmt.tprintf("it has already been %s on some of the paths that reach this point", ended)
+	case {.Live, .Unwritten}:
+		reason = "it has no value yet on some of the paths that reach this point"
+	case {.Unwritten}:
 		reason = "it has no value yet"
+	case:
+		reason = fmt.tprintf("it has no value yet on some of the paths that reach this point, and has been %s on others", ended)
 	}
 	errorf(k.c, event.span, "L0500", "`%s` cannot be %s here: %s", event.name, action, reason)
-	if never_written && sym != nil && sym.type != INVALID_TYPE && type_has_zero(k.c, sym.type) {
+	if .Unwritten in paths && sym != nil && sym.type != INVALID_TYPE && type_has_zero(k.c, sym.type) {
 		add_notef(k.c, sym.span, "`%s` is declared here without one; %s starts it as the zero value", event.name, "`= {}`")
+	}
+	// A deferred statement has an event at each exit it runs at.
+	noted := make([dynamic]Span, 0, len(ends), graph.alloc)
+	for end in ends {
+		span := graph.blocks[end.block].events[end.event].span
+		if !slice.contains(noted[:], span) {
+			append(&noted, span)
+			note_value_ended(k, graph, at, end)
+		}
 	}
 	if block.unwind {
 		add_notef(k.c, block.unwind_at, "a panic in this statement runs the deferred statement")
 	}
+}
+
+// Where the value used at `at` went, and what to write there to keep it.
+@(private = "file")
+note_value_ended :: proc(k: ^Checker, graph: ^Flow_Graph, at, end: Flow_Point) {
+	use := graph.blocks[at.block].events[at.event]
+	ending := graph.blocks[end.block].events[end.event]
+	sym := symbol_of(k.c, graph.tracked[use.slot].symbol)
 	// design.md "Returned constructions": a move the program did not write needs
 	// saying where it came from.
-	if sym != nil && sym.returned_at != NO_SPAN && .Live not_in paths && .Ended in paths {
+	if sym != nil && sym.returned_at == ending.span {
 		add_notef(
-			k.c, sym.returned_at,
+			k.c, ending.span,
 			"this `return` transfers `%s` into its result before deferred statements run; write `%s.clone()` to return a copy",
-			event.name, event.name,
+			use.name, use.name,
 		)
+		return
+	}
+	step := ending.span.lo >= use.span.lo && (at.block == end.block && at.event <= end.event || block_reaches(graph, at.block, end.block)) ? ", on an earlier step of the loop" : ""
+	if ending.verb == "dropped" {
+		add_notef(k.c, ending.span, "`%s` is dropped here%s", use.name, step)
+	} else if sym != nil && type_is_managed(k.c, sym.type) && !type_clone_disabled(k.c, sym.type) {
+		add_notef(k.c, ending.span, "`%s` is moved here%s; write `%s.clone()` instead to keep it", use.name, step, use.name)
+	} else {
+		add_notef(k.c, ending.span, "`%s` is moved here%s", use.name, step)
 	}
 }
 

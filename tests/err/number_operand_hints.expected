@@ -1,0 +1,52 @@
+L0354
+@21:20
+mismatched operand types `int` and `f64`
+a conversion is written: `f64(count)`
+L0354
+@22:20
+mismatched operand types `f64` and `int`
+a conversion is written: `f64(count)`
+L0354
+@23:19
+mismatched operand types `f32` and `f64`
+a conversion is written: `f64(half)`
+L0354
+@24:20
+mismatched operand types `i32` and `int`
+a conversion is written: `int(short)`
+L0354
+@25:19
+mismatched operand types `u8` and `i32`
+a conversion is written: `i32(byte)`
+L0354
+@26:20
+mismatched operand types `int` and `u64`
+a conversion is written: `u64(count)` or `int(big)`
+L0354
+@27:21
+mismatched operand types `rune` and `int`
+a conversion is written: `int(letter)`
+L0354
+@28:20
+mismatched operand types `int` and `f64`
+!`int(price)`
+L0354
+@29:18
+mismatched operand types `Metres` and `int`
+a conversion is written: `int(far)`
+L0318
+@30:18
+`+` does not apply to `Metres` and `Metres`
+`delegate(+);` in an `impl Metres` block gives it the `+` of `int`
+L0354
+@31:14
+mismatched operand types `int` and `f64`
+a conversion is written: `f64(wide)`
+L0318
+@32:20
+`&&` does not apply to `int` and `int`
+a number is compared, as in `value != 0`
+L0317
+@32:29
+`!` does not apply to `int`
+a number is compared, as in `value != 0`

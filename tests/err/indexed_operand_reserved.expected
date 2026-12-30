@@ -9,25 +9,25 @@ L0512
 `self` cannot be modified here: a reserved borrow of it is still in use
 L0511
 @36:25
-this write of `xs` is not compatible with the reserved borrow of it that is still in use
+`xs` cannot be borrowed mutably here: a reserved borrow of it is still in use
 L0511
 @37:25
-this write of `xs` is not compatible with the reserved borrow of it that is still in use
+`xs` cannot be borrowed mutably here: a reserved borrow of it is still in use
 L0511
 @38:30
-this write of `xs` is not compatible with the reserved borrow of it that is still in use
+`xs` cannot be borrowed mutably here: a reserved borrow of it is still in use
 L0511
 @39:35
-this write of `xs` is not compatible with the reserved borrow of it that is still in use
+`xs` cannot be borrowed mutably here: a reserved borrow of it is still in use
 L0511
 @41:25
-this write of `xs` is not compatible with the reserved borrow of it that is still in use
+`xs` cannot be borrowed mutably here: a reserved borrow of it is still in use
 L0511
 @42:32
-this write of `xs` is not compatible with the reserved borrow of it that is still in use
+`xs` cannot be borrowed mutably here: a reserved borrow of it is still in use
 L0511
 @43:42
-this write of `xs` is not compatible with the reserved borrow of it that is still in use
+`xs` cannot be borrowed mutably here: a reserved borrow of it is still in use
 L0641
 @47:24
 `t` cannot be used here: a reserved reborrow of it is still in use
@@ -48,13 +48,13 @@ L0512
 `table` cannot be modified by `global_more` here: a reserved borrow of it is still in use
 L0511
 @57:31
-this write of `xs` is not compatible with the reserved borrow of it that is still in use
+`xs` cannot be borrowed mutably here: a reserved borrow of it is still in use
 L0511
 @58:38
-this write of `xs` is not compatible with the reserved borrow of it that is still in use
+`xs` cannot be borrowed mutably here: a reserved borrow of it is still in use
 L0511
 @59:31
-this write of `xs` is not compatible with the reserved borrow of it that is still in use
+`xs` cannot be borrowed mutably here: a reserved borrow of it is still in use
 L0641
 @60:30
 `t` cannot be used here: a reserved reborrow of it is still in use
@@ -63,7 +63,7 @@ L0641
 `t` cannot be used here: a reserved reborrow of it is still in use
 L0511
 @64:58
-this write of `b` is not compatible with the reserved borrow of it that is still in use
+`b` cannot be borrowed mutably here: a reserved borrow of it is still in use
 L0511
 @66:63
-this write of `m` is not compatible with the reserved borrow of it that is still in use
+`m` cannot be borrowed mutably here: a reserved borrow of it is still in use

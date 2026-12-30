@@ -8,11 +8,11 @@ L0317
 
 L0352
 @12:14
-1 is not representable by `bool`
+1 is not a value of `bool`
 
 L0352
 @13:15
-1 is not representable by `string`
+1 is not a value of `string`
 
 L0352
 @14:25

@@ -1,0 +1,103 @@
+L0101
+@1:1
+invalid character `#`
+a comment is written `// ...`, or `/* ... */`
+L0101
+@6:1
+invalid character `#`
+a package is imported by its path: `import "core:fmt";`
+L0101
+@7:1
+invalid character `#`
+a constant is declared `NAME :: value;`, and there are no macros
+L0101
+@8:1
+invalid character `#`
+there are no `#` directives: an attribute is written `@(name)` before a declaration, and a built-in is called by its name, as `static_assert(condition)` is
+L0101
+@10:1
+invalid character `#`
+a comment is written `// ...`, or `/* ... */`
+L0101
+@12:2
+invalid character `#`
+there are no `#` directives: an attribute is written `@(name)` before a declaration, and a built-in is called by its name, as `static_assert(condition)` is
+L0102
+@13:7
+non-ASCII character `“` outside a string, comment or character literal
+a string literal is written between two `"`
+L0102
+@14:4
+non-ASCII character `ö` outside a string, comment or character literal
+a name holds only the letters `a` to `z` and `A` to `Z`, digits, and `_`
+L0102
+@15:9
+non-ASCII character `≤` outside a string, comment or character literal
+here it is written `<=`
+L0102
+@15:15
+non-ASCII character `ö` outside a string, comment or character literal
+a name holds only the letters `a` to `z` and `A` to `Z`, digits, and `_`
+L0102
+@16:6
+non-ASCII character U+00A0, which an editor shows as a space or not at all
+L0113
+@17:7
+unexpected `u8` in a number
+a literal has no suffix; its type is written `u8(10)`
+L0113
+@17:14
+unexpected `f` in a number
+a literal has no suffix: it takes its type from its use, or from a conversion such as `f32(1.5)`
+L0113
+@18:7
+unexpected `XFF` in a number
+the prefix of a base is in lower case: `0x`, `0o`, and `0b`
+L0113
+@18:14
+unexpected `8` in a number
+an octal digit is `0` to `7`
+L0113
+@18:21
+unexpected `2` in a number
+a binary digit is `0` or `1`
+L0113
+@18:28
+unexpected `'` in a number
+its digits are grouped by `_`
+L0105
+@19:8
+unknown escape sequence `\d`
+a backslash itself is written `\\`, and in a string between backticks as it is
+L0105
+@19:15
+there are no octal escapes; write the byte as `\x1b` or the character as `\u001b`
+L0105
+@19:27
+`\u` needs 4 hexadecimal digits
+the digits take no braces: `\U0001F600`
+L0105
+@19:43
+`\u` needs 4 hexadecimal digits
+a backslash itself is written `\\`, and in a string between backticks as it is
+L0107
+@20:7
+a character literal holds exactly one character; text is written in double quotes
+L0107
+@20:16
+a character literal holds exactly one character; an empty string is written `""`
+L0104
+@21:7
+no string literal begins with `"""`; one that spans lines is written between backticks
+L0104
+@23:9
+unterminated string literal
+a string literal ends on the line it begins on; one between backticks may span lines
+L0104
+@24:7
+unterminated string literal
+a string literal ends on the line it begins on; one between backticks may span lines
+L0103
+@34:2
+unterminated block comment
+block comments nest, so each `/*` inside one needs a `*/` of its own

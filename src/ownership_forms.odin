@@ -4,10 +4,11 @@
 package lokec
 
 import "core:fmt"
+import "core:strings"
 
 check_move :: proc(k: ^Checker, v: ^Expr_Move) {
 	operand := check_single_expr(k, v.value)
-	if operand != INVALID_TYPE && require_lexical_owner(k, v.value, "move") {
+	if operand != INVALID_TYPE && require_lexical_owner(k, v.value, v.span, .Move) {
 		v.type = operand
 	}
 }
@@ -17,7 +18,7 @@ check_drop_builtin :: proc(k: ^Checker, v: ^Expr_Call) {
 		errorf(k.c, v.span, "L0496", "`drop` takes one argument, the variable being cleaned up")
 		return
 	}
-	if check_single_expr(k, v.args[0].value) == INVALID_TYPE || !require_lexical_owner(k, v.args[0].value, "drop") {
+	if check_single_expr(k, v.args[0].value) == INVALID_TYPE || !require_lexical_owner(k, v.args[0].value, v.span, .Drop) {
 		return
 	}
 	v.bound = bound_exprs(k, v.args[0].value)
@@ -60,8 +61,76 @@ check_forget_builtin :: proc(k: ^Checker, v: ^Expr_Call) {
 	v.type = TYPE_VOID
 }
 
-// `move` and `drop` require an owned lexical variable.
-require_lexical_owner :: proc(k: ^Checker, e: Expr, form: string) -> bool {
+// How the value in a place is taken out of it, for a diagnostic to say.
+Taking :: struct {
+	form:  string, // the expression that takes it, or "" where nothing here may
+	moves: bool,   // `form` is a `move` of the whole variable
+	why:   string, // what keeps this body from taking it, and what would let it
+	at:    Span,
+}
+
+// A `move` ends a whole local. A value inside another, or in storage that is always
+// live, leaves its zero value behind (design.md "Exchange"), and an element of a dynamic
+// array leaves the array.
+how_to_take :: proc(k: ^Checker, place: Expr) -> Taking {
+	excerpt := source_excerpt(k.c, place)
+	ident, is_ident := place.(^Expr_Ident)
+	sym := is_ident ? symbol_of(k.c, ident.symbol) : nil
+	if symbol_is_owned_here(sym) {
+		return {form = fmt.tprintf("move(%s)", excerpt), moves = true}
+	}
+	if indexed, is_index := place.(^Expr_Index); is_index && len(indexed.indices) == 1 &&
+	   underlying_kind(k.c, expr_base(indexed.operand).type) == .Dynamic_Array && is_inout_place(k, indexed.operand) {
+		return {form = fmt.tprintf("%s.remove(%s)", source_excerpt(k.c, indexed.operand), source_excerpt(k.c, indexed.indices[0]))}
+	}
+	if is_inout_place(k, place) && type_has_zero(k.c, expr_base(place).type) {
+		return {form = fmt.tprintf("exchange(inout %s, {{}})", excerpt)}
+	}
+	if place_is_capture(place) {
+		return {
+			why = fmt.tprintf("`%s` stays with the literal that captured it, which may be called again; capture it with `&mut` to take its value out", excerpt),
+			at  = expr_span(place),
+		}
+	}
+	if sym == nil {
+		return {}
+	}
+	switch {
+	case sym.borrowed_binding == .Switch_Payload:
+		return {why = fmt.tprintf("`%s` views the payload of a switch over a place, which still owns it; `switch (move(...))` hands it over first", excerpt), at = sym.span}
+	case sym.borrowed_binding != .None:
+		return {why = fmt.tprintf("`%s` views an element a `foreach` source still owns; take the element out of the source instead", excerpt), at = sym.span}
+	case sym.kind == .Parameter && sym.mode == .Value:
+		return {why = fmt.tprintf("`%s` belongs to the caller; declare the parameter `move` to own it", excerpt), at = sym.span}
+	}
+	return {}
+}
+
+// What follows a message that says a place's value is not copied: how to take it, or a
+// note of why this body cannot, for `note_not_taken` to add.
+taking_advice :: proc(taking: Taking) -> string {
+	if taking.form == "" {
+		return ""
+	}
+	return fmt.tprintf("; write `%s` to %s", taking.form, taking.moves ? "transfer ownership instead" : "take it out")
+}
+
+note_not_taken :: proc(k: ^Checker, taking: Taking) {
+	if taking.why != "" {
+		add_notef(k.c, taking.at, "%s", taking.why)
+	}
+}
+
+@(private = "file")
+Ending_Form :: enum {
+	Move,
+	Drop,
+}
+
+// `move` and `drop`, written over `whole`, require an owned lexical variable.
+@(private = "file")
+require_lexical_owner :: proc(k: ^Checker, e: Expr, whole: Span, ending: Ending_Form) -> bool {
+	form := ending == .Move ? "move" : "drop"
 	ident, is_ident := e.(^Expr_Ident)
 	sym := is_ident ? symbol_of(k.c, ident.symbol) : nil
 	// design.md "Default values": at the declaration the parameter is named, and a
@@ -71,14 +140,22 @@ require_lexical_owner :: proc(k: ^Checker, e: Expr, form: string) -> bool {
 		return false
 	}
 	if sym == nil || (sym.kind != .Var && sym.kind != .Parameter) {
-		errorf(
-			k.c,
-			expr_span(e),
-			"L0497",
-			"`%s` names a variable; move the owner out of the aggregate first, or %s the whole value",
-			form,
-			form,
-		)
+		if !expression_is_borrowed_place(e) {
+			errorf(
+				k.c, expr_span(e), "L0497", "`%s` names a variable, and this is a value none holds; %s", form,
+				ending == .Move ? "it is handed over as it is, without `move`" : "it is dropped when its statement ends",
+			)
+			return false
+		}
+		taking := how_to_take(k, e)
+		if taking.why != "" {
+			errorf(k.c, expr_span(e), "L0497", "`%s` needs a variable this procedure owns: %s", form, taking.why)
+			return false
+		}
+		errorf(k.c, expr_span(e), "L0497", "`%s` takes a whole variable, which `%s` is not%s", form, source_excerpt(k.c, e), ending_advice(k, e, taking, ending))
+		if ending == .Move && taking.form != "" && !strings.contains(taking.form, "...") {
+			fix_with(k.c, whole, taking.form)
+		}
 		return false
 	}
 	if symbol_outlives_bodies(sym) {
@@ -93,31 +170,30 @@ require_lexical_owner :: proc(k: ^Checker, e: Expr, form: string) -> bool {
 		add_notef(k.c, sym.span, "declared here; `exchange` replaces a static-duration value instead")
 		return false
 	}
-	if sym.borrowed_binding != .None {
-		errorf(
-			k.c,
-			expr_span(e),
-			"L0690",
-			sym.borrowed_binding == .Switch_Payload ? "`%s` views the payload of a switch over a place, which still owns it; `switch (move(...))` hands it over first" :
-				"`%s` views an element a `foreach` source still owns; take the element out of the source instead",
-			form,
-		)
-		add_notef(k.c, sym.span, "bound here")
-		return false
+	if symbol_is_owned_here(sym) {
+		return true
 	}
-	if sym.kind == .Parameter && sym.mode != .Move {
-		errorf(
-			k.c,
-			expr_span(e),
-			"L0499",
-			"`%s` borrows `%s`, so this body does not own it; `move` at the call site is what transfers ownership",
-			form,
-			identifier_text(k.c, sym.name),
-		)
-		add_notef(k.c, sym.span, "declared here")
-		return false
+	taking := how_to_take(k, e)
+	reason := taking.why
+	if reason == "" {
+		reason = fmt.tprintf("`%s` belongs to %s%s", ident.name, sym.kind == .Parameter ? "the caller" : "what it was bound from", ending_advice(k, e, taking, ending))
 	}
-	return true
+	errorf(k.c, expr_span(e), sym.borrowed_binding != .None ? "L0690" : "L0499", "`%s` needs a variable this procedure owns: %s", form, reason)
+	add_notef(k.c, sym.span, sym.kind == .Parameter ? "declared here" : "bound here")
+	return false
+}
+
+// `taking_advice` for the value a `move` or a `drop` names: an assignment drops the one it
+// replaces.
+@(private = "file")
+ending_advice :: proc(k: ^Checker, e: Expr, taking: Taking, ending: Ending_Form) -> string {
+	if ending == .Move || taking.form == "" {
+		return taking_advice(taking)
+	}
+	if !is_inout_place(k, e) || !type_has_zero(k.c, expr_base(e).type) {
+		return ""
+	}
+	return fmt.tprintf("; `%s = {{}}` drops its value and leaves the zero value", source_excerpt(k.c, e))
 }
 
 
@@ -325,13 +401,15 @@ require_argument_ownership :: proc(
 				name = fmt.tprintf("`%s`", identifier_text(k.c, parameter.name))
 			}
 		}
-		errorf(
-			k.c,
-			expr_span(argument),
-			"L0501",
-			"%s is a `move` parameter, so this argument is written `move(...)`%s",
-			name, copy_spelling_advice(k.c, argument),
-		)
+		taking := how_to_take(k, argument)
+		copying := copy_spelling_advice(k.c, argument)
+		if taking.form != "" {
+			errorf(k.c, expr_span(argument), "L0501", "%s is a `move` parameter, so this argument is written `%s`%s", name, taking.form, copying)
+		} else {
+			errorf(k.c, expr_span(argument), "L0501", "%s is a `move` parameter, so this argument is a value this procedure owns%s", name, copying)
+		}
+		note_not_taken(k, taking)
+		fix_moved(k.c, argument)
 	}
 }
 

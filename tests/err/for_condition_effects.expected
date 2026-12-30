@@ -1,3 +1,3 @@
 L0500
 @10:17
-it is live on only some of the paths
+`xs` cannot be used here: it has already been moved on some of the paths that reach this point

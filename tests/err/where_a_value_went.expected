@@ -1,0 +1,33 @@
+L0500
+@15:14
+`xs` cannot be used here: it has already been moved
+where_a_value_went.loke:14:6: `xs` is moved here; write `xs.clone()` instead to keep it
+L0500
+@21:31
+`xs` cannot be moved here: it has already been moved on some of the paths that reach this point
+where_a_value_went.loke:21:31: `xs` is moved here, on an earlier step of the loop; write `xs.clone()` instead to keep it
+L0500
+@27:15
+`xs` cannot be used here: it has already been moved on some of the paths that reach this point
+where_a_value_went.loke:28:7: `xs` is moved here, on an earlier step of the loop; write `xs.clone()` instead to keep it
+L0500
+@36:14
+`xs` cannot be used here: it has already been moved or dropped on some of the paths that reach this point
+where_a_value_went.loke:34:18: `xs` is moved here; write `xs.clone()` instead to keep it
+where_a_value_went.loke:34:38: `xs` is dropped here
+L0500
+@43:14
+`h` cannot be used here: it has already been moved
+where_a_value_went.loke:42:7: `h` is moved here
+L0500
+@49:20
+`xs` cannot be used here: it has already been moved
+where_a_value_went.loke:50:6: `xs` is moved here; write `xs.clone()` instead to keep it
+L0500
+@56:14
+`n` cannot be used here: it has no value yet on some of the paths that reach this point
+where_a_value_went.loke:54:2: `n` is declared here without one; `= {}` starts it as the zero value
+L0728
+@62:19
+`total` cannot take a task's result here: it already holds a value, or another task's result
+where_a_value_went.loke:61:2: a task gives its result to a local declared without a value, as `total: int;`

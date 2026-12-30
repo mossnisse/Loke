@@ -12,7 +12,7 @@ L0641
 `m` cannot be used here: a mutable reborrow of it is still in use
 L0511
 @24:56
-this write of `o` is not compatible with the read-only payload of it that is still in use
+`o` cannot be borrowed mutably here: a read-only payload of it is still in use
 L0526
 @25:83
 this slice cannot be returned: `xs` ends when this procedure returns

@@ -12,7 +12,7 @@ L0512
 
 L0511
 @49:17
-this write of `pool` is not compatible with the read-only pointer of it that is still in use
+`pool` cannot be borrowed mutably here: a read-only pointer of it is still in use
 
 L0512
 @55:2

@@ -57,7 +57,7 @@ L0373
 `untyped nil` cannot be converted to `Allocator`
 L0392
 @46:6
-no overload of `Taker` applies to these arguments
+`Taker` does not take these arguments
 L0443
 @47:26
 `nil` is not representable by the generic parameter's type `Allocator`

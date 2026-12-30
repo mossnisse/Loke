@@ -1,0 +1,48 @@
+// Moves and drops of what this body does not own as a whole variable, and copies of
+// move-only values: each diagnostic names the form that takes the value out of that
+// place, or what keeps it there (design.md "Owners and `drop`", "Exchange").
+package main;
+import "core:fmt";
+
+@(move_only) Handle :: struct { fd: int }
+impl Handle {
+	release :: hook(drop) proc(self: inout Handle) {}
+	open :: proc() -> Handle { return Handle{1}; }
+	close :: proc(self: move Handle) {}
+}
+Item :: struct { name: string, tags: [dynamic]string }
+Conn :: struct { handle: Handle, spare: Option(Handle) }
+spare: Handle;
+own :: proc(tags: move [dynamic]string) {}
+
+moved_field :: proc() { it := Item{"a", {}}; tags := move(it.tags); fmt.println(tags, it.name); }
+moved_element :: proc() { rows := [dynamic][dynamic]int{}; row := move(rows[0]); fmt.println(row); }
+moved_through_pointer :: proc(tags: ^mut [dynamic]string) { own(move(tags^)); }
+moved_temporary :: proc() { h := move(Handle.open()); }
+moved_behind_read_only :: proc(tags: ^[dynamic]string) { own(move(tags^)); }
+dropped_field :: proc() { it := Item{"a", {}}; drop(it.tags); fmt.println(it.name); }
+moved_parameter :: proc(tags: [dynamic]string) { own(move(tags)); }
+moved_inout :: proc(tags: inout [dynamic]string) { own(move(tags)); }
+dropped_inout :: proc(tags: inout [dynamic]string) { drop(tags); }
+moved_capture :: proc() {
+	tags := [dynamic]string{};
+	take := proc() capture(move(tags)) { own(move(tags)); };
+	take();
+}
+
+copied_local :: proc() { hs := [dynamic]Handle{}; h := Handle.open(); hs.append(h); }
+copied_element :: proc() { hs := [dynamic]Handle{}; h := hs[0]; }
+copied_field :: proc() { c := Conn{Handle.open(), .none}; h := c.handle; }
+copied_global :: proc() { h := spare; }
+copied_parameter :: proc(h: Handle) { k := h; }
+copied_payload :: proc() { c := Conn{Handle.open(), .none}; h := c.spare or_else Handle.open(); }
+returned_field :: proc() -> Handle { c := Conn{Handle.open(), .none}; return c.handle; }
+returned_parameter :: proc(h: Handle) -> Handle { return h; }
+
+closed_local :: proc() { h := Handle.open(); h.close(); }
+closed_field :: proc() { c := Conn{Handle.open(), .none}; c.handle.close(); }
+closed_element :: proc() { hs := [dynamic]Handle{}; foreach (h in hs) { h.close(); } }
+passed_field :: proc() { it := Item{"a", {}}; own(it.tags); }
+passed_parameter :: proc(tags: [dynamic]string) { own(tags); }
+
+main :: proc() {}

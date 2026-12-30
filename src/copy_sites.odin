@@ -6,7 +6,6 @@ import "core:fmt"
 // Only lexical locals and `move` parameters own their named values. An owned
 // foreach leaf or consuming case binding is a local too (design.md "Element
 // bindings", "Switch ownership"); a borrowing one says so.
-@(private = "file")
 symbol_is_owned_here :: proc(sym: ^Symbol) -> bool {
 	return sym != nil && sym.borrowed_binding == .None &&
 		((sym.kind == .Var && !symbol_outlives_bodies(sym)) ||
@@ -53,11 +52,10 @@ report_borrowed_move_only_return :: proc(k: ^Checker, e: Expr, copied: Type_Id) 
 	if !type_clone_disabled(k.c, copied) {
 		return false
 	}
-	errorf(
-		k.c, expr_span(e), "L0502",
-		"`%s` is move-only, so a borrowed value of it cannot be returned by value; return a `move` parameter or a local instead",
-		type_name(k.c, copied),
-	)
+	taking := how_to_take(k, e)
+	advice := taking.form != "" ? taking_advice(taking) : "; return a `move` parameter or a local instead"
+	errorf(k.c, expr_span(e), "L0502", "`%s` is move-only, so a borrowed value of it cannot be returned by value%s", type_name(k.c, copied), advice)
+	note_not_taken(k, taking)
 	return true
 }
 
@@ -442,20 +440,20 @@ classify_copy :: proc(k: ^Checker, value: Expr, destination: Type_Id, site: Copy
 		return false
 	}
 	if type_clone_disabled(k.c, type) {
-		errorf(
-			k.c,
-			expr_span(value),
-			"L0503",
-			"`%s` is move-only, so this %s cannot copy it; write `move(...)` to transfer ownership instead",
-			type_name(k.c, type),
-			COPY_SITE_TEXT[site],
-		)
-		fix_moved(k.c, value)
+		report_move_only_copy(k, value, expr_span(value), type, fmt.tprintf("this %s cannot copy it", COPY_SITE_TEXT[site]))
 		return false
 	}
 	contribute_lifecycle_members(k, type)
 	expr_base(value).copied_as = type
 	return true
+}
+
+// A move-only value of `type` in `place`, which `cannot` says is not copied from there.
+report_move_only_copy :: proc(k: ^Checker, place: Expr, span: Span, type: Type_Id, cannot: string) {
+	taking := how_to_take(k, place)
+	errorf(k.c, span, "L0503", "`%s` is move-only, so %s%s", type_name(k.c, type), cannot, taking_advice(taking))
+	note_not_taken(k, taking)
+	fix_moved(k.c, place)
 }
 
 // Copy cost also applies to large unmanaged aggregates.

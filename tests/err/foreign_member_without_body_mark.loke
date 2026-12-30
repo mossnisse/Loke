@@ -1,0 +1,14 @@
+// A foreign procedure without its `---` is one mistake: its uses add none.
+package main;
+
+foreign import libc "system:legacy_stdio_definitions.lib";
+
+foreign libc {
+	putchar :: proc "c" (c: i32) -> i32;
+	getchar :: proc "c" () -> i32 ---;
+}
+
+main :: proc() {
+	putchar(65);
+	_ = putchar(getchar());
+}

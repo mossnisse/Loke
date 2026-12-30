@@ -1,6 +1,6 @@
 L0511
 @10:24
-this write of `ptrs` is not compatible with the read-only iterator of it that is still in use
+`ptrs` cannot be written here: the `foreach` over it is still running
 L0512
 @16:24
 `x` cannot be assigned here: a mutable pointer of it is still in use

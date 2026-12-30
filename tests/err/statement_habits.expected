@@ -1,0 +1,196 @@
+L0380
+@11:28
+enum variants must have distinct integer representations
+`Slow` is 1 too
+L0358
+@18:23
+a value parameter is immutable and cannot be an assignment destination
+a method that changes the value it is called on declares `self: inout`
+L0406
+@22:6
+this `impl` subject does not name a type
+did you mean `Point`?
+L0456
+@25:16
+`int` is not iterable
+the numbers from 0 up to it are the range `0 ..< n`
+L0456
+@26:16
+`int` is not iterable
+the numbers from 0 up to it are the range `0 ..< n + 1`
+L0456
+@27:16
+`untyped int` is not iterable
+L0458
+@28:22
+a range needs integer or rune endpoints, found `[]int`
+its length is `xs.len()`
+L0456
+@29:16
+`Option(int)` is not iterable
+`or_else` or `or_return` takes out what the `Option(int)` holds, and a `switch` tells its cases apart
+L0456
+@30:16
+`^[]int` is not iterable
+what the pointer leads to is read by `^`, as in `p^`
+L0456
+@31:16
+`bool` is not iterable
+L0456
+@32:16
+`Array_Iterator([]int)` is not iterable
+it has a `next`, as an iterator does; a loop takes the value that an iterator is made from
+L0363
+@33:16
+`[]int` has no field or member `enumerate`
+a loop numbers its elements by `foreach (index, value in source.indexed())`
+L0315
+@34:16
+unknown name `range`
+the numbers from 0 up to `n` are the range `0 ..< n`
+L0358
+@35:27
+`i` is read-only and cannot be an assignment destination
+L0365
+@38:12
+this procedure can end without returning a value
+a loop with a condition may end; one that never does is written `for (;;)`
+L0365
+@41:14
+this procedure can end without returning a value
+L0366
+@46:2
+a switch over `int` needs a default case
+a case with no value, `case:`, takes every other one
+L0367
+@48:7
+this value is already covered by an earlier case
+it is covered here
+L0367
+@52:7
+this value is already covered by an earlier case
+it is covered here
+L0367
+@54:2
+this switch already has a default case
+it is here
+L0426
+@57:7
+a union case names a variant: `case .name:`
+it is written `case .circle(r):`
+L0426
+@58:7
+a union case names a variant: `case .name:`
+the variant that holds `int` is matched by `case .square(value):`
+L0426
+@59:7
+a union case names a variant: `case .name:`
+it is written `case .empty:`
+L0426
+@60:7
+a union case names a variant: `case .name:`
+L0426
+@63:7
+a union case names a variant: `case .name:`
+it is written `case .some(x):`
+L0358
+@69:2
+a constant cannot be an assignment destination
+`::` declares `LIMIT` a constant here; a variable is declared by `LIMIT := value;`
+L0359
+@70:2
+the type `Point` cannot be an assignment destination
+L0359
+@71:2
+the procedure `loops` cannot be an assignment destination
+L0313
+@72:2
+this expression statement has no effect
+a procedure runs where it is called: `loops(...)`
+L0313
+@73:2
+this expression statement has no effect
+a procedure runs where it is called: `os.exit(...)`
+L0313
+@74:2
+this expression statement has no effect
+a procedure runs where it is called: `forever()`
+L0363
+@78:6
+`parse` belongs to the type `Point`, not to a value of it
+L0363
+@79:6
+`ORIGIN` belongs to the type `Point`, not to a value of it
+L0363
+@80:2
+`jump` belongs to the type `Point`, not to a value of it
+a method that changes its value declares `self: inout`; a `^mut` parameter is an ordinary one
+L0363
+@81:6
+`total` belongs to the type `Point`, not to a value of it
+a method's first parameter is `self`; this one is called as `Point.total(...)`
+L0408
+@82:6
+`Color` has no member `Blue`
+it has `Red`, `Green`
+L0363
+@83:17
+`Color` has no member `Blue`
+it has `Red`, `Green`
+L0425
+@84:17
+`Shape` has no variant `triangle`
+it has `circle`, `square`, `empty`
+L0310
+@85:10
+cannot assign `proc(move f64) -> Shape` to `Shape`
+`Shape.circle` carries a payload: write `Shape.circle(value)`
+L0315
+@86:2
+unknown name `sum`
+`sum` is a field of the result, which has no local: `return` takes every field at once
+L0315
+@91:2
+unknown name `println`
+did you mean `fmt.println`?
+L0315
+@92:2
+unknown name `printf`
+there is no format string: `println(a, b)` prints its arguments, and `to_string(allocator, a, b)` makes text of them
+L0335
+@93:6
+package `os` has no declaration `getenv`
+`core:os` reads an environment variable by `os.get_environment`
+L0335
+@94:6
+package `os` has no declaration `ReadFile`
+files are in `core:fs`, as in `fs.read_text` and `fs.write_text`
+L0335
+@95:6
+package `strconv` has no declaration `atoi`
+a number is read from text by `strconv.parse_int(text)`
+L0315
+@96:2
+unknown name `unreachable`
+a place that must not be reached calls `panic("why")`
+L0378
+@97:2
+`type` is compile-time only and cannot be stored in a variable
+a type is given a name by `Name :: ...;`
+L0387
+@101:1
+static assertion failed
+`size_of(Point)` is `16`
+L0387
+@102:1
+static assertion failed: doubling
+`twice(2)` is `4`
+`LIMIT` is `10`
+L0387
+@103:1
+static assertion failed
+L0355
+@104:15
+a condition must be `bool`, found `untyped int`
+the constant conditions are `true` and `false`
+!`0 ..< -3`

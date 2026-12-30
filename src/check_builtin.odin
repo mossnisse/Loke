@@ -5,6 +5,7 @@ package lokec
 
 import "core:fmt"
 import "core:slice"
+import "core:strings"
 
 check_builtin_call :: proc(k: ^Checker, v: ^Expr_Call, ident: ^Expr_Ident, symbol_id: Symbol_Id, expected: Type_Id) {
 	sym := symbol_of(k.c, symbol_id)
@@ -461,6 +462,30 @@ check_static_assert :: proc(k: ^Checker, v: ^Expr_Call) {
 			"static assertion failed%s",
 			message == "" ? "" : concat(k.c, ": ", message),
 		)
+		note_compared_values(k, v.args[0].value)
+	}
+}
+
+// What the sides of a failed comparison are, where one is not a value as written.
+@(private = "file")
+note_compared_values :: proc(k: ^Checker, condition: Expr) {
+	comparison, is_binary := condition.(^Expr_Binary)
+	if !is_binary || !comparison_operator(comparison.op) {
+		return
+	}
+	for side in ([]Expr{comparison.lhs, comparison.rhs}) {
+		base := expr_base(side)
+		if _, written := side.(^Expr_Literal); written || !type_is_numeric(k.c, base.type) && !type_is_boolean(k.c, base.type) && !type_is_enum(k.c, base.type) {
+			continue
+		}
+		value := require_const(k, side, "a `static_assert` condition", "L0387") or_continue
+		text := const_display_text(k.c, value)
+		if member := symbol_of(k.c, enum_member_by_value(k.c, base.type, value)); member != nil {
+			text = concat(k.c, ".", identifier_text(k.c, member.name))
+		}
+		if written := source_excerpt(k.c, side); !strings.has_suffix(written, text) {
+			add_notef(k.c, NO_SPAN, "`%s` is `%s`", written, text)
+		}
 	}
 }
 

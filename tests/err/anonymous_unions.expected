@@ -6,10 +6,10 @@ L0424
 `(a: int | b:)` has no zero value, so it cannot be produced by a declaration with static duration
 L0429
 @16:15
-`or_return` needs a union with a designated failure variant, found `(value: int | missing:)`
+`or_return` needs an `Option`, a `Result`, or another union with a failure variant on its left, found `(value: int | missing:)`
 L0428
 @17:7
-`or_else` needs a union with a designated failure variant on its left, found `(value: int | missing:)`
+`or_else` needs an `Option`, a `Result`, or another union with a failure variant on its left, found `(value: int | missing:)`
 L0717
 @21:12
 `distinct` does not make an anonymous union nominal; declare a `union` for that

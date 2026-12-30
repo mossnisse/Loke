@@ -1,6 +1,6 @@
 L0512
 @9:3
-`xs` cannot be modified here: a mutable iterator of it is still in use
+`xs` cannot be modified here: the `foreach` over it with `&mut` is still running
 L0512
 @14:12
 `iterator` cannot be modified here: a mutable borrow of it is still in use
@@ -15,7 +15,7 @@ L0512
 `y` cannot be dropped here: a mutable borrow of it is still in use
 L0690
 @47:8
-`drop` views an element a `foreach` source still owns; take the element out of the source instead
+`drop` needs a variable this procedure owns: `owner` belongs to what it was bound from; `owner = {}` drops its value and leaves the zero value
 L0690
 @56:17
-`move` views an element a `foreach` source still owns; take the element out of the source instead
+`move` needs a variable this procedure owns: `owner` belongs to what it was bound from; write `exchange(inout owner, {})` to take it out

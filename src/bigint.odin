@@ -511,8 +511,6 @@ Wide_Entry :: struct($V: typeid) {
 	next:  int, // an earlier entry with the same hash, or -1
 }
 
-Integer_Set :: Integer_Map(struct {})
-
 new_integer_map :: proc($V: typeid, capacity: int, allocator: mem.Allocator) -> Integer_Map(V) {
 	return {
 		small = make(map[i64]V, capacity, allocator),
@@ -550,11 +548,6 @@ integer_map_add :: proc(c: Value_Storage, m: ^Integer_Map($V), key: Big_Int, val
 	append(&m.wide, Wide_Entry(V){key, value, hashed ? earlier : -1})
 	m.first[hash] = len(m.wide) - 1
 	return true
-}
-
-// Whether `value` is new to the set, adding it if so.
-integer_set_add :: proc(c: Value_Storage, set: ^Integer_Set, value: Big_Int) -> bool {
-	return integer_map_add(c, set, value, struct {}{})
 }
 
 // FNV-1a over the sign and the digits in use, which are canonical: equal

@@ -1,9 +1,9 @@
 L0501
 @23:14
-`consume` consumes its receiver, so the call is written `move(...).consume(...)`
+`consume` consumes its receiver, so the call is written `move(r).consume(...)`
 L0359
 @29:2
 this expression cannot be an `inout` argument
 L0500
 @36:14
-cannot be used here: it has already been moved, dropped, or released
+`r` cannot be used here: it has already been moved

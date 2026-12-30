@@ -1,0 +1,109 @@
+L0245
+@6:6
+expected `(` to open the `for` header
+an endless loop is written `for (;;) { ... }`
+L0245
+@7:2
+a loop over a container or a range is a `foreach`: `foreach (value in values) { ... }`
+L0245
+@8:2
+a loop over a container or a range is a `foreach`: `foreach (value in values) { ... }`
+L0245
+@9:2
+a loop over a container or a range is a `foreach`: `foreach (value in values) { ... }`
+L0245
+@10:2
+a loop over a container or a range is a `foreach`: `foreach (value in values) { ... }`
+L0247
+@11:13
+expected `in` and the iterable
+L0247
+@12:11
+a binding is written without a type: it has the element's
+L0247
+@13:14
+a binding is written without a type: it has the element's
+L0247
+@14:14
+expected `in` and the iterable
+the binding comes first: `foreach (value in values)`
+L0206
+@15:2
+a statement has no label
+`break` and `continue` act on the innermost loop; more loops are left by `return` from a procedure that holds them, or by their conditions
+L0215
+@15:26
+`break` takes no label: it acts on the innermost loop
+L0248
+@21:9
+expected `:` after the case
+an arm is written `case value: statements`, and runs to the next one
+L0248
+@22:9
+expected `:` after the case
+an arm is written `case value: statements`, and runs to the next one
+L0248
+@23:9
+expected `:` after the case
+an arm is written `case value: statements`, and runs to the next one
+L0248
+@24:8
+expected `:` after the case
+L0248
+@26:10
+expected `:` after the case
+an arm is written `case value: statements`, and runs to the next one
+L0220
+@28:31
+expected an expression
+the arm for every other value is written `default:`
+L0248
+@29:15
+expected `case` or `default` to begin an arm
+an arm is written `case value: statements`, and runs to the next one
+L0220
+@30:27
+expected an expression
+an `else` stands right after the `}` of its `if`
+L0220
+@34:10
+expected an expression
+a power is `x * x`, or `pow(x, y)` of `core:math`
+L0220
+@35:11
+expected an expression
+two values are compared with `==` or `!=`
+L0221
+@36:9
+a value in place of an absent one is written `value or_else other`
+L0209
+@37:12
+expected `;` after the declaration
+a conversion is written `int(value)`
+L0220
+@38:7
+expected an expression
+a procedure without a name is written `proc(x: int) -> int { return x; }`
+L0209
+@39:9
+expected `;` after the declaration
+a procedure without a name is written `proc(x: int) -> int { return x; }`
+L0220
+@40:7
+expected an expression
+a conditional expression is written `value if condition else other`
+L0220
+@41:6
+expected an expression
+`&&` and `||` have no assignment of their own: write `x = x && y`
+L0206
+@42:2
+expected a statement
+there is no `goto`: leave a loop by `break`, a procedure by `return`, and run cleanup by `defer`
+L0215
+@43:11
+expected `;` after `return`
+L0206
+@48:1
+expected a declaration
+a statement stands in the body of a procedure, which a `}` too many may have ended

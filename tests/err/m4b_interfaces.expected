@@ -6,7 +6,7 @@ L0240
 declares its subject as a generic parameter
 L0441
 @18:1
-compile-time metadata
+`Additive` is an interface, not the type of a value; a generic procedure bounds its `$T` by it, with `where Additive(T)`
 L0444
 @26:14
 does not satisfy `Additive(Flag)`

@@ -39,7 +39,7 @@ check_composite :: proc(k: ^Checker, v: ^Expr_Composite, expected: Type_Id) {
 		}
 	}
 	if target == INVALID_TYPE {
-		errorf(k.c, v.span, "L0376", "this composite literal needs a type")
+		report_untyped_literal(k, v.span)
 		return
 	}
 	if !gate_type(k, target, v.span) {
@@ -99,9 +99,20 @@ check_composite :: proc(k: ^Checker, v: ^Expr_Composite, expected: Type_Id) {
 				return
 			}
 		}
-		errorf(k.c, v.span, "L0376", "`%s` cannot be built from a composite literal", type_name(k.c, target))
+		if info.kind == .Dyn && v.type_expr == nil {
+			report_untyped_literal(k, v.span)
+		} else {
+			errorf(k.c, v.span, "L0376", "`%s` is not made by a literal in braces", type_name(k.c, target))
+		}
 		v.type = INVALID_TYPE
 	}
+}
+
+// A literal whose type neither it nor its place gives.
+@(private = "file")
+report_untyped_literal :: proc(k: ^Checker, span: Span) {
+	// The braces are not in the format string, where `{` is a directive.
+	errorf(k.c, span, "L0376", "nothing here says what type this literal has; write it first, as in `%s`", "Point{1, 2}")
 }
 
 // Checks a literal's element against `type`, and records how it reaches its slot.

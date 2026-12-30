@@ -9,4 +9,4 @@ L0315
 unknown name `missing`
 L0392
 @25:2
-no overload of method `bump` applies to these arguments
+method `bump` does not take these arguments

@@ -190,13 +190,7 @@ check_protocol_foreach :: proc(k: ^Checker, s: ^Stmt_Foreach, subject: Type_Id) 
 	if foreach_is_place_loop(s) { return check_mutable_protocol_foreach(k, s, subject) }
 	protocol, found := read_protocol(k, subject)
 	if !found {
-		errorf(
-			k.c,
-			expr_span(s.iterable),
-			"L0456",
-			"`%s` is not iterable: it needs associated `Element` and `Iterator` members and an `iter` procedure",
-			type_name(k.c, subject),
-		)
+		report_not_iterable(k, s.iterable, subject)
 		return FLOWS
 	}
 	element, iterator, iter := protocol.element, protocol.iterator, protocol.iter
@@ -228,6 +222,53 @@ check_protocol_foreach :: proc(k: ^Checker, s: ^Stmt_Foreach, subject: Type_Id) 
 	}
 	bind_protocol_loop(k, s, element, iterator, iter, next)
 	return check_foreach_body(k, s, yield)
+}
+
+// Says what a loop over a type that is none to iterate was probably for; only a type that
+// could be given them is told which members it lacks.
+@(private = "file")
+report_not_iterable :: proc(k: ^Checker, iterable: Expr, subject: Type_Id) {
+	info := underlying_info(k.c, subject)
+	kind := type_kind(k.c, type_underlying(k.c, subject))
+	next := symbol_of(k.c, find_member(k, subject, intern_identifier(k.c, "next")))
+	steps := kind == .Struct && next != nil && next.has_receiver
+	needs := "" if steps else ": it needs associated `Element` and `Iterator` members and an `iter` procedure"
+	#partial switch kind {
+	case .Int, .Untyped_Int, .Float, .Untyped_Float, .Bool, .Untyped_Bool, .Rune, .Untyped_Rune, .Pointer, .Proc:
+		needs = ""
+	case .Union:
+		needs = "" if info.failure_designated else needs
+	}
+	errorf(k.c, expr_span(iterable), "L0456", "`%s` is not iterable%s", type_name(k.c, subject), needs)
+	#partial switch kind {
+	case .Int, .Untyped_Int:
+		if count := expr_base(iterable).const_value; count.kind == .Integer && bi_sign(count.integer) < 0 { return }
+		add_notef(k.c, NO_SPAN, "the numbers from 0 up to it are the range `0 ..< %s`", source_excerpt(k.c, iterable))
+		fix_wrapped(k.c, iterable, "0 ..< ", "")
+	case .Pointer:
+		if type_iterates(k, info.element) {
+			add_notef(k.c, NO_SPAN, "what the pointer leads to is read by `^`, as in `p^`")
+			fix_followed(k.c, iterable, "^")
+		}
+	case .Union:
+		if info.failure_designated {
+			note_held_value(k.c, subject)
+		}
+	case .Struct:
+		if steps {
+			add_notef(k.c, NO_SPAN, "it has a `next`, as an iterator does; a loop takes the value that an iterator is made from")
+		}
+	}
+}
+
+@(private = "file")
+type_iterates :: proc(k: ^Checker, type: Type_Id) -> bool {
+	#partial switch underlying_kind(k.c, type) {
+	case .Array, .Slice, .Dynamic_Array, .Map, .String, .String_View:
+		return true
+	}
+	_, iterates := read_protocol(k, type)
+	return iterates
 }
 
 // What a type's read-only traversal is made of.

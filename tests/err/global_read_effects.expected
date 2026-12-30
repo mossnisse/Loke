@@ -27,7 +27,7 @@ L0511
 `items` cannot be read by `item_count` here: a mutable slice of it is still in use
 L0511
 @80:11
-`items` cannot be read by `item_count` here: a mutable iterator of it is still in use
+`items` cannot be read by `item_count` here: the `foreach` over it with `&mut` is still running
 L0511
 @91:32
 `bag` cannot be read by `refill` here: a mutable borrow of it is still in use

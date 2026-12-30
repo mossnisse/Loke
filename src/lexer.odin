@@ -2,6 +2,7 @@
 // token so parsing can continue.
 package lokec
 
+import "core:fmt"
 import "core:strings"
 import "core:unicode/utf8"
 
@@ -144,6 +145,8 @@ Lexer :: struct {
 	src:      string,
 	pos:      u32,
 	comments: ^[dynamic]Span, // where each comment's span goes, if anywhere
+	unclosed: bool, // the last string literal ran on into the next line
+	in_comment: bool, // the text ended inside a block comment
 }
 
 lex :: proc(c: ^Compiler, file: u32) -> []Token {
@@ -185,6 +188,22 @@ lex_all :: proc(l: ^Lexer) -> []Token {
 lex_error :: proc(l: ^Lexer, span: Span, code, format: string, args: ..any) {
 	if l.c != nil {
 		errorf(l.c, span, code, format, ..args)
+	}
+}
+
+// Adds to what `lex_error` just reported.
+@(private = "file")
+lex_note :: proc(l: ^Lexer, format: string, args: ..any) {
+	if l.c != nil {
+		add_notef(l.c, NO_SPAN, format, ..args)
+	}
+}
+
+// Attaches a correction to it.
+@(private = "file")
+lex_fix :: proc(l: ^Lexer, lo, hi: u32, text: string) {
+	if l.c != nil {
+		fix_with(l.c, Span{file = l.file, lo = lo, hi = hi}, text)
 	}
 }
 
@@ -304,10 +323,80 @@ skip_trivia :: proc(l: ^Lexer) {
 			} else {
 				return
 			}
+		case '#':
+			if !foreign_line(l) {
+				return
+			}
+		case 0x80 ..= 0xff:
+			if !stray_space(l) {
+				return
+			}
 		case:
 			return
 		}
 	}
+}
+
+// `# text` and `#include <stdio.h>`, lines of other languages that hold no Loke. Each is
+// reported and skipped whole, so that what it says is not read as tokens.
+@(private = "file")
+foreign_line :: proc(l: ^Lexer) -> bool {
+	lo, end := l.pos, l.pos
+	for int(end) < len(l.src) && l.src[end] != '\n' && l.src[end] != '\r' {
+		end += 1
+	}
+	l.pos += 1
+	skip_ident_tail(l)
+	word := l.src[lo + 1:l.pos]
+	hint := ""
+	switch word {
+	case "":
+		if next := peek(l); next != ' ' && next != '\t' && next != '!' && next != '#' && !at_literal_end(l) {
+			l.pos = lo
+			return false
+		}
+		hint = "a comment is written `// ...`, or `/* ... */`"
+	case "include":
+		hint = "a package is imported by its path: `import \"core:fmt\";`"
+	case "define":
+		hint = "a constant is declared `NAME :: value;`, and there are no macros"
+	case "if", "ifdef", "ifndef", "else", "elif", "endif", "undef", "pragma":
+		hint = "there is no preprocessor; `when (condition) { ... }` chooses code as the program is compiled"
+	case:
+		l.pos = lo
+		return false
+	}
+	lex_error(l, span_from(l, lo), "L0101", "invalid character `#`")
+	lex_note(l, "%s", hint)
+	if word == "" {
+		lex_fix(l, lo, lo + 1, "//")
+	}
+	l.pos = end
+	return true
+}
+
+// A space or a mark that no editor shows, pasted in from elsewhere. It is reported and
+// skipped, as it separates tokens where it stands.
+@(private = "file")
+stray_space :: proc(l: ^Lexer) -> bool {
+	lo := l.pos
+	found, width := utf8.decode_rune_in_string(l.src[lo:])
+	switch found {
+	case 0xa0, 0x1680, 0x2000 ..= 0x200f, 0x2028, 0x2029, 0x202f, 0x205f, 0x2060, 0x3000, 0xfeff:
+	case:
+		return false
+	}
+	// A run of them, as an indentation is, was pasted once.
+	for strings.has_prefix(l.src[l.pos:], l.src[lo:lo + u32(width)]) {
+		l.pos += u32(width)
+	}
+	lex_error(l, span_from(l, lo), "L0102", "non-ASCII character U+%04X, which an editor shows as a space or not at all", int(found))
+	if l.c != nil {
+		// Those from U+200B to U+200F, U+2060, and U+FEFF have no width.
+		empty := found >= 0x200b && found <= 0x200f || found == 0x2060 || found == 0xfeff
+		add_fix(l.c, empty ? "Remove the character" : "Write a space", Text_Edit{span_from(l, lo), empty ? "" : " "})
+	}
+	return true
 }
 
 // Block comments nest, so this counts depth rather than scanning for the first
@@ -336,6 +425,10 @@ block_comment :: proc(l: ^Lexer) {
 		"L0103",
 		"unterminated block comment",
 	)
+	l.in_comment = true
+	if strings.contains(l.src[start:], "*/") {
+		lex_note(l, "block comments nest, so each `/*` inside one needs a `*/` of its own")
+	}
 }
 
 // Reports over the text since `lo`, which becomes one bad token.
@@ -356,6 +449,11 @@ unterminated :: proc(l: ^Lexer, lo: u32, code, what: string) -> Token {
 next_token :: proc(l: ^Lexer) -> Token {
 	skip_trivia(l)
 	lo := l.pos
+	if l.in_comment {
+		// What the comment took is missing from the tokens, so the parser is told.
+		l.in_comment = false
+		return Token{kind = .Error, lo = lo, hi = lo}
+	}
 	if at_end(l) {
 		return Token{kind = .EOF, lo = lo, hi = lo}
 	}
@@ -372,16 +470,89 @@ next_token :: proc(l: ^Lexer) -> Token {
 		return raw_string_literal(l)
 	case ch == '\'':
 		return rune_literal(l)
-	case ch >= 0x80:
-		// grammar.md "Source encoding"
+	case ch == '#':
 		l.pos += 1
-		for peek(l) >= 0x80 {
-			l.pos += 1
-		}
-		return error_token(l, lo, "L0102", "non-ASCII character outside a string, comment or character literal")
+		skip_ident_tail(l)
+		bad := error_token(l, lo, "L0101", "invalid character `#`")
+		lex_note(l, "there are no `#` directives: an attribute is written `@(name)` before a declaration, and a built-in is called by its name, as `static_assert(condition)` is")
+		return bad
+	case ch >= 0x80:
+		return non_ascii(l, lo)
 	}
 
 	return operator(l)
+}
+
+// grammar.md "Source encoding": only strings, comments, and character literals hold such
+// a character. The rest of the token is what it was meant as: a whole name, or quoted text.
+@(private = "file")
+non_ascii :: proc(l: ^Lexer, lo: u32) -> Token {
+	at := l.pos
+	found, width := utf8.decode_rune_in_string(l.src[at:])
+	l.pos += u32(width)
+	lex_error(l, span_from(l, at), "L0102", "non-ASCII character `%s` outside a string, comment or character literal", l.src[at:l.pos])
+	switch {
+	case foreign_letter(found):
+		lex_note(l, "a name holds only the letters `a` to `z` and `A` to `Z`, digits, and `_`")
+		for !at_end(l) {
+			next, size := utf8.decode_rune_in_string(l.src[l.pos:])
+			if !foreign_letter(next) && !(next < 0x80 && is_ident_part(u8(next))) {
+				break
+			}
+			l.pos += u32(size)
+		}
+	case found == '“', found == '”', found == '„':
+		lex_note(l, "a string literal is written between two `\"`")
+		line := l.src[l.pos:]
+		if end := strings.index_any(line, "\r\n"); end >= 0 {
+			line = line[:end]
+		}
+		if close := strings.index_any(line, "“”\""); close >= 0 {
+			_, size := utf8.decode_rune_in_string(line[close:])
+			text := line[:close]
+			l.pos += u32(close + size)
+			if strings.index_byte(text, '\\') < 0 {
+				lex_fix(l, at, l.pos, strings.concatenate({"\"", text, "\""}, context.temp_allocator))
+			}
+		}
+	case:
+		if meant := ascii_for(found); meant != "" {
+			lex_note(l, "here it is written `%s`", meant)
+			lex_fix(l, at, l.pos, meant)
+		}
+	}
+	return Token{kind = .Error, lo = lo, hi = l.pos}
+}
+
+// Whether a character outside ASCII belongs to a word: all but `×`, `÷`, and the blocks of
+// punctuation, symbols, and emoji.
+@(private = "file")
+foreign_letter :: proc(found: rune) -> bool {
+	return found >= 0xc0 && found < 0x2000 && found != '×' && found != '÷' || found >= 0x3040 && found < 0xfe00
+}
+
+// The operator or the mark that `found` looks like or stands for, or "".
+@(private = "file")
+ascii_for :: proc(found: rune) -> string {
+	switch found {
+	case '‘', '’', '´':      return "'"
+	case '–', '—', '−', '‐', '‑': return "-"
+	case '×', '∗', '·':      return "*"
+	case '÷':                return "/"
+	case '≤':                return "<="
+	case '≥':                return ">="
+	case '≠':                return "!="
+	case '→':                return "->"
+	case '∧':                return "&&"
+	case '∨':                return "||"
+	case '¬':                return "!"
+	case '∈':                return "in"
+	}
+	// The full-width forms are the ASCII ones, in the same order.
+	if found >= 0xff01 && found <= 0xff5e {
+		return fmt.tprintf("%c", found - 0xfee0)
+	}
+	return ""
 }
 
 // The reserved keywords run from `.Break` to this one, and `keyword_table` lists
@@ -454,6 +625,11 @@ keyword_table := [?]struct {
 ident_or_keyword :: proc(l: ^Lexer) -> Token {
 	lo := l.pos
 	skip_ident_tail(l)
+	if peek(l) >= 0x80 {
+		if next, _ := utf8.decode_rune_in_string(l.src[l.pos:]); foreign_letter(next) {
+			return non_ascii(l, lo)
+		}
+	}
 	return Token{kind = reserved_word_kind(l.src[lo:l.pos]), lo = lo, hi = l.pos}
 }
 
@@ -580,12 +756,48 @@ number :: proc(l: ^Lexer) -> Token {
 // identifier a line later.
 @(private = "file")
 number_end :: proc(l: ^Lexer, lo: u32, kind: Token_Kind) -> Token {
+	if peek(l) == '\'' && is_digit(peek(l, 1)) {
+		return quoted_digits(l, lo)
+	}
 	if !is_ident_part(peek(l)) {
 		return Token{kind = kind, lo = lo, hi = l.pos}
 	}
 	bad := l.pos
 	skip_ident_tail(l)
-	return error_token(l, lo, "L0113", "unexpected `%s` in a number", l.src[bad:l.pos])
+	number, tail := strings.trim_right(l.src[lo:bad], "_"), l.src[bad:l.pos]
+	lower := strings.to_lower(tail, context.temp_allocator)
+	token := error_token(l, lo, "L0113", "unexpected `%s` in a number", tail)
+	prefixed := len(number) > 1 && number[0] == '0' && !is_digit(number[1]) && number[1] != '.'
+	switch {
+	case number == "0" && (lower[0] == 'x' || lower[0] == 'b' || lower[0] == 'o'):
+		lex_note(l, "the prefix of a base is in lower case: `0x`, `0o`, and `0b`")
+		if len(tail) > 1 {
+			lex_fix(l, bad, bad + 1, lower[:1])
+		}
+	case prefixed && is_digit(tail[0]):
+		lex_note(l, number[1] == 'b' ? "a binary digit is `0` or `1`" : "an octal digit is `0` to `7`")
+	case is_predeclared_type_name(tail):
+		lex_note(l, "a literal has no suffix; its type is written `%s(%s)`", tail, number)
+		lex_fix(l, lo, l.pos, fmt.tprintf("%s(%s)", tail, number))
+	case prefixed:
+	case lower == "f" || lower == "d" || lower == "u" || lower == "l" || lower == "ul" || lower == "ll" || lower == "ull" || lower == "lu" || lower == "n":
+		lex_note(l, "a literal has no suffix: it takes its type from its use, or from a conversion such as `%s(%s)`", kind == .Float || lower == "f" ? "f32" : "u64", number)
+	}
+	return token
+}
+
+// `1'000`, which C++ and others group digits as. No literal follows a number.
+@(private = "file")
+quoted_digits :: proc(l: ^Lexer, lo: u32) -> Token {
+	for peek(l) == '\'' && is_digit(peek(l, 1)) {
+		l.pos += 1
+		skip_ident_tail(l)
+	}
+	token := error_token(l, lo, "L0113", "unexpected `'` in a number")
+	lex_note(l, "its digits are grouped by `_`")
+	grouped, _ := strings.replace_all(l.src[lo:l.pos], "'", "_", context.temp_allocator)
+	lex_fix(l, lo, l.pos, grouped)
+	return token
 }
 
 Escape_Problem :: enum {
@@ -655,25 +867,78 @@ escape :: proc(l: ^Lexer) -> bool {
 	case .Short_Hex:
 		ch := l.src[lo + 1]
 		lex_error(l, span_from(l, lo), "L0105", "`\\%c` needs %d hexadecimal digits", ch, hex_escape_digits(ch))
+		if width == 2 && peek(l) == '{' {
+			braced_escape(l, lo)
+		} else if width == 2 {
+			note_backslash(l)
+		}
 	case .Not_A_Character:
 		lex_error(l, span_from(l, lo), "L0114", "`%s` is not a Unicode character", l.src[lo:l.pos])
 	case .Octal:
 		// C's octal byte escape; Loke has none (comments.md "No octal escapes").
-		lex_error(l, span_from(l, lo), "L0105", "there are no octal escapes; write a byte as `\\xNN` or a character as `\\uNNNN`")
+		value, end := 0, lo + 1
+		for int(end) < len(l.src) && l.src[end] >= '0' && l.src[end] <= '7' && end < lo + 4 {
+			value = value * 8 + digit_value(l.src[end])
+			end += 1
+		}
+		if end == lo + 1 || value > 0xff {
+			lex_error(l, span_from(l, lo), "L0105", "there are no octal escapes; write a byte as `\\xNN` or a character as `\\uNNNN`")
+			break
+		}
+		lex_error(l, span_from(l, lo), "L0105", "there are no octal escapes; write the byte as `\\x%02x` or the character as `\\u%04x`", value, value)
+		lex_fix(l, lo, end, fmt.tprintf("\\x%02x", value))
 	case .Unknown:
-		lex_error(l, span_from(l, lo), "L0105", "unknown escape sequence")
+		lex_error(l, span_from(l, lo), "L0105", "unknown escape sequence `%s`", l.src[lo:l.pos])
+		note_backslash(l)
 	}
 	return false
 }
 
 @(private = "file")
+note_backslash :: proc(l: ^Lexer) {
+	lex_note(l, "a backslash itself is written `\\\\`, and in a string between backticks as it is")
+}
+
+// Corrects `\u{1f600}`, whose `{` stands here.
+@(private = "file")
+braced_escape :: proc(l: ^Lexer, lo: u32) {
+	length := strings.index_byte(l.src[l.pos:min(int(l.pos) + 10, len(l.src))], '}')
+	if length < 2 {
+		return
+	}
+	digits := l.src[l.pos + 1:][:length - 1]
+	for digit in transmute([]u8)digits {
+		if digit_value(digit) >= 16 { return }
+	}
+	letter, zeros := len(digits) > 4 ? "\\U" : "\\u", "00000000"
+	written := strings.concatenate({letter, zeros[:(len(digits) > 4 ? 8 : 4) - len(digits)], digits}, context.temp_allocator)
+	lex_note(l, "the digits take no braces: `%s`", written)
+	lex_fix(l, lo, l.pos + u32(length) + 1, written)
+}
+
+@(private = "file")
 string_literal :: proc(l: ^Lexer) -> Token {
 	lo := l.pos
+	if matches(l, `"""`) {
+		if token, closed := triple_quoted(l); closed {
+			return token
+		}
+	}
 	l.pos += 1
 	valid := true
+	after_unclosed := l.unclosed
+	l.unclosed = false
 	for {
 		if at_literal_end(l) {
-			return unterminated(l, lo, "L0104", "string literal")
+			ended := give_back_ending(l, lo)
+			// The quote that closes a string begun on an earlier line opens none.
+			if after_unclosed {
+				return Token{kind = .Error, lo = lo, hi = l.pos}
+			}
+			l.unclosed = !ended
+			token := unterminated(l, lo, "L0104", "string literal")
+			lex_note(l, "a string literal ends on the line it begins on; one between backticks may span lines")
+			return token
 		}
 		switch peek(l) {
 		case '"':
@@ -690,6 +955,43 @@ string_literal :: proc(l: ^Lexer) -> Token {
 			l.pos += 1
 		}
 	}
+}
+
+// Leaves the `;` that ends the line, and the `)` before it that the text does not open, to
+// the statement an unterminated literal stands in, and returns whether there was one.
+@(private = "file")
+give_back_ending :: proc(l: ^Lexer, lo: u32) -> bool {
+	text := l.src[lo:l.pos]
+	kept := strings.trim_right_space(text)
+	if !strings.has_suffix(kept, ";") {
+		return false
+	}
+	kept = kept[:len(kept) - 1]
+	for strings.has_suffix(kept, ")") && strings.count(kept, ")") > strings.count(kept, "(") {
+		kept = kept[:len(kept) - 1]
+	}
+	l.pos = lo + u32(max(len(kept), 1))
+	return true
+}
+
+// `"""text"""`, which is no literal: two strings never stand side by side.
+@(private = "file")
+triple_quoted :: proc(l: ^Lexer) -> (token: Token, closed: bool) {
+	lo := l.pos
+	length := strings.index(l.src[lo + 3:], `"""`)
+	if length < 0 {
+		return
+	}
+	text := l.src[lo + 3:][:length]
+	l.pos += 3
+	lex_error(l, span_from(l, lo), "L0104", "no string literal begins with `\"\"\"`; one that spans lines is written between backticks")
+	l.pos += u32(length) + 3
+	if strings.index_any(text, "`\\") < 0 {
+		if l.c != nil {
+			add_fix(l.c, "Write it between backticks", Text_Edit{Span{l.file, lo, lo + 3}, "`"}, Text_Edit{Span{l.file, l.pos - 3, l.pos}, "`"})
+		}
+	}
+	return Token{kind = .Error, lo = lo, hi = l.pos}, true
 }
 
 @(private = "file")
@@ -717,7 +1019,7 @@ rune_literal :: proc(l: ^Lexer) -> Token {
 	// Consume a closed but empty literal without scanning past it.
 	if peek(l) == '\'' {
 		l.pos += 1
-		return error_token(l, lo, "L0107", "a character literal holds exactly one character")
+		return error_token(l, lo, "L0107", "a character literal holds exactly one character; an empty string is written `\"\"`")
 	}
 
 	valid := true
@@ -749,6 +1051,9 @@ rune_literal :: proc(l: ^Lexer) -> Token {
 					"L0107",
 					"a character literal holds exactly one character; text is written in double quotes",
 				)
+				if text := l.src[lo + 1:l.pos - 1]; strings.index_any(text, "\"\\") < 0 {
+					lex_fix(l, lo, l.pos, strings.concatenate({"\"", text, "\""}, context.temp_allocator))
+				}
 			}
 		} else if valid {
 			return unterminated(l, lo, "L0106", "character literal")

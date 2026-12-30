@@ -32,6 +32,16 @@ other_spelling :: proc(word: string) -> string {
 		return "a second condition is written `else if (condition) { ... }`"
 	case "match":
 		return "a choice between values is written `switch (value) { case ...: ... }`"
+	case "goto":
+		return "there is no `goto`: leave a loop by `break`, a procedure by `return`, and run cleanup by `defer`"
+	case "fallthrough":
+		return "a `case` never runs into the next one; values that share an arm are listed, `case 1, 2:`"
+	case "unless":
+		return "a negated condition is written `if (!condition) { ... }`"
+	case "orelse":
+		return "a fallback is written `value or_else other`"
+	case "instanceof":
+		return "a union's variant is asked for by a `switch`, or by `if (case .name(value) = subject)`"
 	case "try", "catch", "throw", "raise":
 		return "a failure is a `Result` value: `or_return` passes it on, and `or_else` replaces it"
 	case "and":
@@ -44,6 +54,16 @@ other_spelling :: proc(word: string) -> string {
 		return "a conversion is written `Type(value)`"
 	case "null", "NULL", "nullptr", "None", "undefined":
 		return "a value that may be absent is an `Option(T)`, and `.none` when it is"
+	case "Some", "Just":
+		return "a present value is `.some(value)` where an `Option(T)` is expected"
+	case "Ok", "Err":
+		return "where a `Result(T, E)` is expected, a success is `.ok(value)` and a failure `.err(value)`"
+	case "range":
+		return "the numbers from 0 up to `n` are the range `0 ..< n`"
+	case "enumerate":
+		return INDEXED_SPELLING
+	case "unreachable", "todo", "unimplemented":
+		return "a place that must not be reached calls `panic(\"why\")`"
 	case "True":
 		return "it is written `true`"
 	case "False":
@@ -90,6 +110,8 @@ other_spelling :: proc(word: string) -> string {
 		return "the unsigned integer of the machine's width is `uint`"
 	case "boolean":
 		return "it is written `bool`"
+	case "byte":
+		return "it is written `u8`"
 	case "vector", "Vec", "List":
 		return "a growable array is a `[dynamic]T`"
 	case "dict", "HashMap", "Dictionary":
@@ -98,6 +120,12 @@ other_spelling :: proc(word: string) -> string {
 	return ""
 }
 
+@(private = "file")
+INDEXED_SPELLING :: "a loop numbers its elements by `foreach (index, value in source.indexed())`"
+
+@(private = "file")
+NO_FORMAT_STRING :: "there is no format string: `println(a, b)` prints its arguments, and `to_string(allocator, a, b)` makes text of them"
+
 // The one word that says in Loke what `word` says in another language, or "".
 exact_spelling :: proc(word: string) -> string {
 	switch word {
@@ -105,6 +133,7 @@ exact_spelling :: proc(word: string) -> string {
 	case "False":                return "false"
 	case "this":                 return "self"
 	case "boolean":              return "bool"
+	case "byte":                 return "u8"
 	case "float32":              return "f32"
 	case "float64", "double":    return "f64"
 	case "int8":                 return "i8"
@@ -127,6 +156,20 @@ exact_spelling :: proc(word: string) -> string {
 // only a type could stand there.
 note_unknown_name :: proc(k: ^Checker, name: string, span: Span, types_only := false) {
 	if note_unnamed_import(k.c, name, span) {
+		return
+	}
+	if import_alias(k, "core:fmt") != "" {
+		switch name {
+		case "print", "println":
+			note_bundled_declaration(k, name, span)
+			return
+		case "printf":
+			add_notef(k.c, NO_SPAN, "%s", NO_FORMAT_STRING)
+			return
+		}
+	}
+	if info := type_of(k.c, k.result_type); !types_only && info != nil && info.anonymous_record && struct_field_named(k.c, k.result_type, intern_identifier(k.c, name)) != INVALID_SYMBOL {
+		add_notef(k.c, NO_SPAN, "`%s` is a field of the result, which has no local: `return` takes every field at once", name)
 		return
 	}
 	if hint := other_spelling(name); hint != "" {
@@ -268,6 +311,20 @@ note_text_conversion :: proc(k: ^Checker, found, target: Type_Id) {
 	}
 }
 
+// `T(value)` where Loke has another way to write what it asks for.
+note_refused_conversion :: proc(k: ^Checker, found, target: Type_Id) {
+	kind := underlying_kind(k.c, target)
+	switch {
+	case kind == .Bool:
+		note_number_tested(k, found)
+	case type_is_boolean(k.c, found) && (kind == .Int || kind == .Float):
+		add_notef(k.c, NO_SPAN, "a number is chosen by the `bool`: `1 if value else 0`")
+	case kind == .Struct:
+		// The braces are not in the format string, where `{` is a directive.
+		add_notef(k.c, NO_SPAN, "a value of its fields is written `%s%s`", type_name(k.c, target), "{...}")
+	}
+}
+
 // The bundled packages that declare `name`, which another package reaches only
 // through an import.
 @(private = "file")
@@ -277,8 +334,7 @@ note_bundled_declaration :: proc(k: ^Checker, name: string, span: Span) -> bool 
 		if !declares(bundled, name) {
 			continue
 		}
-		binding := last_path_name(bundled.path)
-		if sym := symbol_of(k.c, lookup_symbol(k.scope, intern_identifier(k.c, binding))); sym != nil && sym.kind == .Package_Alias {
+		if binding := import_alias(k, bundled.path); binding != "" {
 			add_notef(k.c, NO_SPAN, "did you mean `%s.%s`?", binding, name)
 			fix_unqualified(k.c, binding, name, span)
 			return true
@@ -300,6 +356,17 @@ note_bundled_declaration :: proc(k: ^Checker, name: string, span: Span) -> bool 
 	return true
 }
 
+// The name this file imports the bundled package `path` under, or "".
+@(private = "file")
+import_alias :: proc(k: ^Checker, path: string) -> string {
+	for imported in package_of(k.c, k.pkg).imports {
+		if imported.span.file == k.file && imported.alias != "" && package_of(k.c, imported.target).key == path {
+			return imported.alias
+		}
+	}
+	return ""
+}
+
 @(private = "file")
 symbol_names_type :: proc(k: ^Checker, id: Symbol_Id) -> bool {
 	if sym := symbol_of(k.c, id); sym == nil || sym.kind != .Type {
@@ -309,8 +376,9 @@ symbol_names_type :: proc(k: ^Checker, id: Symbol_Id) -> bool {
 }
 
 // The nearest of what `type` holds by name: its fields, variants or members, and
-// what the visible `impl` and `extend` blocks give it.
-note_near_member :: proc(k: ^Checker, type: Type_Id, name: string, span: Span) {
+// what the visible `impl` and `extend` blocks give it. `on_type` says that the name was
+// selected from the type rather than from a value.
+note_near_member :: proc(k: ^Checker, type: Type_Id, name: string, span: Span, on_type := false) {
 	if info := type_of(k.c, type); info != nil && info.adapter_kind == .Indexed && name == ITERATION_ADAPTER_NAMES[.Reversed] {
 		note_indexed_reversal(k, info.key)
 		return
@@ -325,6 +393,10 @@ note_near_member :: proc(k: ^Checker, type: Type_Id, name: string, span: Span) {
 		return
 	}
 	kind := type_kind(k.c, type_underlying(k.c, type))
+	if on_type && (kind == .Enum || kind == .Union) {
+		note_near_field(k, type, name, span)
+		return
+	}
 	if hint := container_spelling(kind, name); hint != "" {
 		add_notef(k.c, NO_SPAN, "%s", hint)
 		return
@@ -367,11 +439,9 @@ note_float_remainder :: proc(k: ^Checker, lhs, rhs: Type_Id) {
 	if name == "" {
 		return
 	}
-	alias := "math"
-	for imported in package_of(k.c, k.pkg).imports {
-		if imported.span.file == k.file && imported.alias != "" && package_of(k.c, imported.target).key == "core:math" {
-			alias = imported.alias
-		}
+	alias := import_alias(k, "core:math")
+	if alias == "" {
+		alias = "math"
 	}
 	add_notef(k.c, NO_SPAN, "`core:math` has the remainder of an `%s` division: `%s.%s(a, b)`", type_name(k.c, type), alias, name)
 }
@@ -397,6 +467,8 @@ container_spelling :: proc(kind: Type_Kind, name: string) -> string {
 		return "the element count, or a text's length in bytes, is `len()`"
 	case "empty", "is_empty":
 		return "a container is empty when `len() == 0`"
+	case "enumerate":
+		return INDEXED_SPELLING
 	}
 	#partial switch kind {
 	case .String, .String_View, .Untyped_String:
@@ -430,7 +502,42 @@ container_spelling :: proc(kind: Type_Kind, name: string) -> string {
 note_near_field :: proc(k: ^Checker, type: Type_Id, name: string, span: Span) {
 	near := near_name(name)
 	consider_fields(k, &near, type)
-	note_near_name(k.c, near, span)
+	if near.best != "" {
+		note_near_name(k.c, near, span)
+		return
+	}
+	info := underlying_info(k.c, type)
+	if info == nil {
+		return
+	}
+	names := info.variant_names
+	if len(names) == 0 {
+		names = make([]Identifier_Id, len(info.fields), context.temp_allocator)
+		for id, index in info.fields {
+			if sym := symbol_of(k.c, id); sym.kind != .Enum_Member && !member_is_visible(k, sym) {
+				return
+			} else {
+				names[index] = sym.name
+			}
+		}
+	}
+	note_names(k, "it has", names)
+}
+
+// Every name there is to choose from, where they are few and none is near.
+@(private = "file")
+note_names :: proc(k: ^Checker, lead: string, ids: []Identifier_Id) {
+	if len(ids) == 0 || len(ids) > RELATED_NAMES {
+		return
+	}
+	names := make([]string, len(ids), context.temp_allocator)
+	for id, index in ids {
+		names[index] = identifier_text(k.c, id)
+		if names[index] == "" || strings.index_byte(names[index], '$') >= 0 {
+			return
+		}
+	}
+	add_notef(k.c, NO_SPAN, "%s `%s`", lead, strings.join(names, "`, `", context.temp_allocator))
 }
 
 // `impl Stack(T)`, whose subject is a pattern that binds `T`.
@@ -463,17 +570,58 @@ note_prefix_step :: proc(c: ^Compiler, e: Expr) {
 	add_fix(c, fmt.tprintf("Write `%s`", step[1:]), Text_Edit{Span{place.file, outer.span.lo, place.lo}, ""}, Text_Edit{end_of(place), step})
 }
 
+// What Loke writes for `name`, in lower case, which another language's library declares in
+// the package it calls as the bundled one at `path`, or "".
+@(private = "file")
+package_spelling :: proc(path, name: string) -> string {
+	switch path {
+	case "core:fmt":
+		switch name {
+		case "printf", "printfln", "fprintf", "eprintf", "sprintf", "sprint", "sprintln", "format":
+			return NO_FORMAT_STRING
+		case "scan", "scanf", "scanln", "input", "readln", "read_line":
+			return "`core:term` reads a line from the console: `term.read_line`"
+		}
+	case "core:os", "core:io":
+		switch name {
+		case "stdin", "stdout", "stderr":
+			return "`core:term` has the console's streams: `term.stdin()`, `term.stdout()`, and `term.stderr()`"
+		case "open", "create", "readfile", "read_file", "read_entire_file", "writefile", "write_file", "write_entire_file", "remove", "rename", "exists":
+			return "files are in `core:fs`, as in `fs.read_text` and `fs.write_text`"
+		case "getenv", "get_env", "lookup_env", "lookupenv":
+			return "`core:os` reads an environment variable by `os.get_environment`"
+		}
+	case "core:strconv":
+		switch name {
+		case "atoi", "stoi", "parseint":
+			return "a number is read from text by `strconv.parse_int(text)`"
+		case "atof", "parsefloat", "parse_float":
+			return "a number is read from text by `strconv.parse_f64(text)`"
+		case "itoa", "formatint", "ftoa":
+			return "`core:fmt` writes a value as text: `fmt.to_string(allocator, value)`"
+		}
+	}
+	return ""
+}
+
+// `f;`, which names a procedure and does not run it.
+note_uncalled_procedure :: proc(c: ^Compiler, e: Expr) {
+	type := expr_base(e).type
+	if type_kind(c, type) != .Proc || !written_as_place(e) {
+		return
+	}
+	takes_none := len(type_of(c, type).parameters) == 0
+	add_notef(c, NO_SPAN, "a procedure runs where it is called: `%s(%s)`", source_text(c, e), takes_none ? "" : "...")
+	if takes_none {
+		fix_followed(c, e, "()")
+	}
+}
+
 // The nearest name `pkg` exports.
 note_near_export :: proc(k: ^Checker, pkg: ^Package, name: string, span: Span) {
-	switch name {
-	case "printf", "fprintf", "sprintf", "sprint", "format":
-		if pkg.key == "core:fmt" {
-			add_notef(
-				k.c, NO_SPAN,
-				"there is no format string: `println(a, b)` prints its arguments, and `to_string(allocator, a, b)` makes text of them",
-			)
-			return
-		}
+	if hint := package_spelling(pkg.key, strings.to_lower(name, context.temp_allocator)); hint != "" {
+		add_notef(k.c, NO_SPAN, "%s", hint)
+		return
 	}
 	near := near_name(name)
 	related := make([dynamic]string, context.temp_allocator)
@@ -525,15 +673,32 @@ share_a_word :: proc(a, b: string) -> bool {
 	return false
 }
 
+// The nearest attribute that `pos` takes.
+note_near_attribute :: proc(c: ^Compiler, name: Name, pos: Attr_Pos) {
+	near := near_name(name.text)
+	for candidate in ATTRIBUTE_NAMES {
+		if spec, _ := attribute_spec(candidate); pos in spec.positions {
+			consider_name(&near, candidate)
+		}
+	}
+	note_near_name(c, near, name.span)
+}
+
 // The nearest parameter of the procedure a call named.
 note_near_parameter :: proc(k: ^Checker, parameters: []Symbol_Id, name: string, span: Span) {
 	near := near_name(name)
+	names := make([dynamic]Identifier_Id, context.temp_allocator)
 	for id in parameters {
 		if sym := symbol_of(k.c, id); sym != nil {
 			consider_name(&near, identifier_text(k.c, sym.name))
+			append(&names, sym.name)
 		}
 	}
-	note_near_name(k.c, near, span)
+	if near.best != "" {
+		note_near_name(k.c, near, span)
+	} else {
+		note_names(k, "it takes", names[:])
+	}
 }
 
 @(private = "file")
@@ -567,6 +732,11 @@ consider_members :: proc(k: ^Checker, near: ^Near_Name, members: []Symbol_Id) {
 // how what a failable result holds is taken out. `e` is the value, where one is written.
 note_wrapped_value :: proc(k: ^Checker, given, target: Type_Id, e: Expr = nil) {
 	if type_is_union(k.c, target) {
+		// `Shape.circle`, which without a payload is the procedure that takes one.
+		if constructor, selected := e.(^Expr_Selector); selected && constructor.variant_union == target && type_kind(k.c, given) == .Proc {
+			add_notef(k.c, NO_SPAN, "`%s` carries a payload: write `%s(value)`", source_text(k.c, e), source_text(k.c, e))
+			return
+		}
 		info := underlying_info(k.c, target)
 		found := -1
 		for payload, index in info.variants {
@@ -629,10 +799,11 @@ constant_kind_suits :: proc(c: ^Compiler, constant, target: Type_Id) -> bool {
 
 // What two operands of different kinds need: arithmetic what a union holds, any other
 // use the other side in the union's variant, and text its conversion or a call that joins.
-note_operand_kinds :: proc(k: ^Checker, lhs, rhs: Type_Id, op: Token_Kind) {
+note_operand_kinds :: proc(k: ^Checker, lhs, rhs: Expr, op: Token_Kind) {
 	compares := comparison_operator(op)
-	for pair in ([2][2]Type_Id{{lhs, rhs}, {rhs, lhs}}) {
-		side, other := pair[0], pair[1]
+	for pair in ([2][2]Expr{{lhs, rhs}, {rhs, lhs}}) {
+		side, other := expr_base(pair[0]).type, expr_base(pair[1]).type
+		note_uncalled(k, pair[0], default_type(k.c, other))
 		switch {
 		case type_is_union(k.c, side) && (compares || op == .Question):
 			note_wrapped_value(k, other, side)
@@ -647,9 +818,163 @@ note_operand_kinds :: proc(k: ^Checker, lhs, rhs: Type_Id, op: Token_Kind) {
 	}
 }
 
-// The declared name nearest to `written`: the fewest single letters added, left
+// Two operands of different number types, which meet only where one is converted: to the
+// type that holds every value of the other, or else to either. A `distinct` type is
+// converted from, not to, since it has none of the operators of what it wraps.
+note_mixed_numbers :: proc(k: ^Checker, lhs, rhs: Expr, op: Token_Kind) {
+	left, right := expr_base(lhs).type, expr_base(rhs).type
+	if type_is_untyped(k.c, left) || type_is_untyped(k.c, right) || !type_is_numeric(k.c, left) || !type_is_numeric(k.c, right) {
+		return
+	}
+	converts :: proc(c: ^Compiler, from, to: Type_Id, op: Token_Kind) -> bool {
+		// A float converted to an integer loses what a mixed operation needs.
+		return type_kind(c, to) != .Distinct && convertible(c, from, to) && (type_is_float(c, to) || !type_is_float(c, from)) &&
+		       (op == .Question || comparison_operator(op) || builtin_operator_applies(c, op, to))
+	}
+	to_right, to_left := converts(k.c, left, right, op), converts(k.c, right, left, op)
+	if to_right && to_left {
+		if number_type_holds(k.c, right, left) {
+			to_left = false
+		} else if number_type_holds(k.c, left, right) {
+			to_right = false
+		}
+	}
+	first := fmt.tprintf("`%s(%s)`", type_name(k.c, right), source_excerpt(k.c, lhs))
+	second := fmt.tprintf("`%s(%s)`", type_name(k.c, left), source_excerpt(k.c, rhs))
+	switch {
+	case to_right && to_left:
+		add_notef(k.c, NO_SPAN, "a conversion is written: %s or %s", first, second)
+	case to_right || to_left:
+		add_notef(k.c, NO_SPAN, "a conversion is written: %s", to_right ? first : second)
+	}
+	if to_right {
+		fix_converted(k, lhs, right)
+	}
+	if to_left {
+		fix_converted(k, rhs, left)
+	}
+}
+
+// Whether `type` is the one to convert a `given` to: a float of as many bits as any
+// float, or an integer type with every value of the integer or rune type `given`.
+@(private = "file")
+number_type_holds :: proc(c: ^Compiler, type, given: Type_Id) -> bool {
+	#partial switch underlying_kind(c, type) {
+	case .Float:
+		return !type_is_float(c, given) || type_bits(c, type) >= type_bits(c, given)
+	case .Int:
+		needed := type_bits(c, given)
+		if type_signed(c, type) && !type_signed(c, given) {
+			needed += 1
+		}
+		return type_bits(c, type) >= needed && (type_signed(c, type) || !type_signed(c, given))
+	}
+	return false
+}
+
+// A procedure where the value a call of it gives belongs.
+note_uncalled :: proc(k: ^Checker, e: Expr, target: Type_Id) {
+	if constructor, selected := e.(^Expr_Selector); selected && constructor.variant_union != INVALID_TYPE {
+		return // `note_wrapped_value` says that the variant carries a payload
+	}
+	info := underlying_info(k.c, expr_base(e).type)
+	if info == nil || info.kind != .Proc || info.result == INVALID_TYPE || !written_as_place(e) ||
+	   !value_may_be(k.c, info.result, target) {
+		return
+	}
+	takes := len(info.parameters) > 0
+	add_notef(k.c, NO_SPAN, "this is the procedure itself; its result is `%s(%s)`", source_excerpt(k.c, e), takes ? "..." : "")
+	if !takes {
+		fix_followed(k.c, e, "()")
+	}
+}
+
+// A number where only a `bool` can stand.
+note_number_tested :: proc(k: ^Checker, type: Type_Id) {
+	if type_is_integer(k.c, type) || type_is_float(k.c, type) {
+		add_notef(k.c, NO_SPAN, "a number is compared, as in `value != 0`")
+	}
+}
+
+// `value.name(...)`, where `name` is a procedure here that takes such a value first.
+note_free_procedure :: proc(k: ^Checker, v: ^Expr_Selector, given: Type_Id) {
+	sym := symbol_of(k.c, lookup_symbol(k.scope, name_identifier(k.c, v.name)))
+	if sym == nil || sym.kind != .Proc || len(sym.params) == 0 {
+		return
+	}
+	info := underlying_info(k.c, sym.proc_type)
+	if info == nil || info.kind != .Proc {
+		return
+	}
+	marker := ""
+	if param_mode_at(info, 0) == .Inout {
+		marker = "inout "
+	}
+	if marker == "" ? value_may_be(k.c, given, sym.params[0]) : given == sym.params[0] {
+		more := len(sym.params) > 1 ? ", ..." : ""
+		add_notef(
+			k.c, sym.span, "`%s` is a procedure, not a method: it is called as `%s(%s%s%s)`",
+			v.name.text, v.name.text, marker, source_excerpt(k.c, v.operand), more,
+		)
+	}
+}
+
+// How a type declared in this package gets an operator it lacks (design.md "Operator
+// declarations"). A generic one's block binds its parameters, which this does not write.
+note_own_operator :: proc(k: ^Checker, op: Token_Kind, type: Type_Id) {
+	info := type_of(k.c, type)
+	if info == nil || info.instance_of != INVALID_SYMBOL {
+		return
+	}
+	declared := symbol_of(k.c, info.symbol)
+	if declared == nil || declared.pkg != k.pkg || type_spelling_here(k, type) == "" {
+		return
+	}
+	#partial switch op {
+	case .Eq_Eq, .Lt, .Plus, .Minus, .Star, .Slash, .Percent:
+	case:
+		return
+	}
+	name, symbol := type_name(k.c, type), operator_text(op)
+	#partial switch info.kind {
+	case .Distinct:
+		if builtin_operator_applies(k.c, op, info.element) {
+			add_notef(k.c, NO_SPAN, "`delegate(%s);` in an `impl %s` block gives it the `%s` of `%s`", symbol, name, symbol, type_name(k.c, info.element))
+		}
+	case .Struct, .Union:
+		result := comparison_operator(op) ? "bool" : name
+		add_notef(
+			k.c, NO_SPAN, "an `impl %s` block can declare it: `name :: operator(%s) proc(left, right: %s) -> %s %s`",
+			name, symbol, name, result, "{ ... }",
+		)
+	}
+}
+
+// Which field keeps a record from being compared field by field.
+note_incomparable_field :: proc(k: ^Checker, type: Type_Id) {
+	info := underlying_info(k.c, type)
+	if info == nil || info.kind != .Struct {
+		return
+	}
+	for field in info.fields {
+		if sym := symbol_of(k.c, field); !type_is_comparable(k.c, sym.type) {
+			add_notef(k.c, NO_SPAN, "it is compared field by field, and `%s: %s` is not comparable", identifier_text(k.c, sym.name), type_name(k.c, sym.type))
+			return
+		}
+	}
+}
+
+// The candidate nearest to `written`, or "": the fewest single letters added, left
 // out, replaced, or swapped with a neighbour, then the first in byte order, so
 // the order candidates come in decides nothing.
+nearest_name :: proc(written: string, candidates: []string) -> string {
+	near := near_name(written)
+	for candidate in candidates {
+		consider_name(&near, candidate)
+	}
+	return near.best
+}
+
 @(private = "file")
 Near_Name :: struct {
 	written, best: string,
@@ -739,6 +1064,7 @@ note_missing_import :: proc(c: ^Compiler, path: string, at: Span) {
 	name := last_path_name(path)
 	meant := strings.contains(path, ":") ? "" : package_nearby(c, path, at)
 	if meant == "" && strings.has_prefix(path, ".") {
+		note_imported_file(c, path, at)
 		return
 	}
 	if meant == "" {
@@ -754,12 +1080,31 @@ note_missing_import :: proc(c: ^Compiler, path: string, at: Span) {
 			}
 		}
 	}
-	if meant != "" {
+	if meant == "" {
+		note_imported_file(c, path, at)
+	} else {
 		add_notef(c, NO_SPAN, "did you mean `import \"%s\";`?", meant)
 		if quote := strings.index_byte(span_text(c, at), '"'); quote >= 0 {
 			lo := at.lo + u32(quote)
 			fix_with(c, Span{at.file, lo, lo + u32(len(path)) + 2}, fmt.tprintf("\"%s\"", meant))
 		}
+	}
+}
+
+// An import that names a source file, with its extension or without.
+@(private = "file")
+note_imported_file :: proc(c: ^Compiler, path: string, at: Span) {
+	source := span_source(c, at)
+	if source == nil {
+		return
+	}
+	file := strings.concatenate({strings.trim_suffix(path, ".loke"), ".loke"}, context.temp_allocator)
+	if !os.is_file(join_path({path_dir(source.path, context.temp_allocator), file}, context.temp_allocator)) {
+		return
+	}
+	add_notef(c, NO_SPAN, "`%s` is a file, and an import names the directory of a package", file)
+	if !strings.contains_rune(strings.trim_prefix(file, "./"), '/') {
+		add_notef(c, NO_SPAN, "the files of one directory are one package, which `lokec <directory>` builds together, and need no import of each other")
 	}
 }
 

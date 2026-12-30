@@ -6,7 +6,7 @@ L0614
 cannot borrow `count`: it is reached through a packed struct
 L0392
 @66:2
-a `$` parameter needs a compile-time constant argument
+`fence` does not apply: `$order` needs a value known at compile time
 L0503
 @92:12
 `Atomic(int)` is move-only

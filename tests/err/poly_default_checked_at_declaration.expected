@@ -1,6 +1,6 @@
 L0310
 @6:36
-this constant is not a value of `int`
+a `string` constant is not a value of `int`
 L0306
 @7:36
 unknown type `Nowhere`
@@ -9,10 +9,10 @@ L0352
 300 is not representable by `u8`
 L0310
 @9:42
-this constant is not a value of `int`
+a `string` constant is not a value of `int`
 L0310
 @14:34
-this constant is not a value of `int`
+a `string` constant is not a value of `int`
 L0310
 @18:36
 cannot pass `Mode` as `string`

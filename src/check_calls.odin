@@ -199,6 +199,10 @@ report_not_callable :: proc(k: ^Checker, v: ^Expr_Call, callee_type: Type_Id) {
 		return
 	}
 	errorf(k.c, expr_span(v.callee), "L0320", "`%s` is not callable", type_name(k.c, callee_type))
+	if is_sel && len(v.args) == 0 && sel.resolution.kind == .Field {
+		add_notef(k.c, NO_SPAN, "`%s` is a field, which is read without `()`", sel.name.text)
+		fix_with(k.c, v.span, source_text(k.c, v.callee))
+	}
 	if field := symbol_of(k.c, field_named(k.c, callee_type, intern_identifier(k.c, "call"))); field != nil {
 		add_notef(k.c, field.span, "this `call` is a field; only a `call` method makes a value callable")
 	}
@@ -517,11 +521,14 @@ check_method_call :: proc(k: ^Checker, v: ^Expr_Call, sel: ^Expr_Selector, writt
 	// A place receiver that every candidate consumes needs `move`; say so directly
 	// rather than as a failed overload match.
 	if !expression_is_owned_argument(receiver) && all_candidates_take(k, candidates, .Move) {
-		errorf(
-			k.c, expr_span(receiver), "L0501",
-			"`%s` consumes its receiver, so the call is written `move(...).%s(...)`",
-			sel.name.text, sel.name.text,
-		)
+		taking := how_to_take(k, receiver)
+		if taking.form != "" {
+			errorf(k.c, expr_span(receiver), "L0501", "`%s` consumes its receiver, so the call is written `%s.%s(...)`", sel.name.text, taking.form, sel.name.text)
+		} else {
+			errorf(k.c, expr_span(receiver), "L0501", "`%s` consumes its receiver, which this procedure does not own", sel.name.text)
+		}
+		note_not_taken(k, taking)
+		fix_moved(k.c, receiver)
 		return
 	}
 	// A mutating receiver is passed by address, so it must be an assignable place
@@ -755,11 +762,19 @@ bind_written_argument :: proc(
 	if (expected == .Inout) != (arg.mode == .Inout) {
 		if expected == .Inout {
 			errorf(k.c, arg.span, "L0370", "this parameter is `inout`; write `inout` at the call site")
+			borrow, is_borrow := arg.value.(^Expr_Unary)
 			if arg.mode == .Value && written_as_place(arg.value) {
 				fix_wrapped(k.c, arg.value, "inout ", "")
+			} else if is_borrow && borrow.op == .Amp && type_kind(k.c, target) != .Pointer && written_as_place(borrow.operand) {
+				add_notef(k.c, NO_SPAN, "it takes the variable, not a pointer to it: `inout %s`", source_excerpt(k.c, borrow.operand))
+				fix_with(k.c, arg.span, fmt.tprintf("inout %s", source_text(k.c, borrow.operand)))
 			}
 		} else {
 			errorf(k.c, arg.span, "L0370", "this parameter is not `inout`")
+			if info := type_of(k.c, target); arg.mode == .Inout && info != nil && info.kind == .Pointer {
+				sign := info.mutable ? "&mut " : "&"
+				add_notef(k.c, NO_SPAN, "it takes a pointer, `%s`, which is written `%s%s`", type_name(k.c, target), sign, source_excerpt(k.c, arg.value))
+			}
 		}
 		return arg.value, false
 	}
@@ -869,6 +884,9 @@ fill_defaults :: proc(
 			}
 			if parameter != nil {
 				errorf(k.c, v.span, "L0322", "missing an argument for `%s`", identifier_text(k.c, parameter.name))
+				if sel, is_selector := v.callee.(^Expr_Selector); is_selector && index == 0 && declared.has_receiver {
+					add_notef(k.c, NO_SPAN, "`%s` is a method, which is called on a value: `value.%s(...)`", sel.name.text, sel.name.text)
+				}
 			} else {
 				report_argument_count(k, v.span, len(bound) - from, written, at_least = variadic)
 			}
@@ -1331,6 +1349,7 @@ check_conversion_hook_call :: proc(k: ^Checker, v: ^Expr_Call, target: Type_Id) 
 			add_notef(k.c, v.span, "use `%s.from_utf8(bytes)`, which returns `Option(%s)`", type_name(k.c, target), type_name(k.c, target))
 		} else {
 			note_text_conversion(k, attempted, target)
+			note_refused_conversion(k, attempted, target)
 		}
 		return
 	}
@@ -1490,7 +1509,14 @@ check_pack_operands :: proc(k: ^Checker, args: []Argument, pack_type: Type_Id, p
 			ok = false
 			continue
 		}
+		mark := len(k.c.diagnostics)
 		value, passed := pass_variadic_element(k, arg.value, element, prechecked)
+		if given := expr_base(arg.value).type; !passed && errors_since(k.c, mark) && given != INVALID_TYPE {
+			if spread, _ := variadic_spread_type(k.c, given, pack_type); assignable(k.c, given, spread) {
+				add_notef(k.c, NO_SPAN, "`..%s` passes each of its elements", source_excerpt(k.c, arg.value))
+				fix_wrapped(k.c, arg.value, "..", "")
+			}
+		}
 		append(&operands, Pack_Operand{value, false})
 		// Managed or not: a pack copies what it is given.
 		classify_copy_cost(k, value, element, .Variadic)

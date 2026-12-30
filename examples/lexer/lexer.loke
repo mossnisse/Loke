@@ -58,9 +58,15 @@ lex :: proc(text: string_view, found: inout [dynamic]Diagnostic) -> [dynamic]Tok
 	tokens: [dynamic]Token = {};
 	src := text.bytes();
 	at := 0;
+	unclosed := false; // the last string literal ran on into the next line
 	for (;;) {
+		before := found.len();
 		at = skip_trivia(src, at, inout found);
-		token := next_token(src, at, inout found);
+		// What an unterminated comment took is missing from the tokens.
+		if (found.len() > before && found[found.len() - 1].code == "L0103") {
+			tokens.append({.Error, at, at});
+		}
+		token := next_token(src, at, inout unclosed, inout found);
 		tokens.append(token);
 		if (token.kind == .EOF) { return tokens; }
 		at = token.hi;
@@ -130,10 +136,95 @@ skip_trivia :: proc(src: []u8, from: int, found: inout [dynamic]Diagnostic) -> i
 			} else {
 				return at;
 			}
+		case '#':
+			end := foreign_line(src, at);
+			if (end == at) { return at; }
+			error(inout found, "L0101", at);
+			at = end;
+		case 0x80 ..= 0xff:
+			end := stray_space(src, at);
+			if (end == at) { return at; }
+			error(inout found, "L0102", at);
+			at = end;
 		case: return at;
 		}
 	}
 	return at;
+}
+
+// The end of the line that begins at `at` where it is a comment or a preprocessor line of
+// another language, `# text` or `#include <stdio.h>`, and `at` where it is not.
+foreign_line :: proc(src: []u8, at: int) -> int {
+	end := at;
+	for (!at_literal_end(src, end)) { end += 1; }
+	word := ident_end(src, at + 1);
+	switch (string_view.from_utf8(src[at + 1:word]) or_else "") {
+	case "":
+		next := peek(src, word);
+		if (at_literal_end(src, word) || next == ' ' || next == '\t' || next == '!' || next == '#') { return end; }
+		return at;
+	case "include", "define", "if", "ifdef", "ifndef", "else", "elif", "endif", "undef", "pragma":
+		return end;
+	case:
+		return at;
+	}
+}
+
+// The character at `at`, which starts one, and where it ends. The text is UTF-8.
+decode_at :: proc(src: []u8, at: int) -> (value: u32, end: int) {
+	lead := u32(src[at]);
+	if (lead < 0x80) { return {lead, at + 1}; }
+	count := 2 if lead < 0xe0 else (3 if lead < 0xf0 else 4);
+	value := lead & (u32(0xff) >> u32(count + 1));
+	for (i := 1; i < count; i += 1) { value = value << 6 | u32(src[at + i] & 0x3f); }
+	return {value, at + count};
+}
+
+// The end of the spaces and invisible marks at `at`, a run of one character, or `at`.
+stray_space :: proc(src: []u8, at: int) -> int {
+	first, after := decode_at(src, at);
+	switch (first) {
+	case 0xa0, 0x1680, 0x2000 ..= 0x200f, 0x2028, 0x2029, 0x202f, 0x205f, 0x2060, 0x3000, 0xfeff:
+	case: return at;
+	}
+	end := after;
+	for (end < src.len()) {
+		next, following := decode_at(src, end);
+		if (next != first) { break; }
+		end = following;
+	}
+	return end;
+}
+
+// Whether a character outside ASCII belongs to a word: all but the signs for
+// multiplication and division, and the blocks of punctuation, symbols, and emoji.
+foreign_letter :: proc(found: u32) -> bool {
+	return (found >= 0xc0 && found < 0x2000 && found != 0xd7 && found != 0xf7) || (found >= 0x3040 && found < 0xfe00);
+}
+
+// A token that holds a character outside ASCII at `at`: a whole name, text between
+// typographic quotes, or that character alone.
+non_ascii :: proc(src: []u8, lo: int, at: int, found: inout [dynamic]Diagnostic) -> Token {
+	error(inout found, "L0102", at);
+	first, after := decode_at(src, at);
+	end := after;
+	if (foreign_letter(first)) {
+		for (end < src.len()) {
+			next, following := decode_at(src, end);
+			if (!foreign_letter(next) && !(next < 0x80 && is_ident_part(u8(next)))) { break; }
+			end = following;
+		}
+	} else if (first >= 0x201c && first <= 0x201e) {
+		for (close := end; !at_literal_end(src, close);) {
+			next, following := decode_at(src, close);
+			close = following;
+			if (next == '"' || next == 0x201c || next == 0x201d) {
+				end = following;
+				break;
+			}
+		}
+	}
+	return {.Error, lo, end};
 }
 
 // Block comments nest, so this counts depth rather than scanning for the first
@@ -157,24 +248,27 @@ block_comment :: proc(src: []u8, from: int, found: inout [dynamic]Diagnostic) ->
 	return at;
 }
 
-next_token :: proc(src: []u8, lo: int, found: inout [dynamic]Diagnostic) -> Token {
+next_token :: proc(src: []u8, lo: int, unclosed: inout bool, found: inout [dynamic]Diagnostic) -> Token {
 	if (lo >= src.len()) { return {.EOF, lo, lo}; }
 	ch := src[lo];
 	if (is_ident_start(ch)) {
 		hi := ident_end(src, lo);
+		if (peek(src, hi) >= 0x80) {
+			next, _ := decode_at(src, hi);
+			if (foreign_letter(next)) { return non_ascii(src, lo, hi, inout found); }
+		}
 		return {keyword(src, lo, hi), lo, hi};
 	}
 	if (is_digit(ch)) { return number(src, lo, inout found); }
-	if (ch == '"') { return string_literal(src, lo, inout found); }
+	if (ch == '"') { return string_literal(src, lo, inout unclosed, inout found); }
 	if (ch == '`') { return raw_string_literal(src, lo, inout found); }
 	if (ch == '\'') { return rune_literal(src, lo, inout found); }
-	if (ch >= 0x80) {
-		// Everything outside strings, comments and rune literals is ASCII.
-		at := lo + 1;
-		for (at < src.len() && src[at] >= 0x80) { at += 1; }
-		error(inout found, "L0102", lo);
-		return {.Error, lo, at};
+	if (ch == '#') {
+		error(inout found, "L0101", lo);
+		return {.Error, lo, ident_end(src, lo + 1)};
 	}
+	// Everything outside strings, comments and rune literals is ASCII.
+	if (ch >= 0x80) { return non_ascii(src, lo, lo, inout found); }
 	return punctuation(src, lo, inout found);
 }
 
@@ -271,6 +365,13 @@ number :: proc(src: []u8, lo: int, found: inout [dynamic]Diagnostic) -> Token {
 // two tokens; consuming the tail keeps the parser from tripping over a stray
 // identifier a line later.
 number_end :: proc(src: []u8, lo: int, at: int, kind: Kind, found: inout [dynamic]Diagnostic) -> Token {
+	if (peek(src, at) == '\'' && is_digit(peek(src, at + 1))) {
+		// `1'000`, digits grouped as another language groups them.
+		end := at;
+		for (peek(src, end) == '\'' && is_digit(peek(src, end + 1))) { end = ident_end(src, end + 1); }
+		error(inout found, "L0113", lo);
+		return {.Error, lo, end};
+	}
 	if (!is_ident_part(peek(src, at))) { return {kind, lo, at}; }
 	error(inout found, "L0113", lo);
 	return {.Error, lo, ident_end(src, at)};
@@ -315,13 +416,29 @@ escape :: proc(src: []u8, lo: int, found: inout [dynamic]Diagnostic) -> (end: in
 	}
 }
 
-string_literal :: proc(src: []u8, lo: int, found: inout [dynamic]Diagnostic) -> Token {
+string_literal :: proc(src: []u8, lo: int, unclosed: inout bool, found: inout [dynamic]Diagnostic) -> Token {
+	if (matches(src, lo, `"""`)) {
+		// `"""text"""`, which is no literal: two strings never stand side by side.
+		for (end := lo + 3; end + 3 <= src.len(); end += 1) {
+			if (matches(src, end, `"""`)) {
+				error(inout found, "L0104", lo);
+				return {.Error, lo, end + 3};
+			}
+		}
+	}
 	at := lo + 1;
 	valid := true;
+	after_unclosed := unclosed;
+	unclosed = false;
 	for (;;) {
 		if (at_literal_end(src, at)) {
-			error(inout found, "L0104", lo);
-			return {.Error, lo, at};
+			end := given_back(src, lo, at);
+			// The quote that closes a string begun on an earlier line opens none.
+			if (!after_unclosed) {
+				unclosed = end == at;
+				error(inout found, "L0104", lo);
+			}
+			return {.Error, lo, end};
 		}
 		if (src[at] == '"') { return {Kind.String if valid else .Error, lo, at + 1}; }
 		if (src[at] == '\\') {
@@ -334,6 +451,25 @@ string_literal :: proc(src: []u8, lo: int, found: inout [dynamic]Diagnostic) -> 
 			at += 1;
 		}
 	}
+}
+
+// Where an unterminated string that its line ends at `end` stops: before the `;` that
+// ends the line, and the `)` before it that the text does not open.
+given_back :: proc(src: []u8, lo: int, end: int) -> int {
+	at := end;
+	for (at > lo && (src[at - 1] == ' ' || src[at - 1] == '\t')) { at -= 1; }
+	if (src[at - 1] != ';') { return end; }
+	at -= 1;
+	surplus := 0;
+	foreach (ch in src[lo:at]) {
+		if (ch == ')') { surplus += 1; }
+		if (ch == '(') { surplus -= 1; }
+	}
+	for (surplus > 0 && src[at - 1] == ')') {
+		at -= 1;
+		surplus -= 1;
+	}
+	return at;
 }
 
 raw_string_literal :: proc(src: []u8, lo: int, found: inout [dynamic]Diagnostic) -> Token {

@@ -6,7 +6,7 @@ L0526
 this slice cannot be returned: the temporary it borrows ends when this procedure returns
 L0526
 @21:9
-this pointer cannot be returned: `value` ends when this procedure returns
+this pointer cannot be returned: `value` is a parameter, lent only for the call
 L0526
 @27:9
 this pointer cannot be returned: the temporary it borrows ends when this procedure returns
@@ -18,16 +18,16 @@ L0526
 this slice cannot be returned: the temporary it borrows ends when this procedure returns
 L0526
 @54:9
-this slice cannot be returned: `pair` ends when this procedure returns
+this slice cannot be returned: `pair` is a parameter, lent only for the call
 L0526
 @66:9
-this pointer cannot be returned: `value` ends when this procedure returns
+this pointer cannot be returned: `value` is a parameter, lent only for the call
 L0526
 @70:9
-this slice cannot be returned: `values` ends when this procedure returns
+this slice cannot be returned: `values` is a parameter, lent only for the call
 L0526
 @77:9
-this slice cannot be returned: `bag` ends when this procedure returns
+this slice cannot be returned: `bag` is a parameter, lent only for the call
 L0526
 @81:9
 this string view cannot be returned: `text` ends when this procedure returns

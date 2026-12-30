@@ -3,10 +3,10 @@ L0512
 `t` cannot be modified here: a read-only borrow of it is still in use
 L0526
 @23:9
-this borrow cannot be returned: `t` ends when this procedure returns
+this borrow cannot be returned: `t` is a parameter, lent only for the call
 L0526
 @28:9
-this borrow cannot be returned: `t` ends when this procedure returns
+this borrow cannot be returned: `t` is a parameter, lent only for the call
 L0526
 @36:9
 this slice cannot be returned: `numbers` ends when this procedure returns

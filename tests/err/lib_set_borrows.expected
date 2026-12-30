@@ -1,6 +1,6 @@
 L0512
 @11:24
-`s` cannot be modified here: a read-only iterator of it is still in use
+`s` cannot be modified here: the `foreach` over it is still running
 L0512
 @16:2
 `s` cannot be modified here: a read-only borrow of it is still in use
@@ -9,7 +9,7 @@ L0512
 `s` cannot be modified here: a read-only borrow of it is still in use
 L0511
 @25:43
-this write of `s` is not compatible with the reserved borrow of it that is still in use
+`s` cannot be borrowed mutably here: a reserved borrow of it is still in use
 L0513
 @34:6
 this string view is used after `local`, the local it borrows, has ended

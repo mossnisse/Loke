@@ -2967,3 +2967,13 @@ test_snippet_window :: proc(t: ^testing.T) {
 		testing.expectf(t, lo % 2 == 0 && hi % 2 == 0, "%d..%d cuts a character", lo, hi)
 	}
 }
+
+// `ATTRIBUTE_NAMES`, which a misspelled attribute is compared with, holds no name that
+// `attribute_spec` refuses.
+@(test)
+attribute_names_are_attributes :: proc(t: ^testing.T) {
+	for name in ATTRIBUTE_NAMES {
+		_, known := attribute_spec(name)
+		testing.expectf(t, known, "`%s` is no attribute", name)
+	}
+}

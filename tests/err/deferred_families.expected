@@ -1,6 +1,6 @@
 L0441
 @15:1
-compile-time metadata
+`Trait` is an interface, not the type of a value; `dyn Trait` is a view of any value that satisfies it
 L0576
 @18:17
 which file-scope storage cannot do

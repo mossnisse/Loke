@@ -1,18 +1,18 @@
 L0392
 @14:2
-no overload of `sort` applies to these arguments
+`sort` does not take these arguments
 L0392
 @15:2
-no overload of `reverse_sort` applies to these arguments
+`reverse_sort` does not take these arguments
 L0392
 @16:2
-no overload of `fill` applies to these arguments
+`fill` does not take these arguments
 L0392
 @17:2
-no overload of `swap` applies to these arguments
+`swap` does not take these arguments
 L0392
 @18:2
-no overload of `reverse` applies to these arguments
+`reverse` does not take these arguments
 L0444
 @22:2
 does not satisfy `Ordered(Not_Ordered)`

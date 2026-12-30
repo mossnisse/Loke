@@ -12,16 +12,16 @@ L0363
 `[]int` has no field or member `swap`
 L0392
 @24:2
-no overload of `swap` applies to these arguments
+`swap` does not take these arguments
 L0392
 @31:2
-no overload of `partition` applies to these arguments
+`partition` does not take these arguments
 L0392
 @32:2
-no overload of `select_nth` applies to these arguments
+`select_nth` does not take these arguments
 L0392
 @33:2
-no overload of `select_nth_by` applies to these arguments
+`select_nth_by` does not take these arguments
 L0512
 @41:2
 `numbers` cannot be modified here

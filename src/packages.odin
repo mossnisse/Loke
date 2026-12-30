@@ -379,9 +379,12 @@ discover_imports :: proc(c: ^Compiler) -> bool {
 
 @(private = "file")
 bind_import_edge :: proc(c: ^Compiler, id: Package_Id, file: ^File, imported: ^Item_Import) {
+	if imported.has_error {
+		return // the parser found no path
+	}
 	path, decoded := decode_string_literal(imported.path, false, c.semantic_allocator)
 	if !decoded || path == "" {
-		errorf(c, imported.span, "L0329", "this import path is not a string")
+		errorf(c, imported.span, "L0329", decoded ? "an import path cannot be empty" : "this import path is not a string")
 		return
 	}
 	dir, why := resolve_import_path(c, file, path)

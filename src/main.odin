@@ -356,6 +356,65 @@ enum_choice :: proc($E: typeid, flag, value: string) -> (E, bool) where intrinsi
 	return E(index), ok
 }
 
+// What an unknown option was probably meant as, by the options `USAGE` lists.
+@(private = "file")
+option_hint :: proc(arg: string) -> string {
+	switch arg {
+	case "-O", "-O1", "-O2", "-O3", "-Os", "-release", "--release":
+		return "; `-opt=speed` optimizes, and `-opt=size` for a smaller program"
+	case "-run", "--run":
+		return "; `lokec` builds a program, and the executable it writes runs it"
+	}
+	if strings.has_prefix(arg, "-D") {
+		return "; a build value is set by `-define:NAME=VALUE`"
+	}
+	written := strings.concatenate({"-", strings.trim_left(arg, "-")}, context.temp_allocator)
+	value := strings.index_any(written, "=:")
+	name := written if value < 0 else written[:value]
+	// Each option as written up to its value, and with a form of it.
+	names, forms: [dynamic]string
+	names.allocator, forms.allocator = context.temp_allocator, context.temp_allocator
+	usage := USAGE
+	for line in strings.split_lines_iterator(&usage) {
+		if !strings.has_prefix(line, "    -") { continue }
+		form := strings.trim_space(line)
+		if end := strings.index(form, "  "); end >= 0 {
+			form = form[:end]
+		}
+		end := strings.index_any(form, "=: ,")
+		append(&names, form if end < 0 else form[:end])
+		append(&forms, form)
+	}
+	nearest := name
+	if !slice.contains(names[:], name) {
+		nearest = nearest_name(name, names[:])
+	}
+	for listed, index in names {
+		if listed == nearest {
+			return fmt.tprintf("; did you mean `%s`?", forms[index])
+		}
+	}
+	return ""
+}
+
+// What two inputs were probably meant as: a command of another tool, or the files of one
+// package.
+@(private = "file")
+input_hint :: proc(first, second: string) -> string {
+	if !os.exists(first) {
+		switch first {
+		case "build", "run":
+			return fmt.tprintf("; `lokec` has no commands, so write `lokec %s`", second)
+		case "check", "test", "fmt", "doc":
+			return fmt.tprintf("; `lokec` has no commands, so write `lokec %s -%s`", second, first)
+		}
+	}
+	if strings.has_suffix(first, ".loke") && strings.has_suffix(second, ".loke") {
+		return "; a package of several files is given as their directory"
+	}
+	return ""
+}
+
 @(private = "file")
 parse_args :: proc(args: []string) -> (opts: Options, ok: bool) {
 	opts.config = DEFAULT_COMPILATION_CONFIG
@@ -445,10 +504,10 @@ parse_args :: proc(args: []string) -> (opts: Options, ok: bool) {
 			}
 			opts.config.copy_cost_threshold, opts.config.copy_cost_enabled = value, true
 		case strings.has_prefix(arg, "-"):
-			fmt.eprintfln("error: unknown option `%s`", arg)
+			fmt.eprintfln("error: unknown option `%s`%s", arg, option_hint(arg))
 			return opts, false
 		case opts.input != "":
-			fmt.eprintln("error: more than one input file")
+			fmt.eprintfln("error: more than one input, `%s` and `%s`%s", opts.input, arg, input_hint(opts.input, arg))
 			return opts, false
 		case:
 			opts.input = arg

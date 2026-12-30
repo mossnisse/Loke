@@ -1050,6 +1050,30 @@ checklist.
 
 ### Changed
 
+- Error messages say more about the most common mistakes, many with a quick fix:
+  - A missing `;` or `,` is reported at the end of the line that lacks it, not at the start of the next,
+    and an unclosed `{`, `(`, or `[` at the end of a file is pointed out, by indentation where that tells which.
+  - Characters, numbers, escapes, strings, and comments written as in other languages, or pasted from a
+    page, are one error each that says what Loke writes: `# text`, curly quotes, `0XFF`, `10u8`, `1'000`,
+    `.5`, `"\033"`, `"""`. So are signatures, types, loops, `switch` arms, imports, and attributes, and a
+    misspelled attribute suggests the nearest one.
+  - Mixed number types, a procedure named but not called, a value where a `dyn` view, a `Box`, or a
+    `string` is wanted, and a slice given to a variadic parameter show the form to write.
+  - Selecting a type's member from a value, a field from a type, a free procedure as a method, or a
+    private method of another package says so, instead of that there is no such member.
+  - A method whose signature is not the one an interface asks for is shown beside it, and an operator a
+    type lacks shows how to declare it.
+  - A loop over a number or a pointer, a `switch` without `case:`, an assignment to a constant, a wrong
+    `main`, and an import that names a source file say what was probably meant. A failed `static_assert`
+    shows what its sides are.
+  - Using a moved, dropped, or never-assigned variable says where its value went, or where it was declared
+    without one, and is reported once per move. Moving, dropping, or copying what the procedure does not
+    own as a whole variable names the form that works there: `move(x)`, `exchange(inout x.field, {})`,
+    `xs.remove(i)`, or a `move` parameter.
+  - A borrow error says when a `foreach` is still running over the value, when the borrow was taken on an
+    earlier step of a loop, and how to declare a parameter whose view is returned.
+  - `lokec` suggests the option an unknown one was meant as, and explains a command such as `build` or
+    `run`, a missing input, and a missing output directory.
 - An option `lokec` does not know, or one given a value it does not take, is one error and a line that
   names `-help`. The whole list of options followed it, and put the error out of sight.
 - The language server answers sooner after an edit to a large program. On 130,000 lines, a hover after an

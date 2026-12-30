@@ -24,7 +24,7 @@ L0359
 this expression cannot be the place `unsafe.take` reads
 L0310
 @35:26
-this constant is not a value of `int`
+a `string` constant is not a value of `int`
 L0691
 @36:21
 `unsafe.storage` takes a `^Uninit(T)` or a `^mut Uninit(T)`, found `Uninit(int)`

@@ -3,7 +3,7 @@ warning[L0507]
 this box clones `d`, which may allocate
 L0511
 @16:18
-this write of `d` is not compatible with the read-only borrow of it that is still in use
+`d` cannot be borrowed mutably here: a read-only borrow of it is still in use
 warning[L0507]
 @20:10
 this box clones a value that may allocate

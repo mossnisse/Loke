@@ -1,6 +1,6 @@
 L0500
 @18:20
-`list` cannot be used here: it has already been moved, dropped, or released
+`list` cannot be used here: it has already been moved
 returned_construction.loke:19:13: this `return` transfers `list` into its result before deferred statements run; write `list.clone()` to return a copy
 
 L0500
@@ -29,6 +29,6 @@ a `return` transfers a local its value is built from; write `.clone()` to return
 
 L0500
 @58:9
-`kept` cannot be used here: it has already been moved, dropped, or released
+`kept` cannot be used here: it has already been moved
 !transfers `kept`
 !runtime.loke

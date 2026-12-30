@@ -2,10 +2,10 @@ L0253
 @5:26
 expected `,` or `}` after the field
 L0253
-@8:2
+@7:8
 expected `,` or `}` after the field
 L0253
-@9:2
+@8:11
 expected `,` or `}` after the field
 L0253
 @11:28
@@ -14,16 +14,16 @@ L0253
 @12:20
 expected `,` or `}` after the enum member
 L0253
-@13:2
+@12:23
 expected `,` or `}` after the enum member
 L0253
 @15:27
 expected `,` or `}` after the variant
 L0253
-@16:2
+@15:30
 expected `,` or `}` after the variant
 L0253
-@22:1
+@21:24
 expected `,` or `}` after the field
 L0239
 @22:10

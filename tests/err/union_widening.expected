@@ -14,7 +14,7 @@ L0310
 cannot return `Named` as `(io: Io_Error | parse: Parse_Error | net: int)`
 L0503
 @37:13
-`(conn: Connection | none:)` is move-only, so this binding cannot copy it; write `move(...)` to transfer ownership instead
+`(conn: Connection | none:)` is move-only, so this binding cannot copy it
 L0310
 @42:9
 cannot return `[dynamic](io: Io_Error | parse: Parse_Error)` as `[dynamic](io: Io_Error | parse: Parse_Error | net: int)`

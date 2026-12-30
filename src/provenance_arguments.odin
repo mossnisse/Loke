@@ -251,9 +251,9 @@ prov_call_argument :: proc(
 		root, path, _ := prov_place_of(graph, argument)
 		span := expr_span(argument)
 		prov_walk_subscripts(graph, argument)
-		hold := prov_reserve_place(graph, root, path, .Write, span, "", span, "borrow")
+		hold := prov_reserve_place(graph, root, path, .Write, span, BORROWED_VERB, span, "borrow")
 		mark := prov_begin_reserve(graph)
-		prov_access(graph, root, path, .Write, span)
+		prov_access(graph, root, path, .Write, span, BORROWED_VERB)
 		actual = prov_join(graph, prov_carrier_slots(graph, argument), prov_borrow(graph, root, path, true, span, "borrow"))
 		prov_end_reserve(graph, reserved, mark, index, hold, actual, actual)
 		return nil
