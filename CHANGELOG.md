@@ -884,6 +884,15 @@ checklist.
 
 ### Added
 
+- [`fs.canonicalize(path)`](docs/standard-library.md#filesystem-operations) gives the one absolute path of a
+  file or directory, whatever the spelling: links gone through, or kept with `.Keep`, and on Windows each
+  name in its stored case and long form.
+- `process.Command.kills_tree` makes [`Child.kill`](docs/standard-library.md#coreprocess) end every process the
+  child started as well.
+- [`thread.stack_remaining()`](docs/standard-library.md#corethread) is how many bytes of its stack the calling
+  thread has left, for a procedure that recurses as deep as its input asks.
+- `lokec -dump-checked` prints what checking settled of every declaration and body in a program, for
+  comparing two compilers ([Inspecting a compilation](docs/compiler-guide.md#inspecting-a-compilation)).
 - The language server knows a union's variants: hover, go to definition, find references, and rename work on one
   where it is declared, constructed, matched, or compared, and document symbols list them. Document
   highlight marks the uses of the binding under the cursor, not each equal word
@@ -1050,6 +1059,11 @@ checklist.
 
 ### Changed
 
+- Two builds of one program give the same executable, byte for byte, on Windows as on Linux ([Reproducible
+  builds](docs/compiler-guide.md#reproducible-builds)). The linker wrote the time into it.
+- The numbers in the LLVM type names of `-emit-ll` count from zero in the order the module uses the types, so
+  they say nothing of the compiler, and a module defines only the types it uses.
+- Checking a program with a large recursive type takes about a tenth less time.
 - Error messages say more about the most common mistakes, many with a quick fix:
   - A missing `;` or `,` is reported at the end of the line that lacks it, not at the start of the next,
     and an unclosed `{`, `(`, or `[` at the end of a file is pointed out, by indentation where that tells which.

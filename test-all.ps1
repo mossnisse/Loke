@@ -2,7 +2,8 @@
 param(
     # The quick run is every check once, at the default optimization level. Full
     # adds what multiplies the cost: the whole corpus again at each -opt level
-    # and under AddressSanitizer, the checker mutation fuzzer, and lokec and
+    # and under AddressSanitizer, the checker mutation fuzzer, two runs of lokec
+    # compared on every program in the repository, and lokec and
     # loke-lsp built optimized, as a release is. CI runs it; use it locally for
     # changes targeting that extra coverage or to investigate a CI failure
     # (AGENTS.md).
@@ -61,6 +62,11 @@ try {
     # cites it, and nothing else would notice.
     & "$repoRoot/check-citations.ps1"
     if ($LASTEXITCODE -ne 0) { throw "spec citation check failed ($LASTEXITCODE)" }
+
+    # A change to a source that a phase ported to Loke uses lands in both compilers
+    # (self-hosting.md "While there are two compilers").
+    & "$repoRoot/check-phases.ps1"
+    if ($LASTEXITCODE -ne 0) { throw "phase manifest check failed ($LASTEXITCODE)" }
 
     # A document linking to one the release zip leaves out would otherwise fail
     # only the release workflow, after tagging.

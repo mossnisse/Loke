@@ -2727,6 +2727,7 @@ instantiate_record_body :: proc(
 	instance.provisional = false
 	instance.signature_ok = true
 	clone.sig_state = .Checking
+	k.c.definitions_open += 1
 	before := len(k.c.diagnostics)
 	// design.md "Interface bodies": the fields have the grant of the record's bounds.
 	k.body.bounds, k.body.bounds_set = record.where_clauses, true
@@ -2735,6 +2736,7 @@ instantiate_record_body :: proc(
 	k.body.bounds, k.body.bounds_set = nil, false
 	apply_type_metadata(k, clone, type)
 	clone.sig_state = .Checked
+	k.c.definitions_open -= 1
 	// A record containing itself by value is one of those errors.
 	check_finite_size(k, type)
 	k.c.instances_resolving -= 1

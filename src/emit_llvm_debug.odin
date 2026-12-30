@@ -121,8 +121,9 @@ Debug_Info :: struct {
 	natvis:    strings.Builder,
 	// The `witness$<n>` variables the witness tables' definitions carry.
 	globals:   [dynamic]int,
-	// The witness tables the module defines, by their place in `witness_order`:
-	// one that nothing refers to is dropped with its marker (`prune_unreachable`).
+	// The witness tables the module defines, by their place in `witness_order`,
+	// each at the `<n>` it is named by: one that nothing refers to is dropped with
+	// its marker (`prune_unreachable`).
 	witnesses: [dynamic]int,
 	dyns:      [dynamic]Type_Id,
 	// The type names taken.
@@ -445,12 +446,12 @@ debug_location :: proc(d: ^Debug_Info, scope: int, span: Span) -> int {
 
 // The name a type goes by in the debug info. cdb resolves a by-name reference to one
 // definition, so same-named types, from two packages or two bodies, would show each
-// other's layout.
+// other's layout: a name already taken is followed by the type's own node.
 @(private = "file")
-debug_type_name :: proc(d: ^Debug_Info, type: Type_Id) -> string {
+debug_type_name :: proc(d: ^Debug_Info, id: int, type: Type_Id) -> string {
 	name := llvm_escape(type_name(d.c, type))
 	if d.names[name] {
-		return fmt.aprintf("%s$%d", name, u32(type))
+		return fmt.aprintf("%s$%d", name, id)
 	}
 	d.names[name] = true
 	return name
@@ -481,7 +482,7 @@ debug_type :: proc(d: ^Debug_Info, type: Type_Id) -> int {
 	d.count += 1
 	d.types[type] = id
 	info := type_of(c, type)
-	name := debug_type_name(d, type)
+	name := debug_type_name(d, id, type)
 	size := type_size(c, type) * 8
 	// CodeView clamps wide enumerators; expose their exact stored bits.
 	if (info.kind == .Int || info.kind == .Enum) && size == 128 {
@@ -568,7 +569,7 @@ debug_record :: proc(d: ^Debug_Info, id: int, type: Type_Id, name: string) {
 	info := type_of(c, type)
 	name := name
 	if info.kind == .Dyn {
-		name = fmt.aprintf("dyn$%d", u32(type))
+		name = fmt.aprintf("dyn$%d", id)
 		append(&d.dyns, type)
 	}
 	members: strings.Builder
@@ -721,7 +722,7 @@ debug_natvis_type :: proc(d: ^Debug_Info, name: string, type: Type_Id) {
 	append(&d.retained, debug_node(d, `!DIDerivedType(tag: DW_TAG_typedef, name: "%s", baseType: !%d)`, name, debug_type(d, type)))
 }
 
-// A map's header, named `map$<type>` for natvis to match, and a rule listing
+// A map's header, named `map$<n>` for natvis to match, and a rule listing
 // its occupied slots. The table is `loke_rt_map_table_v1` in
 // runtime/loke_rt.h: a header, then control bytes right after it, then keys and
 // values at offsets the header stores.
@@ -742,7 +743,7 @@ debug_map :: proc(d: ^Debug_Info, id: int, type: Type_Id) {
 		// No declared type can take the name from the natvis rules, which cast to it.
 		debug_composite(d, d.map_table, "map$table", 7 * 64, strings.to_string(header))
 	}
-	name := fmt.aprintf("map$%d", u32(type))
+	name := fmt.aprintf("map$%d", id)
 	members: strings.Builder
 	debug_pointer_member(d, &members, "table", d.map_table, 0)
 	debug_member(d, &members, "len", TYPE_INT, 8)
@@ -763,12 +764,12 @@ debug_map :: proc(d: ^Debug_Info, id: int, type: Type_Id) {
 // views point at, as `witness$<n>$type`.
 @(private = "file")
 debug_witness :: proc(d: ^Debug_Info, index: int) -> int {
-	witness := d.c.witness_order[index]
+	witness, number := d.c.witness_order[index], len(d.witnesses)
 	append(&d.witnesses, index)
-	debug_natvis_type(d, fmt.aprintf("witness$%d$type", index), witness.concrete)
+	debug_natvis_type(d, fmt.aprintf("witness$%d$type", number), witness.concrete)
 	variable := debug_node(
 		d, `distinct !DIGlobalVariable(name: "witness$%d", scope: !%d, type: !%d, isLocal: true, isDefinition: true)`,
-		index, UNIT, debug_type(d, TYPE_RAWPTR),
+		number, UNIT, debug_type(d, TYPE_RAWPTR),
 	)
 	return debug_global(d, variable)
 }
@@ -788,18 +789,18 @@ debug_dyn_natvis :: proc(d: ^Debug_Info) {
 	for type in d.dyns {
 		info := type_of(d.c, type)
 		shown, expanded: strings.Builder
-		for index in d.witnesses {
+		for index, number in d.witnesses {
 			witness := d.c.witness_order[index]
 			if witness.interface_symbol != info.dyn_interface || !generic_args_equal(d.c, witness.args, info.dyn_args) {
 				continue
 			}
-			fmt.sbprintfln(&shown, `    <DisplayString Condition="witness == &amp;witness$%d">{{*(witness$%d$type*)data}}</DisplayString>`, index, index)
-			fmt.sbprintfln(&expanded, `      <ExpandedItem Condition="witness == &amp;witness$%d">*(witness$%d$type*)data</ExpandedItem>`, index, index)
+			fmt.sbprintfln(&shown, `    <DisplayString Condition="witness == &amp;witness$%d">{{*(witness$%d$type*)data}}</DisplayString>`, number, number)
+			fmt.sbprintfln(&expanded, `      <ExpandedItem Condition="witness == &amp;witness$%d">*(witness$%d$type*)data</ExpandedItem>`, number, number)
 		}
 		fmt.sbprintf(
 			&d.natvis,
 			"  <Type Name=\"dyn$%d\">\n    <DisplayString Condition=\"data == 0\">nil</DisplayString>\n%s    <DisplayString>{{{{ data={{data}} }}}}</DisplayString>\n    <Expand>\n%s    </Expand>\n  </Type>\n",
-			u32(type), strings.to_string(shown), strings.to_string(expanded),
+			d.types[type], strings.to_string(shown), strings.to_string(expanded),
 		)
 	}
 }

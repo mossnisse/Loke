@@ -585,8 +585,7 @@ Type_Poly :: struct {
 }
 
 // `Borrow` is a `self: ^` receiver or a synthesized read-only one, passed by
-// address. It is last because a mode number reaches the type identity key
-// (`typeid_sort_key_walk`).
+// address.
 Param_Mode :: enum u8 {
 	Value,
 	Inout,

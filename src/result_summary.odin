@@ -210,13 +210,14 @@ new_result_provenance :: proc(c: ^Compiler, param_count: int, type: Type_Id, all
 region_field_shape :: proc(c: ^Compiler, type: Type_Id, allocator: mem.Allocator) -> []Prov_Region_Content {
 	shape, found := c.region_shapes[type]
 	if !found {
-		out := make([dynamic]Prov_Region_Content, 0, 4, c.semantic_allocator)
-		region_field_shape_into(c, type, nil, &out)
-		shape = out[:]
-		if len(shape) > REGION_SHAPE_WIDTH {
-			shape = shape[:1]
-			shape[0] = Prov_Region_Content{handle = !type_is_managed(c, type)}
+		walk := Region_Shape_Walk{out = make([dynamic]Prov_Region_Content, 0, 16, context.temp_allocator)}
+		region_field_shape_into(c, &walk, type, 0)
+		if len(walk.out) > REGION_SHAPE_WIDTH {
+			resize(&walk.out, 1)
+			walk.out[0] = Prov_Region_Content{handle = !type_is_managed(c, type)}
 		}
+		shape = slice.clone(walk.out[:], c.semantic_allocator)
+		for &field in shape { field.path = slice.clone(field.path, c.semantic_allocator) }
 		c.region_shapes[type] = shape
 	}
 	return slice.clone(shape, allocator)
@@ -228,39 +229,57 @@ REGION_SHAPE_WIDTH :: 256
 // How far a walk for regions follows a type before taking the rest as a whole.
 REGION_SHAPE_DEPTH :: 8
 
+// The entries found so far, and the steps to where the walk is. A map's key and value
+// lie two steps below it, so a path passes the depth limit by one.
 @(private = "file")
-region_field_shape_into :: proc(c: ^Compiler, type: Type_Id, prefix: []Proj_Step, out: ^[dynamic]Prov_Region_Content) {
+Region_Shape_Walk :: struct {
+	out:  [dynamic]Prov_Region_Content,
+	path: [REGION_SHAPE_DEPTH + 1]Proj_Step,
+}
+
+// Adds the entries of a value of `type` that lies `depth` steps down.
+@(private = "file")
+region_field_shape_into :: proc(c: ^Compiler, walk: ^Region_Shape_Walk, type: Type_Id, depth: int) {
 	// One entry past the width already collapses the shape.
-	if len(out) > REGION_SHAPE_WIDTH || !prov_type_has_region(c, type) { return }
+	if len(walk.out) > REGION_SHAPE_WIDTH || !prov_type_has_region(c, type) { return }
+	entry :: proc(walk: ^Region_Shape_Walk, depth: int, content: Prov_Region_Content) {
+		content := content
+		content.path = slice.clone(walk.path[:depth], context.temp_allocator)
+		append(&walk.out, content)
+	}
 	info := underlying_info(c, type)
 	payload := shared_payload_type(c, type)
 	compound := info != nil && (payload != INVALID_TYPE || info.kind == .Struct || info.kind == .Union ||
 	            info.kind == .Array || info.kind == .Dynamic_Array || info.kind == .Map || info.kind == .Box)
-	if !compound || type_is_region_provider(c, type) || len(prefix) >= REGION_SHAPE_DEPTH {
-		append(out, Prov_Region_Content{path = prefix, handle = !type_is_managed(c, type)})
+	if !compound || type_is_region_provider(c, type) || depth >= REGION_SHAPE_DEPTH {
+		entry(walk, depth, {handle = !type_is_managed(c, type)})
 		return
 	}
 	if type_is_managed(c, type) {
-		append(out, Prov_Region_Content{path = prefix, own = true})
+		entry(walk, depth, {own = true})
+	}
+	below :: proc(c: ^Compiler, walk: ^Region_Shape_Walk, type: Type_Id, depth: int, step: Proj_Step) {
+		walk.path[depth] = step
+		region_field_shape_into(c, walk, type, depth + 1)
 	}
 	switch {
 	case payload != INVALID_TYPE:
-		region_field_shape_into(c, payload, carrier_extend(c, prefix, proj_wild()), out)
+		below(c, walk, payload, depth, proj_wild())
 	case info.kind == .Struct:
 		for field_id, index in info.fields {
 			field := symbol_of(c, field_id)
-			region_field_shape_into(c, field == nil ? INVALID_TYPE : field.type, carrier_extend(c, prefix, proj_field(index)), out)
+			below(c, walk, field == nil ? INVALID_TYPE : field.type, depth, proj_field(index))
 		}
 	case info.kind == .Union:
 		for variant, index in info.variants {
-			region_field_shape_into(c, variant, carrier_extend(c, prefix, proj_field(index)), out)
+			below(c, walk, variant, depth, proj_field(index))
 		}
 	case info.kind == .Map:
-		entry := carrier_extend(c, prefix, proj_wild())
-		region_field_shape_into(c, info.key, carrier_extend(c, entry, proj_field(PROJ_MAP_KEY)), out)
-		region_field_shape_into(c, info.element, carrier_extend(c, entry, proj_field(PROJ_MAP_VALUE)), out)
+		walk.path[depth] = proj_wild()
+		below(c, walk, info.key, depth + 1, proj_field(PROJ_MAP_KEY))
+		below(c, walk, info.element, depth + 1, proj_field(PROJ_MAP_VALUE))
 	case:
-		region_field_shape_into(c, info.element, carrier_extend(c, prefix, proj_wild()), out)
+		below(c, walk, info.element, depth, proj_wild())
 	}
 }
 

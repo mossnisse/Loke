@@ -142,7 +142,7 @@ next_local_name :: proc(text: string, from: int) -> (name: string, after: int) {
 
 // The quote that closes the one at `open`. LLVM writes a quote inside a string
 // as `\22`, so the next one closes it.
-@(private = "file")
+@(private)
 closing_quote :: proc(text: string, open: int) -> int {
 	length := strings.index_byte(text[open + 1:], '"')
 	return length < 0 ? len(text) : open + 1 + length

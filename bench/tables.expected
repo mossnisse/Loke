@@ -1,0 +1,9 @@
+12000 procedures, 312000 expressions, 304000 typed
+constants sum to 1044000 over 5 types
+24000 diagnostics
+516 expected int but true is bool
+527 expected bool but value is int
+553 nothing is named missing
+542 expected bool but sumb(list, missing) is int
+566 int has no elements
+473 wrongb may end without a result

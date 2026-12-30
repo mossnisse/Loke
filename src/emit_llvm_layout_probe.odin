@@ -37,7 +37,8 @@ check_layout_agreement :: proc(c: ^Compiler, opts: Emission_Options) -> int {
 	declare_runtime_entry(&e, WRITE_STD_DECLARATION)
 	emit_sink_bridge(&e)
 	emit_carrier_types(&e)
-	emit_struct_definitions(&e)
+	preamble := strings.to_string(e.b)
+	use_builder(&e, strings.builder_make())
 
 	probes := layout_probes(&e)
 	fmt.sbprintln(&e.b, "define i32 @main() {")
@@ -49,7 +50,7 @@ check_layout_agreement :: proc(c: ^Compiler, opts: Emission_Options) -> int {
 	fmt.sbprintln(&e.b, "}")
 
 	ll_path := replace_ext(opts.output, ".layout.ll")
-	if !write_artifact(c, ll_path, strings.to_string(e.b)) {
+	if !write_artifact(c, ll_path, number_types(&e, preamble, strings.to_string(e.b))) {
 		return 2
 	}
 	defer if !opts.keep_temps {

@@ -110,6 +110,7 @@ Type_Caches :: struct {
 	reaches_destination: map[Type_Id]bool,
 	reaches_mutable:    map[Type_Id]bool,
 	leads_to_mutable:   map[Type_Id]bool,
+	carrier_leaves:     map[Type_Id][]Type_Id, // `type_carrier_leaves`
 	lent_storage:       map[Type_Id][]Type_Id, // `type_lent_storage`
 	dyn_viewed:         map[Type_Id][]Type_Id, // `carrier_views` of a `dyn` view
 	provider_carriers:  map[Type_Id]bool,
@@ -231,6 +232,9 @@ Compiler :: struct {
 	// a deep instantiation does not attach it once per level.
 	last_noted_diagnostic: int,
 	pending_impl_instances: [dynamic]Pending_Impl,
+	// How many declarations have `sig_state` `.Checking` and types `hooks_resolving`. At
+	// zero no type leads to an unfinished one, so nothing walks a type to find out.
+	definitions_open:      int,
 	// The instances of generic records whose fields are being resolved, how many, and
 	// those that wait for one of them to be given their blocks
 	// (`install_generic_impls`).

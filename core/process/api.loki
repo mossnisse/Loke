@@ -30,6 +30,12 @@ Command :: struct {
 	stdin:       Stdio,
 	stdout:      Stdio,
 	stderr:      Stdio,
+	/*
+		Whether `Child.kill` also ends every process the child has started, and
+		those they started. On Linux the child then leads a process group of its
+		own, so an interrupt typed at the terminal does not reach it.
+	*/
+	kills_tree:  bool,
 }
 
 /*
@@ -56,7 +62,11 @@ impl Child {
 	*/
 	wait :: proc(self: inout Child) -> Result(i32, io.Error) ---;
 
-	// Succeeds when the child has already exited.
+	/*
+		Ends the child, and with `Command.kills_tree` everything it started.
+		Succeeds when the child has already exited. Once `wait` has returned its
+		status it does nothing, so what the child left running then stays.
+	*/
 	kill :: proc(self: inout Child) -> Status(io.Error) ---;
 }
 

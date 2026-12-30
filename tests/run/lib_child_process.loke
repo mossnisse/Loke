@@ -13,6 +13,7 @@ import "core:path";
 import "core:process";
 import "core:strings";
 import "core:term";
+import "core:time";
 
 main :: proc() {
 	if (os.args.len() > 1) {
@@ -64,6 +65,13 @@ child :: proc(mode: string_view) {
 		// Blocks on input that never comes, until it is killed.
 		input_stream := term.stdin();
 		_ = io.read_to_end(inout input_stream);
+	} else if (mode == "tree") {
+		// Starts another that holds the same stderr, and says so once it runs.
+		started := spawned(process.Command{program = os.executable_path() or_else "", arguments = []string_view{"linger"}});
+		fmt.eprintln("started");
+		_ = started.wait();
+	} else if (mode == "linger") {
+		time.sleep(60 * time.SECOND);
 	}
 }
 
@@ -120,6 +128,18 @@ parent :: proc(exe: string_view) {
 	{
 		waiting := spawned(process.Command{program = exe, arguments = []string_view{"wait"}, stdin = .Pipe});
 		fmt.println(waiting.kill(), waiting.wait(), waiting.kill());
+	}
+
+	// With `kills_tree`, `kill` ends what the child started too: the pipe they
+	// all write to ends, long before the last of them would have.
+	{
+		tree := spawned(process.Command{program = exe, arguments = []string_view{"tree"}, stderr = .Pipe, kills_tree = true});
+		begun := time.tick_now();
+		first: [1]u8 = {};
+		_ = tree.stderr.read(first[mut :]);
+		killed := tree.kill();
+		rest := text(inout tree.stderr);
+		fmt.println("tree:", rune(first[0]), strings.trim_right_space(rest), killed, tree.wait(), begun.elapsed() < 30 * time.SECOND);
 	}
 
 	// `output` reads both pipes at once, so a child flooding stderr finishes.

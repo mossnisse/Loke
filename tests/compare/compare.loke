@@ -1,0 +1,207 @@
+package main;
+
+import "core:fmt";
+import "core:fs";
+import "core:io";
+import "core:os";
+import "core:path";
+import "core:process";
+import "core:slice";
+import "core:strconv";
+import "core:strings";
+import "core:thread";
+import "core:time";
+
+// Runs two compilers over the repository's programs and compares everything they
+// answer: exit status, both output streams, and every file written
+// (self-hosting.md "How a phase is shown to be right"). It runs from the
+// repository root, and exits 1 at a difference.
+//
+// Each compiler works in a clean copy of the inputs of its own, with the same
+// flags and relative paths. The copies' names differ in one word, which is
+// replaced in what is compared, as is each compiler's version.
+//
+// Usage: compare <compiler> <other compiler> <scratch directory>
+//                [-phases=syntax,check,emit,settings,api] [-only=<text>]
+//                [-sample=N] [-mutants=<directory>]
+//
+// `-only` takes the cases whose path holds the text, `-sample` every Nth one, and
+// `-mutants` adds a directory of programs, such as the mutation fuzzer writes.
+
+// What both trees hold, and what of it is a program: each file of a `FILES`
+// directory, each directory of a `PACKAGES` one, and every directory with
+// sources in a `LIBRARIES` one.
+COPIED :: [?]string_view{"base", "bench", "compiler", "core", "examples", "runtime", "tests", "tutorials"};
+FILES :: [?]string_view{
+	"bench", "examples", "mutants", "tests/asan", "tests/err", "tests/frames", "tests/layout", "tests/ll", "tests/model",
+	"tests/obj", "tests/os", "tests/perf", "tests/png", "tests/repro", "tests/run", "tests/stack", "tests/test",
+	"tests/trap", "tests/windowed", "tutorials/programs",
+};
+PACKAGES :: [?]string_view{"bench", "examples", "tests/compare", "tests/pkg", "tests/pkg_err", "tests/test", "tutorials/programs"};
+LIBRARIES :: [?]string_view{"base", "compiler", "core"};
+INTERFACES :: [?]string_view{"base", "core", "tests/api"};
+
+// Each setting that reaches the IR, changed alone, and some of them together.
+SETTINGS :: [?]string_view{
+	"-opt=minimal", "-opt=size", "-opt=speed", "-opt=aggressive", "-panic=abort", "-cpu=x86-64-v2", "-cpu=x86-64-v3", "-g",
+};
+COMBINED :: "-opt=speed -panic=abort -cpu=x86-64-v3 -g";
+COMBINED_EVERY :: 16;
+
+ALL_PHASES :: "syntax,check,emit,settings,api";
+
+Case_Kind :: enum {
+	Source,    // any source file, which is only parsed
+	Program,   // a file or a directory that builds, or is refused
+	Library,   // a package with no `main`
+	Interface, // a tree whose interface files are written
+}
+
+Case :: struct {
+	kind: Case_Kind,
+	path: string,
+}
+
+Options :: struct {
+	compilers: [2]string,
+	versions:  [2]string,
+	sides:     [2]string, // the name of each one's copy, below `scratch`
+	scratch:   string,
+	phases:    string, // as `ALL_PHASES` lists them
+	only:      string,
+	sample:    int,
+	mutants:   string,
+}
+
+// What the two sides of one run disagree on.
+Difference :: struct {
+	kind:   string, // the run and what of it, such as `emit stdout`
+	at:     int,    // the case
+	detail: string,
+}
+
+Board :: struct {
+	next:        int,
+	runs:        int,
+	differences: [dynamic]Difference,
+}
+
+Job :: struct {
+	options: Shared(Options),
+	cases:   Shared([dynamic]Case),
+	board:   Shared(thread.Mutex(Board)),
+}
+
+main :: proc() -> Status(io.Error) {
+	options := parse_options();
+	foreach (&mut version, side in options.versions[mut :].indexed()) {
+		printed := process.output(process.Command{program = options.compilers[side], arguments = []string_view{"-version"}}) or_return;
+		banner := strings.trim_space(text(printed.stdout[:]));
+		version = strings.copy(strings.cut_prefix(banner, "lokec ") or_else banner);
+	}
+	started := time.tick_now();
+	left, right: Status(io.Error);
+	parallel {
+		spawn left = make_side(&options, 0);
+		spawn right = make_side(&options, 1);
+	}
+	left or_return;
+	right or_return;
+	found := find_cases(path.join([]string_view{options.scratch, options.sides[0]}), &options) or_return;
+	cases := shared(move(found));
+	fmt.eprintln(cases.get().len(), "cases, copied in", started.elapsed());
+
+	settled := shared(move(options));
+	board := shared(thread.Mutex(Board){});
+	{
+		workers: [dynamic]thread.Thread = {};
+		for (i := 0; i < thread.processor_count(); i += 1) {
+			workers.append(thread.spawn(work, Job{settled.clone(), cases.clone(), board.clone()}));
+		}
+	} // dropping a worker joins it
+
+	guard := board.get().lock();
+	runs := guard.get().runs;
+	differences: []mut Difference = guard.get().differences[mut :];
+	slice.sort_by(differences, proc(a, b: Difference) -> bool { return a.at < b.at || a.at == b.at && a.kind < b.kind; });
+	report(differences, cases.get()^[:]);
+	fmt.println(cases.get().len(), "cases,", runs, "runs of each compiler,", differences.len(), "differences");
+	fmt.eprintln("took", started.elapsed());
+	if (differences.len() > 0) { os.exit(1); }
+	return .ok;
+}
+
+// Side `side`'s copy of the inputs, in place of an earlier run's.
+make_side :: proc(options: ^Options, side: int) -> Status(io.Error) {
+	root := path.join([]string_view{options.scratch, options.sides[side]});
+	if (fs.exists(root) or_return) { remove_tree(root) or_return; }
+	failures: [COPIED.len()]Option(io.Error) = {};
+	parallel {
+		at := 0;
+		foreach (failure in failures[mut :].chunks_mut(1)) {
+			spawn copy_into(failure, COPIED[at], root);
+			at += 1;
+		}
+	}
+	foreach (failure in failures) { if (case .some(reason) = failure) { return .err(reason); } }
+	if (options.mutants.len() > 0) { copy_tree(options.mutants, path.join([]string_view{root, "mutants"})) or_return; }
+	return extract_tutorials(root);
+}
+
+copy_into :: proc(failure: []mut Option(io.Error), name: string_view, root: string_view) {
+	if (case .err(reason) = copy_tree(name, path.join([]string_view{root, name}))) { failure[0] = .some(reason); }
+}
+
+// The first difference of each kind, and how many more there are of it.
+report :: proc(differences: []Difference, cases: []Case) {
+	seen: [dynamic]string_view = {};
+	foreach (difference in differences) {
+		known := false;
+		foreach (kind in seen) { known = known || kind == difference.kind; }
+		if (known) { continue; }
+		seen.append(difference.kind);
+		count := 0;
+		foreach (other in differences) { if (other.kind == difference.kind) { count += 1; } }
+		fmt.println(difference.kind, "differs for", count, "cases, first", cases[difference.at].path);
+		fmt.println(difference.detail);
+	}
+}
+
+usage :: proc() -> ! {
+	fmt.eprintln("usage: compare <compiler> <other compiler> <scratch directory> [-phases=...] [-only=<text>] [-sample=N] [-mutants=<directory>]");
+	os.exit(2);
+}
+
+parse_options :: proc() -> Options {
+	if (os.args.len() < 4) { usage(); }
+	options := Options{
+		compilers = [2]string{strings.copy(os.args[1]), strings.copy(os.args[2])},
+		// Of one length, as a program may hold its source's path and how long that is,
+		// and joined, so that this program's own text, a case too, names neither copy.
+		sides = [2]string{strings.join([]string_view{"compare", "one"}, "-"), strings.join([]string_view{"compare", "two"}, "-")},
+		scratch = strings.copy(os.args[3]),
+		phases = ALL_PHASES,
+		sample = 1,
+	};
+	for (i := 4; i < os.args.len(); i += 1) {
+		flag := os.args[i];
+		if (strings.starts_with(flag, "-phases=")) {
+			options.phases = strings.copy(flag["-phases=".len():]);
+		} else if (strings.starts_with(flag, "-only=")) {
+			options.only = strings.copy(flag["-only=".len():]);
+		} else if (strings.starts_with(flag, "-mutants=")) {
+			options.mutants = strings.copy(flag["-mutants=".len():]);
+		} else if (strings.starts_with(flag, "-sample=")) {
+			options.sample = strconv.parse_int(flag["-sample=".len():]) or_else 0;
+			if (options.sample < 1) { usage(); }
+		} else {
+			usage();
+		}
+	}
+	return options;
+}
+
+wants :: proc(options: ^Options, phase: string_view) -> bool {
+	foreach (name in strings.split(options.phases, ",")) { if (name == phase) { return true; } }
+	return false;
+}

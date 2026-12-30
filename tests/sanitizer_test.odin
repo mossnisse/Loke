@@ -41,6 +41,12 @@ when ODIN_OS == .Windows {
 @(private = "file")
 STARVES_THE_SANITIZER :: "thread_spawn_failure_unwind"
 
+// `thread.stack_remaining` takes a local's address for its place on the stack.
+// To find a use after return, the sanitizer moves the locals of the functions
+// it instruments elsewhere, so this one stays as it is.
+@(private = "file")
+MEASURES_THE_STACK :: "@loke.p.core$3athread.stack_remaining("
+
 @(test)
 programs_are_clean_under_address_sanitizer :: proc(t: ^testing.T) {
 	if os.get_env("LOKE_TEST_FULL", context.temp_allocator) == "" {
@@ -236,7 +242,8 @@ module_path :: proc(c: Program_Case) -> string {
 	return fmt.tprintf("%s.ll", c.exe)
 }
 
-// `ir` with every function it defines marked for the sanitizer.
+// `ir` with every function it defines marked for the sanitizer, but for the one
+// that `MEASURES_THE_STACK`.
 //
 // An access of no bytes is marked to be left alone. It may be one past the end
 // of an object, as a load of an empty last field is, and the sanitizer takes it
@@ -248,7 +255,7 @@ mark_functions :: proc(ir: string) -> string {
 	defer delete(empty)
 	rest := ir
 	for line in strings.split_lines_iterator(&rest) {
-		if strings.has_prefix(line, "define ") {
+		if strings.has_prefix(line, "define ") && !strings.contains(line, MEASURES_THE_STACK) {
 			end := parameters_end(line)
 			fmt.sbprintln(&b, line[:end], " sanitize_address", line[end:], sep = "")
 			continue

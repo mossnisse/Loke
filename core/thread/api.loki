@@ -238,6 +238,14 @@ impl Ring_Receiver($T) {
 processor_count :: proc() -> int ---;
 
 /*
+	About how many bytes of its stack the calling thread has left, for a
+	procedure that recurses as deep as its input asks to stop in time. Keep a
+	margin of 64 KiB or more: the calls between two checks need room, and the
+	system keeps the last pages for itself.
+*/
+stack_remaining :: proc() -> int ---;
+
+/*
 	A running thread. Dropping one joins it, so a thread never outlives the owner
 	of its handle; `join` says so at the point it happens.
 */

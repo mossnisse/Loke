@@ -274,6 +274,21 @@ create_directories :: proc(path: string_view) -> Status(io.Error) ---;
 
 remove_directory :: proc(path: string_view) -> Status(io.Error) ---;
 
+// What `canonicalize` does with a link: goes through it, or keeps its name.
+Links :: enum {Follow, Keep}
+
+/*
+	The one absolute path of the file or directory `path` names, which must be
+	there: two paths of one entry come out equal, so equal results are the test
+	for it. On Windows each element is the name it is stored under, whatever its
+	case or its short 8.3 form in `path`, and the separator is `\`.
+
+	`.Follow` replaces each link by what it leads to. `.Keep` leaves links as
+	they are, so a directory and a link to it stay two: an element `..` then
+	takes away the name before it, even that of a link.
+*/
+canonicalize :: proc(path: string_view, links: Links = .Follow) -> Result(string, io.Error) ---;
+
 /*
 	A **move-only streaming reader**, not an owning array: it borrows each
 	entry's name, yielding one entry at a time; a caller that wants an array

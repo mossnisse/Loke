@@ -1,0 +1,52 @@
+// A compiler that the comparison must tell from the one it forwards to, which
+// `LOKE_ALTERED_COMPILER` names: each kind of run comes out changed in one way
+// (compare_test.odin "comparison_catches_each_change").
+package main;
+
+import "core:fmt";
+import "core:fs";
+import "core:io";
+import "core:os";
+import "core:path";
+import "core:process";
+import "core:strings";
+
+main :: proc() -> Status(io.Error) {
+	compiler := (os.get_environment("LOKE_ALTERED_COMPILER") or_return) or_else panic("LOKE_ALTERED_COMPILER is not set");
+	arguments: [dynamic]string_view = {};
+	artifact: string_view = "";
+	foreach (argument, i in os.args.indexed()) {
+		if (i > 0) { arguments.append(argument); }
+		if (i > 1 && os.args[i - 1] == "-o") { artifact = argument; }
+	}
+	ran := process.output(process.Command{program = compiler, arguments = arguments[:]}) or_return;
+	stdout := string.from_utf8(ran.stdout[:]) or_else panic("the compiler's output is not text");
+	if (has("-dump-tokens")) {
+		stdout = strings.replace(stdout, "Ident", "Name");
+	} else if (has("-dump-ast")) {
+		fmt.eprintln("altered");
+	} else if (has("-parse-only")) {
+		ran.status += 1;
+	} else if (has("-fmt")) {
+		fs.append_text(os.args[1], "// altered\n") or_return;
+	} else if (has("-dump-checked")) {
+		stdout = strings.copy(stdout[:stdout.len() - 1]);
+	} else if (has("-g")) {
+		fs.write_text(path.join([]string_view{path.directory(artifact), "altered.txt"}), "") or_return;
+	} else if (has("-emit-ll") && !has("-opt") && !has("-cpu") && !has("-panic")) {
+		module := path.join([]string_view{path.directory(artifact), "program.ll"});
+		text := fs.read_text(module) or_return;
+		fs.write_text(module, strings.replace(text, "define", "define ")) or_return;
+	}
+	fmt.print(stdout);
+	fmt.eprint(string_view.from_utf8(ran.stderr[:]) or_else "");
+	os.exit(ran.status);
+}
+
+// Whether an argument is `flag`, or `flag=value`.
+has :: proc(flag: string_view) -> bool {
+	foreach (argument in os.args) {
+		if (argument == flag || strings.starts_with(argument, flag) && argument.bytes()[flag.len()] == u8('=')) { return true; }
+	}
+	return false;
+}

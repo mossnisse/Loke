@@ -489,8 +489,9 @@ install_generic_impl_blocks :: proc(k: ^Checker, pairs: []Impl_Pair) {
 
 // Reacquires the type: resolving a member may grow the type store.
 set_hooks_resolving :: proc(c: ^Compiler, type: Type_Id, resolving: bool) {
-	if info := type_of(c, type); info != nil {
+	if info := type_of(c, type); info != nil && info.hooks_resolving != resolving {
 		info.hooks_resolving = resolving
+		c.definitions_open += resolving ? 1 : -1
 	}
 }
 

@@ -754,9 +754,11 @@ resolve_declaration_signature :: proc(k: ^Checker, d: ^Decl) {
 		return // resolved, or already on the stack below this call
 	}
 	d.sig_state = .Checking
+	k.c.definitions_open += 1
 	settling := begin_settling(k.c, d)
 	defer {
 		end_settling(k.c, settling)
+		k.c.definitions_open -= 1
 		d.sig_state = .Checked
 	}
 	// A template has no signature of its own: `$T` names nothing until an

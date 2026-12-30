@@ -19,6 +19,7 @@ before
 null:  .ok(0)
 Unsupported Unsupported Closed
 .ok .ok(1) .ok
+tree: s tarted .ok .ok(1) true
 0 4 220000
 0 1 0
 hidden: .ok(7)

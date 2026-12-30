@@ -48,6 +48,8 @@ options:
                   (file inputs only)
     -dump-tokens  print each token's byte span and kind and stop after lexing
                   (file inputs only)
+    -dump-checked print each declaration as resolved and what checking settled
+                  of each body, and stop before the whole-program analyses
     -check-layout compare every folded size/alignment/offset with LLVM's own
     -doc          print the root package's public API as Markdown and stop
     -api          write api.loki, the interface file, in the directory of the
@@ -115,6 +117,7 @@ Action :: enum {
 	Parse_Only,
 	Dump_Ast,
 	Dump_Tokens,
+	Dump_Checked,
 	Check_Layout,
 	Doc,
 	Api,
@@ -136,6 +139,7 @@ ACTION_FLAGS := [Action]string {
 	.Parse_Only      = "-parse-only",
 	.Dump_Ast        = "-dump-ast",
 	.Dump_Tokens     = "-dump-tokens",
+	.Dump_Checked    = "-dump-checked",
 	.Check_Layout    = "-check-layout",
 	.Doc             = "-doc",
 	.Api             = "-api",
@@ -263,6 +267,12 @@ run_action :: proc(s: ^Compilation_Session, opts: ^Options) -> int {
 		return migrate_files(c, opts.input, opts.action == .Migrate_Check)
 	case .Parse_Only, .Dump_Ast, .Dump_Tokens:
 		return run_syntax_stage(c, opts)
+	case .Dump_Checked:
+		if !check_session_bodies(s, opts.input) {
+			return 1
+		}
+		fmt.print(checked_dump(c))
+		return 0
 	case .Api, .Api_Check:
 		if !os.is_dir(opts.input) {
 			fmt.eprintfln("error: %s needs a directory input", ACTION_FLAGS[opts.action])

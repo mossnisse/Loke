@@ -177,6 +177,11 @@ link :: proc(c: ^Compiler, ll_path, natvis_path, exe_path: string, opts: Emissio
 	if program && c.debug_info {
 		append(&command, "-g")
 	}
+	// Both Windows linkers then hash the image where they would write the time,
+	// so that one source gives one executable.
+	if c.target.os == .Windows {
+		append(&command, "-Xlinker", "/Brepro")
+	}
 	if natvis_path != "" {
 		// Not `-Wl,`, which would split the path at a comma.
 		append(&command, "-Xlinker", fmt.aprintf("/NATVIS:%s", natvis_path))

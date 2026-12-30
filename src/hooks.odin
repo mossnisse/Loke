@@ -136,17 +136,19 @@ lifecycle_of :: proc(c: ^Compiler, type: Type_Id) -> ^Lifecycle {
 	// a record still defining its fields. Neither it nor a container holding it
 	// has a lifecycle to cache yet; assume no copy and possible cleanup until a
 	// later query can inspect the completed record.
-	visiting := make(map[Type_Id]bool, 8, context.temp_allocator)
 	// design.md "Lifecycle hooks and resource types": a hook counts wherever it is
 	// written. While file-scope blocks are still being declared, or an instance's
 	// hooks are being resolved, what this type holds can still gain or lose one, so
 	// the answer is what is known so far, and is kept only until the question that asked
 	// for it is answered, which may reach the type by many paths.
 	open := c.impls_declaring > 0
-	if resolving_owned_part(c, under, &visiting, &open) != INVALID_TYPE {
-		entry.clone_disabled = true
-		entry.managed = true
-		return entry
+	if c.definitions_open > 0 {
+		visiting := make(map[Type_Id]bool, 8, context.temp_allocator)
+		if resolving_owned_part(c, under, &visiting, &open) != INVALID_TYPE {
+			entry.clone_disabled = true
+			entry.managed = true
+			return entry
+		}
 	}
 	entry.state = .Checking
 	c.lifecycles[under] = entry

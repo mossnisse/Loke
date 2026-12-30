@@ -1,0 +1,605 @@
+package main;
+
+import "core:fmt";
+import "core:strings";
+
+// A compiler's front end in the shape the compiler written in Loke takes
+// (self-hosting.md "Ids and tables"): the parser fills tables whose nodes name each
+// other by id and hold no view of the source, and a recursive checker reads them
+// through a `^` while it adds types, facts, and diagnostics to tables of its own.
+// What it costs to check this file, a line, is what that shape costs.
+
+Expr_Id :: distinct u32;
+Stmt_Id :: distinct u32;
+Type_Id :: distinct u32;
+Symbol_Id :: distinct u32;
+
+// Where in the source; text is asked of it only to look a name up or to report one.
+Span :: struct { lo, hi: int }
+
+// Consecutive entries of `Syntax.lists`.
+Range :: struct { from, count: int }
+
+// ----------------------------------------------------------------- tokens --
+
+Token_Kind :: enum {
+	End, Name, Number, Lparen, Rparen, Lbrace, Rbrace, Lbracket, Rbracket, Comma, Colon, Semicolon,
+	Assign, Plus, Minus, Star, Less, Equal, And, Not,
+	Proc, Let, If, Else, While, Return, True, False,
+}
+
+Token :: struct { kind: Token_Kind, span: Span }
+
+KEYWORDS :: [?](word: string_view, kind: Token_Kind){
+	{"proc", .Proc}, {"let", .Let}, {"if", .If}, {"else", .Else}, {"while", .While}, {"return", .Return},
+	{"true", .True}, {"false", .False},
+};
+
+lex :: proc(source: string_view) -> [dynamic]Token {
+	bytes := source.bytes();
+	tokens := make([dynamic]Token, 0, bytes.len() / 3);
+	at := 0;
+	for (at < bytes.len()) {
+		start := at;
+		byte := bytes[at];
+		at += 1;
+		kind := Token_Kind.End;
+		switch (byte) {
+		case ' ', '\n', '\t': continue;
+		case '(': kind = .Lparen;
+		case ')': kind = .Rparen;
+		case '{': kind = .Lbrace;
+		case '}': kind = .Rbrace;
+		case '[': kind = .Lbracket;
+		case ']': kind = .Rbracket;
+		case ',': kind = .Comma;
+		case ':': kind = .Colon;
+		case ';': kind = .Semicolon;
+		case '+': kind = .Plus;
+		case '-': kind = .Minus;
+		case '*': kind = .Star;
+		case '<': kind = .Less;
+		case '&': kind = .And;
+		case '!': kind = .Not;
+		case '=':
+			kind = .Assign;
+			if (at < bytes.len() && bytes[at] == '=') { at += 1; kind = .Equal; }
+		case:
+			digits := is_digit(byte);
+			for (at < bytes.len() && (is_digit(bytes[at]) || !digits && is_letter(bytes[at]))) { at += 1; }
+			kind = .Number if digits else word_kind(source[start:at]);
+		}
+		tokens.append({kind, {start, at}});
+	}
+	tokens.append({.End, {at, at}});
+	return tokens;
+}
+
+is_digit :: proc(byte: u8) -> bool { return byte >= '0' && byte <= '9'; }
+is_letter :: proc(byte: u8) -> bool { return byte >= 'a' && byte <= 'z' || byte == '_'; }
+
+word_kind :: proc(word: string_view) -> Token_Kind {
+	foreach (keyword in KEYWORDS) {
+		if (keyword.word == word) { return keyword.kind; }
+	}
+	return .Name;
+}
+
+// ----------------------------------------------------------------- syntax --
+
+Expr :: union {
+	missing,
+	number: int,
+	boolean: bool,
+	name,
+	unary: (op: Token_Kind, operand: Expr_Id),
+	binary: (op: Token_Kind, left, right: Expr_Id),
+	index: (list, at: Expr_Id),
+	call: (callee: Span, arguments: Range),
+	list: Range,
+}
+
+Stmt :: union {
+	missing,
+	let: (name: Span, value: Expr_Id),
+	assign: (place, value: Expr_Id),
+	expression: Expr_Id,
+	block: Range,
+	branch: (condition: Expr_Id, then, otherwise: Stmt_Id),
+	loop: (condition: Expr_Id, body: Stmt_Id),
+	exit: Expr_Id,
+}
+
+Type_Expr :: struct { name: Span, depth: int }
+
+Parameter :: struct { name: Span, type: Type_Expr }
+
+Procedure :: struct { name: Span, parameters: [dynamic]Parameter, result: Type_Expr, body: Stmt_Id }
+
+// Nothing writes to it once `parse` has returned. Entry zero of a table is missing.
+Syntax :: struct {
+	source:     string,
+	exprs:      [dynamic]Expr,
+	expr_spans: [dynamic]Span,
+	stmts:      [dynamic]Stmt,
+	lists:      [dynamic]u32,
+	procedures: [dynamic]Procedure,
+}
+
+impl Syntax {
+	text :: proc(self: ^, span: Span) -> string_view { return self.source[span.lo:span.hi]; }
+	expr :: proc(self, id: Expr_Id) -> Expr { return self.exprs[int(id)]; }
+	stmt :: proc(self, id: Stmt_Id) -> Stmt { return self.stmts[int(id)]; }
+	span :: proc(self, id: Expr_Id) -> Span { return self.expr_spans[int(id)]; }
+}
+
+Parser :: struct { tokens: [dynamic]Token, at: int, syntax: Syntax }
+
+parse :: proc(source: move string) -> Syntax {
+	parser := Parser{tokens = lex(source), syntax = {source = move(source)}};
+	parser.syntax.exprs.append(.missing);
+	parser.syntax.expr_spans.append({});
+	parser.syntax.stmts.append(.missing);
+	for (!parser.is(.End)) { parser.procedure(); }
+	return exchange(inout parser.syntax, {});
+}
+
+impl Parser {
+	is :: proc(self, kind: Token_Kind) -> bool { return self.tokens[self.at].kind == kind; }
+
+	take :: proc(self: inout) -> Token {
+		token := self.tokens[self.at];
+		if (token.kind != .End) { self.at += 1; }
+		return token;
+	}
+
+	accept :: proc(self: inout, kind: Token_Kind) -> bool {
+		if (!self.is(kind)) { return false; }
+		self.at += 1;
+		return true;
+	}
+
+	expect :: proc(self: inout, kind: Token_Kind) -> Span {
+		token := self.take();
+		if (token.kind != kind) { fail("another token was expected", token.span.lo); }
+		return token.span;
+	}
+
+	add_expr :: proc(self: inout, expr: Expr, lo: int) -> Expr_Id {
+		self.syntax.exprs.append(expr);
+		self.syntax.expr_spans.append({lo, self.tokens[self.at - 1].span.hi});
+		return Expr_Id(self.syntax.exprs.len() - 1);
+	}
+
+	add_stmt :: proc(self: inout, stmt: Stmt) -> Stmt_Id {
+		self.syntax.stmts.append(stmt);
+		return Stmt_Id(self.syntax.stmts.len() - 1);
+	}
+
+	// A nested list ends before the one around it does, so each is gathered first.
+	add_list :: proc(self: inout, ids: []u32) -> Range {
+		from := self.syntax.lists.len();
+		self.syntax.lists.append(..ids);
+		return {from, ids.len()};
+	}
+
+	procedure :: proc(self: inout) {
+		self.expect(.Proc);
+		result := Procedure{name = self.expect(.Name)};
+		self.expect(.Lparen);
+		for (!self.accept(.Rparen)) {
+			name := self.expect(.Name);
+			self.expect(.Colon);
+			result.parameters.append({name, self.type()});
+			_ = self.accept(.Comma);
+		}
+		self.expect(.Colon);
+		result.result = self.type();
+		result.body = self.block();
+		self.syntax.procedures.append(move(result));
+	}
+
+	type :: proc(self: inout) -> Type_Expr {
+		depth := 0;
+		for (self.accept(.Lbracket)) {
+			self.expect(.Rbracket);
+			depth += 1;
+		}
+		return {self.expect(.Name), depth};
+	}
+
+	block :: proc(self: inout) -> Stmt_Id {
+		self.expect(.Lbrace);
+		ids: [dynamic]u32 = {};
+		for (!self.accept(.Rbrace)) { ids.append(u32(self.statement())); }
+		statements := self.add_list(ids[:]);
+		return self.add_stmt(.block(statements));
+	}
+
+	statement :: proc(self: inout) -> Stmt_Id {
+		if (self.is(.Lbrace)) { return self.block(); }
+		if (self.accept(.If)) {
+			condition := self.expression(0);
+			then := self.block();
+			otherwise := self.statement() if self.accept(.Else) else Stmt_Id(0);
+			return self.add_stmt(.branch({condition, then, otherwise}));
+		}
+		if (self.accept(.While)) {
+			condition := self.expression(0);
+			body := self.block();
+			return self.add_stmt(.loop({condition, body}));
+		}
+		form: Stmt = .missing;
+		if (self.accept(.Let)) {
+			name := self.expect(.Name);
+			self.expect(.Assign);
+			form = .let({name, self.expression(0)});
+		} else if (self.accept(.Return)) {
+			form = .exit(self.expression(0));
+		} else {
+			place := self.expression(0);
+			form = .assign({place, self.expression(0)}) if self.accept(.Assign) else .expression(place);
+		}
+		self.expect(.Semicolon);
+		return self.add_stmt(form);
+	}
+
+	expression :: proc(self: inout, above: int) -> Expr_Id {
+		lo := self.tokens[self.at].span.lo;
+		left := self.operand();
+		for (;;) {
+			op := self.tokens[self.at].kind;
+			binds := binding(op);
+			if (binds <= above) { return left; }
+			self.at += 1;
+			right := self.expression(binds);
+			left = self.add_expr(.binary({op, left, right}), lo);
+		}
+	}
+
+	operand :: proc(self: inout) -> Expr_Id {
+		token := self.take();
+		lo := token.span.lo;
+		result := Expr_Id(0);
+		switch (token.kind) {
+		case .Number: result = self.add_expr(.number(number_of(self.syntax.text(token.span))), lo);
+		case .True: result = self.add_expr(.boolean(true), lo);
+		case .False: result = self.add_expr(.boolean(false), lo);
+		case .Minus, .Not:
+			operand := self.operand();
+			return self.add_expr(.unary({token.kind, operand}), lo);
+		case .Lparen:
+			result = self.expression(0);
+			self.expect(.Rparen);
+		case .Lbracket:
+			elements := self.arguments(.Rbracket);
+			result = self.add_expr(.list(elements), lo);
+		case .Name:
+			if (self.accept(.Lparen)) {
+				arguments := self.arguments(.Rparen);
+				result = self.add_expr(.call({token.span, arguments}), lo);
+			} else {
+				result = self.add_expr(.name, lo);
+			}
+		case: fail("an operand was expected", lo);
+		}
+		for (self.accept(.Lbracket)) {
+			at := self.expression(0);
+			self.expect(.Rbracket);
+			result = self.add_expr(.index({result, at}), lo);
+		}
+		return result;
+	}
+
+	arguments :: proc(self: inout, close: Token_Kind) -> Range {
+		ids: [dynamic]u32 = {};
+		for (!self.accept(close)) {
+			ids.append(u32(self.expression(0)));
+			_ = self.accept(.Comma);
+		}
+		return self.add_list(ids[:]);
+	}
+}
+
+// The source is this program's own, so an error in it is one here.
+fail :: proc(message: string_view, at: int) -> ! {
+	fmt.eprintln(message, "at", at);
+	panic("the source does not parse");
+}
+
+binding :: proc(op: Token_Kind) -> int {
+	switch (op) {
+	case .And: return 1;
+	case .Equal, .Less: return 2;
+	case .Plus, .Minus: return 3;
+	case .Star: return 4;
+	case: return 0;
+	}
+}
+
+number_of :: proc(digits: string_view) -> int {
+	value := 0;
+	foreach (digit in digits.bytes()) { value = value * 10 + int(digit - '0'); }
+	return value;
+}
+
+// --------------------------------------------------------------- checking --
+
+Type_Info :: union { unknown, integer, boolean, list: Type_Id }
+
+UNKNOWN :: Type_Id(0);
+INTEGER :: Type_Id(1);
+BOOLEAN :: Type_Id(2);
+
+Symbol :: struct { name: Span, type: Type_Id }
+
+Signature :: struct { parameters: [dynamic]Type_Id, result: Type_Id }
+
+// What is known of an expression once it is checked.
+Fact :: struct { type: Type_Id, value: Option(int), symbol: Symbol_Id }
+
+Diagnostic :: struct { span: Span, message: string }
+
+Program :: struct {
+	types:       [dynamic]Type_Info,
+	// The one id of a list of each type.
+	lists_of:    map[Type_Id]Type_Id,
+	symbols:     [dynamic]Symbol,
+	signatures:  [dynamic]Signature,
+	procedures:  map[string]int,
+	facts:       [dynamic]Fact,
+	diagnostics: [dynamic]Diagnostic,
+}
+
+impl Program {
+	list_of :: proc(self: inout, element: Type_Id) -> Type_Id {
+		if (case .some(known) = self.lists_of.find(element)) { return known^; }
+		self.types.append(.list(element));
+		made := Type_Id(self.types.len() - 1);
+		self.lists_of[element] = made;
+		return made;
+	}
+
+	type_name :: proc(self, id: Type_Id) -> string {
+		switch (self.types[int(id)]) {
+		case .unknown: return strings.copy("unknown");
+		case .integer: return strings.copy("int");
+		case .boolean: return strings.copy("bool");
+		case .list(element): return strings.join([]string_view{"[]", self.type_name(element)});
+		}
+	}
+
+	report :: proc(self: inout, span: Span, parts: []string_view) {
+		self.diagnostics.append({span, strings.join(parts, " ")});
+	}
+}
+
+// The names in reach, innermost last, and the procedure being checked.
+Scope :: struct { names: [dynamic]Symbol_Id, result: Type_Id }
+
+resolve_type :: proc(syntax: ^Syntax, program: inout Program, written: Type_Expr) -> Type_Id {
+	found := UNKNOWN;
+	name := syntax.text(written.name);
+	if (name == "int") {
+		found = INTEGER;
+	} else if (name == "bool") {
+		found = BOOLEAN;
+	} else {
+		program.report(written.name, []string_view{"no type is named", name});
+	}
+	foreach (_ in 0 ..< written.depth) { found = program.list_of(found); }
+	return found;
+}
+
+check :: proc(syntax: ^Syntax) -> Program {
+	program := Program{types = {.unknown, .integer, .boolean}, symbols = {{}}};
+	program.facts.resize(syntax.exprs.len());
+	foreach (index in 0 ..< syntax.procedures.len()) {
+		procedure := &syntax.procedures[index];
+		signature := Signature{result = resolve_type(syntax, inout program, procedure.result)};
+		foreach (parameter in procedure.parameters) {
+			signature.parameters.append(resolve_type(syntax, inout program, parameter.type));
+		}
+		program.signatures.append(move(signature));
+		program.procedures[syntax.text(procedure.name).copy()] = index;
+	}
+	foreach (index in 0 ..< syntax.procedures.len()) {
+		procedure := &syntax.procedures[index];
+		scope := Scope{result = program.signatures[index].result};
+		foreach (parameter, position in procedure.parameters.indexed()) {
+			declare(inout program, inout scope, parameter.name, program.signatures[index].parameters[position]);
+		}
+		if (!check_stmt(syntax, inout program, inout scope, procedure.body)) {
+			program.report(procedure.name, []string_view{syntax.text(procedure.name), "may end without a result"});
+		}
+	}
+	return program;
+}
+
+declare :: proc(program: inout Program, scope: inout Scope, name: Span, id: Type_Id) {
+	program.symbols.append({name, id});
+	scope.names.append(Symbol_Id(program.symbols.len() - 1));
+}
+
+find :: proc(syntax: ^Syntax, program: ^Program, scope: ^Scope, name: string_view) -> Symbol_Id {
+	for (at := scope.names.len() - 1; at >= 0; at -= 1) {
+		if (syntax.text(program.symbols[int(scope.names[at])].name) == name) { return scope.names[at]; }
+	}
+	return Symbol_Id(0);
+}
+
+// Whether control always leaves the procedure in it.
+check_stmt :: proc(syntax: ^Syntax, program: inout Program, scope: inout Scope, id: Stmt_Id) -> bool {
+	switch (syntax.stmt(id)) {
+	case .missing: return false;
+	case .let(name, value):
+		found := check_expr(syntax, inout program, &scope, value, UNKNOWN);
+		declare(inout program, inout scope, name, found);
+		return false;
+	case .assign(place, value):
+		found := check_expr(syntax, inout program, &scope, place, UNKNOWN);
+		switch (syntax.expr(place)) {
+		case .name, .index:
+		case: program.report(syntax.span(place), []string_view{"cannot be assigned to"});
+		}
+		_ = check_expr(syntax, inout program, &scope, value, found);
+		return false;
+	case .expression(value):
+		_ = check_expr(syntax, inout program, &scope, value, UNKNOWN);
+		return false;
+	case .block(statements):
+		outer := scope.names.len();
+		leaves := false;
+		foreach (statement in syntax.lists[statements.from:statements.from + statements.count]) {
+			leaves = check_stmt(syntax, inout program, inout scope, Stmt_Id(statement)) || leaves;
+		}
+		scope.names.resize(outer);
+		return leaves;
+	case .branch(condition, then, otherwise):
+		_ = check_expr(syntax, inout program, &scope, condition, BOOLEAN);
+		then_leaves := check_stmt(syntax, inout program, inout scope, then);
+		return check_stmt(syntax, inout program, inout scope, otherwise) && then_leaves;
+	case .loop(condition, body):
+		_ = check_expr(syntax, inout program, &scope, condition, BOOLEAN);
+		_ = check_stmt(syntax, inout program, inout scope, body);
+		return false;
+	case .exit(value):
+		_ = check_expr(syntax, inout program, &scope, value, scope.result);
+		return true;
+	}
+}
+
+// The type of `id`, which is recorded, and reported where it is not the `wanted` one.
+check_expr :: proc(syntax: ^Syntax, program: inout Program, scope: ^Scope, id: Expr_Id, wanted: Type_Id) -> Type_Id {
+	fact := expr_fact(syntax, inout program, scope, id, wanted);
+	if (wanted != UNKNOWN && fact.type != UNKNOWN && fact.type != wanted) {
+		program.report(syntax.span(id), []string_view{
+			"expected", program.type_name(wanted), "but", syntax.text(syntax.span(id)), "is", program.type_name(fact.type),
+		});
+	}
+	program.facts[int(id)] = fact;
+	return fact.type;
+}
+
+expr_fact :: proc(syntax: ^Syntax, program: inout Program, scope: ^Scope, id: Expr_Id, wanted: Type_Id) -> Fact {
+	switch (syntax.expr(id)) {
+	case .missing: return {};
+	case .number(value): return {type = INTEGER, value = .some(value)};
+	case .boolean(value): return {type = BOOLEAN, value = .some(1 if value else 0)};
+	case .name:
+		name := syntax.text(syntax.span(id));
+		symbol := find(syntax, &program, scope, name);
+		if (symbol == Symbol_Id(0)) { program.report(syntax.span(id), []string_view{"nothing is named", name}); }
+		return {type = program.symbols[int(symbol)].type, symbol = symbol};
+	case .unary(op, operand):
+		found := check_expr(syntax, inout program, scope, operand, BOOLEAN if op == .Not else INTEGER);
+		value: Option(int) = .none;
+		if (case .some(known) = program.facts[int(operand)].value) { value = .some(1 - known if op == .Not else -known); }
+		return {type = found, value = value};
+	case .binary(op, left, right):
+		operands := BOOLEAN if op == .And else UNKNOWN if op == .Equal else INTEGER;
+		found := check_expr(syntax, inout program, scope, left, operands);
+		_ = check_expr(syntax, inout program, scope, right, found if op == .Equal else operands);
+		return {
+			type = INTEGER if binding(op) >= binding(.Plus) else BOOLEAN,
+			value = fold(op, program.facts[int(left)].value, program.facts[int(right)].value),
+		};
+	case .index(list, at):
+		found := check_expr(syntax, inout program, scope, list, UNKNOWN);
+		_ = check_expr(syntax, inout program, scope, at, INTEGER);
+		if (case .list(element) = program.types[int(found)]) { return {type = element}; }
+		if (found != UNKNOWN) { program.report(syntax.span(list), []string_view{program.type_name(found), "has no elements"}); }
+		return {};
+	case .list(elements):
+		element := UNKNOWN;
+		if (case .list(expected) = program.types[int(wanted)]) { element = expected; }
+		foreach (child in syntax.lists[elements.from:elements.from + elements.count]) {
+			found := check_expr(syntax, inout program, scope, Expr_Id(child), element);
+			if (element == UNKNOWN) { element = found; }
+		}
+		return {type = program.list_of(element)};
+	case .call(callee, arguments): return check_call(syntax, inout program, scope, id, callee, arguments);
+	}
+}
+
+check_call :: proc(
+	syntax: ^Syntax, program: inout Program, scope: ^Scope, id: Expr_Id, callee: Span, arguments: Range,
+) -> Fact {
+	name := syntax.text(callee);
+	index := -1;
+	if (case .some(known) = program.procedures.find(name)) { index = known^; }
+	expected := program.signatures[index].parameters.len() if index >= 0 else arguments.count;
+	if (index < 0) {
+		program.report(callee, []string_view{"no procedure is named", name});
+	} else if (expected != arguments.count) {
+		program.report(syntax.span(id), []string_view{name, "takes another number of arguments"});
+	}
+	foreach (offset in 0 ..< arguments.count) {
+		argument := Expr_Id(syntax.lists[arguments.from + offset]);
+		parameter := program.signatures[index].parameters[offset] if index >= 0 && offset < expected else UNKNOWN;
+		_ = check_expr(syntax, inout program, scope, argument, parameter);
+	}
+	return {type = program.signatures[index].result if index >= 0 else UNKNOWN};
+}
+
+fold :: proc(op: Token_Kind, left: Option(int), right: Option(int)) -> Option(int) {
+	a := left or_else return .none;
+	b := right or_else return .none;
+	switch (op) {
+	case .Plus: return .some(a + b);
+	case .Minus: return .some(a - b);
+	case .Star: return .some(a * b);
+	case .Less: return .some(1 if a < b else 0);
+	case .Equal: return .some(1 if a == b else 0);
+	case .And: return .some(a & b);
+	case: return .none;
+	}
+}
+
+// ---------------------------------------------------------------- the run --
+
+// Each copy calls the ones around it and has the same four mistakes.
+PROCEDURES :: `
+proc sum#(values: []int, count: int): int {
+	let total = 0; let at = 0;
+	while at < count { total = total + values[at] * (2 + 3); at = at + 1; }
+	return total;
+}
+proc pick#(rows: [][]int, flag: bool, at: int): int {
+	let row = rows[at]; let limit = 4 * 25 - 1;
+	if flag & !(at == limit) { return sum#(row, at) - -limit; }
+	else if at < 0 { let empty = [[1, 2], [3]]; return pick#(empty, false, 1); }
+	else { row[0] = sum#([at, limit, 7], 3); }
+	return row[at + 1];
+}
+proc wrong#(value: int): bool {
+	let list = [1, true];
+	if value { return sum#(list, missing); }
+	value[0] = 1;
+}
+`;
+
+main :: proc() {
+	COPIES :: 4000;
+	source: strings.String_Builder = {};
+	foreach (copy in 0 ..< COPIES) {
+		// A name is letters only, so the number is spelled in them.
+		digits: strings.String_Builder = {};
+		for (left := copy + 1; left > 0; left /= 26) { digits.append(rune('a' + left % 26)); }
+		source.append(strings.replace(PROCEDURES, "#", digits.view()));
+	}
+	syntax := parse(source.finish());
+	program := check(&syntax);
+	constants := 0;
+	typed := 0;
+	foreach (fact in program.facts) {
+		if (case .some(value) = fact.value) { constants += value; }
+		if (fact.type != UNKNOWN) { typed += 1; }
+	}
+	fmt.println(syntax.procedures.len(), "procedures,", syntax.exprs.len() - 1, "expressions,", typed, "typed");
+	fmt.println("constants sum to", constants, "over", program.types.len(), "types");
+	fmt.println(program.diagnostics.len(), "diagnostics");
+	foreach (diagnostic in program.diagnostics[:program.diagnostics.len() / COPIES]) {
+		fmt.println(diagnostic.span.lo, diagnostic.message);
+	}
+}

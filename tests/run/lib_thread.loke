@@ -51,6 +51,16 @@ greet :: proc() {
 	greeting.store(1);
 }
 
+// How deep a call that asks each time gets before its thread's stack is nearly
+// used up.
+descend :: proc(depth: int) -> int {
+	filler: [64]int = {};
+	filler[depth % 64] = depth;
+	if (thread.stack_remaining() < 64 * 1024) { return depth; }
+	deepest := descend(depth + 1);
+	return deepest + filler[(depth + 1) % 64];
+}
+
 main :: proc() {
 	first := thread.spawn(count, Job{"first", 10000});
 	second := thread.spawn(count, Job{"second", 10000});
@@ -81,6 +91,10 @@ main :: proc() {
 	named := thread.spawn(say, "literal");
 	named.join();
 	fmt.println(thread.processor_count() >= 1);
+
+	fmt.println("deep", descend(0) > 100);
+	diver := thread.spawn(proc() { fmt.println("deep", descend(0) > 100); });
+	diver.join();
 }
 
 say :: proc(text: move string_view) {

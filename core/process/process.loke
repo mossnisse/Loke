@@ -38,6 +38,12 @@ Command :: struct {
 	stdin:       Stdio,
 	stdout:      Stdio,
 	stderr:      Stdio,
+	/**
+		Whether `Child.kill` also ends every process the child has started, and
+		those they started. On Linux the child then leads a process group of its
+		own, so an interrupt typed at the terminal does not reach it.
+	*/
+	kills_tree:  bool,
 }
 
 /**
@@ -50,6 +56,9 @@ Command :: struct {
 	stdout: Pipe,
 	stderr: Pipe,
 	@(private) handle:     Handle,
+	// What holds the child and all it started, when it was to be killed with
+	// them: a job object, or on Linux the group's id as `kill` takes it.
+	@(private) tree:       Handle,
 	@(private) process_id: u32,
 	// Once waited for: Linux forgets a child it has reported, and may give its
 	// id to another process.
@@ -59,7 +68,7 @@ Command :: struct {
 impl Child {
 	release :: hook(drop) proc(self: inout Child) {
 		if (self.handle != NO_HANDLE) {
-			release_process(self.handle);
+			release_process(self.handle, self.tree);
 			self.handle = NO_HANDLE;
 		}
 	}
@@ -84,13 +93,17 @@ impl Child {
 		return status;
 	}
 
-	/// Succeeds when the child has already exited.
+	/**
+		Ends the child, and with `Command.kills_tree` everything it started.
+		Succeeds when the child has already exited. Once `wait` has returned its
+		status it does nothing, so what the child left running then stays.
+	*/
 	kill :: proc(self: inout Child) -> Status(io.Error) {
 		if (self.status != .none) { return .ok; }
 		if (self.handle == NO_HANDLE) {
 			return .err(io.make_error(.Closed, .Kill));
 		}
-		return kill_native(self.handle);
+		return kill_native(self.handle, self.tree);
 	}
 }
 
@@ -197,8 +210,8 @@ output :: proc(command: Command) -> Result(Output, io.Error) {
 	stdout: Result([dynamic]u8, io.Error);
 	stderr: Result([dynamic]u8, io.Error);
 	parallel {
-		spawn stderr = collect(exchange(inout child.stderr, {}), child.handle);
-		stdout = collect(exchange(inout child.stdout, {}), child.handle);
+		spawn stderr = collect(exchange(inout child.stderr, {}), child.handle, child.tree);
+		stdout = collect(exchange(inout child.stdout, {}), child.handle, child.tree);
 	}
 	// Waited for before a failed read is reported: that read ended the child,
 	// and on Linux only a wait removes it from the process table.
@@ -210,12 +223,12 @@ output :: proc(command: Command) -> Result(Output, io.Error) {
 
 // A failed read ends the child before the reader returns. Otherwise the other
 // reader could wait forever: a child blocked writing one pipe, or one that
-// simply keeps running, never closes the other. `process` borrows the parent's
-// handle to the child, which `output` closes, or on Linux waits for, only after
-// the join.
+// simply keeps running, never closes the other. `process` and `tree` borrow the
+// parent's handles to the child, which `output` closes, or on Linux waits for,
+// only after the join.
 @(private)
-collect :: proc(pipe: move Pipe, process: Handle) -> Result([dynamic]u8, io.Error) {
-	errdefer _ = kill_native(process);
+collect :: proc(pipe: move Pipe, process: Handle, tree: Handle) -> Result([dynamic]u8, io.Error) {
+	errdefer _ = kill_native(process, tree);
 	return io.read_to_end(inout pipe);
 }
 
@@ -323,9 +336,9 @@ open_standard :: proc(command: Command, handles: inout Handles) -> Status(io.Err
 // The `Child` takes the parent ends, so the spawner's deferred `close_all`
 // leaves them alone.
 @(private)
-adopt :: proc(handles: inout Handles, process: Handle, id: u32) -> Child {
+adopt :: proc(handles: inout Handles, process: Handle, tree: Handle, id: u32) -> Child {
 	parent := exchange(inout handles.parent, {});
-	return Child{Pipe{parent[0], true}, Pipe{parent[1], false}, Pipe{parent[2], false}, process, id, .none};
+	return Child{Pipe{parent[0], true}, Pipe{parent[1], false}, Pipe{parent[2], false}, process, tree, id, .none};
 }
 
 @(private)
@@ -389,6 +402,14 @@ foreign kernel32 {
 	rt_exit_code :: proc "stdcall" (handle: int, code: ^mut u32) -> i32 ---;
 	@(link_name="TerminateProcess")
 	rt_terminate :: proc "stdcall" (handle: int, code: u32) -> i32 ---;
+	@(link_name="CreateJobObjectW")
+	rt_create_job :: proc "stdcall" (security: rawptr, name: [^]u16) -> int ---;
+	@(link_name="AssignProcessToJobObject")
+	rt_assign_to_job :: proc "stdcall" (job: int, process: int) -> i32 ---;
+	@(link_name="TerminateJobObject")
+	rt_terminate_job :: proc "stdcall" (job: int, code: u32) -> i32 ---;
+	@(link_name="ResumeThread")
+	rt_resume :: proc "stdcall" (thread: int) -> u32 ---;
 	@(link_name="GetFileAttributesW")
 	rt_file_attributes :: proc "stdcall" (path: [^]u16) -> u32 ---;
 	@(link_name="ReadFile")
@@ -453,6 +474,8 @@ Process_Information :: struct {
 @(private) STARTF_USESTDHANDLES :: 0x100;
 @(private) EXTENDED_STARTUPINFO_PRESENT :: 0x80000;
 @(private) CREATE_UNICODE_ENVIRONMENT :: 0x400;
+@(private) CREATE_SUSPENDED :: 0x4;
+@(private) RESUME_FAILED :: 0xFFFFFFFF;
 @(private) PROC_THREAD_ATTRIBUTE_HANDLE_LIST :: 0x20002;
 @(private) HANDLE_FLAG_INHERIT :: 1;
 @(private) DUPLICATE_SAME_ACCESS :: 2;
@@ -483,6 +506,15 @@ spawn_native :: proc(command: Command, program: string_view) -> Result(Child, io
 		environment = environment_block(variables) or_return;
 		flags |= u32(CREATE_UNICODE_ENVIRONMENT);
 	case .none:
+	}
+
+	job: Handle = NO_HANDLE;
+	errdefer { if (job != NO_HANDLE) { close_handle(job); } }
+	if (command.kills_tree) {
+		job = rt_create_job(nil, nil);
+		if (job == NO_HANDLE) { return .err(from_last_error(.Spawn)); }
+		// Suspended until it is in the job, or what it starts at once would not be.
+		flags |= u32(CREATE_SUSPENDED);
 	}
 
 	handles: Handles = {};
@@ -531,8 +563,15 @@ spawn_native :: proc(command: Command, program: string_view) -> Result(Child, io
 	if (created == 0) {
 		return .err(from_last_error(.Spawn));
 	}
-	close_handle(information.thread);
-	return adopt(inout handles, information.process, information.id);
+	defer close_handle(information.thread);
+	if (job != NO_HANDLE &&
+		(rt_assign_to_job(job, information.process) == 0 || rt_resume(information.thread) == u32(RESUME_FAILED))) {
+		error := from_last_error(.Spawn);
+		_ = rt_terminate(information.process, 1);
+		close_handle(information.process);
+		return .err(error);
+	}
+	return adopt(inout handles, information.process, job, information.id);
 }
 
 // The program as the child's first argument, then each argument, quoted so
@@ -681,8 +720,10 @@ wait_native :: proc(handle: Handle) -> Result(i32, io.Error) {
 }
 
 @(private)
-kill_native :: proc(handle: Handle) -> Status(io.Error) {
-	if (rt_terminate(handle, 1) == 0) {
+kill_native :: proc(handle: Handle, tree: Handle) -> Status(io.Error) {
+	if (tree != NO_HANDLE) {
+		if (rt_terminate_job(tree, 1) == 0) { return .err(from_last_error(.Kill)); }
+	} else if (rt_terminate(handle, 1) == 0) {
 		error := from_last_error(.Kill);
 		// Access is denied to a process that has already exited.
 		if (rt_wait(handle, 0) == WAIT_OBJECT_0) { return .ok; }
@@ -690,8 +731,12 @@ kill_native :: proc(handle: Handle) -> Status(io.Error) {
 	}
 }
 
+// Closing a job leaves what runs in it running.
 @(private)
-release_process :: proc(handle: Handle) { close_handle(handle); }
+release_process :: proc(handle: Handle, tree: Handle) {
+	close_handle(handle);
+	if (tree != NO_HANDLE) { close_handle(tree); }
+}
 
 // Whether `path` names a file. Neither a `PATH` entry nor a checked program
 // holds U+0000, so `wide` fails only when out of memory, which is an error
@@ -772,6 +817,8 @@ foreign libc {
 	rt_exit_now :: proc "c" (status: i32) -> ! ---;
 	@(link_name="waitpid")
 	rt_waitpid :: proc "c" (process: i32, status: ^mut i32, options: i32) -> i32 ---;
+	@(link_name="setpgid")
+	rt_set_group :: proc "c" (process: i32, group: i32) -> i32 ---;
 	@(link_name="kill")
 	rt_kill :: proc "c" (process: i32, number: i32) -> i32 ---;
 	@(link_name="pipe2")
@@ -915,7 +962,7 @@ spawn_native :: proc(command: Command, program: string_view) -> Result(Child, io
 	if (id == 0) {
 		start(
 			file.view(), unsafe.raw_data(arguments), environment,
-			directory.view(), changes_directory, handles.child, i32(report[1]), limit,
+			directory.view(), changes_directory, command.kills_tree, handles.child, i32(report[1]), limit,
 		);
 	}
 	failure := rt_errno()^;
@@ -932,7 +979,8 @@ spawn_native :: proc(command: Command, program: string_view) -> Result(Child, io
 		_ = wait_native(Handle(id));
 		return .err(io.from_native_code(u32(code), .Spawn));
 	}
-	return adopt(inout handles, Handle(id), u32(id));
+	// The child has made its group by now: it reported that it runs the program.
+	return adopt(inout handles, Handle(id), Handle(-id) if command.kills_tree else NO_HANDLE, u32(id));
 }
 
 // The program as `exec` takes it. A relative one is relative to the parent's
@@ -975,8 +1023,10 @@ pointers :: proc(texts: []cstrings.C_String) -> Result([dynamic]Option(cstring_v
 @(private)
 start :: proc(
 	file: cstring_view, arguments: [^]Option(cstring_view), environment: [^]Option(cstring_view),
-	directory: cstring_view, changes_directory: bool, standard: [3]Handle, report: i32, limit: int,
+	directory: cstring_view, changes_directory: bool, leads_group: bool,
+	standard: [3]Handle, report: i32, limit: int,
 ) -> ! {
+	if (leads_group && rt_set_group(0, 0) != 0) { abandon(report); }
 	for (index := 0; index < 3; index += 1) {
 		if (standard[index] == NO_HANDLE) {
 			// An inherited stream reaches the program even when the parent
@@ -1132,15 +1182,15 @@ wait_native :: proc(handle: Handle) -> Result(i32, io.Error) {
 // A child that has exited but not been waited for still has its id, so only
 // one reaped elsewhere is missing, and it has exited too.
 @(private)
-kill_native :: proc(handle: Handle) -> Status(io.Error) {
-	if (rt_kill(i32(handle), SIGKILL) != 0 && rt_errno()^ != ESRCH) {
+kill_native :: proc(handle: Handle, tree: Handle) -> Status(io.Error) {
+	if (rt_kill(i32(tree if tree != NO_HANDLE else handle), SIGKILL) != 0 && rt_errno()^ != ESRCH) {
 		return .err(from_last_error(.Kill));
 	}
 }
 
 // An id holds nothing to release.
 @(private)
-release_process :: proc(handle: Handle) {}
+release_process :: proc(handle: Handle, tree: Handle) {}
 
 // Whether `path` names a program this process may run: a regular file it may
 // execute, as a shell's search takes it, and not a directory or a FIFO.

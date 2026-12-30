@@ -816,6 +816,7 @@ Ring_Sender(T).try_send(self: inout, @(cross_thread, escape=static) value: move 
 Ring_Receiver(T).try_receive(self: inout) -> Received(T)
 Pool.init(workers: int) -> Pool
 processor_count() -> int
+stack_remaining() -> int
 ```
 
 `spawn` runs `entry(arg)` on a new thread. The argument is moved in, and any
@@ -857,6 +858,14 @@ while a task of the block borrows its mutex is an error
 `processor_count` is how many threads can run at once: the machine's logical
 processors, at least one. A program that divides work among threads, such as a
 test harness running a case per thread, sizes its pool by it.
+
+`stack_remaining` is about how many bytes the calling thread's stack has left.
+A procedure that recurses as deep as its input asks, such as a parser, asks at
+each level and reports an error in time, where an overflow would end the program
+([Stack size](compiler-guide.md#stack-size)). It needs a margin, 64 KiB or more:
+the calls between two checks take room, and the system keeps the last pages for
+itself. Where a Linux system cannot say how large the main thread's stack is,
+as without `/proc`, 4 MiB is assumed left at the first call.
 
 The compiler warns when a spawned entry writes file-scope or `static` storage
 (design.md "Global write effects"). Storage behind a `Mutex`, a `Monitor`, or an `Atomic`,
@@ -4174,6 +4183,7 @@ rename(old_path, new_path) -> Status(io.Error)
 create_directory(path) -> Status(io.Error)
 create_directories(path) -> Status(io.Error)
 remove_directory(path) -> Status(io.Error)
+canonicalize(path, links := Links.Follow) -> Result(string, io.Error)
 read_directory(path, allocator := mem.default_allocator())
 	-> Result(Directory_Reader, io.Error)
 ```
@@ -4209,6 +4219,20 @@ list_names :: proc(path: string_view) -> Status(io.Error) {
 ```
 
 The name is consumed before the next step, and `or_return` propagates errors.
+
+`canonicalize` answers the one absolute path of the file or directory `path`
+names, so two paths that name one entry are found out by comparing the results.
+The entry must exist. On Windows each element is the name the entry is stored
+under, whatever case `path` writes it in and where it gives the short 8.3 form, the
+separator is `\`, and a drive letter is upper case; the server and share of a
+network path stay as written with `.Keep`. The `\\?\` prefix is left out unless
+the path names another entry without it, as where a name ends in a dot. On Linux
+case tells two names apart.
+
+`Links :: enum {Follow, Keep}` says what becomes of a link on the way, or at the
+end. `.Follow` replaces it by what it leads to. `.Keep` leaves it, so a directory
+and a link to it stay two; a `..` after a link then takes the link's name away,
+on Linux too, where every other operation looks the link's target up first.
 
 `rename` replaces an existing file at the new path. It refuses a move across
 volumes rather than copying, so a rename that succeeds is atomic, and on `.ok`
@@ -4321,9 +4345,8 @@ The result follows target-platform path rules. On Linux `/` is the only
 separator, `\` is an ordinary byte of a name, no path has a volume, and a path
 is absolute when it starts with `/`. `clean` removes redundant
 separators and lexical `.`/`..` elements but does not resolve symlinks or access
-the filesystem. Resolving a path against the filesystem is planned as
-`fs.absolute` and `fs.canonicalize`, which will return an I/O error; neither
-exists yet.
+the filesystem. [`fs.canonicalize`](#filesystem-operations) does both, and
+can fail.
 
 On Windows, `clean` returns an extended-length path unchanged because Windows
 uses it to bypass normalization. There is no automatic long-path prefixing.
@@ -4586,6 +4609,7 @@ Command :: struct {
 	stdin:       Stdio,
 	stdout:      Stdio,
 	stderr:      Stdio,
+	kills_tree:  bool,
 }
 
 @(move_only) Child :: struct {
@@ -4676,6 +4700,14 @@ did not ask for:
   waiting or killing: the child runs on, detached. On Linux a detached child
   that exits keeps an entry in the process table until the parent exits, since
   only a wait removes it.
+- **What the child starts.** `kill` ends the child alone, and what it started
+  runs on, unless the command set `kills_tree`: then `kill` ends those processes
+  too, and those they started. The child runs in a job object on Windows, and on
+  Linux leads a process group of its own, so there a process that leaves for
+  another group escapes, and an interrupt typed at the terminal reaches neither
+  the child nor what it started. After `wait` has returned the child's status,
+  `kill` does nothing, and what the child left running stays. Dropping the
+  `Child` ends none of them.
 
 `spawn` fails with operation `Spawn`, `wait` with `Wait`, and `kill` with
 `Kill`. `run` reports either of the first two. A child that cannot start in its

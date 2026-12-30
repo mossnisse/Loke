@@ -74,6 +74,7 @@ Operation :: enum {
 	Set_Size,
 	Lock,
 	Unlock,
+	Canonicalize,
 	Other,
 }
 

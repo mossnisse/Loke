@@ -1,0 +1,223 @@
+package main;
+
+import "core:fmt";
+import "core:fs";
+import "core:io";
+import "core:mem";
+import "core:path";
+import "core:process";
+import "core:slice";
+import "core:strings";
+
+// What one compiler answered in one run.
+Answer :: struct {
+	status: i32,
+	stdout: string,
+	stderr: string,
+}
+
+// One worker: takes cases until none are left. A case's processes are what take
+// the time, so holding the lock only to take a case and to record it is enough.
+work :: proc(job: move Job) {
+	for (;;) {
+		at := 0;
+		{
+			guard := job.board.get().lock();
+			at = guard.get().next;
+			guard.get().next += 1;
+		}
+		if (at >= job.cases.get().len()) { return; }
+		comparison := Comparison{at = at};
+		switch (comparison.compare(job.options.get(), &job.cases.get()[at])) {
+		case .ok:
+		case .err(reason): comparison.differ("harness", fmt.to_string(mem.default_allocator(), "cannot compare:", reason));
+		}
+		guard := job.board.get().lock();
+		guard.get().runs += comparison.runs;
+		foreach (difference in comparison.differences) { guard.get().differences.append(difference); }
+	}
+}
+
+// One case's runs so far, and what they disagreed on.
+Comparison :: struct {
+	at:          int,
+	runs:        int,
+	differences: [dynamic]Difference,
+}
+
+impl Comparison {
+	differ :: proc(self: inout, kind: string_view, detail: string) {
+		self.differences.append(Difference{kind = strings.copy(kind), at = self.at, detail = detail});
+	}
+
+	compare :: proc(self: inout, options: ^Options, entry: ^Case) -> Status(io.Error) {
+		file := entry.path;
+		switch (entry.kind) {
+		case .Source:
+			if (!wants(options, "syntax")) { return .ok; }
+			self.run(options, entry, "tokens", []string_view{file, "-dump-tokens"}) or_return;
+			self.run(options, entry, "tree", []string_view{file, "-dump-ast"}) or_return;
+			self.run(options, entry, "parse", []string_view{file, "-parse-only"}) or_return;
+			self.run_formatter(options, entry) or_return;
+		case .Library:
+			if (wants(options, "check")) { self.run(options, entry, "check", []string_view{file, "-dump-checked"}) or_return; }
+			if (wants(options, "emit")) { self.run(options, entry, "analyze", []string_view{file, "-check"}) or_return; }
+		case .Program:
+			if (wants(options, "check")) { self.run(options, entry, "check", []string_view{file, "-dump-checked"}) or_return; }
+			accepted := true;
+			if (wants(options, "emit")) {
+				accepted = self.run(options, entry, "emit", []string_view{file, "-emit-ll"}) or_return == 0;
+			}
+			if (!accepted || !wants(options, "settings")) { return .ok; }
+			foreach (setting in SETTINGS) {
+				name := strings.join([]string_view{"emit", setting}, " ");
+				self.run(options, entry, name, []string_view{file, "-emit-ll", setting}) or_return;
+			}
+			if (self.at % COMBINED_EVERY == 0) {
+				arguments := [dynamic]string_view{file, "-emit-ll"};
+				foreach (setting in strings.fields(COMBINED)) { arguments.append(setting); }
+				self.run(options, entry, "emit combined", arguments[:]) or_return;
+			}
+		case .Interface:
+			if (!wants(options, "api")) { return .ok; }
+			foreach (side in options.sides) { remove_interfaces(path.join([]string_view{options.scratch, side, file})) or_return; }
+			self.run(options, entry, "api", []string_view{strings.join([]string_view{file, "/..."}, ""), "-api"}) or_return;
+			self.compare_trees(options, "api", file, interfaces_only = true) or_return;
+		}
+		return .ok;
+	}
+
+	// `-fmt` rewrites its input, so each side formats a copy.
+	run_formatter :: proc(self: inout, options: ^Options, entry: ^Case) -> Status(io.Error) {
+		copied := strings.join([]string_view{output_directory(entry.path, "format"), "/source.loke"}, "");
+		foreach (side in options.sides) {
+			target := path.join([]string_view{options.scratch, side, copied});
+			fs.create_directories(path.directory(target)) or_return;
+			bytes := fs.read_bytes(path.join([]string_view{options.scratch, side, entry.path})) or_return;
+			fs.write_bytes(target, bytes[:]) or_return;
+		}
+		self.run(options, entry, "format", []string_view{copied, "-fmt"}) or_return;
+		return .ok;
+	}
+
+	// Runs both compilers with `arguments` and the case's own flags, compares what
+	// they answer and write, and returns the first one's exit status.
+	run :: proc(self: inout, options: ^Options, entry: ^Case, name: string_view, arguments: []string_view) -> Result(i32, io.Error) {
+		output := output_directory(entry.path, name);
+		words: [dynamic]string_view = {};
+		foreach (word in arguments) { words.append(word); }
+		artifact := strings.join([]string_view{output, "/program.exe"}, "");
+		flags: string = "";
+		if (entry.kind == .Program || entry.kind == .Library) {
+			// The copy's libraries, or a diagnostic in one would name the compiler's
+			// own; the case's flags may replace them.
+			foreach (word in []string_view{"-collection", "base=base", "-collection", "core=core", "-o", artifact}) { words.append(word); }
+			flags = fs.read_text(path.join([]string_view{options.scratch, options.sides[0], strings.join([]string_view{without_extension(entry.path), ".flags"}, "")})) or_else "";
+			foreach (flag in strings.lines(flags)) {
+				if (strings.trim_space(flag).len() > 0) { words.append(strings.trim_space(flag)); }
+			}
+		}
+		foreach (side in options.sides) { fs.create_directories(path.join([]string_view{options.scratch, side, output})) or_return; }
+		left := answer(options, 0, words[:]) or_return;
+		right := answer(options, 1, words[:]) or_return;
+		self.runs += 1;
+		if (left.status != right.status) {
+			self.differ(strings.join([]string_view{name, "status"}, " "), fmt.to_string(mem.default_allocator(), "  exits with", left.status, "and", right.status));
+		}
+		self.compare_text(strings.join([]string_view{name, "stdout"}, " "), left.stdout, right.stdout);
+		self.compare_text(strings.join([]string_view{name, "stderr"}, " "), left.stderr, right.stderr);
+		self.compare_trees(options, name, output, interfaces_only = false) or_return;
+		// A whole run would otherwise leave gigabytes of modules behind.
+		foreach (side in options.sides) { remove_tree(path.join([]string_view{options.scratch, side, output})) or_return; }
+		return .ok(left.status);
+	}
+
+	// The names and contents of the files each side has in `directory` and below.
+	compare_trees :: proc(self: inout, options: ^Options, name: string_view, directory: string_view, interfaces_only: bool) -> Status(io.Error) {
+		left_root := path.join([]string_view{options.scratch, options.sides[0], directory});
+		right_root := path.join([]string_view{options.scratch, options.sides[1], directory});
+		left := list(left_root) or_return;
+		right := list(right_root) or_return;
+		if (interfaces_only) { keep_interfaces(inout left.files); keep_interfaces(inout right.files); }
+		if (!slice.equal(left.files[:], right.files[:]) || !slice.equal(left.directories[:], right.directories[:])) {
+			self.differ(strings.join([]string_view{name, "files"}, " "), fmt.to_string(mem.default_allocator(), " ", directory, "holds", left.files, "and", right.files));
+			return .ok;
+		}
+		foreach (file in left.files) {
+			ours := plain(options, 0, fs.read_bytes(path.join([]string_view{left_root, file})) or_return);
+			theirs := plain(options, 1, fs.read_bytes(path.join([]string_view{right_root, file})) or_return);
+			self.compare_text(strings.join([]string_view{name, path.extension(file)}, " "), ours, theirs);
+		}
+		foreach (child in left.directories) { self.compare_trees(options, name, slashed(directory, child), interfaces_only) or_return; }
+		return .ok;
+	}
+
+	// The first line that differs, on both sides.
+	compare_text :: proc(self: inout, kind: string_view, left: string_view, right: string_view) {
+		if (left == right) { return; }
+		ours, theirs := strings.lines(left), strings.lines(right);
+		number := 1;
+		for (;;) {
+			mine, other := ours.next(), theirs.next();
+			if (mine != other || mine == .none) {
+				// Texts alike in every line differ in how a line ends.
+				self.differ(kind, fmt.to_string(
+					mem.default_allocator(), "  line", number, "\n  left: ", mine or_else "<end>", "\n  right:", other or_else "<end>",
+				));
+				return;
+			}
+			number += 1;
+		}
+	}
+}
+
+answer :: proc(options: ^Options, side: int, arguments: []string_view) -> Result(Answer, io.Error) {
+	ran := process.output(process.Command{
+		program = options.compilers[side], arguments = arguments,
+		directory = path.join([]string_view{options.scratch, options.sides[side]}),
+	}) or_return;
+	return .ok(Answer{ran.status, plain(options, side, ran.stdout), plain(options, side, ran.stderr)});
+}
+
+// The text without what may differ: the name of the side's own copy, and the
+// compiler's version, which debug information holds. Bytes that are no text are
+// compared as numbers.
+plain :: proc(options: ^Options, side: int, bytes: [dynamic]u8) -> string {
+	switch (string_view.from_utf8(bytes[:])) {
+	case .some(written):
+		named := strings.replace(written, options.sides[side], "compare");
+		if (options.versions[0] == options.versions[1]) { return named; }
+		return strings.replace(named, options.versions[side], "<version>");
+	case .none:
+		return fmt.to_string(mem.default_allocator(), bytes);
+	}
+}
+
+keep_interfaces :: proc(files: inout [dynamic]string) {
+	present := files.len() > 0 && slice.contains(files[:], "api.loki");
+	files.clear();
+	if (present) { files.append("api.loki"); }
+}
+
+remove_interfaces :: proc(directory: string_view) -> Status(io.Error) {
+	found := list(directory) or_return;
+	if (slice.contains(found.files[:], "api.loki")) { fs.remove(path.join([]string_view{directory, "api.loki"})) or_return; }
+	foreach (name in found.directories) { remove_interfaces(path.join([]string_view{directory, name})) or_return; }
+	return .ok;
+}
+
+without_extension :: proc(file: string_view) -> string_view {
+	return file[:file.len() - path.extension(file).len()];
+}
+
+// Where one run of a case writes, relative to its side's copy. No two cases
+// share it, since they run at once.
+output_directory :: proc(file: string_view, run: string_view) -> string {
+	return strings.join([]string_view{
+		"out", strings.replace(strings.replace(file, "-", "--"), "/", "-"), strings.replace(strings.replace(run, " ", ""), "=", "-"),
+	}, "/");
+}
+
+text :: proc(bytes: []u8) -> string_view {
+	return string_view.from_utf8(bytes) or_else "";
+}

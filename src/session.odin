@@ -93,6 +93,12 @@ check_session :: proc(s: ^Compilation_Session, input: string, documentation := f
 	return check_session_impl(s, input, documentation, false, {})
 }
 
+// A check that stops once every body is checked, before the whole-program
+// analyses, and takes any package as a library (`-dump-checked`).
+check_session_bodies :: proc(s: ^Compilation_Session, input: string) -> bool {
+	return check_session_impl(s, input, true, false, {}, defer_analysis = true)
+}
+
 // Reuse a dependency prefix when source edits preserve the static package graph.
 // Unknown inputs and discovery changes fall back to the ordinary full pipeline
 // (compiler-architecture.md "Incremental checking").

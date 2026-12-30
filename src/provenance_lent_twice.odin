@@ -27,7 +27,7 @@ type_lent_storage :: proc(c: ^Compiler, type: Type_Id) -> []Type_Id {
 	reached := make([dynamic]Type_Id, 0, 8, context.temp_allocator)
 	append(&reached, type)
 	for index := 0; index < len(reached); index += 1 {
-		for leaf in type_carrier_leaves(c, reached[index], context.temp_allocator) {
+		for leaf in type_carrier_leaves(c, reached[index]) {
 			for below in carrier_views(c, leaf, context.temp_allocator) {
 				append_unique(&reached, below)
 				if !carrier_is_mutable(c, leaf) && type_holds_or_leads_to_mutable(c, below) {
@@ -188,7 +188,7 @@ prov_lent_below :: proc(graph: ^Flow_Graph, slot: int, type: Type_Id) -> []Type_
 	for _ in 0 ..= loads {
 		below := make([dynamic]Type_Id, 0, 2, context.temp_allocator)
 		for holder in stored {
-			for leaf in type_carrier_leaves(c, holder, context.temp_allocator) {
+			for leaf in type_carrier_leaves(c, holder) {
 				for view in carrier_views(c, leaf, context.temp_allocator) { append_unique(&below, view) }
 			}
 		}

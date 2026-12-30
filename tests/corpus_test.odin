@@ -1563,12 +1563,12 @@ other :: proc() { beat("DIR/other"); }
 
 // A bundled package's own tests reach its private declarations, which a
 // program under tests/run cannot: core:time gives its rule evaluation known
-// rules that way. `core/...` and `base/...` are tested as trees: every package
-// in them must compile as a root, and every test in them must pass.
+// rules that way. `core/...`, `base/...`, and `compiler/...` are tested as
+// trees: every package in them must compile as a root, and every test in them must pass.
 @(test)
 library_packages_pass_their_tests :: proc(t: ^testing.T) {
 	os.make_directory(TMP)
-	trees := []string{"core/...", "base/..."}
+	trees := []string{"core/...", "base/...", "compiler/..."}
 	jobs := make([]Exec, len(trees), context.temp_allocator)
 	for tree, i in trees {
 		command := make([dynamic]string, context.temp_allocator)
@@ -1732,8 +1732,8 @@ generated_ir_keeps_its_shape :: proc(t: ^testing.T) {
 }
 
 // A `*` matches any run of characters inside one IR line. A type name carries
-// its `Type_Id` (`%struct.Point.49`), and which id a type gets is decided by the
-// order packages are prepared in, so a fixture quoting one asserted that order
+// a number (`%struct.Point.49`), and which one a type gets is decided by the
+// order the module first uses types in, so a fixture quoting one asserted that order
 // rather than the shape it meant to pin. The wildcard stops at a line ending: a
 // fragment quoted from one instruction must still be found in one instruction,
 // not assembled from two.
@@ -1813,6 +1813,48 @@ generated_ir_is_reproducible :: proc(t: ^testing.T) {
 		}
 		if !testing.expectf(t, string(ir) == baseline, "run %d: generated IR changed", run + 1) {
 			return
+		}
+	}
+}
+
+// compiler-guide.md "Reproducible builds": one program built twice, in directories
+// of its own and more than a second apart, gives the same bytes. A linker that
+// writes the time, or anything that reads a path, shows here.
+@(test)
+a_build_is_reproducible :: proc(t: ^testing.T) {
+	os.make_directory(TMP)
+	root :: TMP + "/reproducible"
+	remove_tree(root)
+	defer remove_tree(root)
+	levels := []string{"none", "speed"}
+	built := [2]string{"first", "second"}
+	for directory, run in built {
+		if run > 0 {
+			time.sleep(1100 * time.Millisecond)
+		}
+		jobs := make([]Exec, len(levels), context.temp_allocator)
+		for level, i in levels {
+			out := fmt.tprintf("%s/%s/%s", root, directory, level)
+			if !testing.expectf(t, os.make_directory_all(out) == nil, "cannot make %s", out) { return }
+			command := make([dynamic]string, context.temp_allocator)
+			append(&command, compiler_path(), "examples/hello.loke", "-keep-temps", fmt.tprintf("-opt=%s", level))
+			append(&command, "-o", fmt.tprintf("%s/hello.exe", out))
+			jobs[i].command = command[:]
+		}
+		exec_all(jobs)
+		for job in jobs {
+			if !testing.expectf(t, job.err == nil && job.state.exit_code == 0, "%v: %v\n%s", job.command, job.err, string(job.stderr)) {
+				return
+			}
+		}
+	}
+	for level in levels {
+		for file in ([]string{"hello.ll", "hello.exe"}) {
+			first, first_err := os.read_entire_file(fmt.tprintf("%s/%s/%s/%s", root, built[0], level, file), context.temp_allocator)
+			second, second_err := os.read_entire_file(fmt.tprintf("%s/%s/%s/%s", root, built[1], level, file), context.temp_allocator)
+			if testing.expectf(t, first_err == nil && second_err == nil, "-opt=%s: cannot read %s", level, file) {
+				testing.expectf(t, string(first) == string(second), "-opt=%s: %s differs between two builds", level, file)
+			}
 		}
 	}
 }

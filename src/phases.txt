@@ -1,0 +1,239 @@
+# The phases of the compiler that use each Odin source, for the rewrite in Loke
+# (docs/self-hosting.md "While there are two compilers"). `check-phases.ps1` reads
+# this file, and fails on a source it does not list.
+#
+# A line is a file, its digest, and its phases. A file belongs to the phase it is
+# part of, first, and to each other phase whose own files name something it
+# declares. The digest is of the file as last ported, or `-` while no phase that
+# uses it is. A change to a ported phase lands in both compilers, and
+# `check-phases.ps1 -Update` then records the new digests.
+#
+# The phases: syntax, check (with generics and evaluation), ownership, emission,
+# borrow, tools (sessions, queries, documentation, and the language server).
+# Those ported so far follow `ported`.
+ported
+lsp/actions.odin - tools
+lsp/calls.odin - tools
+lsp/disk.odin - tools
+lsp/editing.odin - tools
+lsp/jsonrpc.odin - tools
+lsp/main.odin - tools
+lsp/paths.odin - tools
+lsp/rename.odin - tools
+lsp/requests.odin - tools
+lsp/roots.odin - tools
+lsp/server.odin - tools
+lsp/tools.odin - tools
+src/abi.odin - check emission borrow
+src/arguments_linux.odin - tools
+src/arguments_windows.odin - tools
+src/ast.odin - syntax check ownership emission borrow tools
+src/ast_clone.odin - check
+src/ast_dump.odin - syntax tools
+src/atomics.odin - check syntax emission
+src/attributes.odin - check ownership emission tools
+src/bigint.odin - check emission borrow tools
+src/body_pass.odin - borrow
+src/bootstrap.odin - check ownership emission borrow
+src/borrow.odin - borrow check ownership
+src/borrow_loaded_below.odin - borrow
+src/borrow_positions.odin - borrow
+src/borrow_program.odin - borrow check
+src/borrow_report.odin - borrow
+src/borrow_summaries.odin - borrow check
+src/borrow_tables.odin - borrow ownership
+src/borrow_tasks.odin - borrow
+src/box.odin - check emission borrow
+src/build_config.odin - emission check tools
+src/callback_summary.odin - borrow check ownership
+src/capture.odin - check ownership borrow
+src/carrier_shape.odin - borrow check ownership emission tools
+src/cfg.odin - ownership check borrow
+src/cfg_provenance.odin - borrow ownership
+src/check.odin - check syntax ownership emission borrow tools
+src/check_builtin.odin - check ownership emission borrow
+src/check_calls.odin - check ownership emission borrow
+src/check_composite.odin - check
+src/check_expr.odin - check ownership emission borrow
+src/check_index.odin - check borrow
+src/check_stmt.odin - check ownership emission borrow
+src/check_types.odin - check ownership borrow
+src/checked_dump.odin - tools
+src/compiler.odin - check syntax ownership emission borrow tools
+src/const_float.odin - check emission
+src/const_ops.odin - check syntax emission borrow tools
+src/container.odin - check ownership emission borrow
+src/conversions.odin - check ownership emission borrow
+src/copy_sites.odin - ownership check emission borrow
+src/customization.odin - check
+src/doc.odin - tools check
+src/doc_comments.odin - syntax check tools
+src/emission_contract.odin - emission check ownership
+src/emit_llvm.odin - emission tools
+src/emit_llvm_abi.odin - emission
+src/emit_llvm_atomics.odin - emission
+src/emit_llvm_box.odin - emission
+src/emit_llvm_calls.odin - emission
+src/emit_llvm_cleanup.odin - emission
+src/emit_llvm_coff.odin - emission
+src/emit_llvm_const.odin - emission
+src/emit_llvm_containers.odin - emission
+src/emit_llvm_convert.odin - emission
+src/emit_llvm_debug.odin - emission
+src/emit_llvm_demand.odin - emission
+src/emit_llvm_dispatch.odin - emission
+src/emit_llvm_entry.odin - emission
+src/emit_llvm_equality.odin - emission
+src/emit_llvm_erased.odin - emission
+src/emit_llvm_expr.odin - emission
+src/emit_llvm_format.odin - emission
+src/emit_llvm_iteration.odin - emission
+src/emit_llvm_layout_probe.odin - emission tools
+src/emit_llvm_lifecycle.odin - emission
+src/emit_llvm_lifetime.odin - emission
+src/emit_llvm_math.odin - emission
+src/emit_llvm_names.odin - emission
+src/emit_llvm_place.odin - emission
+src/emit_llvm_provider.odin - emission
+src/emit_llvm_prune.odin - emission
+src/emit_llvm_runtime.odin - emission
+src/emit_llvm_runtime_cache.odin - emission
+src/emit_llvm_sequence.odin - emission
+src/emit_llvm_simd.odin - emission
+src/emit_llvm_stmt.odin - emission
+src/emit_llvm_text.odin - emission
+src/emit_llvm_toolchain.odin - emission tools
+src/emit_llvm_type_info.odin - emission
+src/emit_llvm_type_numbers.odin - emission
+src/emit_llvm_union.odin - emission
+src/emit_llvm_unwind.odin - emission
+src/enums.odin - check emission borrow
+src/erased.odin - check syntax ownership emission borrow
+src/eval.odin - check
+src/eval_containers.odin - check
+src/eval_iteration.odin - check
+src/eval_memory.odin - check
+src/eval_stmt.odin - check
+src/eval_text.odin - check
+src/expand.odin - check ownership
+src/extended_temporaries.odin - ownership check emission borrow
+src/fact_index.odin - borrow
+src/fixes.odin - syntax check ownership tools
+src/foreign.odin - check emission tools
+src/format.odin - check ownership emission borrow tools
+src/formatter.odin - syntax tools
+src/generic.odin - check ownership emission borrow tools
+src/generic_alias.odin - check
+src/generic_impl.odin - check ownership
+src/global_effects.odin - borrow check
+src/hash.odin - check emission borrow
+src/hints.odin - check syntax tools
+src/hook_validation.odin - ownership check
+src/hooks.odin - ownership check emission borrow tools
+src/impl.odin - check
+src/incremental.odin - tools check
+src/inferred.odin - tools
+src/install.odin - emission tools
+src/interface.odin - check
+src/interface_summaries.odin - borrow check tools
+src/intrinsic.odin - check ownership
+src/iterate.odin - check emission borrow
+src/iteration_adapters.odin - check borrow tools
+src/iteration_foreach.odin - check ownership emission borrow
+src/iteration_mutable.odin - check
+src/iteration_yield.odin - check
+src/layout.odin - check ownership emission tools
+src/lexer.odin - syntax check emission borrow tools
+src/lifecycle.odin - ownership syntax check emission borrow
+src/main.odin - tools
+src/materialize.odin - check emission borrow
+src/migrate.odin - tools check
+src/operators.odin - check emission borrow
+src/optional.odin - check ownership emission borrow
+src/overlays.odin - tools syntax check
+src/overload.odin - check
+src/ownership_forms.odin - ownership check emission borrow
+src/packages.odin - check syntax emission tools
+src/panic_free.odin - borrow check ownership emission
+src/parallel.odin - check syntax emission borrow
+src/parser.odin - syntax check tools
+src/paths.odin - tools syntax check emission
+src/paths_linux.odin - tools check
+src/paths_windows.odin - tools check
+src/precision.odin - borrow ownership
+src/private_names.odin - check tools
+src/proc_contracts.odin - borrow check
+src/project.odin - tools check
+src/prov_paths.odin - borrow ownership tools
+src/provenance_aliases.odin - borrow
+src/provenance_arguments.odin - borrow
+src/provenance_assign.odin - borrow ownership
+src/provenance_builtins.odin - borrow ownership
+src/provenance_call.odin - borrow
+src/provenance_call_walk.odin - borrow ownership
+src/provenance_containers.odin - borrow
+src/provenance_effect.odin - borrow check ownership
+src/provenance_escape.odin - borrow
+src/provenance_event.odin - borrow
+src/provenance_form.odin - borrow
+src/provenance_global_effects.odin - borrow check ownership
+src/provenance_input.odin - borrow ownership
+src/provenance_lent_twice.odin - borrow ownership
+src/provenance_offsets.odin - borrow ownership
+src/provenance_overwrites.odin - borrow ownership
+src/provenance_parameters.odin - borrow ownership
+src/provenance_places.odin - borrow check ownership
+src/provenance_providers.odin - borrow ownership
+src/provenance_reborrow.odin - borrow ownership
+src/provenance_regions.odin - borrow
+src/provenance_reserve.odin - borrow
+src/provenance_resets.odin - borrow
+src/provenance_results.odin - borrow
+src/provenance_retention.odin - borrow
+src/provenance_standing.odin - borrow check ownership
+src/provenance_state.odin - borrow check ownership
+src/provenance_tasks.odin - borrow ownership
+src/provenance_thread_summaries.odin - borrow ownership
+src/provenance_transfer.odin - borrow
+src/provenance_transfer_facts.odin - borrow
+src/provenance_views.odin - borrow ownership
+src/provider_end.odin - borrow ownership
+src/providers.odin - emission check
+src/queries.odin - tools
+src/query_index.odin - tools
+src/reflect.odin - check emission
+src/region.odin - borrow check ownership emission tools
+src/replaced_storage.odin - borrow check
+src/result_summary.odin - borrow check
+src/scratch_arena.odin - borrow check ownership
+src/select.odin - check tools
+src/semantic.odin - check syntax ownership emission borrow tools
+src/session.odin - tools
+src/simd.odin - check syntax emission
+src/slice.odin - check emission borrow
+src/source.odin - syntax check ownership emission borrow tools
+src/speculation.odin - check syntax ownership emission borrow
+src/stack.odin - tools syntax
+src/stack_linux.odin - tools syntax check
+src/stack_windows.odin - tools syntax check
+src/stdlib.odin - check syntax emission borrow
+src/subprocess/subprocess.odin - emission tools
+src/subprocess/subprocess_linux.odin - emission tools
+src/subprocess/subprocess_windows.odin - emission tools
+src/subsystem.odin - emission check
+src/switch.odin - check emission
+src/synth.odin - check ownership
+src/test_procedures.odin - check emission borrow tools
+src/test_runner.odin - tools
+src/text.odin - check emission borrow tools
+src/thread_summaries.odin - borrow check
+src/transfer_facts.odin - ownership check borrow
+src/tree.odin - tools
+src/typeid.odin - check emission tools
+src/types.odin - check syntax ownership emission borrow tools
+src/union.odin - check ownership emission borrow
+src/universe.odin - check emission tools
+src/variadic_lend.odin - borrow check emission
+src/view_start.odin - borrow
+src/window_summaries.odin - borrow check
+src/zero.odin - check ownership emission

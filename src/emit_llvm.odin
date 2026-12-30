@@ -116,7 +116,8 @@ emit_llvm_module :: proc(c: ^Compiler) -> (module: string, ok: bool) {
 
 	reserve_link_names(&e)
 	emit_preamble(&e)
-	emit_struct_definitions(&e)
+	preamble := strings.to_string(e.b)
+	use_builder(&e, strings.builder_make())
 
 	// Every procedure is named before any body refers to it, and listed before
 	// anything that may name it is written.
@@ -166,7 +167,10 @@ emit_llvm_module :: proc(c: ^Compiler) -> (module: string, ok: bool) {
 	if e.failed || c.error_count != 0 {
 		return "", false
 	}
-	module = prune_unreachable(strings.concatenate(parts[:]))
+	module = number_types(&e, preamble, prune_unreachable(strings.concatenate(parts[:])))
+	if e.failed {
+		return "", false
+	}
 	if c.debug_info {
 		module = attach_debug_info(&e, module)
 	}

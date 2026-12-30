@@ -18,6 +18,8 @@
 //   join_thread(handle)             waits for the thread, and releases it
 //   processors()                    the logical processors; no positive
 //                                   number when the system does not say
+//   stack_low(here)                 the lowest address of this thread's stack,
+//                                   which `here` is an address in
 //   rt_lock(lock), rt_unlock(lock)  a lock in one word, free at zero
 //   sleep(condition, lock)          unlocks and sleeps in one step, then
 //                                   relocks; a wakeup may be spurious
@@ -64,6 +66,8 @@ foreign kernel32 {
 	rt_wake_all :: proc "stdcall" (condition: rawptr) ---;
 	@(link_name="GetActiveProcessorCount")
 	rt_processor_count :: proc "stdcall" (group: u16) -> u32 ---;
+	@(link_name="GetCurrentThreadStackLimits")
+	rt_stack_limits :: proc "stdcall" (low: ^mut uintptr, high: ^mut uintptr) ---;
 }
 
 // What a thread's entry returns, as each system declares it (`Thread_Entry`).
@@ -91,6 +95,13 @@ processors :: proc() -> int {
 }
 
 @(private)
+stack_low :: proc(here: uintptr) -> uintptr {
+	low, high: uintptr = 0, 0;
+	rt_stack_limits(&mut low, &mut high);
+	return low;
+}
+
+@(private)
 sleep :: proc(condition: rawptr, lock: rawptr) {
 	rt_sleep(condition, lock, INFINITE, 0);
 }
@@ -112,6 +123,14 @@ foreign libc {
 	) -> i32 ---;
 	@(link_name="pthread_join")
 	rt_pthread_join :: proc "c" (thread: uint, result: rawptr) -> i32 ---;
+	@(link_name="pthread_self")
+	rt_pthread_self :: proc "c" () -> uint ---;
+	@(link_name="pthread_getattr_np")
+	rt_pthread_attributes :: proc "c" (thread: uint, attributes: rawptr) -> i32 ---;
+	@(link_name="pthread_attr_getstack")
+	rt_attributes_stack :: proc "c" (attributes: rawptr, low: ^mut uintptr, size: ^mut uint) -> i32 ---;
+	@(link_name="pthread_attr_destroy")
+	rt_destroy_attributes :: proc "c" (attributes: rawptr) -> i32 ---;
 	@(link_name="sysconf")
 	rt_sysconf :: proc "c" (name: i32) -> int ---;
 	@(link_name="syscall")
@@ -138,6 +157,31 @@ join_thread :: proc(handle: int) {
 @(private)
 processors :: proc() -> int {
 	return rt_sysconf(SC_NPROCESSORS_ONLN);
+}
+
+// The lowest address of this thread's stack once asked for: for the main thread
+// the C library reads the limit and the process's mappings to answer.
+@(private)
+known_stack_low: thread_local uintptr;
+
+// What is assumed left where the C library cannot answer, as for the main thread
+// without `/proc`: half of the usual limit.
+@(private) ASSUMED_STACK :: 4 * 1024 * 1024;
+
+@(private)
+stack_low :: proc(here: uintptr) -> uintptr {
+	if (known_stack_low == 0) {
+		known_stack_low = here - ASSUMED_STACK;
+		// `pthread_attr_t`: 56 bytes.
+		attributes: [7]u64 = {};
+		low := uintptr(0);
+		size := uint(0);
+		if (rt_pthread_attributes(rt_pthread_self(), &mut attributes) == 0) {
+			if (rt_attributes_stack(&mut attributes, &mut low, &mut size) == 0) { known_stack_low = low; }
+			_ = rt_destroy_attributes(&mut attributes);
+		}
+	}
+	return known_stack_low;
 }
 
 @(private) SYS_FUTEX :: 202;
@@ -268,6 +312,19 @@ foreign loke_runtime {
 processor_count :: proc() -> int {
 	count := processors();
 	return count if count > 0 else 1;
+}
+
+/**
+	About how many bytes of its stack the calling thread has left, for a
+	procedure that recurses as deep as its input asks to stop in time. Keep a
+	margin of 64 KiB or more: the calls between two checks need room, and the
+	system keeps the last pages for itself.
+*/
+stack_remaining :: proc() -> int {
+	probe := u8(0);
+	here := unsafe.transmute(uintptr, rawptr(&probe));
+	low := stack_low(here);
+	return int(here - low) if here > low else 0;
 }
 
 /**

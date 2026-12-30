@@ -53,42 +53,58 @@ checker_mutation_fuzzing :: proc(t: ^testing.T) {
 	}
 	os.make_directory(TMP)
 	os.make_directory(FUZZ_DIR)
-	base := env_u64("LOKE_FUZZ_SEED", 0x2545f4914f6cdd1d)
-	mutants := int(env_u64("LOKE_FUZZ_MUTANTS", 3))
 	cases, _ := filepath.glob("tests/run/*.loke")
 	testing.expect(t, len(cases) > 0, "no run cases to mutate")
 
 	total, reached, clean := 0, 0, 0
 	for path in cases {
 		defer free_all(context.temp_allocator)
-		data, data_err := os.read_entire_file(path, context.temp_allocator)
-		if !testing.expectf(t, data_err == nil, "%s: cannot read", path) {
+		mutants, read := mutants_of(path)
+		if !testing.expectf(t, read, "%s: cannot read", path) {
 			continue
 		}
 		flags := extra_flags(path)
-		// Seeded per program, so a new run case changes only its own mutants.
-		state := base ~ hash.fnv64a(transmute([]byte)filepath.base(path))
-		for _ in 0 ..< mutants {
-			seed := state
-			mutant := mutate_source(string(data), &state)
-			failure, detail, checked, exit_code := fuzz_compile(mutant, flags)
+		for mutant in mutants {
+			failure, detail, checked, exit_code := fuzz_compile(mutant.source, flags)
 			total += 1
 			reached += checked ? 1 : 0
 			clean += exit_code == 0 ? 1 : 0
 			if failure == .None {
 				continue
 			}
-			reduced := reduce_source(mutant, flags, failure)
-			kept := fmt.tprintf("%s/%s-%d.loke", FUZZ_DIR, filepath.stem(path), seed)
+			reduced := reduce_source(mutant.source, flags, failure)
+			kept := fmt.tprintf("%s/%s-%d.loke", FUZZ_DIR, filepath.stem(path), mutant.seed)
 			_ = os.write_entire_file(kept, transmute([]byte)reduced)
 			testing.expectf(t, false, "%s, mutant seed %d: %v (%s); reduced to %s:\n%s",
-			                path, seed, failure, detail, kept, reduced)
+			                path, mutant.seed, failure, detail, kept, reduced)
 		}
 	}
 	// Mutants the parser rejects never test the checker; a drop here means the
 	// mutations need retuning, not that the checker got better.
 	log.infof("%d mutants: %d reached the checker, %d checked clean", total, reached, clean)
 	testing.expectf(t, reached * 2 > total, "only %d of %d mutants reached the checker", reached, total)
+}
+
+Mutant :: struct {
+	seed:   u64,
+	source: string,
+}
+
+// The fixed run's mutants of the program at `path`, or those the environment asks
+// for. The comparison of two compilers takes the same ones (compare_test.odin).
+mutants_of :: proc(path: string) -> (mutants: []Mutant, ok: bool) {
+	data, err := os.read_entire_file(path, context.temp_allocator)
+	if err != nil {
+		return nil, false
+	}
+	// Seeded per program, so a new run case changes only its own mutants.
+	state := env_u64("LOKE_FUZZ_SEED", 0x2545f4914f6cdd1d) ~ hash.fnv64a(transmute([]byte)filepath.base(path))
+	mutants = make([]Mutant, env_u64("LOKE_FUZZ_MUTANTS", 3), context.temp_allocator)
+	for &mutant in mutants {
+		mutant.seed = state
+		mutant.source = mutate_source(string(data), &state)
+	}
+	return mutants, true
 }
 
 // One `lokec -emit-ll` run of `source`, judged. `checked` is whether it got

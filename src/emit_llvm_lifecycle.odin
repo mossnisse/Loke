@@ -511,7 +511,7 @@ drop_has_steps :: proc(e: ^Emitter, type: Type_Id) -> bool {
 @(private)
 drop_thunk :: proc(e: ^Emitter, type: Type_Id) -> string {
 	return memo_thunk(
-		e, generated_name(e, fmt.aprintf("@loke.cdrop.%d", int(type_underlying(e.c, type)))), type,
+		e, generated_name(e, fmt.aprintf("@loke.cdrop.%s", type_tag(type_underlying(e.c, type)))), type,
 		"void", "ptr %p",
 		proc(e: ^Emitter, type: Type_Id) {
 			emit_drop_steps(e, type, "%p")

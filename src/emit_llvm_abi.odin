@@ -71,50 +71,13 @@ emit_foreign_declare :: proc(e: ^Emitter, sym: ^Symbol, name: string) {
 
 // ------------------------------------------------------------ LLVM types --
 
-// One named definition per record. LLVM reads a by-value member's name ahead of
-// its definition, so the order is the type table's.
+// The named definition of a record, or of a view that lowers as one, `type` being
+// the one `struct_name` spells it by.
 @(private)
-emit_struct_definitions :: proc(e: ^Emitter) {
-	for index in 0 ..< len(e.c.types) {
-		define_struct(e, Type_Id(index))
-	}
-	fmt.sbprintln(&e.b, "")
-}
-
-@(private = "file")
-define_struct :: proc(e: ^Emitter, type: Type_Id) {
+struct_definition :: proc(e: ^Emitter, type: Type_Id) -> string {
 	info := type_of(e.c, type)
-	// A labelled record is spelled by its unlabelled counterpart's definition.
-	if info == nil || record_abi_type(e.c, type) != type {
-		return
-	}
-	// A generic record's own shell is a placeholder for its instances and has no
-	// layout of its own.
-	if sym := symbol_of(e.c, info.symbol); sym != nil && sym.generic {
-		return
-	}
-	#partial switch info.kind {
-	case .Union:
-		if type_is_supported(e.c, type) {
-			fmt.sbprintfln(&e.b, "%s = type %s", struct_name(e, type), union_storage_definition(e, type))
-		}
-		return
-	case .Slice:
-		// Only the read-only variant is defined; `[]mut T` shares its name.
-		if !type_is_supported(e.c, type) || carrier_abi_type(e.c, type) != type {
-			return
-		}
-	case .Dyn:
-		// The same for a dyn view: one struct per interface application, named by
-		// the read-only variant, whatever capabilities the program spells.
-		if carrier_abi_type(e.c, type) != type {
-			return
-		}
-	case .Struct:
-	case:
-		return
-	}
-	fmt.sbprintfln(&e.b, "%s = type %s", struct_name(e, type), struct_body(e, type, info))
+	body := info.kind == .Union ? union_storage_definition(e, type) : struct_body(e, type, info)
+	return strings.concatenate({struct_name(e, type), " = type ", body, "\n"})
 }
 
 // A `@(packed)`/`@(align=N)` record is spelled so LLVM's layout matches the
@@ -173,7 +136,7 @@ struct_name :: proc(e: ^Emitter, raw: Type_Id) -> string {
 		text = llvm_safe(identifier_text(e.c, info.name))
 	}
 	prefix := info != nil && info.kind == .Union ? "union" : "struct"
-	name := fmt.aprintf("%%%s.%s.%d", prefix, text == "" ? "anon" : text, int(type))
+	name := fmt.aprintf("%%%s.%s.%s", prefix, text == "" ? "anon" : text, type_tag(type))
 	e.struct_names[type] = name
 	return name
 }

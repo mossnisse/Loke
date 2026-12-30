@@ -1583,6 +1583,7 @@ be file-private. Paths below are relative to `src/`.
 | `fixes.odin` | [Corrections](#corrections): the edits a diagnostic carries, the helpers that write common ones, and their application. |
 | `lexer.odin` | Tokens, lexical scanning, and decoding a string or rune literal's spelling. |
 | `parser.odin`, `ast.odin`, `ast_dump.odin` | Recursive-descent parsing, syntax node definitions and their child walk (`expr_children`), error recovery, and deterministic syntax dumps. |
+| `checked_dump.odin` | `-dump-checked`: what checking settled of each declaration and body, by source position and language name, for comparing two compilers. |
 | `formatter.odin` | Token-preserving `-fmt` and `-fmt-check` for parseable source. |
 | `migrate.odin` | `-migrate` and `-migrate-check`: rewrites earlier spellings, proving each result parses to the same tree. |
 | `doc.odin` | `-doc` Markdown and `-api` interface files for the checked root and imported project packages, from one model of each package's API. |
@@ -1709,12 +1710,20 @@ be file-private. Paths below are relative to `src/`.
 | `emit_llvm_debug.odin` | Debug locations, scopes, locals, type metadata for CodeView or DWARF, and Natvis rules. `editors/lldb/loke.py` reads the same type names on Linux. |
 | `emit_llvm_demand.odin` | Emission on demand: the procedures, compiler-contributed members, and witness tables that are written once something names them. |
 | `emit_llvm_prune.odin` | Reachability: the finished module without the functions and globals nothing reaches. |
+| `emit_llvm_type_numbers.odin` | The numbers in the names of LLVM types and per-type thunks, given in the order the pruned module first uses the types, and the definitions of the types it uses. |
 | `emit_llvm_dispatch.odin` | `@(cpu_dispatch)`: a procedure's copies for a higher CPU level with their callees', the dispatcher between them, and the cached processor check. |
 | `emit_llvm_toolchain.odin` | `.ll`/`.obj`/`.exe` artifact policy, clang/NASM discovery and invocation, and foreign inputs. |
 | `emit_llvm_runtime_cache.odin` | The prebuilt runtime objects, and whether a link takes them or the sources. |
 | `emit_llvm_coff.odin` | The C runtime a foreign object or static library asks for, read from its `.drectve` sections. |
 | `emit_llvm_layout_probe.odin` | `-check-layout`: the module that asks LLVM for the checker's layout facts. |
 | `subprocess/subprocess.odin` | Child-process execution without busy-waiting; also used by the test harness. `subprocess_windows.odin` and `subprocess_linux.odin` start a child and end its tree. |
+
+No text the compiler writes shows an id of its own. A name with a type in it is
+written with a placeholder (`type_tag`), which `number_types` replaces once the
+module is whole and pruned: a `Type_Id` follows the order types were interned in,
+which another compiler, or a change to this one that writes the same code, need
+not share. `no_output_shows_the_compilers_ids` compiles programs with every id
+shifted and expects the same text.
 
 `emit_llvm_module` consumes checked state and returns text without filesystem or
 process operations. It creates no types, symbols, or registry entries; only the
@@ -1866,9 +1875,12 @@ From the repository root:
 The quick gate checks heading citations and the documents' links and anchors
 (`check-citations.ps1`), that every bundled document's links to
 other documents resolve inside the release zip (`bundle.ps1`, which also stages
-that zip for release.yml), and layering, runs unit tests, rebuilds
+that zip for release.yml), layering, and the
+[phase manifest](self-hosting.md#while-there-are-two-compilers)
+(`check-phases.ps1`), runs unit tests, rebuilds
 `lokec.exe`, and runs baseline integration tests. `-Full` adds the checker
-mutation fuzzer, runs the run and trap corpora under
+mutation fuzzer, [compares two runs of `lokec`](#comparing-two-compilers) on the
+whole corpus rather than a sample, runs the run and trap corpora under
 [AddressSanitizer](#addresssanitizer), reruns optimization-sensitive corpora at
 every supported level, and builds `lokec.exe` and `loke-lsp.exe` with Odin's `-o:speed`, as a
 release is built, rather than its quicker default. Use it locally for that additional coverage or to investigate CI
@@ -1913,7 +1925,7 @@ platform difference, not a missing tool, so `-RequireTools` leaves it alone.
 | `ll/`, `layout/` | Required/forbidden LLVM shapes and LLVM acceptance; compiler/LLVM layout agreement. |
 | `pkg/`, `obj/`, `os/` | Multi-package programs, C-host linking, process arguments, environment, and file links where the account may create one. A `run/` or `pkg/` case's optional `.expected-compile` pins the compiler's output, so an empty one asserts a build without warnings. |
 | `doc/`, `examples/` | Generated documentation and classified real example programs with expected output. |
-| `test/` | Test builds: the `-test` runner's report against `.expected`, exiting 1 when it lists a failure. `test_tree/` is a tree input's report. `core/...` and `base/...` are also tested as trees, and must pass. |
+| `test/` | Test builds: the `-test` runner's report against `.expected`, exiting 1 when it lists a failure. `test_tree/` is a tree input's report. `core/...`, `base/...`, and `compiler/...` are also tested as trees, and must pass. |
 | `api/` | Interface files: `-api-check` against each case's checked-in `api.loki`, with and without `-debug`, and `-api` restoring them to a copy. |
 | `frames/` | Stack that clang gives procedures with large values in an optimized build, against the number of them each may hold. |
 | `asan/` | Broken programs, each of which AddressSanitizer must report as the kind of error in its `.expected`. |
@@ -1921,6 +1933,8 @@ platform difference, not a missing tool, so `-RequireTools` leaves it alone.
 | `tutorial_test.odin` | Programs, auxiliary files, outputs, panics, and diagnostics extracted from tutorial fences. |
 | `runtime_test.odin` | Runtime-header ABI agreement and concurrent runtime-cache creation/reuse. |
 | `checker_fuzz_test.odin` | Deterministic source mutation; failures reduced and saved under `tests/tmp/fuzz/`. |
+| `compare_test.odin`, `compare/` | [The comparison of two compilers](#comparing-two-compilers): two runs of `lokec` agree, on a sample or with `-Full` on every program in the repository and the fuzzer's mutants, and a compiler altered in one way for each kind of run is told from it. |
+| `phases_test.odin` | `check-phases.ps1` names the ported phases that a changed source reaches. |
 | `borrow_matrix_test.odin` | Generated programs crossing place forms with mutable copies, payload bindings, borrows, slices, and traversals, and the uses beside them in straight-line code, branches, and loops, judged against `matrix_expected`, a model of the reborrow rules written apart from the compiler. |
 | `carrier_store_matrix_test.odin` | Carriers stored through carriers, copied or reordered, as fields or in records, with a temporary or in a statement, through each place form, against verdicts worked out by hand. |
 | `returned_view_matrix_test.odin` | Matrices of borrows that cross a call. Views, pointers, and records and options holding a view, taken one to five loads below an argument by a call and in place, over recursive, indexed, and branching types, each way to pass the argument, and results, `inout` arguments, and globals. Whatever write is refused beside the borrow taken in place is refused beside the call's. And each way a call can take a view, against each way another can write what it is of, by each kind of parameter, receiver, `dyn` view, generic, procedure value, pack, and closure: refused while the view is in use, and accepted once it is not. The same is asked of two read-only parameters, fields, and views that may lead to one value, of a parameter and a global or two globals that may, and of two places below one parameter in linked and branching types. |
@@ -1997,6 +2011,28 @@ as a `Segmentation_Fault`, intermittently and in whichever test was deleting. A
 delete the shell cannot do may also raise a message box, which the suite then
 waits on forever. `test-all.ps1` rejects the call.
 
+#### Comparing two compilers
+
+[tests/compare](../tests/compare/compare.loke) is a Loke program that runs two
+compilers over every program, package, library, and source file in the
+repository, with the same flags and relative paths in a clean copy of the tree
+for each, and reports the first difference of each kind in exit status, output,
+and files written. Beside the [self-hosting plan](self-hosting.md), it shows
+whether a change to the compiler that should alter nothing did: build the parent
+commit's `lokec` and compare.
+
+```powershell
+.\lokec.exe tests\compare -opt=speed -o compare.exe
+.\compare.exe old-lokec.exe .\lokec.exe tests\tmp\compared -phases=check,emit
+```
+
+The whole corpus takes one to two minutes for each of the phases `syntax`,
+`check` with `api`, and `emit` on six cores, and `settings`, which repeats the
+emission under each option that reaches it, about ten; `-sample=N` takes every
+Nth case, and `-only=<text>` those whose path holds the text. `-mutants=<directory>`
+adds programs of another directory, such as `tests/tmp/compare/mutants` after a
+`-Full` run.
+
 For documentation-only changes, run `check-citations.ps1` and `bundle.ps1`;
 compile affected examples or run the tutorial suite when needed. A full compiler
 gate is unnecessary. Preserve cited headings when reorganizing this guide.
@@ -2061,6 +2097,9 @@ test therefore does not cover:
 - Leaks: a program may exit holding memory.
 - `thread_spawn_failure_unwind`, which uses up the memory its process may commit
   and leaves the sanitizer none.
+- `thread.stack_remaining`, which measures from a local's address. Finding a use
+  after return moves an instrumented procedure's locals off the stack, so the
+  test leaves this one uninstrumented.
 
 A case that imports a new system library on Windows adds it to
 `FOREIGN_LIBRARIES`, since `-emit-ll` leaves linking to the harness.

@@ -57,7 +57,7 @@ container_ops_global :: proc(e: ^Emitter, type: Type_Id, relocating := false) ->
 	if existing, found := interned[under]; found {
 		return existing
 	}
-	name := generated_name(e, fmt.aprintf(relocates ? "@.loke.ops.%d.move" : "@.loke.ops.%d", int(under)))
+	name := generated_name(e, fmt.aprintf(relocates ? "@.loke.ops.%s.move" : "@.loke.ops.%s", type_tag(under)))
 	// Registered first, so a container of containers does not recurse forever.
 	interned[under] = name
 
@@ -120,7 +120,7 @@ container_clone_thunk :: proc(e: ^Emitter, part: Type_Id) -> string {
 		)
 	}
 	return memo_thunk(
-		e, generated_name(e, fmt.aprintf("@loke.cclone.%d", int(type_underlying(e.c, part)))), part,
+		e, generated_name(e, fmt.aprintf("@loke.cclone.%s", type_tag(type_underlying(e.c, part)))), part,
 		"i32", "ptr %out, ptr %src, ptr %a",
 		proc(e: ^Emitter, part: Type_Id) {
 			cloned := emit_try_clone_into(e, part, "%out", "%src", "%a")
@@ -137,7 +137,7 @@ container_clone_thunk :: proc(e: ^Emitter, part: Type_Id) -> string {
 @(private = "file")
 container_hash_thunk :: proc(e: ^Emitter, key: Type_Id) -> string {
 	return memo_thunk(
-		e, generated_name(e, fmt.aprintf("@loke.chash.%d", int(key))), key,
+		e, generated_name(e, fmt.aprintf("@loke.chash.%s", type_tag(key))), key,
 		"i64", "ptr %p, i64 %seed",
 		proc(e: ^Emitter, key: Type_Id) {
 			out := ""
@@ -154,7 +154,7 @@ container_hash_thunk :: proc(e: ^Emitter, key: Type_Id) -> string {
 @(private = "file")
 container_equal_thunk :: proc(e: ^Emitter, key: Type_Id) -> string {
 	return memo_thunk(
-		e, generated_name(e, fmt.aprintf("@loke.cequal.%d", int(key))), key,
+		e, generated_name(e, fmt.aprintf("@loke.cequal.%s", type_tag(key))), key,
 		"i32", "ptr %a, ptr %b",
 		proc(e: ^Emitter, key: Type_Id) {
 			same := ""

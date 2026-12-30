@@ -35,7 +35,7 @@ milestone has shipped.
 
 | # | Milestone | Replaces | Status |
 | --- | --- | ---: | --- |
-| 0 | [Groundwork](#0-groundwork) | | Not started |
+| 0 | [Groundwork](#0-groundwork) | | Built, and its check passes on Windows and Linux; to pass in CI on both |
 | 1 | [Thin slice](#1-thin-slice) | | Not started |
 | 2 | [Source and syntax](#2-source-and-syntax) | 9,800 | Not started |
 | 3 | [Checking, generics, and evaluation](#3-checking-generics-and-evaluation) | 39,600 | Not started |
@@ -101,12 +101,12 @@ plan rests on.
 | Can a probe be undone by truncating its tables, and can tasks of a `parallel` block read one program across a package boundary? | Yes for a probe without nested commits, and yes for the tasks. |
 | What does it cost to check such code? | 1.4 s for 40,900 generated lines, growing linearly. |
 | Why does `examples/parser`, 2,300 lines, take 0.6 s to check? | Its tree holds a borrowed `string_view` in most nodes. With byte offsets in their place, its tree and parser (1,500 lines) check in 0.15 s instead of 0.47. |
-| Does emission need the borrow analysis? | No. With it skipped, 273 of 277 programs (`bench/`, the examples, a quarter of `tests/run/`) give identical IR. The other four differ only in the numbers inside LLVM type names, which are the compiler's `Type_Id`s. |
+| Does emission need the borrow analysis? | No. With it skipped, 273 of 277 programs (`bench/`, the examples, a quarter of `tests/run/`) give identical IR. The other four differed only in the numbers inside LLVM type names, which were the compiler's `Type_Id`s. |
 
 So **nodes hold ids and spans, never views or pointers**. The generated program is
 regular, at 34 µs a line, and real code will cost more. The parser example's
-tree and parser are the one hand-written case: with their views gone they still
-cost some 85 µs a line beyond the 0.02 s that checking hello takes. The one
+tree and parser are the one hand-written case: with their views gone they cost
+[40 µs a line](#0-groundwork), and with them 228. The one
 large program measured, a game of 130,000 lines, takes 6.9 s to its IR, emission
 included (the repository's `bench/baselines/README.md`, "Passes over the bodies
 on several threads"). An executable of the generated program took 5.7 s at
@@ -308,41 +308,69 @@ Each milestone ends with its check in CI on Windows and Linux.
 
 In the Odin compiler and `core:`, useful whether or not the rest follows:
 
-1. Write the [comparison driver and checked dump](#how-a-phase-is-shown-to-be-right).
-   Stop after per-body checking for the checker comparison. Run cases in
-   parallel and report the first difference of each kind.
-   [The corpus runner](../examples/corpus_runner.loke) is a start.
-2. Number the types in LLVM names by their first use in the module instead of by
-   `Type_Id`, and look for other internal ids in the output. Without this no
-   second compiler can write the same IR. Then show that `-emit-ll` gives the same
-   text twice for every accepted corpus program, on both hosts.
-3. Make linking reproducible with the [bootstrap inputs](#bootstrapping-afterwards)
-   fixed. On Windows at `d7e06d1c`, two builds of [hello](../examples/hello.loke)
-   a second apart gave identical IR but different PE timestamps at both
-   `-opt=none` and `-opt=speed`. Have the linker set a deterministic timestamp.
-4. Add what the compiler needs and the library lacks:
+1. **The comparison driver and checked dump.** [tests/compare](../tests/compare/compare.loke)
+   is the driver ([Comparing two compilers](compiler-architecture.md#comparing-two-compilers)),
+   and [`-dump-checked`](compiler-guide.md#inspecting-a-compilation) the dump, which
+   stops after per-body checking. The driver runs cases in parallel and reports
+   the first difference of each kind.
+2. **LLVM type names.** Their numbers count the types from the first the module
+   uses. No text the compiler writes shows an id of its own, which
+   `no_output_shows_the_compilers_ids` checks with every id shifted.
+3. **Reproducible linking.** The Windows linker is passed `/Brepro`
+   ([Reproducible builds](compiler-guide.md#reproducible-builds)). Two outputs do
+   not take part in the bootstrap and still differ: an object file, which keeps
+   its time, and a `-g` build in another directory.
+4. **What the library lacked.** Integers of any size are the compiler's
+   [`number`](../compiler/number/integer.loke) package.
+   [`fs.canonicalize`](standard-library.md#filesystem-operations) gives a
+   directory's identity; the port needs its `.Keep`, as [a junction is a directory of
+   its own](comments.md#relative-imports-through-a-junction).
+   [`Command.kills_tree`](standard-library.md#coreprocess) ends a child with all
+   it started, and [`thread.stack_remaining`](standard-library.md#corethread) is
+   what the evaluator and the nesting limit follow.
+5. **What checked slowly.** Below.
+6. **The phase manifest.** [`src/phases.txt`](../src/phases.txt) assigns every
+   source of the compiler and the language server, and `check-phases.ps1`, which
+   the quick gate runs, compares the digests of the ported phases' files. A
+   milestone that ships adds its phase to the `ported` line and runs
+   `check-phases.ps1 -Update`.
 
-   | Need | Now |
-   | --- | --- |
-   | Integers of any size | Only a private fixed-size one in `core:math/repro`. Start as the compiler's `number` package. |
-   | A directory's canonical identity | `core:path` works on text; `fs.canonicalize` is on the [list of gaps](future-plans.md#standard-library-maturity). |
-   | Ending a child with all it started | `Child.kill` ends the child alone; `lokec -test` ends the tree. |
-   | How much stack is left | Nothing; the evaluator and the nesting limit follow it. |
+Checking the parser example's tree and parser, 1,540 lines, takes this many
+microseconds a line beyond a program that uses only the lexer package and the
+libraries they import (the fastest of three checks in one process, by
+[the profiling probe](../bench/provenance_profile/main.odin)):
 
-5. Fix what checks slowly. Report the cost of trees holding views, with
-   `examples/parser` as the case, and add a `bench/` program in the shape of the
-   prototypes. Find why that example's tree and parser, without views, still
-   cost 85 µs a line against the generated program's 34. It is over the
-   [limit set for milestone 1](#risks-and-when-to-stop).
-6. Add the [phase manifest](#while-there-are-two-compilers). In a shallow
-   checkout, verify that editing a shared file fails with every ported phase
-   that uses it named, and that updating its digest in the same change clears
-   the failure.
+| | At `84f67bd2` | Now |
+| --- | ---: | ---: |
+| As written, with a view in most nodes | 253 | 228 |
+| With byte offsets in their place | 47 | 40 |
+
+So views in the tree cost nearly six times what the rest does, almost all of it in the
+borrow analysis: what each local, argument, and result may point at is followed
+through every node that may hold a view. The 85 µs once counted here for the tree without them
+took in the time of the 554-line lexer, of the libraries, and of starting the
+compiler, and not their lines.
+
+Three things were slow in both and are not now. A type's lifecycle was settled by
+walking every type it reaches, though nothing was still being defined. The regions
+of a type too wide to be followed one by one were listed before they were dropped. And the
+carriers in a type were found again at each question. What is left has no
+single cause: half is the borrow analysis, spread over its steps.
+
+[bench/tables.loke](../bench/tables.loke), 600 lines in the shape of the
+prototypes, has a parser that fills tables, a recursive checker that reads them
+through a `^`, and types, facts, and diagnostics in tables of its own. It costs
+25 µs a line. Both are within the [limit set for milestone 1](#risks-and-when-to-stop).
+
+Some orders of the Odin compiler do still reach the IR, and a second compiler has
+to take them over: that of the witnesses, the compiler-made procedures, the
+instances in a package, and the procedures hoisted out of a body.
 
 **Check:** the driver finds no difference between two Odin runs and catches a
 deliberate change to one run's output. Build hello twice in separate clean
 directories at least a second apart at each of the two optimization levels.
 The IR and executable must match byte for byte within each pair on each host.
+It passes on Windows, and on Linux under WSL (Ubuntu 24.04, Clang 22).
 
 ### 1. Thin slice
 

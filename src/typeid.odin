@@ -244,7 +244,7 @@ write_instance_identity :: proc(
 
 // The site's file as its position among the package's files, which are sorted by
 // path, so the key does not depend on the order files were loaded.
-@(private = "file")
+@(private)
 declaring_file_index :: proc(c: ^Compiler, pkg_id: Package_Id, file: u32) -> int {
 	if pkg := package_of(c, pkg_id); pkg != nil {
 		for candidate, index in pkg.files {
@@ -282,6 +282,36 @@ write_symbol_identity :: proc(c: ^Compiler, b: ^strings.Builder, id: Symbol_Id, 
 	if sym := symbol_of(c, id); sym != nil && sym.def_scope != nil && sym.def_scope.kind != .Package {
 		write_site_key(c, b, Type_Site{sym.pkg, sym.span, sym.def_scope}, keys)
 	}
+}
+
+// The identity of a procedure, constant, or variable, an instance's with its
+// arguments and a member's with its owner, and of a constant value. In temporary
+// storage.
+declaration_key :: proc(c: ^Compiler, id: Symbol_Id) -> string {
+	sym := symbol_of(c, id)
+	if sym == nil {
+		return "_"
+	}
+	context.allocator = context.temp_allocator
+	keys := make(Sort_Keys)
+	b := strings.builder_make()
+	if instance := c.procedure_instances[id]; instance != nil {
+		write_instance_identity(c, &b, instance.template, generic_args_of(c, instance.bindings), &keys)
+		return bounded_sort_key(strings.to_string(b))
+	}
+	write_symbol_identity(c, &b, id, &keys)
+	if sym.owner_type != INVALID_TYPE {
+		fmt.sbprintf(&b, ":o{{%s}}", typeid_sort_key_walk(c, sym.owner_type, &keys))
+	}
+	return bounded_sort_key(strings.to_string(b))
+}
+
+value_key :: proc(c: ^Compiler, value: Const_Value) -> string {
+	context.allocator = context.temp_allocator
+	keys := make(Sort_Keys)
+	b := strings.builder_make()
+	write_value_key(c, &b, value, &keys)
+	return strings.to_string(b)
 }
 
 // A canonical identity independent of both request order and the internal
@@ -384,9 +414,9 @@ typeid_sort_key_walk :: proc(c: ^Compiler, type: Type_Id, keys: ^Sort_Keys) -> (
 @(private = "file")
 write_shape_key :: proc(c: ^Compiler, b: ^strings.Builder, info: ^Type_Info, keys: ^Sort_Keys) {
 	if info.name != INVALID_IDENTIFIER {
-		fmt.sbprintf(b, "named:%d:%s", int(info.kind), identifier_text(c, info.name))
+		fmt.sbprintf(b, "named:%v:%s", info.kind, identifier_text(c, info.name))
 	} else {
-		fmt.sbprintf(b, "shape:%d", int(info.kind))
+		fmt.sbprintf(b, "shape:%v", info.kind)
 	}
 	fmt.sbprintf(b, ":m%t", info.mutable)
 	if pkg := package_of(c, info.site.pkg); pkg != nil {
@@ -405,14 +435,14 @@ write_shape_key :: proc(c: ^Compiler, b: ^strings.Builder, info: ^Type_Info, key
 		fmt.sbprintf(b, ":n%d", info.count)
 	}
 	for parameter, index in info.parameters {
-		mode := int(param_mode_at(info, index))
+		mode := param_mode_at(info, index)
 		reset := padded_at(info.param_resets, index, false)
 		by_ptr := padded_at(info.param_by_ptr, index, false)
 		escape := padded_at(info.param_escapes, index, Escape_Level.Result)
 		// Spelled as the flag this was while `@(cross_thread)` was the only check.
 		thread := [Thread_Check]string{.None = "false", .Regions = "regions", .Crosses = "true"}
 		fmt.sbprintf(
-			b, ":p%d:%t:%t:%d:%s{{%s}}", mode, reset, by_ptr, int(escape), thread[proc_param_thread_check(info, index)],
+			b, ":p%v:%t:%t:%v:%s{{%s}}", mode, reset, by_ptr, escape, thread[proc_param_thread_check(info, index)],
 			typeid_sort_key_walk(c, parameter, keys),
 		)
 	}

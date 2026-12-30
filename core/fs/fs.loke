@@ -573,6 +573,24 @@ remove_directory :: proc(path: string_view) -> Status(io.Error) {
 	return remove_directory_native(path);
 }
 
+/// What `canonicalize` does with a link: goes through it, or keeps its name.
+Links :: enum {Follow, Keep}
+
+/**
+	The one absolute path of the file or directory `path` names, which must be
+	there: two paths of one entry come out equal, so equal results are the test
+	for it. On Windows each element is the name it is stored under, whatever its
+	case or its short 8.3 form in `path`, and the separator is `\`.
+
+	`.Follow` replaces each link by what it leads to. `.Keep` leaves links as
+	they are, so a directory and a link to it stay two: an element `..` then
+	takes away the name before it, even that of a link.
+*/
+// standard-library.md "Filesystem operations".
+canonicalize :: proc(path: string_view, links: Links = .Follow) -> Result(string, io.Error) {
+	return canonicalize_native(path, links);
+}
+
 /**
 	A **move-only streaming reader**, not an owning array: it borrows each
 	entry's name, yielding one entry at a time; a caller that wants an array
@@ -875,6 +893,8 @@ foreign kernel32 {
 	rt_full_path_name :: proc "stdcall" (
 		path: [^]u16, size: u32, buffer: [^]u16, part: rawptr,
 	) -> u32 ---;
+	@(link_name="GetFinalPathNameByHandleW")
+	rt_final_path_name :: proc "stdcall" (handle: int, buffer: [^]u16, size: u32, flags: u32) -> u32 ---;
 	@(link_name="CreateDirectoryW")
 	rt_create_directory :: proc "stdcall" (path: [^]u16, security: rawptr) -> i32 ---;
 	@(link_name="RemoveDirectoryW")
@@ -1289,15 +1309,23 @@ walk_path_native :: proc(path: string_view, operation: io.Operation) -> Result(s
 		return strings.try_copy(path) or_return io.from_allocator_error(operation);
 	}
 	wide := wide_path(path, operation) or_return;
-	// The same grow and retry as `core:os`'s working directory. A path that fits
-	// the stack buffer needs no size query; one that does not answers the size
-	// it needs, and another thread can change the current directory, and with
-	// it that size, between the calls.
+	return path_answer(proc(buffer: [^]u16, size: u32) -> u32 capture(&wide) {
+		return rt_full_path_name(unsafe.raw_data(wide), size, buffer, nil);
+	}, operation);
+}
+
+// The path `ask` writes to a buffer of `size` units, answering its length, the
+// size it needs, or zero for a failure. The same grow and retry as `core:os`'s
+// working directory: a path that fits the stack buffer needs no size query, and
+// another thread can change that size between the calls.
+@(private)
+path_answer :: proc(ask: $C, operation: io.Operation) -> Result(string, io.Error)
+	where Callable(C, proc(buffer: [^]u16, size: u32) -> u32) {
 	small: [260]u16 = {};
 	heap: [dynamic]u16 = {};
 	units := small[mut :];
 	for (;;) {
-		written := rt_full_path_name(unsafe.raw_data(wide), u32(units.len()), unsafe.raw_data(units), nil);
+		written := ask(unsafe.raw_data(units), u32(units.len()));
 		if (written == 0) {
 			return .err(from_last_error(operation));
 		}
@@ -1311,6 +1339,83 @@ walk_path_native :: proc(path: string_view, operation: io.Operation) -> Result(s
 			or_return io.from_allocator_error(operation);
 		units = heap[mut :];
 	}
+}
+
+@(private)
+canonicalize_native :: proc(path: string_view, links: Links) -> Result(string, io.Error) {
+	if (links == .Follow) {
+		return without_prefix(final_path(path, 0) or_return);
+	}
+	// Each element is asked for its own name, with every link in front of it
+	// gone through, and one it is itself left alone.
+	oom := io.from_allocator_error(.Canonicalize);
+	full := walk_path_native(path, .Canonicalize) or_return;
+	bytes := full.bytes();
+	at := lexical.volume(full).len();
+	answer: strings.String_Builder = {};
+	if (at > 1 && bytes[at - 1] == u8(':')) {
+		// One drive letter has two cases.
+		answer.try_append(full[0:at - 2]) or_return oom;
+		answer.try_append(rune(bytes[at - 2] & 0xDF)) or_return oom;
+		answer.try_append(":") or_return oom;
+	} else {
+		answer.try_append(full[0:at]) or_return oom;
+	}
+	named := false;
+	for (at < bytes.len()) {
+		for (; at < bytes.len() && bytes[at] == WALK_SEPARATOR; at += 1) {}
+		end := at;
+		for (; end < bytes.len() && bytes[end] != WALK_SEPARATOR; end += 1) {}
+		if (end == at) { break; }
+		stored := final_path(full[0:end], FILE_FLAG_OPEN_REPARSE_POINT) or_return;
+		answer.try_append("\\") or_return oom;
+		answer.try_append(lexical.base(stored)) or_return oom;
+		named = true;
+		at = end;
+	}
+	if (!named) {
+		_ = final_path(full, 0) or_return;
+		answer.try_append("\\") or_return oom;
+	}
+	return without_prefix(answer.try_finish() or_return oom);
+}
+
+// The extended-length path of the entry `path` names, as the system spells it.
+@(private)
+final_path :: proc(path: string_view, flags: u32) -> Result(string, io.Error) {
+	wide := wide_path(path, .Canonicalize) or_return;
+	// Without the backup flag a directory does not open, and naming an entry
+	// takes no right to it.
+	handle := rt_create_file(
+		unsafe.raw_data(wide), 0, SHARE_ALL, nil, OPEN_EXISTING, u32(FILE_FLAG_BACKUP_SEMANTICS) | flags, 0,
+	);
+	check(handle != INVALID_HANDLE, .Canonicalize) or_return;
+	defer _ = close_handle(handle);
+	return path_answer(proc(buffer: [^]u16, size: u32) -> u32 capture(handle) {
+		return rt_final_path_name(handle, buffer, size, 0);
+	}, .Canonicalize);
+}
+
+// `path` without the extended-length prefix, unless the prefix is what makes it
+// name its entry, as one ending in a dot, or a volume without a drive letter.
+@(private)
+without_prefix :: proc(path: string) -> Result(string, io.Error) {
+	SHARE :: `\\?\UNC\`;
+	if (!lexical.is_extended(path)) { return path; }
+	oom := io.from_allocator_error(.Canonicalize);
+	volume := lexical.volume(path);
+	plain: strings.String_Builder = {};
+	if (strings.starts_with(path, SHARE)) {
+		plain.try_append(`\\`) or_return oom;
+		plain.try_append(path[SHARE.len():]) or_return oom;
+	} else if (strings.ends_with(volume, ":")) {
+		plain.try_append(path[volume.len() - 2:]) or_return oom;
+	} else {
+		return path;
+	}
+	read := walk_path_native(plain.view(), .Canonicalize) or_return;
+	if (read != plain.view()) { return path; }
+	return read;
 }
 
 @(private)
@@ -1449,6 +1554,8 @@ foreign libc {
 	rt_renameat2 :: proc "c" (
 		old_directory: i32, old_path: cstring_view, new_directory: i32, new_path: cstring_view, flags: u32,
 	) -> i32 ---;
+	@(link_name="realpath")
+	rt_realpath :: proc "c" (path: cstring_view, resolved: [^]u8) -> [^]u8 ---;
 	@(link_name="mkdir")
 	rt_mkdir :: proc "c" (path: cstring_view, mode: u32) -> i32 ---;
 	@(link_name="rmdir")
@@ -1487,6 +1594,9 @@ foreign libc {
 @(private) LOCK_EX :: 2;
 @(private) LOCK_NB :: 4;
 @(private) LOCK_UN :: 8;
+
+// What `realpath` may write, its zero included.
+@(private) PATH_MAX :: 4096;
 
 @(private) AT_FDCWD :: i32(-100);
 @(private) AT_SYMLINK_NOFOLLOW :: i32(0x100);
@@ -1870,6 +1980,45 @@ walk_path_native :: proc(path: string_view, operation: io.Operation) -> Result(s
 		return .err(io.make_error(.Invalid_Path, operation));
 	}
 	return strings.try_copy(path) or_return io.from_allocator_error(operation);
+}
+
+@(private)
+canonicalize_native :: proc(path: string_view, links: Links) -> Result(string, io.Error) {
+	encoded := c_path(path, .Canonicalize) or_return;
+	if (links == .Follow) { return real_path(encoded.view()); }
+	oom := io.from_allocator_error(.Canonicalize);
+	absolute: strings.String_Builder = {};
+	if (!lexical.is_absolute(path)) {
+		absolute.try_append(real_path((c_path(".", .Canonicalize) or_return).view()) or_return) or_return oom;
+		absolute.try_append("/") or_return oom;
+	}
+	absolute.try_append(path) or_return oom;
+	// Each element after the `/` in front of it, and `..` takes one away.
+	kept: [dynamic]u8 = {};
+	foreach (element in strings.split(absolute.view(), "/")) {
+		if (element == "..") {
+			for ((kept.pop() or_else u8('/')) != u8('/')) {}
+		} else if (element.len() > 0 && element != ".") {
+			kept.try_append(u8('/')) or_return oom;
+			kept.try_append(..element.bytes()) or_return oom;
+		}
+	}
+	if (kept.len() == 0) { kept.try_append(u8('/')) or_return oom; }
+	text := string_view.from_utf8(kept[:]) or_return io.make_error(.Invalid_Data, .Canonicalize);
+	cleaned := strings.try_copy(text) or_return oom;
+	// Asked of the cleaned path: a `..` after a link steps elsewhere in `path`.
+	_ = metadata_at(AT_FDCWD, (c_path(cleaned, .Canonicalize) or_return).view(), .Canonicalize) or_return;
+	return cleaned;
+}
+
+@(private)
+real_path :: proc(path: cstring_view) -> Result(string, io.Error) {
+	buffer: [PATH_MAX]u8 = {};
+	resolved := rt_realpath(path, unsafe.raw_data(buffer[mut :]));
+	check(resolved != nil, .Canonicalize) or_return;
+	length := int(rt_strlen(unsafe.cstring_view(resolved)));
+	text := string_view.from_utf8(buffer[0:length]) or_return io.make_error(.Invalid_Data, .Canonicalize);
+	return strings.try_copy(text) or_return io.from_allocator_error(.Canonicalize);
 }
 
 @(private)

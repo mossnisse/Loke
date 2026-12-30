@@ -361,6 +361,26 @@ main :: proc() {
 	case .ok(through_info): fmt.println(through_info.kind == .Directory);
 	case .err: fmt.println(false);
 	}
+	// Every spelling of a directory has one canonical path, and a link has its
+	// target's, or with `.Keep` its own. `..` then takes the link away.
+	followed := fs.canonicalize(through) or_else "";
+	fmt.println(followed.len() > 0 && path.is_absolute(followed));
+	fmt.println((fs.canonicalize(in_root(junction, "through")) or_else "") == followed);
+	fmt.println((fs.canonicalize(other_case(strings.join([]string_view{nested, "/./through/"}, ""))) or_else "") == followed);
+	kept := fs.canonicalize(directory, .Keep) or_else "";
+	fmt.println((fs.canonicalize(in_root(junction, "through"), .Keep) or_else "") == in_root(in_root(kept, "junction"), "through"));
+	fmt.println((fs.canonicalize(strings.join([]string_view{junction, "/../", "nested"}, ""), .Keep) or_else "") == in_root(kept, "nested"));
+	fmt.println(succeeded(os.set_working_directory(directory)));
+	fmt.println((fs.canonicalize(other_case("nested")) or_else "") == in_root(fs.canonicalize(directory) or_else "", "nested"));
+	fmt.println((fs.canonicalize(other_case("nested"), .Keep) or_else "") == in_root(kept, "nested"));
+	fmt.println(succeeded(os.set_working_directory(previous)));
+	fmt.println((fs.canonicalize(root_of(directory), .Keep) or_else "") == (fs.canonicalize(root_of(directory)) or_else "?"));
+	foreach (links in fs.Links.values()) {
+		switch (fs.canonicalize(in_root(directory, "absent"), links)) {
+		case .ok:  fmt.println(false);
+		case .err(absent): fmt.println(io.code_of(absent), io.operation_of(absent));
+		}
+	}
 	fmt.println(succeeded(fs.remove_directory(through)));
 	// `rename` moves the junction itself, and its target stays where it was.
 	moved := in_root(directory, "moved");
@@ -458,6 +478,9 @@ root_of :: proc(directory: string_view) -> string {
 	return strings.join([]string_view{path.volume(directory), ""}, "\\");
 }
 
+// `text` as Windows also finds it.
+other_case :: proc(text: string_view) -> string { return strings.to_upper(text); }
+
 // A bare drive, which names that drive's current directory.
 current_directory :: proc(directory: string_view) -> string_view { return path.volume(directory); }
 
@@ -481,6 +504,8 @@ link_directory :: proc(link: string_view, target: string_view) -> bool {
 NOT_A_DIRECTORY :: 20;
 
 root_of :: proc(directory: string_view) -> string { return strings.copy("/"); }
+
+other_case :: proc(text: string_view) -> string { return strings.copy(text); }
 
 current_directory :: proc(directory: string_view) -> string_view { return "."; }
 

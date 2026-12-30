@@ -1,0 +1,157 @@
+package main;
+
+import "core:fmt";
+import "core:fs";
+import "core:io";
+import "core:path";
+import "core:slice";
+import "core:strings";
+
+// The names in a directory, sorted, and which of them are directories.
+Listing :: struct {
+	files:       [dynamic]string,
+	directories: [dynamic]string,
+}
+
+list :: proc(directory: string_view) -> Result(Listing, io.Error) {
+	found := Listing{};
+	reader := fs.read_directory(directory) or_return;
+	for (;;) {
+		entry := reader.next() or_return;
+		switch (entry) {
+		case .some(item):
+			if (item.kind == .Directory) {
+				found.directories.append(strings.copy(item.name));
+			} else {
+				found.files.append(strings.copy(item.name));
+			}
+		case .none:
+			slice.sort(found.files[mut :]);
+			slice.sort(found.directories[mut :]);
+			return .ok(move(found));
+		}
+	}
+}
+
+// `tests/tmp` is what earlier test runs left, and no input.
+copy_tree :: proc(from: string_view, to: string_view) -> Status(io.Error) {
+	found := list(from) or_return;
+	fs.create_directories(to) or_return;
+	foreach (name in found.files) {
+		if (!is_input(name)) { continue; }
+		bytes := fs.read_bytes(path.join([]string_view{from, name})) or_return;
+		fs.write_bytes(path.join([]string_view{to, name}), bytes[:]) or_return;
+	}
+	foreach (name in found.directories) {
+		if (from == "tests" && name == "tmp") { continue; }
+		copy_tree(path.join([]string_view{from, name}), path.join([]string_view{to, name})) or_return;
+	}
+	return .ok;
+}
+
+// Not an expected result, nor what a build left beside its source.
+is_input :: proc(name: string_view) -> bool {
+	extension := path.extension(name);
+	return !strings.starts_with(extension, ".expected") &&
+		!slice.contains([]string_view{".exe", ".pdb", ".ll", ".ilk", ".png", ".odin"}, extension);
+}
+
+remove_tree :: proc(directory: string_view) -> Status(io.Error) {
+	found := list(directory) or_return;
+	foreach (name in found.files) { fs.remove(path.join([]string_view{directory, name})) or_return; }
+	foreach (name in found.directories) { remove_tree(path.join([]string_view{directory, name})) or_return; }
+	return fs.remove_directory(directory);
+}
+
+// Writes each fence of a tutorial page whose info string names a file, below
+// `tutorials/programs` (tests/tutorial_test.odin).
+extract_tutorials :: proc(root: string_view) -> Status(io.Error) {
+	pages := path.join([]string_view{root, "tutorials"});
+	programs := path.join([]string_view{pages, "programs"});
+	fs.create_directories(programs) or_return;
+	found := list(pages) or_return;
+	foreach (page in found.files) {
+		if (path.extension(page) != ".md") { continue; }
+		text := fs.read_text(path.join([]string_view{pages, page})) or_return;
+		target: string = "";
+		body := strings.init();
+		foreach (line in strings.lines(text)) {
+			if (target.len() > 0) {
+				if (line == "```") {
+					fs.create_directories(path.directory(target)) or_return;
+					fs.write_text(target, body.finish()) or_return;
+					target = "";
+				} else {
+					body.append(line);
+					body.append("\n");
+				}
+			} else if (strings.starts_with(line, "```")) {
+				foreach (word in strings.fields(line)) {
+					if (strings.starts_with(word, "file=")) {
+						target = path.join([]string_view{programs, word["file=".len():]});
+					}
+				}
+			}
+		}
+	}
+	return .ok;
+}
+
+// The cases below `root`, in the order the constants name their directories.
+find_cases :: proc(root: string_view, options: ^Options) -> Result([dynamic]Case, io.Error) {
+	cases: [dynamic]Case = {};
+	foreach (directory in FILES) {
+		if (!(fs.exists(path.join([]string_view{root, directory})) or_return)) { continue; }
+		found := list(path.join([]string_view{root, directory})) or_return;
+		foreach (name in found.files) {
+			if (path.extension(name) == ".loke") { cases.append(Case{.Program, slashed(directory, name)}); }
+		}
+	}
+	foreach (directory in PACKAGES) {
+		if (holds_source(root, directory) or_return) { cases.append(Case{.Program, strings.copy(directory)}); }
+		found := list(path.join([]string_view{root, directory})) or_return;
+		foreach (name in found.directories) {
+			child := slashed(directory, name);
+			if (holds_source(root, child) or_return) { cases.append(Case{.Program, child}); }
+		}
+	}
+	foreach (directory in LIBRARIES) { find_libraries(root, directory, inout cases) or_return; }
+	foreach (directory in COPIED) { find_sources(root, directory, inout cases) or_return; }
+	if (options.mutants.len() > 0) { find_sources(root, "mutants", inout cases) or_return; }
+	foreach (directory in INTERFACES) { cases.append(Case{.Interface, strings.copy(directory)}); }
+
+	kept: [dynamic]Case = {};
+	at := 0;
+	foreach (entry in cases) {
+		if (options.only.len() > 0 && !strings.contains(entry.path, options.only)) { continue; }
+		if (at % options.sample == 0) { kept.append(entry); }
+		at += 1;
+	}
+	return .ok(move(kept));
+}
+
+holds_source :: proc(root: string_view, directory: string_view) -> Result(bool, io.Error) {
+	found := list(path.join([]string_view{root, directory})) or_return;
+	foreach (name in found.files) { if (path.extension(name) == ".loke") { return .ok(true); } }
+	return .ok(false);
+}
+
+find_libraries :: proc(root: string_view, directory: string_view, cases: inout [dynamic]Case) -> Status(io.Error) {
+	found := list(path.join([]string_view{root, directory})) or_return;
+	if (holds_source(root, directory) or_return) { cases.append(Case{.Library, strings.copy(directory)}); }
+	foreach (name in found.directories) { find_libraries(root, slashed(directory, name), inout cases) or_return; }
+	return .ok;
+}
+
+find_sources :: proc(root: string_view, directory: string_view, cases: inout [dynamic]Case) -> Status(io.Error) {
+	found := list(path.join([]string_view{root, directory})) or_return;
+	foreach (name in found.files) {
+		if (path.extension(name) == ".loke") { cases.append(Case{.Source, slashed(directory, name)}); }
+	}
+	foreach (name in found.directories) { find_sources(root, slashed(directory, name), inout cases) or_return; }
+	return .ok;
+}
+
+slashed :: proc(directory: string_view, name: string_view) -> string {
+	return strings.join([]string_view{directory, name}, "/");
+}
