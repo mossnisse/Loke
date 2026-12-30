@@ -2581,7 +2581,8 @@ the checkpoints. The provenance-normalization records in
 
 ## Deliberate boundaries
 
-- Windows x64 only, with its foreign ABI classification.
+- Windows x64 and Linux x86-64 only, each with its foreign ABI classification,
+  and each built on its own host.
 - Whole-program, single-process emission through textual LLVM, clang/NASM, and
   the C runtime. Object output exists; separate or parallel package compilation
   does not. Introduce a durable MIR only for a concrete consumer.

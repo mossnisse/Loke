@@ -8,9 +8,10 @@ the language means, and [compiler-architecture.md](compiler-architecture.md)
 describes the compiler that exists.
 
 Counts and timings are of `84f67bd2`, taken on 2026-12-30 on one six-core
-Windows machine. Update the [status table](#status) as milestones ship, move
-what has become true of the compiler to `compiler-architecture.md`, and delete
-this file when the last milestone has shipped.
+Windows machine with `lokec` built `-o:speed`. Update the
+[status table](#status) as milestones ship, move what has become true of the
+compiler to `compiler-architecture.md`, and delete this file when the last
+milestone has shipped.
 
 ## The strategy
 
@@ -27,22 +28,27 @@ this file when the last milestone has shipped.
 4. **Prove the risky shapes in a thin slice** through every phase before any phase
    is ported in full.
 5. **Keep one compiler in charge.** The Odin `lokec` is what ships, and where
-   language work lands, until the [switch](#8-switch).
+   fixes land first, until the [switch](#8-switch). New language features
+   [wait](#while-there-are-two-compilers) from milestone 3.
 
 ## Status
 
-| # | Milestone | Status |
-| --- | --- | --- |
-| 0 | [Groundwork](#0-groundwork) | Not started |
-| 1 | [Thin slice](#1-thin-slice) | Not started |
-| 2 | [Source and syntax](#2-source-and-syntax) | Not started |
-| 3 | [Checking, generics, and evaluation](#3-checking-generics-and-evaluation) | Not started |
-| 4 | [Ownership](#4-ownership) | Not started |
-| 5 | [Emission and the first self-build](#5-emission-and-the-first-self-build) | Not started |
-| 6 | [Borrow analysis](#6-borrow-analysis) | Not started |
-| 7 | [Sessions, tools, and the language server](#7-sessions-tools-and-the-language-server) | Not started |
-| 8 | [Switch](#8-switch) | Not started |
-| 9 | [Retire the Odin compiler](#9-retire-the-odin-compiler) | Not started |
+| # | Milestone | Replaces | Status |
+| --- | --- | ---: | --- |
+| 0 | [Groundwork](#0-groundwork) | | Not started |
+| 1 | [Thin slice](#1-thin-slice) | | Not started |
+| 2 | [Source and syntax](#2-source-and-syntax) | 9,800 | Not started |
+| 3 | [Checking, generics, and evaluation](#3-checking-generics-and-evaluation) | 39,600 | Not started |
+| 4 | [Ownership](#4-ownership) | 5,300 | Not started |
+| 5 | [Emission and the first self-build](#5-emission-and-the-first-self-build) | 13,900 | Not started |
+| 6 | [Borrow analysis](#6-borrow-analysis) | 27,500 | Not started |
+| 7 | [Sessions, tools, and the language server](#7-sessions-tools-and-the-language-server) | 11,500 | Not started |
+| 8 | [Switch](#8-switch) | | Not started |
+| 9 | [Retire the Odin compiler](#9-retire-the-odin-compiler) | | Not started |
+
+The third column is the Odin code a milestone replaces, in lines, from the
+[parts below](#where-it-starts) and the language server. Milestone 3 also takes
+the per-body part of milestone 4's, and package loading from milestone 7's.
 
 ## Where it starts
 
@@ -98,10 +104,19 @@ plan rests on.
 | Does emission need the borrow analysis? | No. With it skipped, 273 of 277 programs (`bench/`, the examples, a quarter of `tests/run/`) give identical IR. The other four differ only in the numbers inside LLVM type names, which are the compiler's `Type_Id`s. |
 
 So **nodes hold ids and spans, never views or pointers**. The generated program is
-regular, and real code will cost more: a game of 130,000 lines takes 6.9 s to its
-IR (the repository's `bench/baselines/README.md`, "Passes over the bodies on
-several threads"). An executable of the generated program took 5.7 s at
+regular, at 34 µs a line, and real code will cost more. The parser example's
+tree and parser are the one hand-written case: with their views gone they still
+cost some 85 µs a line beyond the 0.02 s that checking hello takes. The one
+large program measured, a game of 130,000 lines, takes 6.9 s to its IR, emission
+included (the repository's `bench/baselines/README.md`, "Passes over the bodies
+on several threads"). An executable of the generated program took 5.7 s at
 `-opt=none` and 17 s at `-opt=speed`, 1.8 s of each before Clang.
+
+Two shapes were not tried: the borrow solver's own records, which are
+[ported rather than redesigned](#what-is-not-redesigned), and a
+[pass over the bodies](compiler-architecture.md#passes-over-the-bodies) in which
+each task of a `parallel` block fills caches of its own. Both are in the
+[thin slice](#1-thin-slice).
 
 ## The new structure
 
@@ -119,12 +134,15 @@ compiler:
 | `program` | Names, types, symbols, packages, [checked bodies](#checked-bodies), layout, ABI | `number`, `syntax` |
 | `evaluate` | Compile-time execution of checked bodies | `program` |
 | `ownership` | Control flow, initialization, moves, cleanup | `program` |
-| `check` | Declarations, expressions, overloads, generics, interfaces, hooks | `evaluate`, `ownership` |
+| `check` | Declarations, expressions, overloads, generics, interfaces, hooks, provider factories, entry and export validation, finalization | `evaluate`, `ownership` |
 | `borrow` | Normalized provenance input, solver, summaries, effects, reports | `ownership` |
 | `llvm` | The checked program to IR text | `program` |
 | `build` | Clang, NASM, linking, the runtime cache, test runs | `source` |
-| `session` | Package discovery, `when` selection, phase order, snapshots, queries | all but `build` |
+| `session` | Package discovery, provider and `when` selection, phase order, snapshots, queries, `-doc`, `-api` | all but `build` |
 | `lokec`, `lsp` | The two programs | `session`, `build` |
+
+The last column gives the layering: a package may also import whatever those
+import.
 
 Three cycles have to be cut, and each has one way to do it:
 
@@ -217,18 +235,38 @@ status, both output streams, and the names and contents of the resulting files.
 | Lexer, parser | `-dump-tokens`, `-dump-ast`, `-parse-only` diagnostics, `-fmt` |
 | Checker, generics, evaluation | Diagnostics through per-body ownership checking, before whole-program analysis, and a new checked dump |
 | Ownership | The dump's moves, drops, and cleanup on every exit, and the checker comparison again |
-| Emission | `-emit-ll` for programs Odin accepts at each `-opt`, `-panic`, `-cpu`, and `-g` setting on each [host target](compiler-guide.md#targets) |
+| Emission | `-emit-ll` for programs Odin accepts, on each [host target](compiler-guide.md#targets): the whole corpus at the defaults and with each `-opt`, `-panic`, `-cpu`, and `-g` setting changed alone, and a sample with them combined |
 | Borrow analysis | All diagnostics and exit statuses, including rejection of borrow errors with no IR written |
 | Tools | Complete `-api` files, including [inferred lines](compiler-guide.md#inferred-lines) |
 | Everything | The integration suites with `LOKEC` and `LOKE_LSP` naming the new binaries |
 
-The **checked dump** identifies a body by its declaration, generic arguments,
+The settings are not all combined over the whole corpus, which would be sixty
+runs of each program. `-opt` reaches the IR only through
+`LOKE_OPTIMIZATION_MODE` and two flags of the debug information, so most of
+those runs would compare the same text.
+
+The **checked dump** starts with each package's active declarations in source
+order: a type's size, alignment, and field offsets, a constant's value, and a
+procedure's signature as resolved. A generic declaration's instances follow it,
+ordered by their names. This part is what compares packages, declarations,
+types, and layout before any body is ported.
+
+The dump then identifies a body by its declaration, generic arguments,
 and enclosing static loop steps, in that order. Record each instance and step
 before [queries](compiler-architecture.md#snapshots-and-queries) merge uses at
 the same span. Within a body, print spans in source order with the type name,
 constant, selected definition, and conversions. From milestone 4, include moves
 and drops and list each exit's cleanups in execution order, including unwinding.
 Use source locations and language names throughout so table ids stay private.
+
+**While a phase is partly ported**, stopping at the first thing the new
+compiler lacks, as the [thin slice](#1-thin-slice) does, would leave most of the
+corpus uncompared: nearly every program reaches generic code in `base:runtime`.
+From milestone 3 it marks that declaration or body, and whatever depends on it,
+as not ported in the dump, and goes on. The driver compares the entries without
+a mark, leaves the diagnostics of a program that has one uncompared, and counts
+the marks over the corpus. CI records the count, which may only fall. A
+milestone has shipped when it is zero.
 
 A difference is a bug in one of the two. When it is in the Odin compiler, fix it
 there with a regression test, so that the two agree again. Where the new
@@ -248,12 +286,17 @@ the code, is the main cost of the plan, so:
 
 - **Track the Odin inputs of each ported phase.** A checked-in manifest maps
   every Odin source to the phases that use it. As each milestone ships, record
-  a digest of its phase's paths and contents in path order. CI recomputes the
-  digests from the checkout and fails on an unassigned source or a stale digest.
+  a digest of each file its phase uses. CI recomputes the digests from the
+  checkout and fails on an unassigned source or a stale digest, naming the file
+  and the ported phases it belongs to. Most files are shared, so a change to
+  the unported analysis will often trip it; the names say where to look.
 - **A change to a ported phase lands in both compilers in one commit.** Update
-  the affected digests in that commit. Its corpus case tests both.
+  the file's digest in that commit. Its corpus case tests both.
 - **Hold language features from milestone 3 until the switch.** Fixes continue,
   soundness first. Library work and the unported analysis are not affected.
+  The hold spans the porting of some 98,000 of the 108,000 lines in the
+  [status table](#status), so its length is the plan's largest unknown.
+  [Milestone 1](#1-thin-slice) measures the rate that estimates it.
 - **No mixed compiler.** Linking Loke phases into the Odin compiler would need
   both trees across a C ABI and a translation that is thrown away.
 
@@ -288,10 +331,13 @@ In the Odin compiler and `core:`, useful whether or not the rest follows:
 
 5. Fix what checks slowly. Report the cost of trees holding views, with
    `examples/parser` as the case, and add a `bench/` program in the shape of the
-   prototypes.
+   prototypes. Find why that example's tree and parser, without views, still
+   cost 85 µs a line against the generated program's 34. It is over the
+   [limit set for milestone 1](#risks-and-when-to-stop).
 6. Add the [phase manifest](#while-there-are-two-compilers). In a shallow
-   checkout, verify that editing a shared file invalidates every affected
-   digest and that updating them in the same change clears the failure.
+   checkout, verify that editing a shared file fails with every ported phase
+   that uses it named, and that updating its digest in the same change clears
+   the failure.
 
 **Check:** the driver finds no difference between two Odin runs and catches a
 deliberate change to one run's output. Build hello twice in separate clean
@@ -306,7 +352,10 @@ to an executable. Enough of `base:runtime` has to work, which makes this more th
 hello world. Code outside the slice stops with "not ported".
 
 This is where the design is allowed to change. Write down what the packages export
-and how a snapshot is taken, and measure.
+and how a snapshot is taken, and measure. Measure the rate of the work as well,
+in lines ported and compared a week, and write the expected length of the
+[hold on language features](#while-there-are-two-compilers) into this file
+before milestone 3 starts.
 
 Exercise [rollback](#ids-and-tables) with speculative writes before and after a
 nested commit. Try both [settling a declaration](../tests/err/declaration_settled_in_probe.loke)
@@ -314,8 +363,20 @@ and checking a body for a compile-time call. After rollback, use each result
 again. Its ids and dependencies must still resolve, its diagnostics must
 appear exactly once, and neither speculative write may survive.
 
-**Check:** both rollback cases pass, the slice's IR is identical, and none of
-these [reasons to stop](#risks-and-when-to-stop) holds.
+Take the rejected path through every phase too, with one program for each: a
+syntax error, a type error, a use after a move, and a write to a local while a
+borrow of it is live. The last goes through the borrow solver with its records
+as they are in Odin. They are the code Loke's own borrow checker is likeliest
+to refuse, and milestone 6 is too late to learn it.
+
+Run that analysis as a pass over several bodies in a `parallel` block. Each
+task fills caches of its own, and the caller takes up findings and diagnostics
+in the bodies' order.
+
+**Check:** both rollback cases pass, the slice's IR is identical, each rejected
+program gives the Odin compiler's diagnostics and exit status, the pass gives
+the same on one thread and on several, and none of these
+[reasons to stop](#risks-and-when-to-stop) holds.
 
 ### 2. Source and syntax
 
@@ -328,15 +389,19 @@ they lack. Include `-fmt` and doc comments, and leave `-migrate` out: it is
 
 ### 3. Checking, generics, and evaluation
 
-The largest milestone, in this order, each compared by the dump before the next:
+The largest milestone, in this order, each compared by the dump, over what it
+[leaves unmarked](#how-a-phase-is-shown-to-be-right), before the next:
 
-1. Package loading, `when` selection, and declarations.
+1. Package loading, declarations, and the `when` selection that asks only
+   which build this is.
 2. Types, layout, symbols, and signatures.
 3. Expressions, calls, and overloads without generics.
 4. Per-body control flow, initialization, last uses, and move checks needed to
-   decide whether a body can run. Then constants and evaluation.
+   decide whether a body can run. Then constants and evaluation, and with them
+   the `when` conditions that [name a declaration](compiler-architecture.md#package-preparation-and-source-selection).
 5. Generics, `impl` blocks, interfaces, aliases, hooks, and copy sites.
 6. Iteration, `dyn`, captures, reflection, formatting, `parallel`, and atomics.
+   Then provider factories, entry and export validation, and finalization.
 
 **Check:** the checker row of the table, including the generated overload matrix.
 Add a variant of [the `where` predicate](../tests/err/where_predicate_keeps_body_errors.loke)
@@ -358,8 +423,11 @@ writes each instruction, where some 540 `sbprint` calls with positional formats 
 now. The text stays the same.
 
 For the first self-build, stage 0 is the Odin `lokec` from the same checkout.
-It builds stage 1, stage 1 builds stage 2, and stage 2 builds stage 3. Use the
-checkout's libraries and runtime throughout and record the [build inputs](#bootstrapping-afterwards).
+It builds stage 1, and stage 1 builds stage 2. Use the checkout's libraries and
+runtime throughout and record the [build inputs](#bootstrapping-afterwards).
+The two compilers write the same IR from the same source, so stages 1 and 2
+must already be identical. A third stage is needed only once stage 0 is a
+[release with libraries of its own](#bootstrapping-afterwards).
 
 Until milestone 6 the new compiler accepts programs with borrow errors. It is
 unreleased and prints a warning on every run. The driver checks that exact
@@ -368,7 +436,7 @@ first for each emission case. Compare IR and run programs only for inputs
 it accepts. Keep rejected cases for milestone 6. The gate also checks the
 compiler's own source with the Odin compiler.
 
-**Check:** the emission row of the table passes. Build stages 2 and 3 in clean
+**Check:** the emission row of the table passes. Build stages 1 and 2 in clean
 directories and compare their IR and executables byte for byte. Every `run/`,
 `trap/`, `obj/`, and `layout/` case must pass.
 
@@ -437,8 +505,12 @@ oracle in another language is worth having. Porting the harness is separate work
 - **Build the same source at every stage.** Stage 0 builds stage 1 with
   [its own `base/`, `core/` and `runtime/`](releasing.md#version-policy).
   Stage 1 builds stage 2 and stage 2 builds stage 3, both with the checkout's
-  libraries and runtime. A new language feature or library procedure can be
-  used in the compiler one release after it ships.
+  libraries and runtime. So the compiler's source has to build with the last
+  release and with the checkout. A new language feature or library procedure
+  can be used in the compiler one release after it ships. A spelling or
+  library procedure the compiler uses can be removed, or changed
+  incompatibly, only one release after the compiler stops using it, although
+  a minor release before 1.0 [may otherwise break source](releasing.md#version-policy).
 - **Record the build inputs** with each release, per host and stage. Include
   the source revision and build stamp, library and runtime revisions, compiler
   and linker flags, Clang, linker and assembler versions, SDK and system
@@ -451,15 +523,17 @@ oracle in another language is worth having. Porting the harness is separate work
 
 | Risk | What to watch | What to do |
 | --- | --- | --- |
-| The borrow checker refuses natural compiler code | Code reshaped only to please it, or `core:unsafe` outside `build`, in milestone 1 | Fix the checker or change the design. This is worth learning even if the plan stops here. |
-| The compiler takes too long to check itself | More than 60 µs a line at milestone 1, which is 6 s for the whole | Find the shape at fault, as with views in trees, before porting more. |
+| The borrow checker refuses natural compiler code | Code reshaped only to please it, or `core:unsafe` outside `build`, in milestone 1, its solver slice included | Fix the checker or change the design. This is worth learning even if the plan stops here. |
+| The compiler takes too long to check itself | More than 60 µs for each line of the slice at milestone 1, beyond what a file with only its imports takes, which is 6 s for the whole | Find the shape at fault, as with views in trees, before porting more. |
 | The new compiler is slow | More than 1.5 times the Odin one on the slice, both optimized | Profile. Bounds checks and `string` counts are the likely causes. |
 | Identical IR forces the old structure back in | Code whose only purpose is an order or a number | Change the Odin emitter to the better order first, then port it. |
 | The language moves faster than the port | Changes to a phase's Odin inputs accumulate faster than they can be ported | Hold features, or pause the port. Do not carry a stale phase. |
 | Both compilers share a bug | A port copies its source's mistakes | The matrices and oracles, which have models of their own, are run on the new compiler as well. |
 
 Milestones 0 and 1 are the decision point. They are a small part of the work, and
-their results stay useful if the answer is to wait.
+their results stay useful if the answer is to wait. The decision weighs the
+length of the [hold on language features](#while-there-are-two-compilers), which
+milestone 1 estimates.
 
 ## Open decisions
 
