@@ -34,8 +34,9 @@ caches. Small formatter, documentation, and debugger improvements can ship
 whenever a concrete use requires them.
 
 The full compiler rewrite stays last to avoid maintaining two implementations
-while their shared contracts are changing. The lexer and parser examples are
-earlier library trials and can later become parts of that rewrite.
+while their shared contracts are changing. Its [first two
+milestones](self-hosting.md#milestones), comparison tools and a thin slice, can come
+earlier. The lexer and parser examples are library trials that become parts of it.
 
 ## Ongoing quality engineering
 
@@ -635,54 +636,33 @@ Cross-target tests compare numerical results, not object layout or native
 
 ## Self-hosting
 
-**Phase 6.** Start the full rewrite when the required libraries, compiler phase
-and session contracts, dependency workflow, and release checks are stable.
-Incremental performance tuning and optional editor features need not be finished.
-Reuse the earlier lexer and parser trials. The Odin implementation remains the
-bootstrap and behavioral reference until the replacement passes the gates below.
+**Phase 6.** Replace the Odin compiler with one written in Loke. The
+[self-hosting plan](self-hosting.md) has the new structure, the milestones, their
+checks, and the reasons; this is its outline:
 
-Implementation order:
+1. **Same output, new structure.** Until the switch, the new compiler gives the
+   Odin one's diagnostics and LLVM IR byte for byte, so each phase is compared
+   before the next is ported. Inside, it has packages without cycles, syntax that
+   checking does not write to, and tables indexed by ids.
+2. **A thin slice first.** Comparison tools and a small program taken through every
+   phase come before any phase is ported in full, and decide whether to go on.
+3. **Phases in the order that builds itself soonest:** syntax, checking with
+   generics and evaluation, ownership, emission, then borrow analysis, sessions,
+   and the language server.
+4. **Bootstrap.** The latest release builds stage 1, stage 1 builds stage 2, and
+   stage 2 builds stage 3. Stages 2 and 3 must be identical, from clean
+   directories, on each supported platform.
+5. **Switch, then retire.** The Odin compiler is still compared in CI for one minor
+   release after the switch. The way back to the last Odin-built release stays
+   documented.
 
-1. **Pin the inputs.** Record the Odin-based `lokec` used as stage 0, the Loke
-   compiler source revision, locked dependencies, matched runtime/library bundle,
-   LLVM/linker versions, target, and build flags. Define reproducible source paths
-   and handling of timestamps and debug metadata before comparing artifacts.
-2. **Migrate by phase.** Port source/package loading and parsing, then semantic
-   stores and checking, compile-time evaluation and specialization, ownership
-   and provenance analysis, LLVM emission, and the driver/toolchain integration.
-   Preserve [phase contracts](compiler-architecture.md#driver-and-phase-order).
-   Compare each available phase with the Odin implementation before porting the
-   next; keep library additions tied to the compiler code that requires them.
-3. **Behavioral parity.** Run the complete compiler and integration suites
-   against both implementations, including diagnostics, invalid input, tutorials,
-   object-host/foreign ABI, and optimization-sensitive cases. Port Odin-only
-   unit checks or provide equivalent checks for the Loke implementation. Resolve
-   unexplained acceptance, diagnostic, layout, and runtime differences before
-   treating bootstrap success as sufficient.
-4. **Three-stage bootstrap.** Compile the same Loke compiler sources with stage 0
-   to produce stage 1; use stage 1 to produce stage 2; use stage 2 to produce
-   stage 3. Stages 1 and 2 may differ because their producers are different
-   implementations. Compare stage 2 and stage 3 emitted IR and compiler binaries
-   using identical inputs and options. Run the conformance suites with the
-   resulting compilers as well.
-5. **Reproducibility gate.** Repeat the bootstrap from clean build directories
-   in CI on each supported native target. Require byte-identical stage-2/stage-3
-   comparison artifacts, including distributed debug artifacts when present.
-   Eliminate incidental path/time variation through build settings; any necessary
-   normalization must be narrowly documented and must not mask generated code or
-   data differences. Also compare repeated clean builds to catch nondeterminism
-   that one consecutive stage comparison could miss.
-6. **Release and retirement.** Build and install a candidate self-hosted release
-   bundle, use it to rebuild the compiler and compile external sample projects,
-   and apply the existing [release checklist](releasing.md#release-checklist).
-   Retire the Odin implementation only after behavioral parity, reproducible
-   bootstrap, and installed-release checks pass. Preserve a documented bootstrap
-   path and the exact inputs needed to rebuild it.
+The first two steps need no other phase and can start at any time. Porting the
+checker waits until the shared contracts are stable and language features can be
+held.
 
-**Completion check:** a released Loke compiler builds an equivalent compiler
-from source; stage 2 and stage 3 match under the reproducibility contract; both
-implementations pass the required compatibility suites during migration; and
-the installed release works without the Odin implementation present.
+**Completion check:** a released Loke compiler builds an equivalent compiler from
+source, stages 2 and 3 match, the integration suites pass on it, and the installed
+release works without the Odin implementation present.
 
 ## Retiring the earlier spellings
 

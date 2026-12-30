@@ -19,6 +19,7 @@ short: link to detailed guidance rather than repeat it.
 | Standard library design and APIs | [standard-library.md](docs/standard-library.md) |
 | Later work | [future-plans.md](docs/future-plans.md) |
 | The Linux port: order of work and status | [linux-support.md](docs/linux-support.md) |
+| The rewrite in Loke: structure, order of work, and status | [self-hosting.md](docs/self-hosting.md) |
 | What each release changed | [CHANGELOG.md](CHANGELOG.md) |
 | What a version promises, and how to release | [releasing.md](docs/releasing.md) |
 
