@@ -42,11 +42,11 @@ impl Integer {
 
 	/**
 		`digits` in `radix`, from 2 to 16, with no sign, prefix, or separator;
-		`.none` where one is not a digit of it or there are none. The time grows
-		with the square of the length.
+		`.none` for another radix, for a byte that is not a digit of it, and for
+		no digits. The time grows with the square of the length.
 	*/
 	parse :: proc(digits: string_view, radix: int) -> Option(Integer) {
-		if (digits.len() == 0) { return .none; }
+		if (radix < 2 || radix > 16 || digits.len() == 0) { return .none; }
 		limbs: [dynamic]u64 = {};
 		// As many digits at once as one limb holds.
 		chunk, scale: u64 = 0, 1;
@@ -87,13 +87,13 @@ impl Integer {
 	}
 
 	negate :: operator(-) proc(self: Integer) -> Integer {
-		result := self;
+		result := self.clone();
 		result.negative = !self.negative && !self.is_zero();
 		return result;
 	}
 
 	absolute :: proc(self) -> Integer {
-		result := self;
+		result := self.clone();
 		result.negative = false;
 		return result;
 	}
@@ -117,10 +117,16 @@ impl Integer {
 	}
 
 	/// Rounds toward zero. A zero divisor panics.
-	divide :: operator(/) proc(left, right: Integer) -> Integer { return divided(left, right).quotient; }
+	divide :: operator(/) proc(left, right: Integer) -> Integer {
+		quotient, _ := divided(left, right);
+		return quotient;
+	}
 
 	/// Takes the sign of `left`, so `left == left / right * right + left % right`.
-	remainder :: operator(%) proc(left, right: Integer) -> Integer { return divided(left, right).remainder; }
+	remainder :: operator(%) proc(left, right: Integer) -> Integer {
+		_, remainder := divided(left, right);
+		return remainder;
+	}
 
 	/// Bit by bit in two's complement of unlimited width.
 	bit_and :: operator(&) proc(left, right: Integer) -> Integer { return combined(left, right, .And); }
@@ -182,10 +188,11 @@ impl Integer {
 
 	/// The value with the same low `bits` bits that the type has (design.md "Integer overflow").
 	wrap :: proc(self, bits: int, signed: bool) -> Integer {
-		if (self.fits(bits, signed)) { return self; }
+		if (self.fits(bits, signed)) { return self.clone(); }
 		modulus := Integer.power_of_two(bits);
 		low := self & (modulus - Integer.from_u64(1));
-		return low - modulus if signed && low.bit_width() == bits else low;
+		if (signed && low.bit_width() == bits) { return low - modulus; }
+		return low;
 	}
 
 	to_i64 :: proc(self) -> Option(i64) {
@@ -200,29 +207,36 @@ impl Integer {
 	}
 
 	/// In decimal. The time grows with the square of the length.
-	to_text :: proc(self) -> string {
+	to_text :: proc(self) -> string { return self.spelled({}); }
+
+	/// In the base and case asked for, as the integer types are.
+	format :: proc(self, writer: fmt.Writer, options: fmt.Options) {
+		self.spelled(options).format(writer, options);
+	}
+
+	@(private)
+	spelled :: proc(self, options: fmt.Options) -> string {
 		if (self.is_zero()) { return "0"; }
-		// Nineteen digits at a time, the most a limb holds, from the last.
-		CHUNK :: 19;
-		CHUNK_SCALE :: 10000000000000000000;
+		base := u64(options.base if options.base >= 2 && options.base <= 36 else 10);
+		letter: u8 = 'A' if options.uppercase else 'a';
+		// As many digits at a time as one limb holds, from the last.
+		count, scale := 1, base;
+		for (scale <= U64_MAX / base) { count, scale = count + 1, scale * base; }
 		reversed: [dynamic]u8 = {};
-		rest := self.limbs;
+		rest := self.limbs.clone();
 		for (rest.len() > 0) {
-			chunk := divide_by_limb(inout rest, CHUNK_SCALE);
+			chunk := divide_by_limb(inout rest, scale);
 			trim(inout rest);
-			for (i := 0; i < CHUNK && (rest.len() > 0 || chunk > 0); i += 1) {
-				reversed.append('0' + u8(chunk % 10));
-				chunk /= 10;
+			for (i := 0; i < count && (rest.len() > 0 || chunk > 0); i += 1) {
+				digit := u8(chunk % base);
+				reversed.append('0' + digit if digit < 10 else letter + (digit - 10));
+				chunk /= base;
 			}
 		}
 		text := strings.init();
 		if (self.negative) { text.append("-"); }
 		foreach (digit in reversed.reversed()) { text.append_byte_ascii(digit); }
 		return text.finish();
-	}
-
-	format :: proc(self, writer: fmt.Writer, options: fmt.Options) {
-		self.to_text().format(writer, options);
 	}
 
 	/// The limb at `index` of the magnitude, 0 past its end.
@@ -254,9 +268,9 @@ U64_MAX :: 0xffff_ffff_ffff_ffff;
 /// Both results of one division, truncated toward zero.
 divided :: proc(left, right: Integer) -> (quotient: Integer, remainder: Integer) {
 	assert(!right.is_zero(), "division by zero");
-	if (compare_magnitudes(left.limbs[:], right.limbs[:]) < 0) { return {quotient = {}, remainder = left}; }
+	if (compare_magnitudes(left.limbs[:], right.limbs[:]) < 0) { return {quotient = {}, remainder = left.clone()}; }
 	if (right.limbs.len() == 1) {
-		quotient := left.limbs;
+		quotient := left.limbs.clone();
 		rest := divide_by_limb(inout quotient, right.limbs[0]);
 		return {
 			quotient = normal(left.negative != right.negative, move(quotient)),
@@ -266,8 +280,8 @@ divided :: proc(left, right: Integer) -> (quotient: Integer, remainder: Integer)
 	// Knuth's algorithm D. With the divisor's top bit set, a quotient limb guessed
 	// from the top limbs is at most two too large.
 	shift := 64 - math.bit_width(right.limbs[right.limbs.len() - 1]);
-	divisor := right.absolute().shift_left(shift).limbs;
-	rest := left.absolute().shift_left(shift).limbs;
+	_, divisor := right.shift_left(shift);
+	_, rest := left.shift_left(shift);
 	for (rest.len() <= left.limbs.len()) { rest.append(0); }
 	n := divisor.len();
 	top, second := u128(divisor[n - 1]), u128(divisor[n - 2]);
@@ -383,7 +397,7 @@ sum :: proc(left, right: Integer, right_negative: bool) -> Integer {
 	}
 	// The larger magnitude gives the sign.
 	left_larger := compare_magnitudes(left.limbs[:], right.limbs[:]) >= 0;
-	limbs := left.limbs if left_larger else right.limbs;
+	limbs := left.limbs.clone() if left_larger else right.limbs.clone();
 	borrow: u64 = 0;
 	for (i := 0; i < limbs.len(); i += 1) {
 		subtract_limb(inout limbs[i], right.limb(i) if left_larger else left.limb(i), inout borrow);
@@ -395,23 +409,17 @@ sum :: proc(left, right: Integer, right_negative: bool) -> Integer {
 Bitwise :: enum { And, Or, Xor }
 
 @(private)
-combine :: proc(left, right: u64, operation: Bitwise) -> u64 {
-	switch (operation) {
-	case .And: return left & right;
-	case .Or:  return left | right;
-	case .Xor: return left ~ right;
-	}
-}
-
-@(private)
 combined :: proc(left, right: Integer, operation: Bitwise) -> Integer {
 	// One limb past both holds the sign of each in two's complement.
 	limbs := make([dynamic]u64, math.max(left.limbs.len(), right.limbs.len()) + 1);
 	left_carry, right_carry: u64 = 1, 1;
 	for (i := 0; i < limbs.len(); i += 1) {
-		limbs[i] = combine(
-			complement_limb(left, i, inout left_carry), complement_limb(right, i, inout right_carry), operation,
-		);
+		x, y := complement_limb(left, i, inout left_carry), complement_limb(right, i, inout right_carry);
+		switch (operation) {
+		case .And: limbs[i] = x & y;
+		case .Or:  limbs[i] = x | y;
+		case .Xor: limbs[i] = x ~ y;
+		}
 	}
 	negative := limbs[limbs.len() - 1] >> 63 != 0;
 	if (negative) {

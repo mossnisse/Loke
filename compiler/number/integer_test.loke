@@ -1,12 +1,31 @@
 package number;
 
+import "core:fmt";
 import "core:random";
+import "core:strings";
 
 @(private)
 integer :: proc(text: string_view) -> Integer {
 	negative := text.byte_len() > 0 && text.bytes()[0] == '-';
 	magnitude := Integer.parse(text[1:] if negative else text, 10) or_else {};
-	return -magnitude if negative else magnitude;
+	if (negative) { return -magnitude; }
+	return magnitude;
+}
+
+@(private)
+Text :: struct { builder: strings.String_Builder }
+
+impl Text {
+	write :: proc(self: inout, bytes: []u8) {
+		foreach (byte in bytes) { self.builder.append_byte_ascii(byte); }
+	}
+}
+
+@(private)
+printed :: proc(options: fmt.Options, args: ..dyn fmt.Formattable) -> string {
+	text := Text{builder = strings.init()};
+	fmt.format_to_with((fmt.Writer)(&mut text), options, ..args);
+	return text.builder.finish();
 }
 
 // What Python answers for each pair: the sum, the product, the quotient and the
@@ -94,6 +113,10 @@ integers_agree_with_the_machine :: proc() {
 		assert((a ~ b) == Integer.from_i64(x ~ y));
 		assert(~a == Integer.from_i64(~x));
 		assert((a < b) == (x < y));
+		foreach (base in []int{0, 2, 7, 16, 36}) {
+			options := fmt.Options{base = base, uppercase = x < y};
+			assert(printed(options, a) == printed(options, x));
+		}
 		if (y != 0) {
 			assert(a / b == Integer.from_i128(i128(x) / i128(y)));
 			assert(a % b == Integer.from_i128(i128(x) % i128(y)));
@@ -103,6 +126,17 @@ integers_agree_with_the_machine :: proc() {
 		case .none:       assert(false);
 		}
 	}
+}
+
+// The top two limbs of the remainder here are the divisor's, so the last quotient
+// limb is guessed one too large and only the subtraction shows it.
+@(test)
+a_quotient_limb_guessed_too_large_is_corrected :: proc() {
+	divisor := Integer.power_of_two(191) + Integer.from_u64(1);
+	rest := divisor - Integer.from_u64(1);
+	scale := Integer.power_of_two(64);
+	quotient, remainder := divided(divisor * scale + rest, divisor);
+	assert(quotient == scale && remainder == rest);
 }
 
 @(test)
@@ -128,6 +162,15 @@ integers_parse_in_a_radix :: proc() {
 	assert((Integer.parse("1000000000000000000000000000000000", 16) or_else {}) == Integer.power_of_two(132));
 	assert((Integer.parse("000", 10) or_else Integer.from_u64(1)).is_zero());
 	foreach (text in []string_view{"", "2", "g", "-1", "1_0"}) { assert(Integer.parse(text, 2) == .none); }
+	foreach (radix in []int{-10, 0, 1, 17, 36}) { assert(Integer.parse("0", radix) == .none); }
+}
+
+@(test)
+integers_print_in_a_base :: proc() {
+	hex := fmt.Options{base = 16, uppercase = true};
+	assert(printed(hex, -(Integer.power_of_two(132) - Integer.from_u64(1))) == "-FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF");
+	assert(printed(hex, Integer.power_of_two(132)) == "1000000000000000000000000000000000");
+	assert(printed(hex, Integer{}) == "0");
 }
 
 @(test)
