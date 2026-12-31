@@ -16,11 +16,11 @@ write_source :: proc(t: ^testing.T, dir, name, text: string) -> string {
 	return path
 }
 
-// The path of an empty directory below `TMP`, with the prefix that lets this process,
+// The path of an empty directory in `parent`, with the prefix that lets this process,
 // which has not asked for long paths, name anything below it.
 @(private = "file")
-fresh_directory :: proc(name: string) -> string {
-	path, _ := strings.replace_all(absolute(fmt.tprintf("%s/%s", TMP, name)), "/", "\\", context.temp_allocator)
+fresh_directory :: proc(name: string, parent := TMP) -> string {
+	path, _ := strings.replace_all(absolute(fmt.tprintf("%s/%s", parent, name)), "/", "\\", context.temp_allocator)
 	path = strings.concatenate({`\\?\`, path}, context.temp_allocator)
 	remove_tree(path)
 	os.make_directory_all(path)
@@ -82,26 +82,42 @@ a_source_file_in_use_is_reported :: proc(t: ^testing.T) {
 	expect_diagnostic(t, {compiler_path(), strings.trim_prefix(dir, `\\?\`), "-doc"}, 1, "L0001", "b.loke")
 }
 
+// The second name that Windows gave the directory at `path`, or none.
+@(private = "file")
+short_name :: proc(t: ^testing.T, path: string) -> string {
+	entry: win.WIN32_FIND_DATAW
+	search := win.FindFirstFileW(win.utf8_to_wstring(path, context.temp_allocator), &entry)
+	if !testing.expectf(t, search != win.INVALID_HANDLE_VALUE, "cannot find %s", path) {
+		return ""
+	}
+	win.FindClose(search)
+	short, _ := win.wstring_to_utf8(cstring16(raw_data(entry.cAlternateFileName[:])), -1, context.temp_allocator)
+	return short
+}
+
 // The long and the short name of one directory, where the parent cannot be listed to
 // look either up in, name one package.
 @(test)
 a_short_name_is_the_same_package :: proc(t: ^testing.T) {
-	root := fresh_directory("short_names")
-	defer remove_tree(root)
-	long, app := fmt.tprintf("%s\\package_with_a_long_directory_name", root), fmt.tprintf("%s\\app", root)
-	os.make_directory(long)
-	os.make_directory(app)
-	entry: win.WIN32_FIND_DATAW
-	search := win.FindFirstFileW(win.utf8_to_wstring(long, context.temp_allocator), &entry)
-	if !testing.expect(t, search != win.INVALID_HANDLE_VALUE, "cannot find the package") {
-		return
+	// Often only the system's volume assigns short names, and the repository is on another,
+	// as on GitHub's runners. The temporary directory is then on the first.
+	temporary, _ := os.temp_directory(context.temp_allocator)
+	root, long, short: string
+	for parent in ([]string{TMP, temporary}) {
+		root = fresh_directory(fmt.tprintf("loke_short_names_%d", os.get_pid()), parent)
+		long = fmt.tprintf("%s\\package_with_a_long_directory_name", root)
+		os.make_directory(long)
+		short = short_name(t, long)
+		if short != "" { break }
+		remove_tree(root)
 	}
-	win.FindClose(search)
-	short, _ := win.wstring_to_utf8(cstring16(raw_data(entry.cAlternateFileName[:])), -1, context.temp_allocator)
 	if short == "" {
-		skipped_capability(t, "this volume assigns no short names")
+		skipped_capability(t, "neither this volume nor the temporary directory's assigns short names")
 		return
 	}
+	defer remove_tree(root)
+	app := fmt.tprintf("%s\\app", root)
+	os.make_directory(app)
 	write_source(t, long, "counter.loke", "package counter;\n@(public) Count :: struct { @(public) n: int }\n")
 	write_source(t, app, "app.loke", fmt.tprintf(
 		"package main;\nimport a \"../package_with_a_long_directory_name\";\nimport b \"../%s\";\nmain :: proc() {{ x: a.Count = b.Count{{n = 1}}; _ = x; }}\n", short,
