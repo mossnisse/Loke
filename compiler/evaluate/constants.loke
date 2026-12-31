@@ -1,0 +1,92 @@
+@(public)
+package evaluate;
+
+import "../number";
+import "../program";
+import "../source";
+import "../syntax";
+
+// What operators make of constants, for checking, which folds them, and for a running body
+// alike (design.md "Integer overflow", "Integer operators").
+
+/// Why an operation has no value.
+Fault :: union {
+	division_by_zero,
+	/// The exact result, which the type cannot hold.
+	overflow: number.Integer,
+}
+
+/// The arithmetic or bitwise `left op right` as a value of the integer type `of`. One without
+/// a type holds any.
+calculated :: proc(known: ^program.Program, op: syntax.Kind, left, right: number.Integer, of: program.Type_Id) -> Result(number.Integer, Fault) {
+	switch (op) {
+	case .Slash, .Percent: if (right.is_zero()) { return .err(.division_by_zero); }
+	case:
+	}
+	switch (op) {
+	case .Plus:       return fitting(known, left + right, of);
+	case .Minus:      return fitting(known, left - right, of);
+	case .Star:       return fitting(known, left * right, of);
+	case .Slash:      return fitting(known, left / right, of);
+	case .Percent:    return .ok(wrapped(known, left % right, of));
+	case .Plus_Wrap:  return .ok(wrapped(known, left + right, of));
+	case .Minus_Wrap: return .ok(wrapped(known, left - right, of));
+	case .Star_Wrap:  return .ok(wrapped(known, left * right, of));
+	case .Amp:        return .ok(wrapped(known, left & right, of));
+	case .Pipe:       return .ok(wrapped(known, left | right, of));
+	case .Tilde:      return .ok(wrapped(known, left ~ right, of));
+	case .Amp_Tilde:  return .ok(wrapped(known, left & ~right, of));
+	case:             assert(false, "no operator of integers"); return .ok({});
+	}
+}
+
+/// `op value`, for `+`, `-`, and `~`.
+applied :: proc(known: ^program.Program, op: syntax.Kind, value: number.Integer, of: program.Type_Id) -> Result(number.Integer, Fault) {
+	switch (op) {
+	case .Minus: return fitting(known, -value, of);
+	case .Tilde: return .ok(wrapped(known, ~value, of));
+	case:        return .ok(value.clone());
+	}
+}
+
+/// Whether `left op right` holds, where `order` is negative, zero, or positive as `left` is
+/// before, with, or after `right`.
+holds :: proc(op: syntax.Kind, order: int) -> bool {
+	switch (op) {
+	case .Eq_Eq:  return order == 0;
+	case .Not_Eq: return order != 0;
+	case .Lt:     return order < 0;
+	case .Lt_Eq:  return order <= 0;
+	case .Gt:     return order > 0;
+	case:         return order >= 0;
+	}
+}
+
+order_of_text :: proc(left, right: string_view) -> int { return 0 if left == right else -1 if left < right else 1; }
+
+impl Fault {
+	/// The code and the message of the error that it is for a result of type `of`.
+	said :: proc(self: ^, known: ^program.Program, of: program.Type_Id) -> (code, message: string) {
+		switch (self^) {
+		case .division_by_zero: return {"L0319", "division by zero"};
+		case .overflow(result):
+			signed := (known.type(of).as(.basic) or_else return {"L0397", ""}).signed;
+			return {"L0397", source.say("signed" if signed else "unsigned", " overflow: the result ", result, " does not fit `", known.type_name(of), "`")};
+		}
+	}
+}
+
+@(private)
+fitting :: proc(known: ^program.Program, value: number.Integer, of: program.Type_Id) -> Result(number.Integer, Fault) {
+	if (case .basic(basic) = known.type(of)) {
+		if (!basic.unfixed && !value.fits(int(basic.bits), basic.signed)) { return .err(.overflow(value.clone())); }
+	}
+	return .ok(value.clone());
+}
+
+// The low bits of `value` that `of` has.
+@(private)
+wrapped :: proc(known: ^program.Program, value: number.Integer, of: program.Type_Id) -> number.Integer {
+	if (case .basic(basic) = known.type(of)) { if (!basic.unfixed) { return value.wrap(int(basic.bits), basic.signed); } }
+	return value.clone();
+}

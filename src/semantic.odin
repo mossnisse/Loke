@@ -736,10 +736,6 @@ Symbol :: struct {
 	// have no owner here to transfer or release (design.md "Unions",
 	// "By-reference iteration").
 	borrowed_binding: Borrowed_Binding,
-	// Where a `return` took this local into its result with no `move` written
-	// (design.md "Success returns", "Returned constructions"), for the report
-	// of a deferred statement that reads it afterwards.
-	returned_at: Span,
 	// design.md "`@(allocator_reset)`": a successful call may end this
 	// parameter's region. Verified in the body, carried in the procedure type.
 	allocator_reset: bool,
@@ -1066,11 +1062,6 @@ new_symbol :: proc(c: ^Compiler, value: Symbol) -> Symbol_Id {
 	init_semantic_stores(c)
 	id := Symbol_Id(len(c.symbols))
 	symbol := new_clone(value, c.semantic_allocator)
-	// No `return` has taken it, unless `value` says one has. The zero `Span` is a
-	// place: the start of the first file.
-	if symbol.returned_at == {} {
-		symbol.returned_at = NO_SPAN
-	}
 	append(&c.symbols, symbol)
 	return id
 }

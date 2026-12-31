@@ -1,0 +1,98 @@
+@(public)
+package evaluate;
+
+import "../number";
+import "../program";
+import "../syntax";
+
+/// A value while a body runs. A copy is a whole copy, but for text, which nothing changes.
+@(zero=missing)
+Held :: union {
+	/// Of a result that is not there.
+	missing,
+	boolean: bool,
+	integer: number.Integer,
+	text: string,
+	/// The fields of a record, in their order, or a key and then its value for each entry of a
+	/// map, in the order of insertion, which no program can see. One list serves for both, as
+	/// the borrow checker follows each that a value may hold through all it may be nested in.
+	parts: [dynamic]Held,
+}
+
+/// Where a value is: in a slot of the machine, and from there the field of a record or the
+/// entry of a map at each step. It names no storage, so nothing that grows can move it.
+/// The first `owned` steps lead to the last entry of a map on the way.
+@(private)
+Place :: struct { slot: int, path: [dynamic]int, owned: int }
+
+/// `{}` as a value of the type `id`, or none where a run has no such values.
+@(private)
+zero :: proc(known: ^program.Program, id: program.Type_Id) -> Option(Held) {
+	switch (known.type(id)) {
+	case .map: return .some(.parts({}));
+	case .struct:
+		fields: [dynamic]Held = {};
+		foreach (field in known.fields(id)) { fields.append(zero(known, known.type_of(field)) or_return); }
+		return .some(.parts(move(fields)));
+	case .basic(basic):
+		switch (basic.class) {
+		case .Bool:                 return .some(.boolean(false));
+		case .Integer:              return .some(.integer({}));
+		case .String, .String_View: return .some(.text(""));
+		case:                       return .none;
+		}
+	case: return .none;
+	}
+}
+
+/// The constant `id` of type `of`, or none where it has an error or a run has no such values.
+@(private)
+from_constant :: proc(known: ^program.Program, id: program.Value_Id, of: program.Type_Id) -> Option(Held) {
+	switch (known.values[int(id)]) {
+	case .boolean(value): return .some(.boolean(value));
+	case .integer(value): return .some(.integer(value.clone()));
+	case .text(value):    return .some(.text(value));
+	case .zero:           return zero(known, of);
+	case .aggregate(parts):
+		fields: [dynamic]Held = {};
+		foreach (part, at in syntax.part(known.value_lists[:], parts).indexed()) {
+			fields.append(from_constant(known, part, known.type_of(known.fields(of)[at])) or_return);
+		}
+		return .some(.parts(move(fields)));
+	case .missing, .type, .refused: return .none;
+	}
+}
+
+/// The type of a map with entries in `held`, of type `of`, which no constant can be.
+@(private)
+map_within :: proc(known: ^program.Program, held: ^Held, of: program.Type_Id) -> Option(program.Type_Id) {
+	parts := held^.as(.parts) or_else return .none;
+	if (known.type(of).as(.map) != .none) { return .some(of) if parts.len() > 0 else .none; }
+	foreach (part, at in parts.indexed()) {
+		found := map_within(known, &part, known.type_of(known.fields(of)[at]));
+		if (found != .none) { return found; }
+	}
+	return .none;
+}
+
+impl Held {
+	/// How many values it is made of, each of which takes storage of its own.
+	@(private)
+	size :: proc(self: ^) -> int {
+		count := 1;
+		if (case .parts(parts) = self^) { foreach (part in parts) { count += part.size(); } }
+		return count;
+	}
+
+	/// Whether two numbers, texts, or truths are the same.
+	@(private)
+	same :: proc(self: ^, other: ^Held) -> bool {
+		switch (self^) {
+		case .integer(value): if (case .integer(known) = other^) { return value == known; }
+		case .text(value):    if (case .text(known) = other^) { return value == known; }
+		case .boolean(value): if (case .boolean(known) = other^) { return value == known; }
+		case:
+		}
+		return false;
+	}
+}

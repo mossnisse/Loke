@@ -36,7 +36,7 @@ milestone has shipped.
 | # | Milestone | Replaces | Status |
 | --- | --- | ---: | --- |
 | 0 | [Groundwork](#0-groundwork) | | Built, and its check passes on Windows and Linux; to pass in CI on both |
-| 1 | [Thin slice](#1-thin-slice) | | Started: [source to checked dump](#built-so-far) |
+| 1 | [Thin slice](#1-thin-slice) | | Started: [source to checked bodies that run at compile time, with their moves and drops](#built-so-far) |
 | 2 | [Source and syntax](#2-source-and-syntax) | 9,800 | Not started |
 | 3 | [Checking, generics, and evaluation](#3-checking-generics-and-evaluation) | 39,600 | Not started |
 | 4 | [Ownership](#4-ownership) | 5,300 | Not started |
@@ -146,8 +146,9 @@ import.
 
 Three cycles have to be cut, and each has one way to do it:
 
-- **Checking and evaluation.** The evaluator asks `check` for a body through a
-  one-method interface. On first demand, `check` types the body, runs
+- **Checking and evaluation.** The evaluator asks `check` for a body through an
+  interface of two methods, the other of which lends the program: checking a body may add to
+  that, so the evaluator holds none of it across a call. On first demand, `check` types the body, runs
   [ownership checking](compiler-architecture.md#ownership-lifecycle-and-provenance)
   and records success or failure, just as for a body reached in source order.
   Evaluation can run only a successful body. Later requests reuse the result.
@@ -259,8 +260,8 @@ The dump then identifies a body by its declaration, generic arguments,
 and enclosing static loop steps, in that order. Record each instance and step
 before [queries](compiler-architecture.md#snapshots-and-queries) merge uses at
 the same span. Within a body, print spans in source order with the type name,
-constant, selected definition, and conversions. From milestone 4, include moves
-and drops and list each exit's cleanups in execution order, including unwinding.
+constant, selected definition, conversions, moves, and where each local that owns something is
+dropped. From milestone 4, list each exit's cleanups in execution order, including unwinding.
 Use source locations and language names throughout so table ids stay private.
 
 **While a phase is partly ported**, stopping at the first thing the new
@@ -409,8 +410,8 @@ in the bodies' order.
 
 The way from a file to its syntax tree, in `source` and `syntax`, with `-parse-only`,
 `-dump-ast`, and `-dump-tokens`, and from there to the checked dump of the slice, in
-`program` and `check`, with `-dump-checked`. `session` loads and orders, and `lokec` takes the
-options.
+`program`, `evaluate`, `ownership`, and `check`, with `-dump-checked`. `session` loads and orders,
+and `lokec` takes the options.
 
 - [The tree](../compiler/syntax/tree.loke) is tables of nodes that name each other by id and
   text by span. A list is a range of a table for its kind of entry.
@@ -419,7 +420,7 @@ options.
   the end of a line, which is the rejected path's syntax error, and from nothing else. It
   accepts a tree of exactly the depth that the Odin parser does, by the greatest depth of
   350 shapes of type, expression, and statement.
-- What the compiler lacks it reports as not ported and exits 3, which no `lokec` does.
+- What the compiler lacks it reports as not ported and exits 3, which no `lokec` does but in a panic.
   The [driver](compiler-architecture.md#comparing-two-compilers) counts such runs apart, and
   `the_compiler_in_loke_agrees` compares the rest. Without an option that stops at one of
   the dumps, every run ends so.
@@ -432,9 +433,25 @@ options.
   name.
 - Beside the [accepted slice](../tests/run/thin_slice.loke), the checker gives the diagnostics
   of the [rejected one](../tests/err/thin_slice_refusals.loke): a constant or value of another
-  type, a constant that does not fit, an overflow, a division by zero, and a missing `return`.
-  Any other error is not ported, and nor is a copy that may be a local's last use, which
-  `ownership` has to decide.
+  type, a constant that does not fit, an overflow, a division by zero, a missing `return`,
+  and a destination in [what an earlier one
+  replaces](../tests/err/thin_slice_replaced_destination.loke). Any other error is not ported.
+- [The evaluator](../compiler/evaluate/machine.loke) walks the checked body itself, where every copy
+  and move is a node already. A place is a slot and the way from it, and no pointer, so nothing that
+  grows can move it. It counts the steps that `lokec` does, one by one, and so [stops a run at the
+  same place](../tests/err/thin_slice_evaluation_limits.loke). `lokec` also stops one that holds 64 MiB
+  of its own records or runs out of stack, which no other compiler could do alike. A run that may
+  come near the first is not ported. One that fits this stack and not `lokec`'s is accepted, which
+  the corpus has none of. Nor is one ported that reads a zero the evaluator has no value for, as a
+  `rune`'s, or that replaces what a place still in use is in, as `m[1] += clear(inout m)` may. No
+  legal program does that, but the borrow checker says so only after the bodies ran.
+- [Ownership](../compiler/ownership/liveness.loke) is found once for each body, before anything runs or
+  asks about it: what is used without a value, which copies are a last use and so moves, and where each
+  local is dropped. It has a [rejected program](../tests/err/thin_slice_use_after_move.loke) and an
+  [accepted one](../tests/run/thin_slice_ownership.loke). `check` holds back its warnings of copies
+  until then.
+- A constant or variable whose value alone has an error keeps its type, and what uses it is checked
+  as if it had the value.
 - [Trials](../compiler/check/trials.loke) are used for calls of [generic
   procedures](../compiler/check/generics.loke) whose `$` names are each the whole type of a
   parameter. An [accepted program](../tests/run/thin_slice_rollback.loke) and a [rejected
@@ -442,32 +459,33 @@ options.
   from a trial. In those the body is checked for a constant that a trial asked for. No
   construct of the slice makes a call at compile time in a trial itself, so [the tests of
   `check`](../compiler/check/trials_test.loke) do: for each case they write to every table
-  before and after, and compare what is left with a program that made no trial. Until there is
-  `evaluate`, a constant that needs a call is refused if the body has an error, and else not
-  ported.
+  before and after, and compare what is left with a program that made no trial.
 - The body of an instance is checked where it is first asked for, not from a queue, since how
   deep instances are in each other decides which program is refused. `lokec` counts them along
   the way it first comes by each, up to 64. Past that they are not ported.
 
-Over the repository's 3,180 sources, 9,540 runs, nothing differs and 191 runs are not ported.
-Over the mutation fuzzer's 2,841 programs, 8,523 runs, nothing differs and 334 are not ported.
+Over the repository's 3,196 sources, 9,588 runs, nothing differs and 191 runs are not ported.
+Over the mutation fuzzer's 2,850 programs, 8,550 runs, nothing differs and 340 are not ported.
 `compare_test.odin` keeps both counts from rising. All of those are on files with a lexical or syntax error, which the driver checks: every file
 that Odin parses gives the same tokens and the same tree. Lexical errors, the other syntax
 errors, and `-fmt` are not ported, and belong to [milestone 2](#2-source-and-syntax).
 
 | Measured on 2026-12-31 | | Limit |
 | --- | ---: | ---: |
-| Checking `source`, beyond its imports | 28 µs a line | 60 |
-| Checking `syntax`, beyond its imports | 33 µs a line | 60 |
-| Checking `program`, beyond its imports | 35 µs a line | 60 |
-| Checking `check`, beyond its imports | 46 µs a line | 60 |
+| Checking all of `compiler/`, beyond its imports | 53 µs a line | 60 |
+| Of that, `source` | 29 µs a line | |
+| `syntax` | 35 µs a line | |
+| `program` | 37 µs a line | |
+| `ownership` | 24 µs a line | |
+| `evaluate` | 124 µs a line | |
+| `check` | 59 µs a line | |
 | Parsing 117,000 lines, to Odin's 158 ms (both `speed`) | 136 ms | 237 |
 
 The lines are those that are not blank. The Odin parser interns names and looks for hints as
 well, so the last row will move. The slice's checked dump takes 12 ms, to Odin's 20 ms, but Odin
 also checks every body of the libraries, so that says nothing yet about the limit of 1.5 times.
 
-Of the 2,709 programs and packages in the repository, the compiler has an answer for 28, and
+Of the 2,718 programs and packages in the repository, the compiler has an answer for 38, and
 each is Odin's. That few say little of the checker, so it was also compared on some 30,000 small
 changes to the slice's own programs, of which it answers about 8,000. They found an order, a
 suppressed error, and a hang that the corpus did not. Some 2,900 changes to the programs with
@@ -476,8 +494,22 @@ what else is reported about it. Such changes rarely make a program of another sh
 found an overload chosen wrongly, instances without end, and three errors missed. So 3,100 random
 programs of generic procedures, groups, and defaults were compared as well, 670 of them answered.
 
-The Odin compiler had one mistake: the key of a type with a long name depended on where in
-another key it stood. It is fixed there.
+Moves, drops, and evaluation were compared on some 4,000 random programs of maps, records, text, loops,
+`defer`, and `move`, whose procedures run at compile time. Nothing differs any more, and
+about a sixth of those answered are refused. The steps of 800 runs were compared as well, and one
+kind, a new key in a map, had been counted short.
+
+A review then found what those programs had no shape for: an operand that replaces the map its
+destination is in, an assignment whose destinations lie in each other, and a zero `rune`. The first
+ended the new compiler with a panic, which exits 3 as well, so the driver took it for not ported. It
+asks for the message now. The storage that a run is taken to need was a guess, and too low. It is now
+measured against what `lokec` holds, over 50 loops of one kind of statement each and 1,000 random runs.
+
+The Odin compiler had five mistakes, which are fixed there. The key of a type with a long name depended
+on where in another key it stood. A record literal after a move was taken for something that may
+panic. Of several `return`s that hand over one local, only the last was called one. A `switch`
+on a part of a call's result that takes a payload apart, which `ownership` is the first code to have,
+gave IR that Clang refuses. And an operator on a constant that has an error gave a second one.
 
 The borrow checker refused one natural shape in the 1,800 lines of the parser: a method that reads
 `self`, given what one that changes `self` returns, as in `self.span_of(self.advance())`. The
@@ -493,8 +525,17 @@ analysis follows what the table may hold through every procedure that is recursi
 trial holds only lengths and flags now. So what the checker saves and restores should be plain
 numbers, or a table moved by one `exchange`.
 
-Still to come, in this order: `evaluate` and `ownership`; `llvm` and `build`; the
-borrow solver's pass; then the measurements that end the milestone.
+Another made `evaluate` slow, at 970 µs a line: a value that holds the values in it in three lists, a
+record's fields and a map's keys and values. The analysis follows where each list may have been
+allocated, through each value in it, so the paths triple with each level. With one list for all three,
+as the Odin compiler has, it costs 124 µs. So a type that contains itself should do so in one place.
+The rest is a recursion of eight procedures through all of the evaluator's state, each analysed six
+times. No one field or call of it stands out. The slice as a whole is within the limit, but not by
+much, so `evaluate` is to be measured again as [milestone 3](#3-checking-generics-and-evaluation)
+makes it grow.
+
+Still to come, in this order: `llvm` and `build`; the borrow solver's pass; then the
+measurements that end the milestone.
 
 **Check:** both rollback cases pass, the slice's IR is identical, each rejected
 program gives the Odin compiler's diagnostics and exit status, the pass gives

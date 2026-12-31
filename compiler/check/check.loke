@@ -11,6 +11,7 @@
 @(public)
 package check;
 
+import "../ownership";
 import "../program";
 import "../source";
 import "../syntax";
@@ -58,19 +59,28 @@ Location :: struct {
 	/// The loops around, and those around the deferred statement it is in.
 	loops:   int,
 	defers:  Option(int),
-	/// Checking what a `return` returns.
-	returns: bool,
+	/// What a `return` returns while that is checked, and the construction in it whose
+	/// operands it takes (design.md "Returned constructions").
+	returned, constructs: syntax.Expr_Id,
 	/// The instance of a generic procedure whose body it is, if it is one.
 	within:  program.Symbol_Id,
 	/// An error was reported here.
 	failed:  bool,
-	copies:  [dynamic]Open_Copy,
+	/// The body moves a local, leaves one without a value, or copies one where that may allocate.
+	owns:    bool,
+	/// A `return` hands over a local.
+	hands_over: bool,
+	copies:  [dynamic]Costly_Copy,
 }
 
-/// A copy of a whole local that nothing is known to read afterwards. Then it would be no
-/// copy (design.md "Last-use transfer"), which is for `ownership` to say.
+/// What a place is copied for, as the warning about that names it.
 @(private)
-Open_Copy :: struct { symbol: program.Symbol_Id, span: source.Span }
+Copy_Site :: enum { Binding, Assignment, Argument, Literal, Return }
+
+/// The copy node `copy`, which may allocate and is warned of, unless `ownership` finds that it
+/// is a move. `once` is of a local that a returned value names once.
+@(private)
+Costly_Copy :: struct { copy: program.Node_Id, site: Copy_Site, in_loop, once: bool }
 
 @(private)
 Checker :: struct {
@@ -193,9 +203,7 @@ impl Checker {
 	// What `id`, which is used at `span`, is, and an error where it has one of its own.
 	settled :: proc(self: inout, id: program.Symbol_Id, span: source.Span) -> Checked(program.Meaning) {
 		meaning := self.known(id, span) or_return;
-		if (case .refused(held) = meaning) {
-			return .err(Refused{} if held == program.Type_Id(0) else self.lacks(span, "this use of a declaration with an error"));
-		}
+		if (meaning == .refused) { return .err({}); }
 		return meaning;
 	}
 
@@ -215,13 +223,16 @@ impl Checker {
 		outcome := self.settle_declaration(id, site);
 		_ = self.settling.pop();
 		self.here = move(outer);
-		if (outcome != .ok({})) { self.refused_as(id, program.Type_Id(0)); }
+		if (outcome != .ok({}) && self.program.symbol(id).meaning == .unsettled) { self.program.settle(id, .refused); }
 		return self.program.symbol(id).meaning;
 	}
 
-	// Says that `id` has an error and was to be of type `held`, unless that is known.
-	refused_as :: proc(self: inout, id: program.Symbol_Id, held: program.Type_Id) {
-		if (self.program.symbol(id).meaning == .unsettled) { self.program.settle(id, .refused(held)); }
+	// Says that `id` has an error, unless that is known. Where it was to be of type `held` it
+	// still is, so what uses it is checked as if it had a value.
+	refused_as :: proc(self: inout, id: program.Symbol_Id, held: program.Type_Id, constant: bool) {
+		if (held == program.Type_Id(0) || self.program.symbol(id).meaning != .unsettled) { return; }
+		value := self.program.add_value(.refused);
+		self.program.settle(id, .constant({held, value}) if constant else .variable(held));
 	}
 
 	site :: proc(self: ^, id: program.Symbol_Id) -> Option(Site) {
@@ -250,7 +261,7 @@ impl Checker {
 		wanted := program.Type_Id(0);
 		if (declaration.type != syntax.Expr_Id(0)) { wanted = self.written_type(declaration.type) or_return; }
 		outcome := self.settle_value(id, declaration.constant, value, wanted);
-		if (outcome != .ok({})) { self.refused_as(id, wanted); }
+		if (outcome != .ok({})) { self.refused_as(id, wanted, declaration.constant); }
 		return outcome;
 	}
 
@@ -269,17 +280,18 @@ impl Checker {
 			} else if (!constant) {
 				node = self.fixed(node) or_return;
 			}
-			known := self.here.body.node(node);
-			if (known.value == program.Value_Id(0)) {
-				if (!constant) { return .err(self.lacks(known.span, "a value that is not constant here")); }
-				// Not settled until then, as the body may ask for it.
-				refused := self.computed(known);
-				self.refused_as(id, known.type);
-				return .err(refused);
+			if (self.here.body.node(node).value == program.Value_Id(0)) {
+				// Not settled until then, as a body that runs may ask for it.
+				computed := self.computed(node, "a constant initialiser" if constant else "a file-scope initializer");
+				if (case .err = computed) { self.refused_as(id, self.here.body.node(node).type, constant); }
+				self.here.body.nodes[int(node)].value = computed or_return;
 			}
+			known := self.here.body.node(node);
 			switch (self.program.values[int(known.value)]) {
-			case .refused:          return .err({});
-			case .aggregate, .zero: return .err(self.lacks(known.span, "a constant record or map"));
+			case .refused:
+				self.refused_as(id, known.type, constant);
+				return .err({});
+			case .aggregate, .zero: if (constant) { return .err(self.lacks(known.span, "a constant record or map")); }
 			case:
 			}
 			self.here.body.value = node;
@@ -361,8 +373,8 @@ impl Checker {
 				fallback = known.value;
 			}
 			switch (parameter.mode) {
-			case .Value, .Inout, .Variadic:
-			case .Borrow, .Move: return .err(self.lacks(parameter.span, "a parameter of this mode"));
+			case .Value, .Inout, .Move, .Variadic:
+			case .Borrow: return .err(self.lacks(parameter.span, "a parameter of this mode"));
 			}
 			if (written == program.Type_Id(0) || parameter.mode != .Value && fallback != program.Value_Id(0)) {
 				return .err(self.lacks(parameter.span, "a parameter without a type, or such a default"));
@@ -434,14 +446,54 @@ impl Checker {
 			}
 			flow := Flow{passes = false};
 			self.here.body.root = self.statement_list(literal.body, inout flow);
-			self.close_copies();
 			self.here.failed = self.here.failed || literal.cut;
+			self.settle_ownership();
 			if (flow.passes && self.here.result != program.Type_Id(0) && !literal.cut) {
 				_ = self.refuse(span, "L0365", "this procedure can end without returning a value");
 				if (self.ends_in_endless_loop()) { _ = self.lacks(span, "the note on a loop with a condition that always holds"); }
 			}
 			self.program.add_body(exchange(inout self.here.body, {}));
 		}
+	}
+
+	// Settles what the finished body does with what its locals own. One with an error is not
+	// asked, as what it lacks may be the use that decides.
+	settle_ownership :: proc(self: inout) {
+		if (self.here.failed) {
+			deferred := false;
+			foreach (statement in self.here.body.statements) { deferred = deferred || statement.as(.defer) != .none; }
+			if (self.here.owns || self.here.hands_over && deferred) { _ = self.lacks(self.here.body.span, "what a body with an error owns"); }
+			return;
+		}
+		reported := self.reports.entries.len();
+		ownership.settle(&self.program, inout self.here.body, inout self.reports);
+		self.here.failed = self.reports.entries.len() > reported;
+		foreach (copy in exchange(inout self.here.copies, {})) { self.report_copy(copy); }
+	}
+
+	// Warns of a copy that may allocate, where it is one (compiler-guide.md "Copy-cost
+	// diagnostics").
+	report_copy :: proc(self: inout, costly: Costly_Copy) {
+		node := self.here.body.node(costly.copy);
+		copied := node.form.as(.copy) or_else return;
+		whole := self.here.body.node(copied.of).form.as(.symbol) != .none;
+		root := self.here.body.root_symbol(copied.of);
+		if (root == program.Symbol_Id(0) || costly.once) {
+			_ = self.lacks(node.span, "the notes on this copy");
+			return;
+		}
+		name := self.program.name_of(root);
+		site := "";
+		switch (costly.site) {
+		case .Binding:    site = "binding";
+		case .Assignment: site = "assignment";
+		case .Argument:   site = "argument";
+		case .Literal:    site = "aggregate literal";
+		case .Return:     site = "return";
+		}
+		self.reports.warning(node.span, "L0507", source.say("this ", site, " clones ", "" if whole else "part of ", "`", name, "`, which may allocate"));
+		if (costly.in_loop) { self.reports.note({}, "this runs on every iteration of the enclosing loop"); }
+		self.reports.note({}, source.say("write `", name, ".clone()` if the copy is intended") if whole else "write `.clone()` on it if the copy is intended");
 	}
 
 	// ------------------------------------------------------------ names --

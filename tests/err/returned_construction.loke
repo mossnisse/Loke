@@ -58,4 +58,12 @@ moved_by_hand :: proc() -> int {
 	return kept.len();
 }
 
+// Each `return` that takes the local is named, and not the last alone.
+two_returns :: proc(early: bool) -> Pair {
+	list := [dynamic]int{1, 2};
+	defer fmt.println(list.len());
+	if (early) { return Pair{list, 1}; }
+	return Pair{list, 2};
+}
+
 main :: proc() {}

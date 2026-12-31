@@ -1,0 +1,54 @@
+L0319
+@7:45
+division by zero
+thin_slice_evaluation.loke:9:12: a constant initialiser is required at compile time
+thin_slice_evaluation.loke:8:40: in `divided`, called here
+thin_slice_evaluation.loke:9:12: in `again`, called here
+thin_slice_evaluation.loke:11:22: a file-scope initializer is required at compile time
+thin_slice_evaluation.loke:8:40: in `divided`, called here
+thin_slice_evaluation.loke:11:22: in `again`, called here
+
+L0397
+@13:49
+unsigned overflow: the result 300 does not fit `u8`
+thin_slice_evaluation.loke:15:9: a constant initialiser is required at compile time
+thin_slice_evaluation.loke:15:9: in `over`, called here
+
+L0397
+@17:39
+unsigned overflow: the result -1 does not fit `u8`
+thin_slice_evaluation.loke:16:9: a constant initialiser is required at compile time
+thin_slice_evaluation.loke:16:9: in `under`, called here
+
+L0341
+@21:11
+`count` is a mutable variable and cannot be read at compile time
+thin_slice_evaluation.loke:21:11: a constant initialiser is required at compile time
+thin_slice_evaluation.loke:20:40: evaluation stopped here
+thin_slice_evaluation.loke:21:11: in `reads_global`, called here
+
+L0343
+@24:12
+this key is not in the map
+thin_slice_evaluation.loke:24:12: a constant initialiser is required at compile time
+thin_slice_evaluation.loke:23:83: evaluation stopped here
+thin_slice_evaluation.loke:24:12: in `missing_key`, called here
+
+L0310
+@26:34
+a `string` constant is not a value of `int`
+
+L0344
+@27:11
+`broken` cannot be called at compile time: its body has errors
+thin_slice_evaluation.loke:27:11: a constant initialiser is required at compile time
+
+L0344
+@30:11
+`itself` cannot be called at compile time: its body is still being checked
+thin_slice_evaluation.loke:30:11: a constant initialiser is required at compile time
+
+L0310
+@40:17
+cannot initialise `string` with `int`
+`core:fmt` writes a value as text: `fmt.to_string(allocator, value)`

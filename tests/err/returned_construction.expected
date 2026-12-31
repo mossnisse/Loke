@@ -32,3 +32,8 @@ L0500
 `kept` cannot be used here: it has already been moved
 !transfers `kept`
 !runtime.loke
+
+L0500
+@64:20
+returned_construction.loke:65:27: this `return` transfers `list` into its result
+returned_construction.loke:66:14: this `return` transfers `list` into its result

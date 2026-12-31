@@ -1414,6 +1414,15 @@ checklist.
 
 ### Fixed
 
+- A `switch` on a part of a call's result, as `switch (make().form)`, may take a payload apart, as in
+  `case .unary(op, operand):`. The compiler wrote LLVM IR that Clang refused.
+- A move followed in the same statement by a record literal, `box, mark = move(box), Mark{2, false};`, is
+  accepted where a deferred statement reads `box` ([Panics and unwinding](docs/design.md#panics-and-unwinding)).
+  The literal was taken for something that may panic, which gave `L0500`.
+- An operator on a constant whose own value failed, as in `B :: A + 1;` after `A :: f(0);` divided by zero, adds
+  no `L0341` to the error of `A`, also where a procedure run at compile time does it.
+- Where several `return`s transfer one local that a deferred statement reads, the `L0500` has the note on each
+  ([Returned constructions](docs/design.md#returned-constructions)). All but the last were called a plain move.
 - The `:` after a constant's type begins its value where the type ends in a `$` name, as in `x: $T: 1;`
   ([Declarations](docs/grammar.md#declarations)). It was read as an annotation of `$T`; the error is now that
   nothing binds `$T`. `-parse-only` refuses `x :: $T(a);`, as a check already did: only a `case` calls a

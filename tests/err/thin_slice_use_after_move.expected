@@ -1,0 +1,56 @@
+L0500
+@14:17
+`stock` cannot be used here: it has already been moved
+thin_slice_use_after_move.loke:13:16: `stock` is moved here; write `stock.clone()` instead to keep it
+
+L0500
+@20:9
+`stock` cannot be used here: it has already been moved on some of the paths that reach this point
+thin_slice_use_after_move.loke:19:24: `stock` is moved here; write `stock.clone()` instead to keep it
+
+L0500
+@25:41
+`stock` cannot be moved here: it has already been moved on some of the paths that reach this point
+thin_slice_use_after_move.loke:25:41: `stock` is moved here, on an earlier step of the loop; write `stock.clone()` instead to keep it
+
+L0500
+@31:9
+`count` cannot be used here: it has no value yet on some of the paths that reach this point
+thin_slice_use_after_move.loke:29:2: `count` is declared here without one; `= {}` starts it as the zero value
+
+L0500
+@36:9
+`name` cannot be moved here: it has no value yet
+thin_slice_use_after_move.loke:35:2: `name` is declared here without one; `= {}` starts it as the zero value
+
+L0500
+@42:6
+`text` cannot be used here: it has no value yet
+
+L0500
+@48:20
+`stock` cannot be used here: it has already been moved
+thin_slice_use_after_move.loke:49:35: this `return` transfers `stock` into its result before deferred statements run; write `stock.clone()` to return a copy
+thin_slice_use_after_move.loke:50:21: this `return` transfers `stock` into its result before deferred statements run; write `stock.clone()` to return a copy
+
+L0500
+@56:22
+`stock` cannot be used here: it has already been moved on some of the paths that reach this point
+thin_slice_use_after_move.loke:58:17: `stock` is moved here; write `stock.clone()` instead to keep it
+thin_slice_use_after_move.loke:58:2: a panic in this statement runs the deferred statement
+
+warning[L0507]
+@62:11
+this binding clones `stock`, which may allocate
+write `stock.clone()` if the copy is intended
+
+warning[L0507]
+@63:40
+this assignment clones `stock`, which may allocate
+this runs on every iteration of the enclosing loop
+write `stock.clone()` if the copy is intended
+
+warning[L0507]
+@64:18
+this aggregate literal clones `first`, which may allocate
+write `first.clone()` if the copy is intended

@@ -2,6 +2,7 @@
 // `LOKE_ALTERED_COMPILER` names: each kind of run comes out changed in one way
 // (compare_test.odin "comparison_catches_each_change"). `LOKE_ALTERED_LACKS` says what
 // it answers as not ported: `run` every run, and `package` one package of each checked dump.
+// With `crash` every run ends as a panic does.
 package main;
 
 import "core:fmt";
@@ -15,7 +16,10 @@ import "core:strings";
 main :: proc() -> Status(io.Error) {
 	compiler := (os.get_environment("LOKE_ALTERED_COMPILER") or_return) or_else panic("LOKE_ALTERED_COMPILER is not set");
 	lacks := (os.get_environment("LOKE_ALTERED_LACKS") or_return) or_else "";
-	if (lacks == "run" && !has("-version")) { os.exit(3); }
+	if ((lacks == "run" || lacks == "crash") && !has("-version")) {
+		fmt.eprintln("not ported: all of it" if lacks == "run" else "loke: panic: assertion failed\nloke: panicked");
+		os.exit(3);
+	}
 	arguments: [dynamic]string_view = {};
 	artifact: string_view = "";
 	foreach (argument, i in os.args.indexed()) {

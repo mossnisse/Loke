@@ -1,0 +1,675 @@
+/**
+	Runs checked bodies at compile time (design.md "Compile-time procedure evaluation"). The
+	bodies are those that emission reads, with every copy, move, and conversion a node.
+*/
+@(public)
+package evaluate;
+
+import "../number";
+import "../program";
+import "../source";
+import "../syntax";
+import "core:slice";
+import "core:thread";
+
+/// As documented for the compiler; past one is an error.
+MAX_STEPS :: 1_000_000;
+MAX_CALLS :: 256;
+
+/// The Odin compiler's evaluator may hold 64 MiB, which counts its own records and most of
+/// what the program dropped. So a run that could come near that, by the costs below, has no
+/// answer here. Each is more than what was measured there.
+@(private)
+MAX_SPENT :: 48 * 1024 * 1024;
+@(private)
+PART_COST :: 512;
+/// A number that an operator gives, and joined text beside its bytes.
+@(private)
+RESULT_COST :: 64;
+/// Each declaration, each argument, and each `_ =` has a slot of its own there, to the end of
+/// the run.
+@(private)
+SLOT_COST :: 256;
+
+/// As much text or as many parts as one step stands for in an operation on them all.
+@(private)
+TEXT_PER_STEP :: 4096;
+
+/// An error in a call names this many of the calls around it, and counts the others.
+@(private)
+NAMED_CALLS :: 4;
+
+/// What must be left of the stack, on which each call and each expression around another is.
+@(private)
+STACK_MARGIN :: 256 * 1024;
+
+/// What a procedure's body is when a call is to run it.
+Answer :: union {
+	/// Checked without an error, and where it is among the program's bodies.
+	ready: int,
+	/// It is being checked, and this is needed for that.
+	unfinished,
+	failed,
+	/// Why this compiler does not know.
+	not_ported: string,
+}
+
+/**
+	Who checks bodies. A run asks for one when a call first needs it, and that may settle more
+	of the program, so nothing of the program is held meanwhile.
+*/
+Bodies :: interface($Self: type) {
+	slot current: proc(self: ^) -> ^program.Program;
+	slot body: proc(self: inout, id: program.Symbol_Id) -> Answer;
+}
+
+/// Why there is no value: an error, or, without a code, that this compiler lacks something.
+/// Without a message either, the error is that of a constant it reads, which is reported.
+Failure :: struct { span: source.Span, code, message: string, notes: [dynamic]source.Note }
+
+/// The reason is in the machine.
+@(private)
+Stopped :: struct {}
+
+@(private)
+Run :: Result($T, Stopped);
+
+@(private)
+Flow :: enum { On, Break, Continue, Return }
+
+@(private)
+Frame :: struct {
+	/// Zero is the expression that the run is for.
+	body:     int,
+	symbol:   program.Symbol_Id,
+	/// The call.
+	site:     source.Span,
+	locals:   map[program.Symbol_Id]Place,
+	deferred: [dynamic]program.Statement_Id,
+	result:   Held,
+}
+
+@(private)
+NO_ZERO :: "the zero value of this type at compile time";
+
+/// A place that nothing is in.
+@(private)
+NOWHERE :: Place{slot = -1};
+
+/// What an assignment writes to. An entry that is to be made is made then.
+@(private)
+Destination :: union { nothing, place: Place, entry: (of: Place, key: Held) }
+
+@(private)
+Machine :: struct {
+	bodies:  dyn mut Bodies,
+	/// The body of the expression that the run is for, which is not among the program's yet.
+	root:    ^program.Body,
+	origin:  source.Span,
+	/// What needs the value.
+	what:    string,
+	/// The locals of every frame, and values that something is reached in. Each statement and
+	/// each call takes its own away.
+	slots:   [dynamic]Held,
+	frames:  [dynamic]Frame,
+	/// The places that were found and are still to be used, while something else is evaluated.
+	prepared: [dynamic]Place,
+	steps, spent: int,
+	failure: Option(Failure),
+}
+
+/// The value of the node `id` of `root`, which `what` needs at compile time.
+value_of :: proc(bodies: dyn mut Bodies, root: ^program.Body, id: program.Node_Id, what: string) -> Result(Held, Failure) {
+	node := root.node(id);
+	machine := Machine{bodies = bodies, root = root, origin = node.span, what = what, frames = {{}}};
+	found := machine.expression(id);
+	if (case .ok(held) = found) {
+		if (case .some(owner) = map_within(machine.bodies.current(), &held, node.type)) {
+			name := machine.bodies.current().type_name(owner);
+			_ = machine.fail(node.span, "L0594", source.say("a `", name, "` cannot escape compile-time evaluation: its only constant value is the empty one"));
+		} else {
+			return .ok(held.clone());
+		}
+	}
+	return .err(exchange(inout machine.failure, .none) or_else Failure{span = node.span, message = "this value at compile time"});
+}
+
+impl Machine {
+	body :: proc(self: ^) -> ^program.Body {
+		at := self.frames[self.frames.len() - 1].body;
+		return self.root if at == 0 else &self.bodies.current().bodies[at];
+	}
+
+	node :: proc(self: ^, id: program.Node_Id) -> program.Node { return self.body().node(id); }
+
+	name :: proc(self: ^, id: program.Symbol_Id) -> string { return self.bodies.current().name_of(id).copy(); }
+
+	// -------------------------------------------------------- failures --
+
+	// Stops with an error at what needs the value, which says where it went wrong.
+	fail :: proc(self: inout, span: source.Span, code: string, message: string) -> Stopped {
+		notes: [dynamic]source.Note = {};
+		if (span.file != self.origin.file || span.lo != self.origin.lo) { notes.append({span = span, message = "evaluation stopped here"}); }
+		return self.stop(self.origin, code, message, notes[:]);
+	}
+
+	// Stops with an error at `span`.
+	stop :: proc(self: inout, span: source.Span, code: string, message: string, notes: []source.Note) -> Stopped {
+		all := [dynamic]source.Note{{span = self.origin, message = source.say(self.what, " is required at compile time")}};
+		foreach (note in notes) { all.append(note); }
+		// The innermost calls and the outermost. The first frame is no call.
+		calls := self.frames.len() - 1;
+		skipped := calls - NAMED_CALLS;
+		for (at := calls - 1; at >= 0; at -= 1) {
+			if (at >= 1 && at <= skipped) {
+				if (at == skipped) { all.append({message = source.say("and ", skipped, " more call", "" if skipped == 1 else "s")}); }
+				continue;
+			}
+			frame := &self.frames[at + 1];
+			all.append({span = frame.site, message = source.say("in `", self.bodies.current().name_of(frame.symbol), "`, called here")});
+		}
+		if (case .none = self.failure) { self.failure = .some({span, code, message, move(all)}); }
+		return {};
+	}
+
+	lacks :: proc(self: inout, span: source.Span, what: string) -> Stopped {
+		if (case .none = self.failure) { self.failure = .some({span = span, message = what}); }
+		return {};
+	}
+
+	step :: proc(self: inout, span: source.Span) -> Status(Stopped) { return self.steps_of(span, 1); }
+
+	steps_of :: proc(self: inout, span: source.Span, count: int) -> Status(Stopped) {
+		self.steps += count;
+		if (self.spent > MAX_SPENT) { return .err(self.lacks(span, "a run at compile time that takes this much storage")); }
+		if (thread.stack_remaining() < STACK_MARGIN) { return .err(self.lacks(span, "a run at compile time this deep")); }
+		if (self.steps > MAX_STEPS) { return .err(self.fail(span, "L0342", source.say("compile-time evaluation exceeded ", MAX_STEPS, " steps"))); }
+		return;
+	}
+
+	// ---------------------------------------------------------- places --
+
+	at_place :: proc(self: ^, place: ^Place) -> ^Held {
+		at := &self.slots[place.slot];
+		foreach (index in place.path) {
+			switch (at^) {
+			case .parts(parts): at = &parts[index];
+			case:               return at;
+			}
+		}
+		return at;
+	}
+
+	write :: proc(self: inout, place: ^Place, @(escape=stored) value: move Held) -> Status(Stopped) {
+		self.keeps_prepared(place, place.path.len() - 1) or_return;
+		write_in(inout self.slots[place.slot], place.path[:], move(value));
+		return;
+	}
+
+	// Stops where a write to `place` could end a place that is still to be used, which no legal
+	// program does. The borrow checker says so, but only after the bodies ran. Replacing a map, or
+	// adding to it, may end each entry. What moves out ends all that it holds, and so
+	// `whole` is then the length of its path. Else it is one less, as the place itself stays.
+	keeps_prepared :: proc(self: inout, place: ^Place, whole: int) -> Status(Stopped) {
+		foreach (waiting in self.prepared) {
+			if (waiting.slot != place.slot || waiting.path.len() < place.path.len()) { continue; }
+			if (!slice.equal(waiting.path[:place.path.len()], place.path[:])) { continue; }
+			if (waiting.owned > place.path.len() || whole == place.path.len()) {
+				return .err(self.lacks(self.origin, "a run at compile time that replaces what a place in use is in"));
+			}
+		}
+		return;
+	}
+
+	// `value` once more, with `place` kept for a use after it.
+	meanwhile :: proc(self: inout, place: ^Place, value: program.Node_Id) -> Run(Held) {
+		self.prepared.append(place^.clone());
+		found := self.expression(value) or_return;
+		_ = self.prepared.pop();
+		return found;
+	}
+
+	hold :: proc(self: inout, @(escape=stored) value: move Held) -> Place {
+		self.spent += SLOT_COST;
+		self.slots.append(move(value));
+		return {slot = self.slots.len() - 1};
+	}
+
+	// What is at `place`, as a value of its own.
+	copied :: proc(self: inout, place: ^Place) -> Held {
+		found := self.at_place(place)^.clone();
+		self.spend(&found);
+		return found;
+	}
+
+	spend :: proc(self: inout, made: ^Held) {
+		size := made.size();
+		if (size > 1) { self.spent += size * PART_COST; }
+	}
+
+	// Where the map at `place` has `key`, if it has. A key that is text takes a step for its
+	// length as well.
+	find :: proc(self: inout, place: ^Place, key: ^Held) -> Run(Option(int)) {
+		length := -1;
+		if (case .text(text) = key^) { length = text.len(); }
+		count := 0;
+		if (case .parts(entries) = self.at_place(place)^) { count = entries.len() / 2; }
+		foreach (at in 0 ..< count) {
+			self.step(self.origin) or_return;
+			if (length >= 0) { self.steps_of(self.origin, 1 + length / TEXT_PER_STEP) or_return; }
+			if (case .parts(entries) = self.at_place(place)^) { if (entries[2 * at].same(key)) { return .ok(.some(2 * at + 1)); } }
+		}
+		return .ok(.none);
+	}
+
+	// Where `id` is. A value that is in no storage gets a slot. `reads` is that it is only read.
+	place :: proc(self: inout, id: program.Node_Id, reads: bool) -> Run(Place) {
+		bare := self.body().bare(id);
+		node := self.node(bare);
+		if (node.value == program.Value_Id(0)) {
+			switch (node.form) {
+			case .symbol(symbol):
+				self.step(node.span) or_return;
+				if (case .some(place) = self.frames[self.frames.len() - 1].locals.find(symbol)) { return .ok(place^.clone()); }
+				use := "read" if reads else "used";
+				return .err(self.fail(node.span, "L0341", source.say("`", self.name(symbol), "` is a mutable variable and cannot be ", use, " at compile time")));
+			case .field(selected):
+				self.step(node.span) or_return;
+				found := self.place(selected.of, reads) or_return;
+				if (case .field(field) = self.bodies.current().symbol(selected.field).meaning) { found.path.append(int(field.index)); }
+				return found;
+			case .entry(entry):
+				self.step(node.span) or_return;
+				// A map in a variable is read where it is, after the key is evaluated.
+				stored := self.body().root_symbol(entry.of) != program.Symbol_Id(0);
+				if (stored && reads) { self.step(node.span) or_return; }
+				found := self.place(entry.of, !stored) or_return;
+				key := self.meanwhile(&found, entry.key) or_return;
+				index := self.find(&found, &key) or_return or_else return .err(self.fail(node.span, "L0343", "this key is not in the map"));
+				found.path.append(index);
+				found.owned = found.path.len();
+				return found;
+			case:
+			}
+		}
+		value := self.expression(id) or_return;
+		return self.hold(move(value));
+	}
+
+	// ----------------------------------------------------- expressions --
+
+	expression :: proc(self: inout, id: program.Node_Id) -> Run(Held) {
+		node := self.node(id);
+		switch (node.form) {
+		case .convert(of):
+			if (self.bodies.current().type(node.type).as(.dyn) != .none) { return .err(self.fail(node.span, "L0341", "a `dyn` view has no compile-time value")); }
+			return self.expression(of);
+		case .copy(copied): return self.expression(copied.of);
+		case .borrow(lent): return self.expression(lent.of);
+		case:
+		}
+		if (node.value != program.Value_Id(0)) {
+			self.step(node.span) or_return;
+			// One with an error has had it reported.
+			if (self.bodies.current().values[int(node.value)].as(.refused) != .none) { return .err(self.lacks(node.span, "")); }
+			found := from_constant(self.bodies.current(), node.value, node.type) or_else return .err(self.lacks(node.span, NO_ZERO));
+			self.spend(&found);
+			return found;
+		}
+		switch (node.form) {
+		case .symbol, .field, .entry:
+			place := self.place(id, true) or_return;
+			return self.copied(&place);
+		case: self.step(node.span) or_return;
+		}
+		switch (node.form) {
+		case .move(moved):
+			place := self.place(moved.of, false) or_return;
+			taken := self.copied(&place);
+			self.keeps_prepared(&place, place.path.len()) or_return;
+			write_in(inout self.slots[place.slot], place.path[:], .missing);
+			return taken;
+		case .unary(op, operand):
+			value := self.expression(operand) or_return;
+			if (case .integer(integer) = value) {
+				sign := source.Span{file = node.span.file, lo = node.span.lo, hi = node.span.lo + 1};
+				return self.settled(applied(self.bodies.current(), op, integer, node.type), sign, node.type);
+			}
+			return .ok(.boolean(!truth(&value)));
+		case .binary(op, at, left, right): return self.binary(node, op, at, left, right);
+		case .text_copy(of): return self.expression(of);
+		case .record(elements):
+			made := zero(self.bodies.current(), node.type) or_else return .err(self.lacks(node.span, NO_ZERO));
+			self.spend(&made);
+			foreach (at in 0 ..< int(elements.count)) {
+				element := syntax.part(self.body().elements[:], elements)[at];
+				value := self.expression(element.value) or_return;
+				write_in(inout made, []int{int(element.field)}, move(value));
+			}
+			return made;
+		case .call(called): return self.call(node, called.procedure, called.arguments, called.order);
+		case: return .err(self.lacks(node.span, "this expression at compile time"));
+		}
+	}
+
+	binary :: proc(self: inout, node: program.Node, op: syntax.Kind, at: u32, left, right: program.Node_Id) -> Run(Held) {
+		if (op == .In) {
+			key := self.expression(left) or_return;
+			of := self.place(right, true) or_return;
+			found := self.find(&of, &key) or_return;
+			return .ok(.boolean(found != .none));
+		}
+		first := self.expression(left) or_return;
+		if (op == .And_And || op == .Or_Or) {
+			if (truth(&first) == (op == .Or_Or)) { return first; }
+			return self.expression(right);
+		}
+		second := self.expression(right) or_return;
+		sign := source.Span{file = node.span.file, lo = at, hi = at + u32(syntax.spelling(op).len())};
+		return self.operated(op, &first, &second, node.type, sign);
+	}
+
+	// `first op second`, of type `of`, for the operator at `sign`.
+	operated :: proc(self: inout, op: syntax.Kind, first, second: ^Held, of: program.Type_Id, sign: source.Span) -> Run(Held) {
+		switch (first^) {
+		case .integer(left):
+			right := number_of(second);
+			switch (op) {
+			case .Eq_Eq, .Not_Eq, .Lt, .Lt_Eq, .Gt, .Gt_Eq: return .ok(.boolean(holds(op, number.compare(left, right))));
+			case: return self.settled(calculated(self.bodies.current(), op, left, right, of), sign, of);
+			}
+		case .text(left):
+			right: string = "";
+			if (case .text(known) = second^) { right = known; }
+			if (op == .Plus) {
+				self.spent += left.len() + right.len() + RESULT_COST;
+				return .ok(.text(left + right));
+			}
+			self.steps_of(self.origin, 1 + (left.len() if left.len() < right.len() else right.len()) / TEXT_PER_STEP) or_return;
+			return .ok(.boolean(holds(op, order_of_text(left, right))));
+		case: return .ok(.boolean(holds(op, 0 if truth(first) == truth(second) else 1)));
+		}
+	}
+
+	settled :: proc(self: inout, outcome: Result(number.Integer, Fault), sign: source.Span, of: program.Type_Id) -> Run(Held) {
+		switch (outcome) {
+		case .ok(value):
+			self.spent += RESULT_COST;
+			return .ok(.integer(value.clone()));
+		case .err(fault):
+			said := fault.said(self.bodies.current(), of);
+			return .err(self.stop(sign, said.code, said.message, []source.Note{}));
+		}
+	}
+
+	call :: proc(self: inout, node: program.Node, procedure: program.Symbol_Id, arguments, order: program.Range) -> Run(Held) {
+		if (self.bodies.current().symbol(procedure).place.as(.member) != .none) {
+			of := self.place(self.body().nodes_in(arguments)[0], true) or_return;
+			count := 0;
+			if (case .parts(entries) = self.at_place(&of)^) { count = entries.len() / 2; }
+			return .ok(.integer(number.Integer.from_i64(i64(count))));
+		}
+		index := 0;
+		switch (self.bodies.body(procedure)) {
+		case .ready(at): index = at;
+		case .unfinished:
+			return .err(self.fail(node.span, "L0344", source.say("`", self.name(procedure), "` cannot be called at compile time: its body is still being checked")));
+		case .failed:
+			self.within_depth(node.span) or_return;
+			return .err(self.fail(node.span, "L0344", source.say("`", self.name(procedure), "` cannot be called at compile time: its body has errors")));
+		case .not_ported(what): return .err(self.lacks(node.span, what));
+		}
+		self.within_depth(node.span) or_return;
+		kept, prepared := self.slots.len(), self.prepared.len();
+		frame := Frame{body = index, symbol = procedure, site = node.span};
+		foreach (step in 0 ..< int(arguments.count)) {
+			at := step;
+			if (order.count > 0) { at = int(syntax.part(self.body().orders[:], order)[step]); }
+			argument := self.body().nodes_in(arguments)[at];
+			place := self.argument(argument) or_return;
+			// The body writes to what it is lent, and nothing else may end that until it is done.
+			if (case .borrow(lent) = self.node(argument).form) { if (lent.mutable) { self.prepared.append(place.clone()); } }
+			if (case .procedure(owner) = self.bodies.current().symbol(procedure).meaning) {
+				frame.locals[syntax.part(self.bodies.current().symbol_lists[:], owner.parameters)[at]] = move(place);
+			}
+		}
+		self.frames.append(move(frame));
+		_ = self.statement_list(self.body().root) or_return;
+		result := exchange(inout self.frames[self.frames.len() - 1].result, .missing);
+		_ = self.frames.pop();
+		program.cut(inout self.slots, kept);
+		program.cut(inout self.prepared, prepared);
+		return result;
+	}
+
+	within_depth :: proc(self: inout, span: source.Span) -> Status(Stopped) {
+		if (self.frames.len() - 1 >= MAX_CALLS) { return .err(self.fail(span, "L0342", source.say("compile-time evaluation exceeded a call depth of ", MAX_CALLS))); }
+		return;
+	}
+
+	// Where a parameter is that `id` is passed for: in the caller's storage where it is lent to
+	// be written, and else in its own.
+	argument :: proc(self: inout, id: program.Node_Id) -> Run(Place) {
+		switch (self.node(id).form) {
+		case .borrow(lent): if (lent.mutable) { return self.place(lent.of, false); }
+		case .pack(values):
+			// Its elements are views, which have no value; without one it is empty.
+			foreach (at in 0 ..< int(values.count)) { _ = self.expression(self.body().nodes_in(values)[at]) or_return; }
+			return self.hold(.parts({}));
+		case:
+		}
+		value := self.expression(id) or_return;
+		return self.hold(move(value));
+	}
+
+	// ------------------------------------------------------ statements --
+
+	// The statements of a block, and then what they deferred, newest first.
+	statement_list :: proc(self: inout, id: program.Statement_Id) -> Run(Flow) {
+		range := self.body().statements[int(id)].as(.block) or_else return .ok(.On);
+		kept, frame := self.slots.len(), self.frames.len() - 1;
+		deferred := self.frames[frame].deferred.len();
+		flow := Flow.On;
+		for (at := 0; at < int(range.count) && flow == .On; at += 1) {
+			flow = self.statement(syntax.part(self.body().statement_lists[:], range)[at]) or_return;
+		}
+		for (self.frames[frame].deferred.len() > deferred) {
+			last := self.frames[frame].deferred.len() - 1;
+			_ = self.statement(self.frames[frame].deferred[last]) or_return;
+			program.cut(inout self.frames[frame].deferred, last);
+		}
+		program.cut(inout self.slots, kept);
+		return flow;
+	}
+
+	statement :: proc(self: inout, id: program.Statement_Id) -> Run(Flow) {
+		span := self.body().statement_spans[int(id)];
+		statement := self.body().statements[int(id)];
+		self.step(span) or_return;
+		kept := self.slots.len();
+		flow := Flow.On;
+		switch (statement) {
+		case .missing:
+		case .declare(symbols, values):
+			self.declare(symbols, values) or_return;
+			// Its slots stay to the end of the block.
+			return .ok(.On);
+		case .assign(op, at, targets, values):
+			if (op == .Assign) {
+				self.assign(targets, values) or_return;
+			} else {
+				target, value := self.body().nodes_in(targets)[0], self.body().nodes_in(values)[0];
+				place := self.place(target, false) or_return;
+				operand := self.meanwhile(&place, value) or_return;
+				sign := source.Span{file = span.file, lo = at, hi = at + u32(syntax.spelling(op).len())};
+				// It is read after the right operand is.
+				current := self.copied(&place);
+				result := self.operated(simple(op), &current, &operand, self.node(target).type, sign) or_return;
+				self.write(&place, move(result)) or_return;
+			}
+		case .evaluate(value): _ = self.expression(value) or_return;
+		case .block:           flow = self.statement_list(id) or_return;
+		case .if(initial, condition, then, otherwise):
+			if (initial != program.Statement_Id(0)) { _ = self.statement(initial) or_return; }
+			test := self.expression(condition) or_return;
+			if (truth(&test)) { flow = self.statement_list(then) or_return; }
+			else if (otherwise != program.Statement_Id(0)) { flow = self.statement(otherwise) or_return; }
+		case .for(initial, condition, post, body):
+			if (initial != program.Statement_Id(0)) { _ = self.statement(initial) or_return; }
+			for (;;) {
+				self.step(span) or_return;
+				if (condition != program.Node_Id(0)) {
+					test := self.expression(condition) or_return;
+					if (!truth(&test)) { break; }
+				}
+				inside := self.statement_list(body) or_return;
+				if (inside == .Return) { flow = .Return; }
+				if (inside == .Return || inside == .Break) { break; }
+				if (post != program.Statement_Id(0)) { _ = self.statement(post) or_return; }
+			}
+		case .defer(deferred): self.frames[self.frames.len() - 1].deferred.append(deferred);
+		case .return(value):
+			if (value != program.Node_Id(0)) {
+				result := self.expression(value) or_return;
+				self.frames[self.frames.len() - 1].result = move(result);
+			}
+			flow = .Return;
+		case .break:    flow = .Break;
+		case .continue: flow = .Continue;
+		}
+		program.cut(inout self.slots, kept);
+		return flow;
+	}
+
+	declare :: proc(self: inout, symbols, values: program.Range) -> Status(Stopped) {
+		kept := self.slots.len();
+		made: [dynamic]Held = {};
+		foreach (at in 0 ..< int(values.count)) {
+			value, symbol := self.body().nodes_in(values)[at], syntax.part(self.body().locals[:], symbols)[at];
+			if (value != program.Node_Id(0)) {
+				made.append(self.expression(value) or_return);
+			} else {
+				known := self.bodies.current();
+				// It is written before it is read, or `ownership` had refused the body.
+				unwritten := zero(known, known.type_of(symbol)) or_else .missing;
+				self.spend(&unwritten);
+				made.append(move(unwritten));
+			}
+		}
+		program.cut(inout self.slots, kept);
+		foreach (value, at in made.indexed()) {
+			symbol := syntax.part(self.body().locals[:], symbols)[at];
+			place := self.hold(value.clone());
+			self.frames[self.frames.len() - 1].locals[symbol] = move(place);
+		}
+		return;
+	}
+
+	// The values, then where each goes, and then the writes (design.md "Evaluation order").
+	assign :: proc(self: inout, targets, values: program.Range) -> Status(Stopped) {
+		made: [dynamic]Held = {};
+		foreach (at in 0 ..< int(values.count)) { made.append(self.expression(self.body().nodes_in(values)[at]) or_return); }
+		destinations: [dynamic]Destination = {};
+		prepared := self.prepared.len();
+		foreach (at in 0 ..< int(targets.count)) {
+			target := self.body().nodes_in(targets)[at];
+			node := self.node(target);
+			switch (node.form) {
+			case .discard:
+				self.step(node.span) or_return;
+				self.spent += SLOT_COST;
+				destinations.append(.nothing);
+				self.prepared.append(NOWHERE);
+				continue;
+			case .entry(entry):
+				if (entry.inserts) {
+					of := self.place(entry.of, false) or_return;
+					key := self.meanwhile(&of, entry.key) or_return;
+					self.prepared.append(of.clone());
+					destinations.append(.entry({move(of), move(key)}));
+					continue;
+				}
+			case:
+			}
+			place := self.place(target, false) or_return;
+			self.prepared.append(place.clone());
+			destinations.append(.place(move(place)));
+		}
+		foreach (destination, at in destinations.indexed()) {
+			value := made[at].clone();
+			self.prepared[prepared + at] = NOWHERE;
+			switch (destination) {
+			case .nothing:
+			case .place(place): self.write(&place, move(value)) or_return;
+			case .entry(entry):
+				of := entry.of.clone();
+				if (case .some(index) = self.find(&of, &entry.key) or_return) {
+					of.path.append(index);
+					self.write(&of, move(value)) or_return;
+				} else {
+					self.step(self.origin) or_return;
+					self.keeps_prepared(&of, of.path.len() - 1) or_return;
+					self.spent += 4 * PART_COST;
+					insert_in(inout self.slots[of.slot], of.path[:], entry.key.clone(), move(value));
+				}
+			}
+		}
+		program.cut(inout self.prepared, prepared);
+		return;
+	}
+}
+
+// Puts `value` where `path` leads from `held`.
+@(private)
+write_in :: proc(held: inout Held, path: []int, @(escape=stored) value: move Held) {
+	if (path.len() == 0) {
+		held = move(value);
+		return;
+	}
+	if (case .parts(&mut parts) = held) { write_in(inout parts[path[0]], path[1:], move(value)); }
+}
+
+// Adds an entry to the map where `path` leads from `held`.
+@(private)
+insert_in :: proc(held: inout Held, path: []int, @(escape=stored) key, value: move Held) {
+	if (case .parts(&mut parts) = held) {
+		if (path.len() > 0) {
+			insert_in(inout parts[path[0]], path[1:], move(key), move(value));
+		} else {
+			parts.append(move(key));
+			parts.append(move(value));
+		}
+	}
+}
+
+@(private)
+truth :: proc(held: ^Held) -> bool {
+	if (case .boolean(known) = held^) { return known; }
+	return false;
+}
+
+@(private)
+number_of :: proc(held: ^Held) -> number.Integer {
+	if (case .integer(known) = held^) { return known.clone(); }
+	return {};
+}
+
+// The operator that a compound assignment applies.
+@(private)
+simple :: proc(op: syntax.Kind) -> syntax.Kind {
+	switch (op) {
+	case .Plus_Eq:       return .Plus;
+	case .Minus_Eq:      return .Minus;
+	case .Star_Eq:       return .Star;
+	case .Slash_Eq:      return .Slash;
+	case .Percent_Eq:    return .Percent;
+	case .Plus_Wrap_Eq:  return .Plus_Wrap;
+	case .Minus_Wrap_Eq: return .Minus_Wrap;
+	case .Star_Wrap_Eq:  return .Star_Wrap;
+	case .Amp_Eq:        return .Amp;
+	case .Pipe_Eq:       return .Pipe;
+	case .Tilde_Eq:      return .Tilde;
+	case .Amp_Tilde_Eq:  return .Amp_Tilde;
+	case:                return op;
+	}
+}

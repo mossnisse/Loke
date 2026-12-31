@@ -30,9 +30,10 @@ Trial :: struct {
 	missing: bool,
 }
 
-/// Whether a procedure's body is checked, and had no error.
+/// Whether a procedure's body is checked, and had no error. Then it is there among the
+/// program's.
 @(private)
-Body_State :: enum { Checking, Clean, Failed }
+Body_State :: union { checking, clean: int, failed }
 
 impl Checker {
 	begin :: proc(self: inout) -> Trial {
@@ -68,32 +69,15 @@ impl Checker {
 	/// Checks the body of the procedure `id`, unless that was done or is being done.
 	check_body :: proc(self: inout, id: program.Symbol_Id) {
 		if (self.bodies.find(id) != .none || self.program.symbol(id).meaning.as(.procedure) == .none) { return; }
-		self.bodies[id] = .Checking;
+		self.bodies[id] = .checking;
 		outer := exchange(inout self.here, Location{});
 		self.body_of(id);
-		self.bodies[id] = .Failed if self.here.failed else .Clean;
+		self.bodies[id] = .failed if self.here.failed else .clean(self.program.bodies.len() - 1);
 		self.here = move(outer);
 	}
 
 	body_failed :: proc(self: ^, id: program.Symbol_Id) -> bool {
-		if (case .some(state) = self.bodies.find(id)) { return state^ == .Failed; }
+		if (case .some(state) = self.bodies.find(id)) { return state^ == .failed; }
 		return false;
-	}
-
-	/// The value of the constant that the call `node` is to be, which takes a checked body.
-	/// There is no evaluation yet, so there is none.
-	computed :: proc(self: inout, node: program.Node) -> Refused {
-		called := node.form.as(.call) or_else return self.lacks(node.span, "a value that is not constant here");
-		if (self.site(called.procedure) == .none) { return self.lacks(node.span, "this call at compile time"); }
-		if (self.trials > 0 && self.bodies.find(called.procedure) == .none) {
-			self.demands.append(.body(called.procedure));
-			return {};
-		}
-		self.check_body(called.procedure);
-		if (!self.body_failed(called.procedure)) { return self.lacks(node.span, "running a procedure at compile time"); }
-		name := self.program.name_of(called.procedure);
-		refused := self.refuse(node.span, "L0344", source.say("`", name, "` cannot be called at compile time: its body has errors"));
-		self.reports.note(node.span, "a constant initialiser is required at compile time");
-		return refused;
 	}
 }

@@ -23,14 +23,14 @@ COMPARE_DIR :: TMP + "/compare"
 @(private = "file")
 NOT_PORTED_AT_MOST := [?]struct { run: string, corpus, mutants: int } {
 	{"tokens", 9, 4},
-	{"tree", 91, 165},
-	{"parse", 91, 165},
+	{"tree", 91, 168},
+	{"parse", 91, 168},
 }
 
 // Of the runs of phase `check` over the same, the programs that it does not answer as not
 // ported, as nearly all reach what the thin slice lacks. Raise it as the compiler grows.
 @(private = "file")
-CHECKED_AT_LEAST :: 28
+CHECKED_AT_LEAST :: 38
 
 // Builds the program at `source`, a directory, and answers where it is.
 @(private = "file")
@@ -110,8 +110,8 @@ the_compiler_in_loke_agrees :: proc(t: ^testing.T) {
 	other, other_built := build_compare_program(t, "compiler/lokec", "lokec-in-loke")
 	if !built || !other_built { return }
 	// It cannot build yet, and must not pass for having built.
-	built_nothing, _, _, ran := exec(os.Process_Desc{command = []string{launch_path(other), "examples/hello.loke"}}, context.temp_allocator)
-	testing.expectf(t, ran == nil && built_nothing.exit_code == 3, "a build exits %d", built_nothing.exit_code)
+	built_nothing, _, said, ran := exec(os.Process_Desc{command = []string{launch_path(other), "examples/hello.loke"}}, context.temp_allocator)
+	testing.expectf(t, ran == nil && built_nothing.exit_code == 3 && strings.has_prefix(string(said), "not ported: "), "a build exits %d: %s", built_nothing.exit_code, string(said))
 
 	agrees :: proc(t: ^testing.T, driver, other: string, options: []string) -> (output: string) {
 		exit_code: int
@@ -178,6 +178,8 @@ comparison_catches_each_change :: proc(t: ^testing.T) {
 	lacking := []struct { what: string, options: []string, exit_code: int, summary: string } {
 		{"run", {"-phases=api", "-only=tests/api"}, 0, " 1 not ported, 0 differences"},
 		{"run", {"-phases=syntax", "-only=tests/run/m3_eval.loke"}, 1, " 3 not ported, 3 differences"},
+		// A panic may exit with the status of a run that is not ported.
+		{"crash", {"-phases=check", "-only=tests/run/m3_eval.loke"}, 1, " 0 not ported, 3 differences"},
 		{"package", {"-phases=check", "-only=tests/run/m3_eval.loke"}, 0, "1 packages of checked dumps not ported"},
 	}
 	append(&env, "")

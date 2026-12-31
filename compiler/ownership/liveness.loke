@@ -1,0 +1,350 @@
+/**
+	Where each local of a checked body holds a value: what the body uses after it was moved, or
+	before it was given one, which copies are the last use of their local and so moves, and
+	what is dropped at each end (design.md "Managed values and storage").
+
+	What a type owns is a fact about it, which `program` holds. Only the way control takes is
+	found here, once for each body and before anything runs it or asks what it does.
+*/
+@(public)
+package ownership;
+
+import "../program";
+import "../source";
+import "core:slice";
+
+/// What the paths to one point leave in a local, as the sum of what each does.
+@(private)
+Paths :: u8;
+
+@(private)
+UNWRITTEN :: Paths(1);
+@(private)
+LIVE :: Paths(2);
+/// Its value moved out, or a cleanup dropped it.
+@(private)
+ENDED :: Paths(4);
+
+@(private)
+Point :: struct { block: Block_Id, event: int }
+
+/// The state of every local at the start and at the end of each block, one row for a block.
+@(private)
+States :: struct {
+	width:    int,
+	at_start, at_end: [dynamic]Paths,
+	/// Whether some path gets there.
+	visited:  [dynamic]bool,
+	/// The moves that a use after them was reported for.
+	reported: [dynamic]Point,
+}
+
+/**
+	Checks the finished `body` and makes each copy that is a last use a move. What is dropped,
+	and where, goes into the body as well.
+*/
+settle :: proc(known: ^program.Program, body: inout program.Body, reports: inout source.Diagnostics) {
+	graph := Graph.of_body(known, &body);
+	if (graph.tracked.len() == 0) { return; }
+	moved := graph.transferred();
+	graph.solve(inout reports);
+	drops := graph.drops();
+	replaced: [dynamic]program.Replaced = {};
+	foreach (found in graph.replaced) { if (found.held != .Live) { replaced.append(found); } }
+	foreach (copy in moved) {
+		copied := body.nodes[int(copy)].form.as(.copy) or_else continue;
+		body.nodes[int(copy)].form = .move({copied.of, .Last_Use});
+	}
+	body.drops = move(drops);
+	body.replaced = move(replaced);
+}
+
+impl Graph {
+	// ------------------------------------------------------- last uses --
+
+	// The copies that are moves, as no path reads their local again. The events of those say
+	// so from here on.
+	transferred :: proc(self: inout) -> [dynamic]program.Node_Id {
+		moved: [dynamic]program.Node_Id = {};
+		if (self.last_uses.len() == 0) { return moved; }
+		read := self.read_later();
+		// A deferred copy is one node at every exit, and moves only where it may at all.
+		kept: [dynamic]program.Node_Id = {};
+		foreach (use in self.last_uses) { if (self.reads_after(read[:], use)) { kept.append(use.copy); } }
+		foreach (use in self.last_uses) {
+			if (slice.contains(kept[:], use.copy)) { continue; }
+			self.blocks[int(use.block)].events[use.event].kind = .Kill;
+			if (!slice.contains(moved[:], use.copy)) { moved.append(use.copy); }
+		}
+		return moved;
+	}
+
+	// Of each block, a row of the locals that a path from its start may read before they get
+	// another value.
+	read_later :: proc(self: ^) -> [dynamic]bool {
+		width := self.tracked.len();
+		rows: [dynamic]bool = {};
+		rows.resize(self.blocks.len() * width);
+		row: [dynamic]bool = {};
+		changed := true;
+		for (changed) {
+			changed = false;
+			// Against the flow, most of which goes from a block to later ones.
+			for (at := self.blocks.len() - 1; at > 0; at -= 1) {
+				self.reads_from(rows[:], Block_Id(at), 0, inout row);
+				if (!slice.equal(rows[at * width:(at + 1) * width], row[:])) {
+					slice.copy(rows[mut at * width:(at + 1) * width], row[:]);
+					changed = true;
+				}
+			}
+		}
+		return rows;
+	}
+
+	// The locals that may be read from the event `from` of `block` on.
+	reads_from :: proc(self: ^, rows: []bool, block: Block_Id, from: int, row: inout [dynamic]bool) {
+		width := self.tracked.len();
+		row.clear();
+		row.resize(width);
+		foreach (next in self.blocks[int(block)].succs) {
+			foreach (is_read, slot in rows[int(next) * width:(int(next) + 1) * width].indexed()) { if (is_read) { row[slot] = true; } }
+		}
+		events := self.blocks[int(block)].events[:];
+		for (at := events.len() - 1; at >= from; at -= 1) {
+			switch (events[at].kind) {
+			case .Use, .Kill:             row[int(events[at].slot)] = true;
+			case .Init, .Assign, .Declare: row[int(events[at].slot)] = false;
+			case .Cleanup, .Panic_Point:
+			}
+		}
+	}
+
+	reads_after :: proc(self: ^, rows: []bool, use: Last_Use) -> bool {
+		slot := int(self.blocks[int(use.block)].events[use.event].slot);
+		if (self.lent[slot]) { return true; }
+		row: [dynamic]bool = {};
+		self.reads_from(rows, use.block, use.event + 1, inout row);
+		return row[slot];
+	}
+
+	// -------------------------------------------------------- liveness --
+
+	// Finds the state of each local at each block, and then what the events that need an answer
+	// find there: a use, an assignment, and a cleanup.
+	solve :: proc(self: inout, reports: inout source.Diagnostics) {
+		width, count := self.tracked.len(), self.blocks.len();
+		states := States{width = width};
+		states.at_start.resize(count * width);
+		states.at_end.resize(count * width);
+		states.visited.resize(count);
+		state: [dynamic]Paths = {};
+		changed := true;
+		for (changed) {
+			changed = false;
+			foreach (at in int(ENTRY) ..< count) {
+				if (!self.arriving(&states, Block_Id(at), inout state)) { continue; }
+				slice.copy(states.at_start[mut at * width:(at + 1) * width], state[:]);
+				foreach (event in self.blocks[at].events) { event.run(state[mut :]); }
+				if (states.visited[at] && slice.equal(states.at_end[at * width:(at + 1) * width], state[:])) { continue; }
+				slice.copy(states.at_end[mut at * width:(at + 1) * width], state[:]);
+				states.visited[at] = true;
+				changed = true;
+			}
+		}
+		// A mistake that a normal path makes is reported there, and not on a panic's.
+		foreach (unwinding in [2]bool{false, true}) {
+			foreach (at in int(ENTRY) ..< count) {
+				if (states.visited[at] && self.blocks[at].unwind == unwinding) { self.find(Block_Id(at), inout states, inout reports); }
+			}
+		}
+	}
+
+	// What the paths that get to `block` leave, or false where none is known to.
+	arriving :: proc(self: ^, states: ^States, block: Block_Id, state: inout [dynamic]Paths) -> bool {
+		state.clear();
+		state.resize(states.width);
+		if (block == ENTRY) {
+			foreach (local, slot in self.tracked.indexed()) { state[slot] = LIVE if local.live_on_entry else UNWRITTEN; }
+			return true;
+		}
+		any := false;
+		foreach (from in self.blocks[int(block)].preds) {
+			if (!states.visited[int(from)]) { continue; }
+			any = true;
+			foreach (slot in 0 ..< states.width) { state[slot] = state[slot] | states.at_end[int(from) * states.width + slot]; }
+		}
+		return any;
+	}
+
+	find :: proc(self: inout, block: Block_Id, states: inout States, reports: inout source.Diagnostics) {
+		width, unwind := states.width, self.blocks[int(block)].unwind;
+		state: [dynamic]Paths = {};
+		foreach (paths in states.at_start[int(block) * width:(int(block) + 1) * width]) { state.append(paths); }
+		foreach (at in 0 ..< self.blocks[int(block)].events.len()) {
+			event := self.blocks[int(block)].events[at];
+			slot := int(event.slot);
+			held := liveness(state[slot]);
+			switch (event.kind) {
+			case .Panic_Point:
+				foreach (paths, other in state.indexed()) { if (liveness(paths) != .Dead) { self.tracked[other].live_at_panic = true; } }
+			case .Kill, .Use: if (held != .Live) { self.report_not_live({block, at}, state[slot], inout states, inout reports); }
+			case .Assign:     self.replaces(event.target, slot, held);
+			case .Cleanup:
+				if (event.unwinding) {
+					// A deferred assignment may give a value to what no panic finds live.
+					if (held != .Dead) { self.tracked[slot].live_at_panic = true; }
+				} else {
+					// What a deferred statement declares ends with it, on the way of a panic too.
+					if (held != .Dead) { self.tracked[slot].live_exit = true; }
+					if (held != .Live) { self.tracked[slot].dead_exit = true; }
+				}
+			case .Init, .Declare:
+			}
+			event.run(state[mut :]);
+		}
+	}
+
+	// A deferred assignment is one node at every exit, so it finds what they have in common.
+	replaces :: proc(self: inout, target: program.Node_Id, slot: int, held: program.Liveness) {
+		found := held;
+		known := false;
+		foreach (&mut other in self.replaced[mut :]) {
+			if (other.target != target) { continue; }
+			if (other.held != held) { other.held = .Conditional; }
+			found = other.held;
+			known = true;
+		}
+		if (!known) { self.replaced.append({target = target, held = held}); }
+		if (found == .Conditional) { self.tracked[slot].conditional_assign = true; }
+	}
+
+	drops :: proc(self: ^) -> [dynamic]program.Drop {
+		drops: [dynamic]program.Drop = {};
+		foreach (local in self.tracked) {
+			if (!self.program.is_managed(self.program.type_of(local.symbol))) { continue; }
+			if (!local.live_exit && !local.live_at_panic && !local.conditional_assign) { continue; }
+			// A flag is only for ends that disagree.
+			flagged := local.live_exit && local.dead_exit || local.conditional_assign;
+			drops.append({symbol = local.symbol, exits = local.live_exit, unwinds = local.live_at_panic, flagged = flagged});
+		}
+		return drops;
+	}
+
+	// --------------------------------------------------------- reports --
+
+	// A local used at `at` where some path leaves it no value. All uses after one move, or of one
+	// local that never had a value, are one mistake.
+	report_not_live :: proc(self: inout, at: Point, paths: Paths, states: inout States, reports: inout source.Diagnostics) {
+		block := &self.blocks[int(at.block)];
+		event := block.events[at.event];
+		symbol := self.program.symbol(self.tracked[int(event.slot)].symbol);
+		held := self.program.type_of(self.tracked[int(event.slot)].symbol);
+		name := self.program.names.text(symbol.name);
+		unwind, unwind_at := block.unwind, block.unwind_at;
+		if (paths & ENDED == 0) {
+			if (exchange(inout self.tracked[int(event.slot)].unwritten_reported, true)) { return; }
+		}
+		ends: [dynamic]Point = {};
+		if (paths & ENDED != 0) { ends = self.ends_before(at, &states); }
+		repeats := ends.len() > 0;
+		foreach (end in ends) { repeats = repeats && slice.contains(states.reported[:], end); }
+		if (repeats) { return; }
+		foreach (end in ends) { states.reported.append(end); }
+
+		ended := "moved" if ends.len() > 0 else "moved, dropped, or released";
+		reason := source.say("it has no value yet on some of the paths that reach this point, and has been ", ended, " on others");
+		if (paths == ENDED) { reason = source.say("it has already been ", ended); }
+		else if (paths == LIVE | ENDED) { reason = source.say("it has already been ", ended, " on some of the paths that reach this point"); }
+		else if (paths == LIVE | UNWRITTEN) { reason = "it has no value yet on some of the paths that reach this point"; }
+		else if (paths == UNWRITTEN) { reason = "it has no value yet"; }
+		reports.error(event.span, "L0500", source.say("`", name, "` cannot be ", "moved" if event.written else "used", " here: ", reason));
+		if (paths & UNWRITTEN != 0 && self.program.has_zero(held)) {
+			reports.note(symbol.span, source.say("`", name, "` is declared here without one; `= {}` starts it as the zero value"));
+		}
+		// A deferred statement moves at each exit it runs at.
+		noted: [dynamic]source.Span = {};
+		foreach (end in ends) {
+			ending := self.blocks[int(end.block)].events[end.event];
+			if (slice.contains(noted[:], ending.span)) { continue; }
+			noted.append(ending.span);
+			if (ending.returned) {
+				reports.note(ending.span, source.say(
+					"this `return` transfers `", name, "` into its result before deferred statements run; write `", name, ".clone()` to return a copy",
+				));
+				continue;
+			}
+			again := ending.span.lo >= event.span.lo && (at.block == end.block && at.event <= end.event || self.leads_to(at.block, end.block));
+			step := ", on an earlier step of the loop" if again else "";
+			keep := source.say("; write `", name, ".clone()` instead to keep it") if self.program.is_managed(held) else "";
+			reports.note(ending.span, source.say("`", name, "` is moved here", step, keep));
+		}
+		if (unwind) { reports.note(unwind_at, "a panic in this statement runs the deferred statement"); }
+	}
+
+	// The moves that ended the value of the local at `at`, the nearest on each path there.
+	ends_before :: proc(self: ^, at: Point, states: ^States) -> [dynamic]Point {
+		slot := self.blocks[int(at.block)].events[at.event].slot;
+		found: [dynamic]Point = {};
+		walked: [dynamic]bool = {};
+		walked.resize(self.blocks.len());
+		pending := [dynamic]Point{at};
+		for (pending.len() > 0) {
+			from := pending.pop() or_else break;
+			block := &self.blocks[int(from.block)];
+			settled := false;
+			for (index := from.event - 1; index >= 0 && !settled; index -= 1) {
+				if (block.events[index].slot != slot) { continue; }
+				switch (block.events[index].kind) {
+				case .Kill:
+					found.append({from.block, index});
+					settled = true;
+				case .Init, .Assign, .Declare, .Cleanup: settled = true;
+				case .Use, .Panic_Point:
+				}
+			}
+			if (settled) { continue; }
+			foreach (before in block.preds) {
+				if (walked[int(before)] || !states.visited[int(before)]) { continue; }
+				walked[int(before)] = true;
+				pending.append({before, self.blocks[int(before)].events.len()});
+			}
+		}
+		slice.sort_by(found[mut :], proc(a, b: Point) -> bool { return a.block < b.block || a.block == b.block && a.event < b.event; });
+		return found;
+	}
+
+	// Whether control goes on from the end of `from` to `to`.
+	leads_to :: proc(self: ^, from, to: Block_Id) -> bool {
+		walked: [dynamic]bool = {};
+		walked.resize(self.blocks.len());
+		pending := [dynamic]Block_Id{from};
+		for (pending.len() > 0) {
+			at := pending.pop() or_else break;
+			foreach (next in self.blocks[int(at)].succs) {
+				if (next == to) { return true; }
+				if (!walked[int(next)]) {
+					walked[int(next)] = true;
+					pending.append(next);
+				}
+			}
+		}
+		return false;
+	}
+}
+
+impl Event {
+	run :: proc(self: ^, state: []mut Paths) {
+		switch (self.kind) {
+		case .Init, .Assign:     state[int(self.slot)] = LIVE;
+		case .Kill, .Cleanup:    state[int(self.slot)] = ENDED;
+		case .Declare:           state[int(self.slot)] = UNWRITTEN;
+		case .Use, .Panic_Point:
+		}
+	}
+}
+
+@(private)
+liveness :: proc(paths: Paths) -> program.Liveness {
+	if (paths & LIVE == 0) { return .Dead; }
+	return .Live if paths == LIVE else .Conditional;
+}

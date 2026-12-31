@@ -1071,6 +1071,11 @@ eval_ident :: proc(ev: ^Evaluator, v: ^Expr_Ident) -> (Eval_Value, bool) {
 	}
 	#partial switch symbol.kind {
 	case .Const, .Enum_Member:
+		if symbol.const_value.kind == .Invalid && ev.k.c.error_count > 0 {
+			// Its own error is reported, and is why nothing here has a value.
+			ev.failed = true
+			return {}, false
+		}
 		return value_from_const(ev, symbol.const_value, unconverted_type(v))
 	case .Proc:
 		if !ensure_proc_typed_for_eval(ev.k, v.symbol) {

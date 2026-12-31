@@ -2026,9 +2026,9 @@ commit's `lokec` and compare.
 .\compare.exe old-lokec.exe .\lokec.exe tests\tmp\compared -phases=check,emit
 ```
 
-A second compiler that exits 3 lacks a part the run needs, as the one in `compiler/` does
+A second compiler that exits 3 and ends with a line `not ported: ` lacks a part the run needs, as the one in `compiler/` does
 for now ([Thin slice](self-hosting.md#1-thin-slice)). Such a run is counted as not ported and
-not compared. Where the first compiler accepts the source and `PORTED` in
+not compared. One that exits 3 without saying so has panicked, and is compared. Where the first compiler accepts the source and `PORTED` in
 [compare.loke](../tests/compare/compare.loke) lists the run, it is a difference: there the
 second may lack only what the first refuses. Any other such run is not given to the first
 at all. A checked dump may end a package's line with `not ported`, and that package is compared

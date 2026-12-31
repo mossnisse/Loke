@@ -157,6 +157,11 @@ impl Dump {
 	body :: proc(self: inout, body: ^Body) -> string {
 		self.lines = {};
 		foreach (mention in body.mentions) { self.mention(mention); }
+		if (case .procedure(owner) = self.program.symbol(body.owner).meaning) {
+			foreach (parameter in syntax.part(self.program.symbol_lists[:], owner.parameters)) {
+				if (self.program.is_owned(parameter)) { self.local(body, parameter); }
+			}
+		}
 		self.statement(body, body.root);
 		self.node(body, body.value);
 		// The outermost first where several begin at one byte.
@@ -184,18 +189,30 @@ impl Dump {
 		self.line(mention.span, source.say("type " if names_type else "", text));
 	}
 
+	// A variable or a parameter that the body owns, and where it is dropped.
+	local :: proc(self: inout, body: ^Body, id: Symbol_Id) {
+		text := source.say(self.program.name_of(id), ": ", self.type(self.program.type_of(id)));
+		foreach (drop in body.drops) {
+			if (drop.symbol == id) { text = source.say(text, " drops", " exit" if drop.exits else "", " unwind" if drop.unwinds else "", " flag" if drop.flagged else ""); }
+		}
+		self.line(self.program.symbol(id).span, text);
+	}
+
 	statement :: proc(self: inout, body: ^Body, id: Statement_Id) {
 		switch (body.statements[int(id)]) {
 		case .missing, .break, .continue:
 		case .declare(symbols, values):
 			foreach (local in syntax.part(body.locals[:], symbols)) {
-				symbol := self.program.symbol(local);
-				text := source.say(self.program.name_of(local), ": ", self.type(self.program.type_of(local)));
-				self.line(symbol.span, text);
+				self.local(body, local);
 			}
 			foreach (value in body.nodes_in(values)) { self.stored(body, value); }
-		case .assign(_, targets, values):
-			foreach (target in body.nodes_in(targets)) { self.node(body, target); }
+		case .assign(_, _, targets, values):
+			foreach (target in body.nodes_in(targets)) {
+				self.node(body, target);
+				foreach (replaced in body.replaced) {
+					if (replaced.target == target) { self.line(body.node(target).span, source.say("over ", replaced.held)); }
+				}
+			}
 			foreach (value in body.nodes_in(values)) { self.stored(body, value); }
 		case .evaluate(value): self.node(body, value);
 		case .block(statements):
@@ -269,7 +286,8 @@ impl Dump {
 	operands :: proc(self: inout, body: ^Body, form: Form) {
 		switch (form) {
 		case .unary(_, operand): self.node(body, operand);
-		case .binary(_, left, right):
+		case .move(of, by):      self.node(body, of, {copied = by == .Last_Use});
+		case .binary(_, _, left, right):
 			self.node(body, left);
 			self.node(body, right);
 		case .field(of): self.node(body, of.of);

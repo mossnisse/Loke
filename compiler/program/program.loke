@@ -31,7 +31,8 @@ Value :: union {
 	zero,
 	/// A record's fields, in their order.
 	aggregate: Range,
-	/// That of a declaration which was refused. Only what is reported may hold one.
+	/// That of a declaration which was refused, and of what is made of one. Only what is
+	/// reported may hold one.
 	refused,
 }
 
@@ -64,9 +65,9 @@ Symbol :: struct {
 Meaning :: union {
 	/// Declared, and not settled yet.
 	unsettled,
-	/// What it is was not found out, and the reason is among the reports. It was to be of
-	/// this type, where that is known.
-	refused: Type_Id,
+	/// Not even its type was found out, and the reason is among the reports. A constant whose
+	/// value alone was not has a `.refused` one.
+	refused,
 	package: Package_Id,
 	type: Type_Id,
 	constant: (type: Type_Id, value: Value_Id),

@@ -993,8 +993,8 @@ emit_case_fields :: proc(e: ^Emitter, entry: Switch_Case, place, slot: string, c
 			}
 			// A packed field's binding holds a copy (design.md "@(packed)"): it
 			// names the field in the subject's copy, or copies it from a subject
-			// read in place.
-			stored := names_storage(e, field.symbol)
+			// read in place. A part of a value, such as `made().form`, has only the copy.
+			stored := place != "" && names_storage(e, field.symbol)
 			from := stored ? place : slot
 			address := element_address(e, entry.binding_type, from, field.slot)
 			if stored || slot != place {

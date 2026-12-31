@@ -122,7 +122,7 @@ impl Comparison {
 		}
 		foreach (side in options.sides) { fs.create_directories(path.join([]string_view{options.scratch, side, output})) or_return; }
 		right := answer(options, 1, words[:]) or_return;
-		unported := right.status == NOT_PORTED;
+		unported := right.is_unported();
 		count(inout self.tallies, {name.copy(), 1, 1 if unported else 0});
 		// The first is asked only where its answer matters, as most of the time goes to it.
 		if (unported && !slice.contains(PORTED[:], name)) {
@@ -214,6 +214,15 @@ answer :: proc(options: ^Options, side: int, arguments: []string_view) -> Result
 		directory = path.join([]string_view{options.scratch, options.sides[side]}),
 	}) or_return;
 	return .ok(Answer{ran.status, plain(options, side, ran.stdout), plain(options, side, ran.stderr)});
+}
+
+impl Answer {
+	// Whether the compiler says that it lacks a part, as the last thing it writes. A panic
+	// may exit with the same status.
+	is_unported :: proc(self: ^) -> bool {
+		said := strings.trim_space(self.stderr);
+		return self.status == NOT_PORTED && strings.starts_with(said[(strings.last_index(said, "\n") or_else -1) + 1:], "not ported: ");
+	}
 }
 
 // The text without what may differ: the name of the side's own copy, and the

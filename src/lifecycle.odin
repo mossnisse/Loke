@@ -433,7 +433,7 @@ note_value_ended :: proc(k: ^Checker, graph: ^Flow_Graph, at, end: Flow_Point) {
 	sym := symbol_of(k.c, graph.tracked[use.slot].symbol)
 	// design.md "Returned constructions": a move the program did not write needs
 	// saying where it came from.
-	if sym != nil && sym.returned_at == ending.span {
+	if ending.returned {
 		add_notef(
 			k.c, ending.span,
 			"this `return` transfers `%s` into its result before deferred statements run; write `%s.clone()` to return a copy",

@@ -1,0 +1,44 @@
+// What the compiler in Loke cannot run at compile time, with the calls that led there
+// (design.md "Compile-time procedure evaluation").
+package main;
+
+import "core:fmt";
+
+divided :: proc(by: int) -> int { return 10 / by; }
+again :: proc(by: int) -> int { return divided(by) + 1; }
+DIVIDED :: again(0);
+// One error, whose note names each value that needs it.
+divided_later: int = again(0);
+
+over :: proc(a: u8, b: i32) -> i32 { small := a + 200; return b * i32_of(small); }
+i32_of :: proc(value: u8) -> i32 { if (value > 9) { return 2; } return 1; }
+OVER :: over(100, 1);
+LESS :: under(3);
+under :: proc(a: u8) -> u8 { return a - 4; }
+
+count: int = 3;
+reads_global :: proc() -> int { return count; }
+GLOBAL :: reads_global();
+
+missing_key :: proc() -> int { stock: map[string]int = {}; stock["a"] = 1; return stock["b"]; }
+MISSING :: missing_key();
+
+broken :: proc() -> int { return "x"; }
+BROKEN :: broken();
+
+itself :: proc() -> int { return ITSELF; }
+ITSELF :: itself();
+
+// Nor is there more to say of what is made of one of those, or runs into it.
+MADE :: DIVIDED + 1;
+asks :: proc() -> int { if (DIVIDED > 0) { return 1; } return 2; }
+ASKED :: asks();
+
+// What uses one is checked as if it had its value.
+main :: proc() {
+	sum := DIVIDED + OVER_AGAIN;
+	name: string = DIVIDED;
+	divided_later = sum;
+	fmt.println(DIVIDED, LESS, sum, -DIVIDED > 3, name);
+}
+OVER_AGAIN :: 4;

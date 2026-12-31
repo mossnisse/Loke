@@ -136,7 +136,7 @@ impl Checker {
 			if (slot >= filled.len() || filled[slot]) { return .ok(.none); }
 			filled[slot] = true;
 			parameter := self.parameter(parameters, slot);
-			if (parameter.mode == .Variadic) { return .err(self.lacks(span, "a variadic procedure in a group")); }
+			if (parameter.mode == .Variadic || parameter.mode == .Move) { return .err(self.lacks(span, "a variadic procedure, or a `move` parameter, in a group")); }
 			made.ranks.append((self.rank(argument, parameter) or_return) or_else return .ok(.none));
 		}
 		foreach (is_filled, slot in filled.indexed()) {
@@ -244,9 +244,13 @@ impl Checker {
 			return self.here.body.wrap(node, parameter.type, .borrow({true, node}));
 		}
 		value := self.value_into(node, parameter.type, .Pass) or_return;
+		if (parameter.mode == .Move) {
+			if (self.is_place(value)) { return .err(self.lacks(argument.span, "a place for a `move` parameter")); }
+			return value;
+		}
 		// What owns something is lent for the call, and a scalar is no copy worth the name.
 		if (self.program.type(parameter.type).as(.struct) == .none || self.program.is_managed(parameter.type)) { return value; }
-		return self.taken(value);
+		return self.taken(value, .Argument);
 	}
 
 	// An element of a pack of borrowed interface values. The scalars and text print

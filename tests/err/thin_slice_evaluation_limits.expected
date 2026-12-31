@@ -1,0 +1,17 @@
+L0342
+@7:9
+compile-time evaluation exceeded a call depth of 256
+thin_slice_evaluation_limits.loke:7:9: a constant initialiser is required at compile time
+thin_slice_evaluation_limits.loke:6:41: evaluation stopped here
+thin_slice_evaluation_limits.loke:6:41: in `endless`, called here
+thin_slice_evaluation_limits.loke:6:41: in `endless`, called here
+thin_slice_evaluation_limits.loke:6:41: in `endless`, called here
+and 252 more calls
+thin_slice_evaluation_limits.loke:7:9: in `endless`, called here
+
+L0342
+@14:9
+compile-time evaluation exceeded 1000000 steps
+thin_slice_evaluation_limits.loke:14:9: a constant initialiser is required at compile time
+thin_slice_evaluation_limits.loke:11:27: evaluation stopped here
+thin_slice_evaluation_limits.loke:14:9: in `spin`, called here

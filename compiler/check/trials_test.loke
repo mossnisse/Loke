@@ -47,13 +47,12 @@ impl Checker {
 	}
 
 	// The node of the call that the constant `name` is given.
-	call_in :: proc(self: inout, name: string_view) -> Checked(program.Node) {
+	call_in :: proc(self: inout, name: string_view) -> Checked(program.Node_Id) {
 		symbol := self.declared(name);
 		site := self.site(symbol) or_else return .err({});
 		declaration := self.tree().stmt(site.statement).as(.declaration) or_else return .err({});
 		value := self.tree().expr_list(declaration.values)[0];
-		node := self.expression(value) or_return;
-		return self.here.body.node(node);
+		return self.expression(value);
 	}
 
 	// Adds to every table, and to what is found by a key, and reports. The first time in a
@@ -149,7 +148,7 @@ a_trial_settles_a_declaration_and_keeps_nothing_else :: proc() {
 		assert(constant.type == program.INT && checker.integer(constant.value).to_text() == "300");
 	} else { assert(false); }
 	again := checker.known(big, {}) or_else program.Meaning{};
-	if (case .refused(held) = again) { assert(held == program.U8 && checker.reported("L0352") == 1); } else { assert(false); }
+	if (case .constant(known) = again) { assert(known.type == program.U8 && checker.is_refused(known.value) && checker.reported("L0352") == 1); } else { assert(false); }
 }
 
 @(test)
@@ -167,7 +166,7 @@ a_trial_checks_a_body_and_keeps_nothing_else :: proc() {
 	for (;;) {
 		trial := checker.begin();
 		checker.speculate(0);
-		if (case .ok(call) = checker.call_in("NUMBER")) { _ = checker.computed(call); }
+		if (case .ok(call) = checker.call_in("NUMBER")) { _ = checker.computed(call, "a constant initialiser"); }
 		_ = checker.settled(fine, {});
 		if (checker.bodies.find(fine) == .none) { checker.demands.append(.body(fine)); }
 		checker.speculate(1);
@@ -184,7 +183,7 @@ a_trial_checks_a_body_and_keeps_nothing_else :: proc() {
 	// Used again: the body is not checked again, and its error is not reported again.
 	checker.check_body(broken);
 	again := checker.call_in("NUMBER");
-	if (case .ok(call) = again) { _ = checker.computed(call); } else { assert(false); }
+	if (case .ok(call) = again) { _ = checker.computed(call, "a constant initialiser"); } else { assert(false); }
 	assert(checker.reported("L0310") == 1 && checker.reported("L0344") == 1);
 	assert(checker.program.mark().bodies == plain.program.mark().bodies);
 }

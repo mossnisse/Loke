@@ -36,8 +36,8 @@ Struct_Type :: struct {
 	arguments: Range,
 	settled:   bool,
 	layout:    Layout,
-	/// See `is_managed` and `clone_may_allocate`.
-	managed, allocates: bool,
+	/// See `is_managed`, `clone_may_allocate`, and `carries_borrow`.
+	managed, allocates, borrows: bool,
 }
 
 /// A variadic parameter's type is that of an element. `contract` is the procedure whose
@@ -194,6 +194,7 @@ impl Program {
 			_ = settled.layout.add(self.layout(held));
 			settled.managed = settled.managed || self.is_managed(held);
 			settled.allocates = settled.allocates || self.clone_may_allocate(held);
+			settled.borrows = settled.borrows || self.carries_borrow(held);
 		}
 		settled.layout.size = align_up(settled.layout.size, settled.layout.align);
 		self.types[int(id)] = .struct(settled);
@@ -260,6 +261,40 @@ impl Program {
 		case .map:           return true;
 		case .struct(known): return known.allocates;
 		case:                return false;
+		}
+	}
+
+	/// Whether a value may borrow what another owns.
+	carries_borrow :: proc(self: ^, id: Type_Id) -> bool {
+		switch (self.type(id)) {
+		case .basic(basic): return basic.class == .String_View || basic.class == .Cstring_View || basic.class == .Allocator;
+		case .pointer, .dyn: return true;
+		case .map(key, value): return self.carries_borrow(key) || self.carries_borrow(value);
+		case .struct(known): return known.borrows;
+		case:                return false;
+		}
+	}
+
+	/// Whether `{}` is a value.
+	has_zero :: proc(self: ^, id: Type_Id) -> bool {
+		switch (self.type(id)) {
+		case .pointer, .dyn, .procedure, .missing: return false;
+		case .struct:
+			foreach (field in self.fields(id)) { if (!self.has_zero(self.type_of(field))) { return false; } }
+			return true;
+		case .basic(basic): return basic.class != .Cstring_View;
+		case .map:          return true;
+		}
+	}
+
+	/// Whether `symbol`, which is of a body, is a local of it or a `move` parameter, and so owns
+	/// what it holds.
+	is_owned :: proc(self: ^, id: Symbol_Id) -> bool {
+		symbol := self.symbol(id);
+		switch (symbol.meaning) {
+		case .variable:         return symbol.place != .file;
+		case .parameter(known): return known.mode == .Move;
+		case:                   return false;
 		}
 	}
 

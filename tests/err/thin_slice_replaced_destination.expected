@@ -1,0 +1,14 @@
+L0512
+@12:2
+`rows[2]` cannot be assigned here: the later destination `rows[1].n` is in storage this write replaces
+thin_slice_replaced_destination.loke:12:11: this destination is prepared before the first write, in the storage it held then
+
+L0512
+@18:2
+`rows` cannot be assigned here: the later destination `rows[1].n` is in storage this write replaces
+thin_slice_replaced_destination.loke:18:8: this destination is prepared before the first write, in the storage it held then
+
+L0512
+@28:2
+`tables[key].rows` cannot be assigned here: the later destination `tables[1].rows[2].n` is in storage this write replaces
+thin_slice_replaced_destination.loke:28:20: this destination is prepared before the first write, in the storage it held then

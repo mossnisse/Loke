@@ -28,12 +28,14 @@ impl Checker {
 		case .map(key, value):
 			keys := self.written_type(key) or_return;
 			values := self.written_type(value) or_return;
-			if (case .basic = self.program.type(keys)) {
-				made := self.program.shaped(.map({keys, values}));
-				self.mention(span, made, program.Symbol_Id(0));
-				return made;
+			// A float has no hash, and nor have the types of the compiler's own that are not here.
+			switch (self.program.class_of(keys) or_else .Void) {
+			case .Bool, .Integer, .Rune, .Raw_Pointer, .String, .String_View:
+			case: return .err(self.lacks(span, "a map with such a key"));
 			}
-			return .err(self.lacks(span, "a map with such a key"));
+			made := self.program.shaped(.map({keys, values}));
+			self.mention(span, made, program.Symbol_Id(0));
+			return made;
 		case .dyn(mutable, viewed):
 			if (mutable || self.tree().expr(viewed).as(.name) == .none) { return .err(self.lacks(span, "this kind of `dyn`")); }
 			interface_span := self.tree().expr_span(viewed);

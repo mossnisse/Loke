@@ -1,0 +1,54 @@
+package evaluate;
+
+import "../number";
+import "../program";
+import "../syntax";
+
+// The ends of the integer types, which few programs reach (design.md "Integer overflow",
+// "Integer operators").
+
+NOTHING :: "nothing";
+
+// The result as text, with a `!` before one that does not fit.
+result :: proc(op: syntax.Kind, left, right: i64, of: program.Type_Id) -> string {
+	known := program.empty();
+	return said(calculated(&known, op, number.Integer.from_i64(left), number.Integer.from_i64(right), of));
+}
+
+said :: proc(outcome: Result(number.Integer, Fault)) -> string {
+	switch (outcome) {
+	case .ok(value): return value.to_text();
+	case .err(fault):
+		switch (fault) {
+		case .division_by_zero: return NOTHING;
+		case .overflow(value):  return "!" + value.to_text();
+		}
+	}
+}
+
+@(test)
+the_ends_of_a_type_are_kept :: proc() {
+	LEAST :: i64(-9223372036854775808);
+	assert(result(.Slash, LEAST, -1, program.INT) == "!9223372036854775808");
+	assert(result(.Percent, LEAST, -1, program.INT) == "0");
+	assert(result(.Slash, -7, 2, program.INT) == "-3");
+	assert(result(.Percent, -7, 2, program.INT) == "-1");
+	assert(result(.Slash, 1, 0, program.INT) == NOTHING);
+	assert(result(.Percent, 1, 0, program.U8) == NOTHING);
+	assert(result(.Plus, 200, 100, program.U8) == "!300");
+	assert(result(.Plus_Wrap, 200, 100, program.U8) == "44");
+	assert(result(.Minus_Wrap, 0, 1, program.U8) == "255");
+	assert(result(.Amp_Tilde, 255, 15, program.U8) == "240");
+	// One without a type holds any.
+	assert(result(.Star, LEAST, 2, program.UNFIXED_INT) == "-18446744073709551616");
+}
+
+@(test)
+one_operand_keeps_to_its_type :: proc() {
+	known := program.empty();
+	one := number.Integer.from_i64(1);
+	assert(said(applied(&known, .Minus, one, program.U8)) == "!-1");
+	assert(said(applied(&known, .Tilde, one, program.U8)) == "254");
+	assert(said(applied(&known, .Tilde, one, program.INT)) == "-2");
+	assert(said(applied(&known, .Plus, one, program.U8)) == "1");
+}

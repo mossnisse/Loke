@@ -1,0 +1,42 @@
+// The destinations of one assignment that the compiler in Loke finds in what an earlier one
+// replaces (design.md "Evaluation order").
+package main;
+
+Row :: struct { n: int, more: map[string]int }
+
+Table :: struct { rows: map[int]Row }
+
+inserted :: proc() {
+	rows: map[int]Row = {};
+	rows[1] = Row{};
+	rows[2], rows[1].n = Row{}, 5;
+}
+
+replaced :: proc() {
+	rows: map[int]Row = {};
+	rows[1] = Row{};
+	rows, rows[1].n = {}, 5;
+	rows[1].more, rows[1].more["a"] = {}, 1;
+	rows[1].more["b"], rows[1].n = 1, 2;
+}
+
+// Two keys may be one, unless both are constants.
+by_key :: proc(key: int) {
+	tables: map[int]Table = {};
+	tables[1], tables[2] = Table{}, Table{};
+	tables[1].rows[2] = Row{};
+	tables[key].rows, tables[1].rows[2].n = {}, 1;
+	tables[2].rows, tables[1].rows[2].n = {}, 1;
+}
+
+// A write that follows, a part of a record, and an entry to be made are in nothing replaced.
+allowed :: proc() -> int {
+	rows, others: map[int]Row = {}, {};
+	rows[1], others[1] = Row{}, Row{};
+	rows[1].n, rows[2], others = 7, Row{}, {};
+	rows, rows[4] = {}, Row{};
+	rows[4].n, rows[4].n = 1, 6;
+	return rows.len() * 10 + rows[4].n;
+}
+
+main :: proc() {}

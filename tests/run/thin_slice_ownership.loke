@@ -1,0 +1,90 @@
+// What the compiler in Loke finds out about owned values (self-hosting.md "Thin slice"):
+// last uses, moves on some paths, what an assignment finds, and what a `return` hands over.
+package main;
+
+import "core:fmt";
+
+Box :: struct { name: string, stock: map[string]int }
+Mark :: struct { at: int, seen: bool }
+
+// The last use of a map moves it, and the binding clones nothing.
+last_use :: proc(name: string_view) -> int {
+	stock: map[string]int = {};
+	stock[name + "s"] = 3;
+	kept := stock;
+	kept["b"] = 4;
+	return kept.len();
+}
+
+// One path moves it, so a hidden flag says whether the end drops it.
+on_some_paths :: proc(given: move map[string]int, early: bool) -> int {
+	held: map[string]int;
+	if (early) {
+		held = move(given);
+		held["early"] = 1;
+	} else {
+		held = {};
+	}
+	return held.len();
+}
+
+// The first assignment finds nothing, the next what the loop left, or nothing again.
+assigned :: proc(count: int) -> int {
+	text: string;
+	text = "none";
+	spare: map[string]int = {};
+	total := 0;
+	for (i := 0; i < count; i += 1) {
+		spare["x"] = i;
+		if (i % 2 == 0) {
+			taken := move(spare);
+			total += taken.len();
+			spare = {};
+		}
+		if (i == 5) { break; }
+	}
+	text = move(text);
+	return total * 10 + spare.len();
+}
+
+// What a deferred statement declares ends with it, on the way of a panic too.
+deferred :: proc(log: inout string) -> string {
+	defer { note := log + "."; log = move(note); }
+	{
+		defer log = log + "inner ";
+		log = log + "block ";
+	}
+	fmt.println(log);
+	return "left";
+}
+
+// A local named once in what is returned moves into it.
+made :: proc(name: string_view) -> Box {
+	stock: map[string]int = {};
+	stock["one"] = 1;
+	text := name + "!";
+	return Box{text, stock};
+}
+
+// A literal after a move cannot panic, so the deferred statement never finds `box` moved.
+literal_after_move :: proc() -> int {
+	box := made("lit");
+	mark := Mark{1, true};
+	defer fmt.println(box.name, box.stock.len());
+	box, mark = move(box), Mark{2, false};
+	return mark.at;
+}
+
+main :: proc() {
+	fmt.println(last_use("a"));
+	full: map[string]int = {};
+	full["a"] = 1;
+	fmt.println(on_some_paths(move(full), true), on_some_paths({}, false));
+	fmt.println(assigned(3), assigned(9));
+	log := "";
+	fmt.println(deferred(inout log), log);
+	box := made("box");
+	box.stock["two"] = 2;
+	fmt.println(box.name, box.stock.len(), "one" in box.stock);
+	fmt.println(literal_after_move());
+}

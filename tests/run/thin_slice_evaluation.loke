@@ -1,0 +1,102 @@
+// What the compiler in Loke runs at compile time (design.md "Compile-time procedure
+// evaluation"): each result is computed again as the program runs, where it has to be the same.
+package main;
+
+import "core:fmt";
+
+Point :: struct { x, y: int, name: string }
+Box :: struct { count: int, stock: map[string]int }
+
+SUM :: sum_to(200);
+FACTORIAL :: factorial(20);
+LEFT :: left_by_defers();
+WORDS :: words(3);
+COUNTED :: counted();
+PACKED: u8 : narrow(250, by = 5);
+FEWEST :: least(4, 2);
+FIRST :: least("b", "a");
+start: int = sum_to(10);
+origin: Point = moved_point();
+empty: Box = empty_box();
+
+// `continue`, `break`, and a loop's own variable.
+sum_to :: proc(limit: int) -> int {
+	total := 0;
+	for (i := 0; i < limit; i += 1) {
+		if (i % 3 == 0) { continue; }
+		if (i > 90) { break; }
+		total += i;
+	}
+	return total;
+}
+
+factorial :: proc(n: int) -> int {
+	if (n < 2) { return 1; }
+	return n * factorial(n - 1);
+}
+
+// The result is taken before what is deferred, which runs newest first.
+bumped :: proc(n: inout int) -> int {
+	defer n += 1;
+	{
+		defer n *= 2;
+		n += 3;
+	}
+	defer { n = n * 10; }
+	return n;
+}
+left_by_defers :: proc() -> int {
+	n := 4;
+	result := bumped(inout n);
+	return result * 1000 + n;
+}
+
+words :: proc(count: int, word: string_view = "ab") -> string {
+	text := "";
+	for (i := 0; i < count; i += 1) { text = text + word; }
+	return text;
+}
+
+// A map keeps what was added, and a copy of a record is one of its own.
+counted :: proc() -> int {
+	box := Box{count = 1, stock = {}};
+	box.stock["a"] = 5;
+	box.stock["b"] = 6;
+	box.stock["a"] += 10;
+	other := box.stock;
+	other["c"] = 1;
+	point := Point{1, 2, "p"};
+	copy := point;
+	copy.x = 9;
+	return other["a"] * 100 + other.len() * 10 + point.x;
+}
+
+narrow :: proc(value: u8, by: u8 = 1) -> u8 { return value + by; }
+
+least :: proc(a, b: $T) -> T {
+	if (a < b) { return a; }
+	return b;
+}
+
+shift :: proc(point: inout Point, by: int = 2) {
+	point.x += by;
+	point.y = point.x * 2;
+}
+moved_point :: proc() -> Point {
+	point := Point{x = 7, y = 1, name = "a"};
+	shift(inout point);
+	shift(inout point, 5);
+	point.name = point.name + "b";
+	return point;
+}
+empty_box :: proc() -> Box { return Box{count = sum_to(4), stock = {}}; }
+
+main :: proc() {
+	fmt.println(SUM, SUM == sum_to(200));
+	fmt.println(FACTORIAL, FACTORIAL == factorial(20));
+	fmt.println(LEFT, LEFT == left_by_defers());
+	fmt.println(WORDS, WORDS == words(3));
+	fmt.println(COUNTED, COUNTED == counted());
+	fmt.println(PACKED, FEWEST, FIRST, start);
+	fmt.println(origin.x, origin.y, origin.name, empty.count, empty.stock.len());
+}

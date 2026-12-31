@@ -1,0 +1,69 @@
+// What the compiler in Loke refuses of a local that holds no value, and the copies it warns
+// of (self-hosting.md "Thin slice").
+package main;
+
+import "core:fmt";
+
+Box :: struct { name: string, stock: map[string]int }
+
+take :: proc(stock: move map[string]int) -> int { return stock.len(); }
+
+used_again :: proc() -> int {
+	stock: map[string]int = {};
+	count := take(move(stock));
+	return count + stock.len();
+}
+
+on_one_path :: proc(early: bool) -> int {
+	stock: map[string]int = {};
+	if (early) { _ = take(move(stock)); }
+	return stock.len();
+}
+
+in_a_loop :: proc() {
+	stock: map[string]int = {};
+	for (i := 0; i < 2; i += 1) { _ = take(move(stock)); }
+}
+
+never_written :: proc(early: bool) -> int {
+	count: int;
+	if (early) { count = 1; }
+	return count;
+}
+
+moved_unwritten :: proc() -> string {
+	name: string;
+	return move(name);
+}
+
+// It has no zero to suggest.
+never_text :: proc() {
+	text: cstring_view;
+	_ = text;
+}
+
+// Both returns take what the deferred statement reads after them.
+handed_over :: proc(early: bool) -> Box {
+	stock: map[string]int = {};
+	defer fmt.println(stock.len());
+	if (early) { return Box{"early", stock}; }
+	return Box{"late", stock};
+}
+
+// The call may panic once `stock` is gone, and the deferred statement reads it then.
+on_a_panic :: proc() {
+	stock: map[string]int = {};
+	defer { fmt.println(stock.len()); }
+	count := 0;
+	stock, count = move(stock), take({});
+}
+
+copied :: proc(stock: map[string]int) -> Box {
+	first := stock;
+	for (i := 0; i < 2; i += 1) { first = stock; }
+	box := Box{"b", first};
+	first["again"] = 1;
+	return box;
+}
+
+main :: proc() {}

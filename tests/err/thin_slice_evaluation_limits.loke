@@ -1,0 +1,16 @@
+// How far the compiler in Loke runs a body at compile time (design.md "Compile-time
+// procedure evaluation"). It counts the steps that `lokec` does, so both stop at one place.
+// Beside thin_slice_evaluation, as a unit test's stack is too small for the calls.
+package main;
+
+endless :: proc(n: int) -> int { return endless(n + 1); }
+DEEP :: endless(0);
+
+spin :: proc() -> int {
+	n := 0;
+	for (true) { n += 1; if (n < 0) { break; } }
+	return n;
+}
+SPIN :: spin();
+
+main :: proc() {}

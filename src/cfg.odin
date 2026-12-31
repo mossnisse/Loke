@@ -61,6 +61,9 @@ Flow_Event :: struct {
 	call:          ^Expr_Call,
 	// The attempted operation, for diagnostics.
 	verb:          string,
+	// `Kill`: by a `return` that takes the local into its result, though no `move` is
+	// written (design.md "Returned constructions").
+	returned:      bool,
 	// `Cleanup`: run by a panic's unwind, not by the end of the local's own scope.
 	unwinding:     bool,
 }
@@ -2324,6 +2327,10 @@ walk_flow_each :: proc(graph: ^Flow_Graph, exprs: []Expr) {
 @(private)
 walk_flow_expr :: proc(graph: ^Flow_Graph, e: Expr) -> (carried: []int) {
 	assert(!graph.replaying_facts, "fact replay evaluated source syntax")
+	// Nor may what is absent panic, as `link_unwind_after_moves` would take it to.
+	if e == nil {
+		return nil
+	}
 	prov := graph.mode != .Lifecycle
 	// design.md "Widening by label": the smaller union is evaluated, and then each
 	// of its alternatives is one of the larger.
@@ -2403,7 +2410,7 @@ walk_flow_expr :: proc(graph: ^Flow_Graph, e: Expr) -> (carried: []int) {
 			return consumed
 		}
 		// `Kill` alone: it already requires the source live.
-		walk_flow_operand(graph, v.value, .Kill, v.span, "moved")
+		walk_flow_operand(graph, v.value, .Kill, v.span, "moved", returned = v.returned)
 
 	case ^Expr_Call:
 		if v.dispatch != nil {
@@ -2694,10 +2701,10 @@ walk_flow_or_return :: proc(graph: ^Flow_Graph, v: ^Expr_Postfix, operand_loans:
 }
 
 @(private = "file")
-walk_flow_operand :: proc(graph: ^Flow_Graph, operand: Expr, kind: Flow_Event_Kind, span: Span, verb: string) {
+walk_flow_operand :: proc(graph: ^Flow_Graph, operand: Expr, kind: Flow_Event_Kind, span: Span, verb: string, returned := false) {
 	if ident, is_ident := operand.(^Expr_Ident); is_ident {
 		if slot, tracked := graph.by_symbol[ident.symbol]; tracked {
-			flow_emit(graph, Flow_Event{kind = kind, slot = slot, span = span, name = ident.name, verb = verb})
+			flow_emit(graph, Flow_Event{kind = kind, slot = slot, span = span, name = ident.name, verb = verb, returned = returned})
 			return
 		}
 	}

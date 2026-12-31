@@ -55,17 +55,9 @@ impl Checker {
 	// A block in a scope of its own.
 	block :: proc(self: inout, id: syntax.Stmt_Id, flow: inout Flow) -> program.Statement_Id {
 		outer := self.enter();
-		// What is copied in it may be read after it, which is not followed.
-		around := exchange(inout self.here.copies, {});
 		done := self.statement_list(id, inout flow);
-		self.close_copies();
-		self.here.copies = move(around);
 		self.leave(outer);
 		return done;
-	}
-
-	close_copies :: proc(self: inout) {
-		foreach (open in exchange(inout self.here.copies, {})) { _ = self.lacks(open.span, "a copy that may be the last use of a local"); }
 	}
 
 	// ------------------------------------------------------- statements --
@@ -89,7 +81,7 @@ impl Checker {
 		switch (self.tree().stmt(id)) {
 		case .declaration(declaration): made = self.local_declaration(span, declaration) or_return;
 		case .assign(assignment):
-			assigned := self.assignment(assignment.op, assignment.left, assignment.right, span);
+			assigned := self.assignment(assignment.op, assignment.at, assignment.left, assignment.right, span);
 			if (assignment.left.count > 1 && assigned.as(.err) != .none) { _ = self.lacks(span, "what else is wrong in an assignment of several values"); }
 			made = assigned or_return;
 		case .expressions(range):
@@ -149,13 +141,21 @@ impl Checker {
 
 	local_declaration :: proc(self: inout, span: source.Span, declaration: syntax.Declaration) -> Checked(program.Statement) {
 		count := int(declaration.names.count);
-		if (declaration.constant || declaration.storage != .Automatic || declaration.via != syntax.Expr_Id(0) || int(declaration.values.count) != count) {
-			return .err(self.lacks(span, "a declaration in a body but for a variable with a value"));
+		if (declaration.constant || declaration.storage != .Automatic || declaration.via != syntax.Expr_Id(0)) {
+			return .err(self.lacks(span, "a declaration in a body but for a plain variable"));
 		}
+		// Without a value it has none until an assignment (design.md "Variable declarations").
+		unwritten := declaration.values.count == 0 && declaration.type != syntax.Expr_Id(0);
+		if (!unwritten && int(declaration.values.count) != count) { return .err(self.lacks(span, "a declaration without a value for each name")); }
 		wanted := program.Type_Id(0);
 		if (declaration.type != syntax.Expr_Id(0)) { wanted = self.written_type(declaration.type) or_return; }
 		values: [dynamic]program.Node_Id = {};
-		foreach (at in 0 ..< count) { values.append(self.initial(self.tree().expr_list(declaration.values)[at], wanted) or_else program.Node_Id(0)); }
+		if (unwritten) {
+			self.here.owns = true;
+			values.resize(count);
+		} else {
+			foreach (at in 0 ..< count) { values.append(self.initial(self.tree().expr_list(declaration.values)[at], wanted) or_else program.Node_Id(0)); }
+		}
 		symbols: [dynamic]program.Symbol_Id = {};
 		foreach (at in 0 ..< count) {
 			name_span := self.tree().names(declaration.names)[at];
@@ -166,7 +166,7 @@ impl Checker {
 			symbol := self.program.add_symbol({
 				name = name, span = name_span, package = self.here.package,
 				place = .within(self.here.within) if self.here.within != program.Symbol_Id(0) else .body,
-				meaning = .refused(held) if held == program.Type_Id(0) else .variable(held),
+				meaning = .refused if held == program.Type_Id(0) else .variable(held),
 			});
 			self.here.locals.append({name, symbol});
 			symbols.append(symbol);
@@ -178,13 +178,13 @@ impl Checker {
 
 	// The value `id` of a variable, of type `wanted` where that is written.
 	initial :: proc(self: inout, id: syntax.Expr_Id, wanted: program.Type_Id) -> Checked(program.Node_Id) {
-		if (wanted != program.Type_Id(0)) { return self.kept(id, wanted, .Initialise); }
+		if (wanted != program.Type_Id(0)) { return self.kept(id, wanted, .Initialise, .Binding); }
 		node := self.expression(id) or_return;
 		node = self.fixed(node) or_return;
-		return self.taken(node);
+		return self.taken(node, .Binding);
 	}
 
-	assignment :: proc(self: inout, op: syntax.Kind, left, right: syntax.Range, span: source.Span) -> Checked(program.Statement) {
+	assignment :: proc(self: inout, op: syntax.Kind, operator_at: u32, left, right: syntax.Range, span: source.Span) -> Checked(program.Statement) {
 		if (left.count != right.count) { return .err(self.lacks(span, "an assignment that takes a record apart")); }
 		targets, values: [dynamic]program.Node_Id = {}, {};
 		foreach (at in 0 ..< int(left.count)) {
@@ -202,16 +202,71 @@ impl Checker {
 			held := self.here.body.node(place).type;
 			node := program.Node_Id(0);
 			if (op == .Assign) {
-				node = self.kept(value, held, .Assign) or_return;
+				node = self.kept(value, held, .Assign, .Assignment) or_return;
 			} else {
 				node = self.compound_operand(op, held, value, span) or_return;
 			}
 			targets.append(place);
 			values.append(node);
 		}
+		self.check_replaced(targets[:]);
 		places := program.listed(inout self.here.body.node_lists, targets[:]);
 		listed := program.listed(inout self.here.body.node_lists, values[:]);
-		return .ok(.assign({op, places, listed}));
+		return .ok(.assign({op, operator_at, places, listed}));
+	}
+
+	// design.md "Evaluation order": every destination is found before the first write, so none may
+	// be in what an earlier write replaces, as `m[1].a` is in `m, m[1].a = {}, 5;`.
+	check_replaced :: proc(self: inout, targets: []program.Node_Id) {
+		foreach (later, at in targets.indexed()) {
+			foreach (earlier in targets[:at]) {
+				if (!self.replaces(earlier, later)) { continue; }
+				written, prepared := self.here.body.node(earlier).span, self.here.body.node(later).span;
+				_ = self.refuse(written, "L0512", source.say(
+					"`", self.text(written), "` cannot be assigned here: the later destination `", self.text(prepared), "` is in storage this write replaces",
+				));
+				self.reports.note(prepared, "this destination is prepared before the first write, in the storage it held then");
+				return;
+			}
+		}
+	}
+
+	// Whether writing `outer` may end the storage that `inner` is in, which is that of a map on
+	// the way there. An entry that is to be made ends what its map holds, and is in none yet.
+	replaces :: proc(self: ^, outer, inner: program.Node_Id) -> bool {
+		replaced := self.here.body.bare(outer);
+		if (case .entry(made) = self.here.body.node(replaced).form) { if (made.inserts) { replaced = self.here.body.bare(made.of); } }
+		at := self.here.body.bare(inner);
+		in_map := false;
+		for (;;) {
+			switch (self.here.body.node(at).form) {
+			case .field(selected): at = self.here.body.bare(selected.of);
+			case .entry(found):
+				in_map = in_map || !found.inserts;
+				at = self.here.body.bare(found.of);
+			case: return false;
+			}
+			if (in_map && self.may_be_one(replaced, at)) { return true; }
+		}
+	}
+
+	// Whether `a` and `b` may name one place: the same fields of one variable, and entries but of
+	// two different constant keys.
+	may_be_one :: proc(self: ^, a, b: program.Node_Id) -> bool {
+		x, y := self.here.body.bare(a), self.here.body.bare(b);
+		second := self.here.body.node(y).form;
+		switch (self.here.body.node(x).form) {
+		case .symbol(name): return second == .symbol(name);
+		case .field(one):
+			other := second.as(.field) or_else return false;
+			return one.field == other.field && self.may_be_one(one.of, other.of);
+		case .entry(one):
+			other := second.as(.entry) or_else return false;
+			first_key, second_key := self.here.body.node(one.key).value, self.here.body.node(other.key).value;
+			constant := first_key != program.Value_Id(0) && second_key != program.Value_Id(0);
+			return (!constant || self.compared(.Eq_Eq, first_key, second_key)) && self.may_be_one(one.of, other.of);
+		case: return false;
+		}
 	}
 
 	// What `op`, such as `+=`, takes on its right for a place of type `held`.
@@ -235,15 +290,20 @@ impl Checker {
 
 	returned :: proc(self: inout, id: syntax.Expr_Id) -> Checked(program.Node_Id) {
 		if (id == syntax.Expr_Id(0)) { return program.Node_Id(0); }
-		self.here.returns = true;
+		self.here.returned, self.here.constructs = id, id;
 		value := self.expression(id, self.here.result);
-		self.here.returns = false;
+		self.here.returned = syntax.Expr_Id(0);
 		node := self.value_into(value or_return, self.here.result, .Return) or_return;
 		known := self.here.body.node(node);
 		// A local moves out, and a scalar is no copy worth the name.
-		if (case .symbol(symbol) = known.form) { if (self.is_owned(symbol)) { return node; } }
+		if (case .symbol(symbol) = known.form) {
+			if (self.program.is_owned(symbol)) {
+				self.here.hands_over = true;
+				return node;
+			}
+		}
 		if (case .basic(basic) = self.program.type(known.type)) { if (basic.class != .String) { return node; } }
-		return self.taken(node);
+		return self.taken(node, .Return);
 	}
 
 	// Whether the body ends in `for` with a condition that is `true`.

@@ -61,7 +61,7 @@ checked_dump :: proc(c: ^Compiler) -> string {
 			continue
 		}
 		d.pkg = symbol.pkg
-		dump_unit(&d, declaration_key(c, body.literal.symbol), body.literal.span, body.literal.body.stmts, nil)
+		dump_unit(&d, declaration_key(c, body.literal.symbol), body.literal.span, body.literal.body.stmts, nil, body.literal.signature)
 	}
 	for id in order {
 		d.pkg = id
@@ -348,10 +348,20 @@ dump_initializers :: proc(d: ^Checked_Dump, pkg: ^Package) {
 
 // One body, or one step of a static loop in one: its nodes in source order.
 @(private = "file")
-dump_unit :: proc(d: ^Checked_Dump, identity: string, span: Span, stmts: []Stmt, exprs: []Expr) {
+dump_unit :: proc(d: ^Checked_Dump, identity: string, span: Span, stmts: []Stmt, exprs: []Expr, signature: ^Type_Proc = nil) {
 	outer := d^
 	nodes := make([dynamic]Dump_Node)
 	d.owner, d.file, d.nodes = identity, span.file, &nodes
+	if signature != nil {
+		// The parameters that the body owns, and drops as its locals.
+		for parameter in signature.params {
+			for id, index in parameter.symbols {
+				if sym := symbol_of(d.c, id); sym != nil && sym.mode == .Move && index < len(parameter.names) {
+					dump_binding(d, Name{text = parameter.names[index].name.text, span = parameter.names[index].name.span}, id)
+				}
+			}
+		}
+	}
 	for stmt in stmts {
 		dump_stmt(d, stmt)
 	}
@@ -392,8 +402,20 @@ dump_block :: proc(d: ^Checked_Dump, block: ^Block) {
 @(private = "file")
 dump_binding :: proc(d: ^Checked_Dump, name: Name, symbol: Symbol_Id) {
 	if sym := symbol_of(d.c, symbol); sym != nil {
-		add_node(d, name.span, "%s: %s", name.text, named_type(d, sym.type))
+		add_node(d, name.span, "%s: %s%s", name.text, named_type(d, sym.type), drops_text(sym))
 	}
+}
+
+// Where a managed local is dropped: as its scope ends or is left, as a panic unwinds,
+// and whether a hidden flag says if it holds a value (`assign_cleanup_slots`).
+@(private = "file")
+drops_text :: proc(sym: ^Symbol) -> string {
+	if !sym.drop_at_exit && !sym.drop_on_unwind && !sym.drop_conditional {
+		return ""
+	}
+	return strings.concatenate(
+		{" drops", sym.drop_at_exit ? " exit" : "", sym.drop_on_unwind ? " unwind" : "", sym.drop_conditional ? " flag" : ""},
+	)
 }
 
 @(private = "file")
@@ -451,8 +473,12 @@ dump_stmt :: proc(d: ^Checked_Dump, stmt: Stmt) {
 				dump_stmt(d, inner)
 			}
 		}
-		for expr in v.lhs {
+		for expr, index in v.lhs {
 			dump_expr(d, expr)
+			// What the assignment finds there and drops first.
+			if index < len(v.destination_live) && v.destination_live[index] != .Live {
+				add_node(d, expr_span(expr), "over %v", v.destination_live[index])
+			}
 		}
 		for expr, index in v.rhs {
 			dump_expr(d, expr)

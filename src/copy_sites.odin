@@ -72,7 +72,6 @@ transfer_returned_local :: proc(k: ^Checker, e: Expr) -> Expr {
 	moved.value = ident
 	moved.implicit = true
 	moved.returned = true
-	symbol_of(k.c, ident.symbol).returned_at = ident.span
 	return moved
 }
 

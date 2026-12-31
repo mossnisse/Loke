@@ -45,6 +45,8 @@ impl Diagnostics {
 		self.entries.append({.Error, code, span, message, label, {}});
 	}
 
+	warning :: proc(self: inout, span: Span, code: string, message: string) { self.entries.append({.Warning, code, span, message, "", {}}); }
+
 	/// Adds to the diagnostic reported last.
 	note :: proc(self: inout, span: Span, message: string) {
 		self.entries[self.entries.len() - 1].notes.append({span, message});

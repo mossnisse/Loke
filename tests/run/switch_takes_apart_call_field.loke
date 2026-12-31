@@ -1,0 +1,37 @@
+// A `switch` whose subject is a part of a call's result, which is in no variable: a case
+// that takes its payload apart names the fields in the subject's copy. Clang once refused
+// the code, as the fields were read from a place that there was none of.
+package main;
+
+import "core:fmt";
+
+Form :: union {
+	none,
+	name: string,
+	unary: (op: u8, operand: int),
+	move: (of: int, by: string),
+}
+Node :: struct { at: int, form: Form }
+
+make :: proc(at: int) -> Node {
+	switch (at) {
+	case 0:  return {at, .unary({1, 40})};
+	case 1:  return {at, .move({50, "moved" + "!"})};
+	case 2:  return {at, .name("named" + "!")};
+	case:    return {at, .none};
+	}
+}
+
+operand :: proc(at: int) -> int {
+	switch (make(at).form) {
+	case .unary(op, operand): return operand + int(op);
+	case .move(of, by):       return of + int(by.len());
+	case .name(name):         return int(name.len());
+	case .none:               return -1;
+	}
+}
+
+main :: proc() {
+	foreach (at in 0 ..< 4) { fmt.println(operand(at)); }
+	if (case .move(_, by) = make(1).form) { fmt.println(by); }
+}
