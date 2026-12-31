@@ -577,10 +577,12 @@ dump_expr :: proc(d: ^Checked_Dump, expr: Expr) {
 	if symbol := base.resolution.symbol; symbol != INVALID_SYMBOL {
 		fmt.sbprintf(&b, " is %s", declaration_key(c, symbol))
 	}
-	if call, is_call := expr.(^Expr_Call); is_call {
+	// Where a type is applied is not told apart, as only an alias's value is such a node.
+	if call, is_call := expr.(^Expr_Call); is_call && base.denoted_type == INVALID_TYPE {
 		write_call(d, &b, call)
 	}
-	if base.span != d.generated {
+	// The name of a generic type before its arguments, or of a method, is no value.
+	if base.span != d.generated && strings.to_string(b) != "_" {
 		add_node(d, base.span, "%s", strings.to_string(b))
 	}
 

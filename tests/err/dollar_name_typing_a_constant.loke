@@ -1,0 +1,10 @@
+// The `:` after a constant's type begins its value, so `$T` there is a name that nothing
+// binds, and has no annotation (grammar.md "Declarations").
+package main;
+
+typed: $T: 1;
+nested: []$E: 2;
+
+main :: proc() {
+	local: $U: 3;
+}

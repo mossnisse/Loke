@@ -34,6 +34,11 @@ nest_limit :: proc() -> int {
 	return min(MAX_NEST, int(stack_remaining() / (16 * 1024)))
 }
 
+// `Case` is a `case` label that begins with `$`, where a call of that is a pattern
+// (grammar.md "Switch").
+@(private = "file")
+Type_Value :: enum { None, Whole, Case }
+
 @(private = "file")
 Parser :: struct {
 	c:              ^Compiler,
@@ -50,8 +55,11 @@ Parser :: struct {
 	// or a header's that lost its `(`.
 	no_composite:   bool,
 	statement_at:   u32, // where the statement after a `.` that ends its line begins, once one does
-	// Lets a written type be the whole of a value; `parse_postfix` consumes it.
-	type_value:     bool,
+	// Where a written type may be the whole of a value; `parse_postfix` consumes it.
+	type_value:     Type_Value,
+	// In a declaration's type and in no list there, so a `:` after `$T` begins the constant's
+	// value (grammar.md "Declarations").
+	declared_type:  bool,
 	// Silences diagnostics while frames unwind from the depth limit.
 	suppress:       bool,
 	// The last `parse_error` reported nothing, so it takes no note.
@@ -1720,7 +1728,10 @@ parse_declaration :: proc(p: ^Parser, attributes: []Attribute, start: Token, in_
 	if !at(p, .Colon) && !at(p, .Assign) {
 		parse_storage_modifiers(p, d)
 		if !at(p, .Assign) {
+			outer := p.declared_type
+			p.declared_type = true
 			d.declared_type = parse_type(p)
+			p.declared_type = outer
 			if expr_has_error(d.declared_type) {
 				d.kind = .Var
 				d.has_error = true
@@ -2007,8 +2018,8 @@ parse_constant_value :: proc(p: ^Parser) -> Expr {
 		return parse_hook(p)
 	}
 	// Allow `My_Int :: int` to use a type as its value.
-	p.type_value = true
-	defer p.type_value = false
+	p.type_value = .Whole
+	defer p.type_value = .None
 	return parse_expr(p)
 }
 
@@ -2496,9 +2507,9 @@ parse_case_header :: proc(p: ^Parser) -> (pattern: Expr, subject: Expr) {
 	// design.md "Per-variant switch cases": an expanded case covers every
 	// variant, so it means nothing as the one case of a header.
 	expanded := at(p, .Dollar)
-	p.type_value = expanded
+	p.type_value = .Case if expanded else .None
 	pattern = parse_expr(p)
-	p.type_value = false
+	p.type_value = .None
 	if expanded && !expr_has_error(pattern) {
 		errorf(p.c, expr_span(pattern), "L0245", "an expanded case covers every variant, so it is written in a `switch`, not a `case` header")
 		pattern = error_expr(p, expr_span(pattern))
@@ -3187,9 +3198,9 @@ parse_switch_case :: proc(p: ^Parser) -> (entry: Switch_Case, bad_label: bool) {
 			}
 			// `$v(name)` is an expanded case with a binding, which begins as a
 			// type does.
-			p.type_value = at(p, .Dollar)
+			p.type_value = .Case if at(p, .Dollar) else .None
 			append(&values, parse_expr(p))
-			p.type_value = false
+			p.type_value = .None
 			bad_label ||= expr_has_error(values[len(values) - 1])
 			if !allow(p, .Comma) {
 				break
@@ -3505,7 +3516,7 @@ parse_unary :: proc(p: ^Parser) -> Expr {
 			return depth_exceeded(p)
 		}
 		advance(p)
-		p.type_value = false
+		p.type_value = .None
 		mutable := t.kind == .Amp && allow(p, .Mut)
 		keyword := p.last
 		operand := parse_unary(p)
@@ -3532,8 +3543,8 @@ parse_postfix :: proc(p: ^Parser) -> Expr {
 	// The tree drops the parentheses, and grammar.md `Composite_Type` has none.
 	parenthesized := at(p, .Lparen)
 	started_as_type := starts_type(current(p).kind)
-	type_allowed := p.type_value
-	p.type_value = false
+	type_value := p.type_value
+	p.type_value = .None
 	e, height := measure_height(p, parse_primary)
 	direct_type_is_expression := is_proc_literal(e)
 
@@ -3652,7 +3663,8 @@ parse_postfix :: proc(p: ^Parser) -> Expr {
 		}
 	}
 
-	is_operand := !type_allowed || spine > height && !is_expanded_case(e) || operator_follows(p)
+	is_pattern := type_value == .Case && is_expanded_case(e)
+	is_operand := type_value == .None || spine > height && !is_pattern || operator_follows(p)
 	if started_as_type && is_operand && !direct_type_is_expression && !expr_has_error(e) {
 		parse_error(
 			p,
@@ -4051,7 +4063,7 @@ parse_primary :: proc(p: ^Parser) -> Expr {
 		} else {
 			// Bracket and map types may continue into literals or conversions,
 			// and a procedure literal into a call.
-			p.type_value = kind == .Lbracket || kind == .Map || kind == .Proc
+			p.type_value = .Whole if kind == .Lbracket || kind == .Map || kind == .Proc else .None
 			inner = parse_expr(p)
 		}
 		if _, closed := expect(p, .Rparen, "L0219", "`)` to close the parenthesised expression"); !closed {
@@ -4223,7 +4235,7 @@ parse_type_or_literal :: proc(p: ^Parser) -> Expr {
 	case .Dollar:
 		advance(p)
 		name, ok := expect(p, .Ident, "L0230", "a name after `$`")
-		if allow(p, .Colon) {
+		if !p.declared_type && allow(p, .Colon) {
 			// design.md "Inferred generic parameters": the binding has no
 			// colon annotation. Consume its type to recover the signature.
 			parse_type(p)
@@ -4289,6 +4301,9 @@ parenthesized_record_value :: proc(p: ^Parser) -> Expr {
 // agrees (design.md "Anonymous records").
 @(private = "file")
 parse_anon_record_type :: proc(p: ^Parser) -> Expr {
+	outer := p.declared_type
+	p.declared_type = false
+	defer p.declared_type = outer
 	open := advance(p) // `(`
 	labelled := scans_label_list_colon(p, 0)
 	if labelled && scans_anon_union(p) {
@@ -4894,6 +4909,9 @@ parse_proc_group :: proc(p: ^Parser, lo: u32) -> Expr {
 
 @(private = "file")
 parse_parameter_list :: proc(p: ^Parser) -> ([]Parameter, bool) {
+	outer := p.declared_type
+	p.declared_type = false
+	defer p.declared_type = outer
 	if _, ok := expect(p, .Lparen, "L0211", "`(` to open the parameter list"); !ok {
 		return nil, false
 	}
@@ -5338,6 +5356,10 @@ parse_enum :: proc(p: ^Parser) -> Expr {
 		name, ok := expect_member_name(p, "L0241", "an enum member name")
 		if ok {
 			field.name = name_of(p, name)
+		} else {
+			// No member takes attributes, yet `next_body_entry` reads an `@` as an
+			// entry's start and would leave it there forever.
+			allow(p, .At)
 		}
 		if follows := peek_token(p, 1).kind; ok && at(p, .Colon) && follows != .Colon && follows != .Assign {
 			parse_error(p, span_of(p, current(p)), "L0253", "written `=`", "the value of an enum member follows `=`: `%s = value`", text_of(p, name))

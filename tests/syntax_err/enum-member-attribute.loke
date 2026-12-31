@@ -1,0 +1,7 @@
+package main;
+
+// No enum member takes attributes. The `@` is one error, and what follows is
+// read on.
+Colour :: enum { Red, @(name="green") Green, Blue }
+Empty :: enum { @(name="red") Red }
+sentinel :: proc() { }

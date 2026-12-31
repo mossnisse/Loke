@@ -1414,6 +1414,12 @@ checklist.
 
 ### Fixed
 
+- The `:` after a constant's type begins its value where the type ends in a `$` name, as in `x: $T: 1;`
+  ([Declarations](docs/grammar.md#declarations)). It was read as an annotation of `$T`; the error is now that
+  nothing binds `$T`. `-parse-only` refuses `x :: $T(a);`, as a check already did: only a `case` calls a
+  `$` name.
+- An attribute on an enum member, `Colour :: enum { Red, @(name="green") Green }`, is one `L0241`. The compiler
+  never finished reading it.
 - Completion after a `.` that ends its line lists the members where the next line begins a statement: after
   `if (r.` with a `foreach`, an `if`, a `return x;`, or an `all := true;` below it, there were
   none, as that word was read as the member and the statement was lost. `lokec` gives one error there, and reads

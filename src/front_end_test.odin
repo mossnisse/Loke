@@ -523,6 +523,14 @@ nested_typeid_keys_are_well_formed_and_distinct :: proc(t: ^testing.T) {
 		t, strings.contains(outer, fmt.tprintf(":e{{%s}}", inner)),
 		"the slice key %q does not wrap its element's key %q", outer, inner,
 	)
+
+	// A long key is a digest wherever it is met first, and not only where it is met again.
+	deep, bounded := TYPE_INT, true
+	for _ in 0 ..< 12 {
+		deep = map_of(&c, deep, deep)
+		bounded &&= len(typeid_sort_key(&c, deep)) <= SORT_KEY_LIMIT
+	}
+	testing.expect(t, bounded, "a deep type's key is longer than the limit")
 }
 
 @(test)

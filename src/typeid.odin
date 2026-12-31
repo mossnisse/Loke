@@ -346,16 +346,18 @@ bounded_sort_key :: proc(key: string) -> string {
 // stable key until the finite-size pass rejects them. A memo that can still meet one
 // is per top-level call, which keeps the sentinel out of an unrelated type's key.
 @(private = "file")
-typeid_sort_key_walk :: proc(c: ^Compiler, type: Type_Id, keys: ^Sort_Keys) -> (result: string) {
+typeid_sort_key_walk :: proc(c: ^Compiler, type: Type_Id, keys: ^Sort_Keys) -> string {
 	if key, found := keys[type]; found {
 		return key
 	}
 	keys[type] = "000:<invalid-recursive-type>"
-	defer {
-		result = bounded_sort_key(result)
-		keys[type] = result
-	}
+	key := bounded_sort_key(full_sort_key(c, type, keys))
+	keys[type] = key
+	return key
+}
 
+@(private = "file")
+full_sort_key :: proc(c: ^Compiler, type: Type_Id, keys: ^Sort_Keys) -> string {
 	// Distinct identities can share a shape (`int`, `i64`), so these key on their name.
 	if type < FIRST_DYNAMIC_TYPE {
 		return fmt.tprintf("predeclared:%s", type_name_alloc(c, type, context.temp_allocator))

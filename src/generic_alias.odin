@@ -246,7 +246,7 @@ check_alias_template :: proc(k: ^Checker, d: ^Decl, template: ^Generic_Template)
 	// Only a type constructor's application names a type by its arguments; a
 	// call that computes one, `size_of($T)` or `Index_Type($N)`, is folded once.
 	if call, is_call := body.(^Expr_Call); is_call && !alias_constructor_callee(k, call.callee) {
-		errorf(k.c, expr_span(body), "L0744", "a parametric alias names a type; a call that computes one cannot bind `$` names")
+		if !expr_has_error(body) { errorf(k.c, expr_span(body), "L0744", "a parametric alias names a type; a call that computes one cannot bind `$` names") }
 		template.rejected = true
 		return
 	}

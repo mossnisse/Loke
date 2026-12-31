@@ -1,0 +1,12 @@
+package main;
+
+// grammar.md "Switch": only a `case` calls a bare `$` name, as a pattern. The `:` after the
+// type of a constant begins its value, and annotates nothing (grammar.md "Declarations").
+called :: $T(int);
+grouped: []$T: 1;
+typed: $T: 1;
+
+main :: proc() {
+	local: $T: 1;
+}
+sentinel :: proc() {}
