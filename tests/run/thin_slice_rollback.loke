@@ -1,0 +1,44 @@
+// What the compiler in Loke tries before it is sure (self-hosting.md "Ids and tables"):
+// the signature that a generic procedure has for a call. Its defaults name constants that
+// nothing has settled yet, so each trial is dropped and made again, and what it settled is
+// kept. `main` is first, so that it is the first to ask.
+package main;
+
+import "core:fmt";
+
+main :: proc() {
+	first := scaled(4);
+	second := scaled("pears", by = 2);
+	// Tried for each member, and made for one.
+	third := pick(true);
+	fourth := pick(7);
+	fifth := pick("plums", "figs");
+	small: u8 = 9;
+	sixth := pick(small, 3);
+	again := scaled(5);
+	fmt.println(first, second, third, fourth, fifth, sixth, again);
+	fmt.println(TOTAL);
+	// The one that leaves fewer to defaults, whose `T` is found without the second.
+	fmt.println(fewer(1), one_default(2, 3));
+}
+
+scaled :: proc(value: $T, by: int = FACTOR, more: Amount = STEP) -> T {
+	copy: T = value;
+	fmt.println(by, more);
+	return copy;
+}
+
+pick :: proc{whole, any_one, any_two}
+whole :: proc(value: int, times: int = TOTAL) -> int { return value * times; }
+any_one :: proc(value: $T, limit: int = LIMIT) -> T { return value; }
+any_two :: proc(value: $T, other: T, limit: int = LIMIT) -> T { return other; }
+
+fewer :: proc{one_default, two_defaults}
+one_default :: proc(value: $T, other: $T = 0) -> T { return value; }
+two_defaults :: proc(value: int, other: int = 0, more: int = 0) -> bool { return true; }
+
+TOTAL :: FACTOR + LIMIT;
+FACTOR :: LIMIT / 10;
+Amount :: u8;
+STEP: Amount : 7;
+LIMIT :: 30;

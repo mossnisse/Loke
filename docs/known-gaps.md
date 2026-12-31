@@ -23,6 +23,22 @@ A pointer in the same place is an address in the shared object, and a slice of a
 could be one with a length. For the same reason a pointer to an element of a constant slice,
 `&L[0]` with `L :: []int{1, 2};`, is no constant (`L0341`).
 
+### Names in a generic declaration that nothing instantiates are not all checked
+
+design.md "Predeclared names" reserves `true`, `false`, and `nil` from every parameter, but a
+parameter of a generic procedure is only declared in an instance. So these are accepted until a
+call makes one, and then give `L0700` and `L0304`:
+
+```loke
+f :: proc(true: $T) {}
+g :: proc(x: $T, x: int) {}
+main :: proc() {}
+```
+
+A `$` name itself is checked at the declaration. Two of one name in `struct($T: type, $T: type)`
+are not, and the first instance reports `L0432`, that its arguments disagree. The compiler in Loke
+does the same, so that the two can be compared.
+
 ### Nested union argument expansions take exponential time to compile
 
 An argument written before a `..u` is checked once per variant (design.md "Union

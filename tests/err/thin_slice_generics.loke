@@ -1,0 +1,16 @@
+// What the compiler in Loke refuses in generic declarations and groups that nothing uses
+// (self-hosting.md "Thin slice"): a `$` name that spells a literal, each time it is written,
+// and a member of a group that is no procedure, or is there already.
+package main;
+
+main :: proc() { }
+
+named :: proc(value: $true, other: $T, more: $true) { }
+Named :: struct($nil: type) { value: int }
+
+Record :: struct($T: type) { value: T }
+LIMIT :: 30;
+BASE: u8 : 300;
+any :: proc(value: $T) { }
+whole :: proc(value: int, by: int) -> int { return value; }
+members :: proc{Record, any, LIMIT, named, whole, any, BASE, named}

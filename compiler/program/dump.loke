@@ -63,16 +63,20 @@ impl Dump {
 		});
 		declarations: [dynamic]string = {};
 		foreach (symbol in known.declared) { declarations.append(self.declaration(symbol)); }
-		instances: [dynamic]string = {};
+		instances: [dynamic](template: Symbol_Id, text: string) = {};
+		foreach (symbol, at in self.program.symbols.indexed()) {
+			if (case .applied(made) = symbol.place) { instances.append({made.template, self.declaration(Symbol_Id(at))}); }
+		}
 		// Writing one instance may name another.
-		for (at := 0; at < self.instances.len(); at += 1) { instances.append(self.record(self.instances[at])); }
+		for (at := 0; at < self.instances.len(); at += 1) {
+			text := self.record(self.instances[at]);
+			instances.append({self.template_of(self.instances[at]), text});
+		}
 
 		foreach (symbol, at in known.declared.indexed()) {
 			self.out.append(declarations[at]);
 			own: [dynamic]string_view = {};
-			foreach (text, index in instances.indexed()) {
-				if (self.template_of(self.instances[index]) == symbol) { own.append(text); }
-			}
+			foreach (instance in instances) { if (instance.template == symbol) { own.append(instance.text); } }
 			slice.sort(own[mut :]);
 			foreach (text in own) { self.out.append(source.say("  ", text)); }
 		}
@@ -139,7 +143,7 @@ impl Dump {
 
 	constant :: proc(self: inout, id: Value_Id) -> string {
 		switch (self.program.values[int(id)]) {
-		case .missing:         return "_";
+		case .missing, .refused: return "_";
 		case .boolean(known):  return source.say(known);
 		case .integer(known):  return known.to_text();
 		case .text(known):     return syntax.quoted(bounded_key(known));

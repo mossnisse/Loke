@@ -172,13 +172,17 @@ package of 100,000 lines would be checked whole after every edit.
 - A package checkpoint saves the lengths of append-only tables and the position
   in a journal of changes to older entries and indexes. Restore it by undoing
   those changes and truncating the tables.
-- A probe or tentative instance keeps its own additions and changes separate.
-  Discarding it leaves the committed tables intact. A [nested
-  commit](compiler-architecture.md#checking-and-overload-resolution) that settles
-  a file-scope declaration or checks a body for evaluation writes directly to
-  those tables. No committed entry may refer to a temporary id. Hold the
-  commit's diagnostics apart until the enclosing checks have counted their own
-  errors, then report them once.
+- A **trial** checks something whose ids and reports are then dropped, as the signature that
+  a generic procedure would have for a call. It only appends, so truncating the tables undoes
+  it, and an index loses the keys of the entries that go. It needs no journal.
+- A trial never commits. Where it needs a file-scope declaration settled, or a body checked
+  for a call at compile time, it notes that as a demand and goes on as if refused. When the
+  outermost trial has been undone, the demands are met as ordinary checking, and the trial is
+  made again. So no committed entry can refer to an id of a trial, and what a demand reports
+  is never held back. Every new round has settled a declaration or a body more than the last,
+  so they end. The Odin compiler commits [from inside a
+  probe](compiler-architecture.md#checking-and-overload-resolution) instead, and has to hold
+  the diagnostics apart and prove that nothing committed names what is dropped.
 - `Program` is what later phases read, as `^Program`. What only one phase needs is
   a private field of that phase's own record. The borrow checker then keeps what
   `test-all.ps1` searches for and `assert_program_unchanged` compares today.
@@ -385,8 +389,8 @@ in lines ported and compared a week, and write the expected length of the
 [hold on language features](#while-there-are-two-compilers) into this file
 before milestone 3 starts.
 
-Exercise [rollback](#ids-and-tables) with speculative writes before and after a
-nested commit. Try both [settling a declaration](../tests/err/declaration_settled_in_probe.loke)
+Exercise [rollback](#ids-and-tables) with speculative writes before and after what
+is to stay. Try both [settling a declaration](../tests/err/declaration_settled_in_probe.loke)
 and checking a body for a compile-time call. After rollback, use each result
 again. Its ids and dependencies must still resolve, its diagnostics must
 appear exactly once, and neither speculative write may survive.
@@ -431,9 +435,22 @@ options.
   type, a constant that does not fit, an overflow, a division by zero, and a missing `return`.
   Any other error is not ported, and nor is a copy that may be a local's last use, which
   `ownership` has to decide.
+- [Trials](../compiler/check/trials.loke) are used for calls of [generic
+  procedures](../compiler/check/generics.loke) whose `$` names are each the whole type of a
+  parameter. An [accepted program](../tests/run/thin_slice_rollback.loke) and a [rejected
+  one](../tests/err/thin_slice_rollback.loke) reach constants, and the body that one needs, first
+  from a trial. In those the body is checked for a constant that a trial asked for. No
+  construct of the slice makes a call at compile time in a trial itself, so [the tests of
+  `check`](../compiler/check/trials_test.loke) do: for each case they write to every table
+  before and after, and compare what is left with a program that made no trial. Until there is
+  `evaluate`, a constant that needs a call is refused if the body has an error, and else not
+  ported.
+- The body of an instance is checked where it is first asked for, not from a queue, since how
+  deep instances are in each other decides which program is refused. `lokec` counts them along
+  the way it first comes by each, up to 64. Past that they are not ported.
 
-Over the repository's 3,174 sources, 9,522 runs, nothing differs and 191 runs are not ported.
-Over the mutation fuzzer's 2,838 programs, 8,514 runs, nothing differs and 334 are not ported.
+Over the repository's 3,180 sources, 9,540 runs, nothing differs and 191 runs are not ported.
+Over the mutation fuzzer's 2,841 programs, 8,523 runs, nothing differs and 334 are not ported.
 `compare_test.odin` keeps both counts from rising. All of those are on files with a lexical or syntax error, which the driver checks: every file
 that Odin parses gives the same tokens and the same tree. Lexical errors, the other syntax
 errors, and `-fmt` are not ported, and belong to [milestone 2](#2-source-and-syntax).
@@ -442,19 +459,25 @@ errors, and `-fmt` are not ported, and belong to [milestone 2](#2-source-and-syn
 | --- | ---: | ---: |
 | Checking `source`, beyond its imports | 28 µs a line | 60 |
 | Checking `syntax`, beyond its imports | 33 µs a line | 60 |
-| Checking `program`, beyond its imports | 32 µs a line | 60 |
-| Checking `check`, beyond its imports | 43 µs a line | 60 |
+| Checking `program`, beyond its imports | 35 µs a line | 60 |
+| Checking `check`, beyond its imports | 46 µs a line | 60 |
 | Parsing 117,000 lines, to Odin's 158 ms (both `speed`) | 136 ms | 237 |
 
 The lines are those that are not blank. The Odin parser interns names and looks for hints as
 well, so the last row will move. The slice's checked dump takes 12 ms, to Odin's 20 ms, but Odin
 also checks every body of the libraries, so that says nothing yet about the limit of 1.5 times.
 
-Of the 2,706 programs and packages in the repository, the compiler has an answer for 25, and
+Of the 2,709 programs and packages in the repository, the compiler has an answer for 28, and
 each is Odin's. That few say little of the checker, so it was also compared on some 30,000 small
 changes to the slice's own programs, of which it answers about 8,000. They found an order, a
-suppressed error, and a hang that the corpus did not. The Odin compiler had one mistake: the key of
-a type with a long name depended on where in another key it stood. It is fixed there.
+suppressed error, and a hang that the corpus did not. Some 2,900 changes to the programs with
+trials, 800 of them answered, found that a constant with an error had lost its type, which decides
+what else is reported about it. Such changes rarely make a program of another shape: a review
+found an overload chosen wrongly, instances without end, and three errors missed. So 3,100 random
+programs of generic procedures, groups, and defaults were compared as well, 670 of them answered.
+
+The Odin compiler had one mistake: the key of a type with a long name depended on where in
+another key it stood. It is fixed there.
 
 The borrow checker refused one natural shape in the 1,800 lines of the parser: a method that reads
 `self`, given what one that changes `self` returns, as in `self.span_of(self.advance())`. The
@@ -464,7 +487,13 @@ It does: `check` needed a local about 20 times in 1,500 lines where one method t
 `self` takes what another returns. The local usually has a name worth giving. No code
 needed `core:unsafe`.
 
-Still to come, in this order: the two rollback cases; `evaluate` and `ownership`; `llvm` and `build`; the
+One shape made `check` slow to check, at 60 µs a line for all of it: a method in the middle of
+its recursion that put a table held by a record of its own back into the checker. The borrow
+analysis follows what the table may hold through every procedure that is recursive with it. A
+trial holds only lengths and flags now. So what the checker saves and restores should be plain
+numbers, or a table moved by one `exchange`.
+
+Still to come, in this order: `evaluate` and `ownership`; `llvm` and `build`; the
 borrow solver's pass; then the measurements that end the milestone.
 
 **Check:** both rollback cases pass, the slice's IR is identical, each rejected

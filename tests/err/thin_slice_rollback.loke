@@ -1,0 +1,27 @@
+// What the compiler in Loke finds wrong only while it tries something (self-hosting.md
+// "Ids and tables"). Each trial of a call's signature needs a constant settled, which is
+// refused, and `LIMIT` needs the body of `broken` checked first. Every error is reported
+// once, however often it is come by, and however many trials are dropped.
+package main;
+
+main :: proc() {
+	_ = limited(2);
+	_ = limited("pears");
+	_ = pick(3);
+	_ = pick(true);
+	_ = scaled(4);
+	_ = scaled(5, by = 6);
+	count: int = LIMIT;
+}
+
+pick :: proc{limited, whole}
+limited :: proc(value: $T, up_to: int = LIMIT) -> T { return value; }
+whole :: proc(value: int, more: string) -> int { return value; }
+scaled :: proc(value: $T, by: u8 = BASE) -> T { return value; }
+
+LIMIT :: broken();
+BASE: u8 : 300;
+
+broken :: proc() -> int {
+	return "x";
+}

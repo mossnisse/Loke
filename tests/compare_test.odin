@@ -30,7 +30,7 @@ NOT_PORTED_AT_MOST := [?]struct { run: string, corpus, mutants: int } {
 // Of the runs of phase `check` over the same, the programs that it does not answer as not
 // ported, as nearly all reach what the thin slice lacks. Raise it as the compiler grows.
 @(private = "file")
-CHECKED_AT_LEAST :: 25
+CHECKED_AT_LEAST :: 28
 
 // Builds the program at `source`, a directory, and answers where it is.
 @(private = "file")

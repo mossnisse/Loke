@@ -1,0 +1,250 @@
+package check;
+
+import "../program";
+import "../source";
+import "../syntax";
+
+// The two cases of self-hosting.md "Ids and tables": a trial that needs a declaration
+// settled, and one that needs a body checked for a call at compile time. Each writes before
+// and after it asks, and then the program is what it is where no trial was made.
+
+PROGRAM :: `package main;
+FITS: int : 300;
+BIG: u8 : 300;
+Box :: struct($A: type) { value: A }
+NUMBER :: broken();
+broken :: proc() -> int { return "x"; }
+fine :: proc() -> int { box := Box(int){value = 3}; return box.value; }
+main :: proc() { }`;
+
+Fixture :: struct { sources: source.Sources, trees: [dynamic]syntax.Tree, program: program.Program }
+
+fixture :: proc(text: string = PROGRAM) -> Fixture {
+	made := Fixture{program = program.empty()};
+	reports := source.Diagnostics{};
+	file := made.sources.add("a.loke", text.clone());
+	tokens, _ := syntax.lex(file, made.sources.get(file).text, inout reports);
+	made.trees.append(syntax.parse(file, made.sources.get(file).text, tokens, inout reports));
+	assert(!reports.failed() && reports.missing == .none);
+	name := made.program.names.intern("main");
+	_ = made.program.add_package({name = name, files = {{source = file, tree = 0}}});
+	return made;
+}
+
+HOME :: program.Package_Id(1);
+
+checker_of :: proc(from: inout Fixture) -> Checker {
+	made := Checker{sources = &from.sources, trees = from.trees[:], program = exchange(inout from.program, program.empty())};
+	made.declare_package(HOME);
+	made.here = {package = HOME, body = program.new_body(program.Symbol_Id(0), {})};
+	return made;
+}
+
+impl Checker {
+	declared :: proc(self: inout, name: string_view) -> program.Symbol_Id {
+		id := self.program.names.intern(name);
+		return self.program.declared(HOME, id);
+	}
+
+	// The node of the call that the constant `name` is given.
+	call_in :: proc(self: inout, name: string_view) -> Checked(program.Node) {
+		symbol := self.declared(name);
+		site := self.site(symbol) or_else return .err({});
+		declaration := self.tree().stmt(site.statement).as(.declaration) or_else return .err({});
+		value := self.tree().expr_list(declaration.values)[0];
+		node := self.expression(value) or_return;
+		return self.here.body.node(node);
+	}
+
+	// Adds to every table, and to what is found by a key, and reports. The first time in a
+	// trial, when `at` is zero, no key may be known.
+	speculate :: proc(self: inout, at: int) {
+		kept, old := self.program.mark(), self.here.body.mark();
+		template := self.declared("Box");
+		value := self.program.add_value(.integer({}));
+		pointer := self.program.shaped(.pointer({false, program.INT}));
+		assert(at > 0 || int(pointer) == self.program.types.len() - 1);
+		record := self.program.instance_type(template, []program.Type_Id{program.U8});
+		assert(record.made == (at == 0));
+		applied := self.program.instance_procedure(template, []program.Type_Id{record.type});
+		assert(applied.made == (at == 0));
+		signature := self.program.procedure_type([]program.Parameter_Type{{type = record.type}}, record.type, applied.procedure);
+		assert(at > 0 || int(signature) == self.program.types.len() - 1);
+		length := self.program.add_symbol({place = .member(record.type), meaning = .procedure({type = signature})});
+		self.program.lengths[record.type] = length;
+		_ = program.listed(inout self.program.value_lists, []program.Value_Id{value});
+		_ = program.listed(inout self.program.symbol_lists, []program.Symbol_Id{length});
+		self.program.add_body(program.new_body(length, {}));
+		node := self.add({}, record.type, .literal, value);
+		nodes := program.listed(inout self.here.body.node_lists, []program.Node_Id{node});
+		locals := program.listed(inout self.here.body.locals, []program.Symbol_Id{length});
+		statement := self.here.body.add_statement(.declare({locals, nodes}), {});
+		_ = program.listed(inout self.here.body.statement_lists, []program.Statement_Id{statement});
+		_ = program.listed(inout self.here.body.elements, []program.Element{{value = node}});
+		_ = program.listed(inout self.here.body.orders, []u32{0});
+		self.mention({}, record.type, length);
+		_ = self.refuse({}, "L0310", "only tried");
+
+		// Every table has to grow, or its rollback is not tested. What has a key is there
+		// after the first time.
+		made, body := self.program.mark(), self.here.body.mark();
+		assert(made.symbols > kept.symbols && made.values > kept.values && made.bodies > kept.bodies);
+		assert(made.symbol_lists > kept.symbol_lists && made.value_lists > kept.value_lists);
+		assert(at > 0 || made.types > kept.types && made.type_lists > kept.type_lists && made.parameter_types > kept.parameter_types);
+		assert(body.nodes > old.nodes && body.node_lists > old.node_lists && body.mentions > old.mentions);
+		assert(body.statements > old.statements && body.statement_spans > old.statement_spans && body.statement_lists > old.statement_lists);
+		assert(body.locals > old.locals && body.elements > old.elements && body.orders > old.orders);
+	}
+
+	reported :: proc(self: ^, code: string_view) -> int {
+		count := 0;
+		foreach (entry in self.reports.entries) { if (entry.code == code) { count += 1; } }
+		return count;
+	}
+
+	// Nothing that was only tried is left, beside `other`, which did the same without.
+	assert_same :: proc(self: inout, other: inout Checker) {
+		assert(self.program.mark() == other.program.mark());
+		assert(self.here.body.mark() == other.here.body.mark());
+		assert(self.program.lengths.len() == 0);
+		assert(!self.here.failed && self.trials == 0 && self.demands.len() == 0);
+		assert(self.reports.missing == .none && self.reports.entries.len() == other.reports.entries.len());
+		assert(program.dump(&self.program) == program.dump(&other.program));
+		// The keys are gone with what they found.
+		trial := self.begin();
+		self.speculate(0);
+		assert(!self.end(&trial));
+		assert(self.program.mark() == other.program.mark() && self.here.body.mark() == other.here.body.mark());
+	}
+}
+
+@(test)
+a_trial_settles_a_declaration_and_keeps_nothing_else :: proc() {
+	files, plain_files := fixture(), fixture();
+	checker, plain := checker_of(inout files), checker_of(inout plain_files);
+	fits, big := checker.declared("FITS"), checker.declared("BIG");
+	_ = plain.known(fits, {});
+	_ = plain.known(big, {});
+
+	rounds := 0;
+	for (;;) {
+		trial := checker.begin();
+		checker.speculate(0);
+		known := checker.settled(fits, {});
+		refused := checker.known(big, {});
+		checker.speculate(1);
+		// The first round finds neither, and settles nothing itself.
+		assert((known.as(.ok) != .none) == (rounds == 1) && (refused.as(.ok) != .none) == (rounds == 1));
+		assert(checker.demands.len() == (2 if rounds == 0 else 0) && checker.reported("L0352") == rounds);
+		rounds += 1;
+		if (!checker.end(&trial)) { break; }
+		assert(rounds == 1);
+	}
+	assert(rounds == 2 && checker.reported("L0352") == 1 && checker.reported("L0310") == 0);
+	checker.assert_same(inout plain);
+
+	// Its ids hold, and asking again reports nothing.
+	meaning := checker.settled(fits, {}) or_else program.Meaning{};
+	if (case .constant(constant) = meaning) {
+		assert(constant.type == program.INT && checker.integer(constant.value).to_text() == "300");
+	} else { assert(false); }
+	again := checker.known(big, {}) or_else program.Meaning{};
+	if (case .refused(held) = again) { assert(held == program.U8 && checker.reported("L0352") == 1); } else { assert(false); }
+}
+
+@(test)
+a_trial_checks_a_body_and_keeps_nothing_else :: proc() {
+	files, plain_files := fixture(), fixture();
+	checker, plain := checker_of(inout files), checker_of(inout plain_files);
+	broken := checker.declared("broken");
+	fine := checker.declared("fine");
+	foreach (id in []program.Symbol_Id{broken, fine}) {
+		_ = plain.settled(id, {});
+		plain.check_body(id);
+	}
+
+	rounds := 0;
+	for (;;) {
+		trial := checker.begin();
+		checker.speculate(0);
+		if (case .ok(call) = checker.call_in("NUMBER")) { _ = checker.computed(call); }
+		_ = checker.settled(fine, {});
+		if (checker.bodies.find(fine) == .none) { checker.demands.append(.body(fine)); }
+		checker.speculate(1);
+		// First the declaration, then the body that only its call needs, then the answer.
+		assert((checker.bodies.find(broken) != .none) == (rounds > 1));
+		assert(checker.reported("L0344") == (1 if rounds > 1 else 0));
+		rounds += 1;
+		if (!checker.end(&trial)) { break; }
+	}
+	assert(rounds == 3 && checker.body_failed(broken) && !checker.body_failed(fine));
+	assert(checker.reported("L0310") == 1 && checker.reported("L0344") == 0);
+	checker.assert_same(inout plain);
+
+	// Used again: the body is not checked again, and its error is not reported again.
+	checker.check_body(broken);
+	again := checker.call_in("NUMBER");
+	if (case .ok(call) = again) { _ = checker.computed(call); } else { assert(false); }
+	assert(checker.reported("L0310") == 1 && checker.reported("L0344") == 1);
+	assert(checker.program.mark().bodies == plain.program.mark().bodies);
+}
+
+@(test)
+a_trial_in_a_trial_leaves_what_it_needs_to_the_outer_one :: proc() {
+	files, plain_files := fixture(), fixture();
+	checker, plain := checker_of(inout files), checker_of(inout plain_files);
+	big := checker.declared("BIG");
+	_ = plain.known(big, {});
+
+	rounds := 0;
+	for (;;) {
+		outer := checker.begin();
+		checker.speculate(0);
+		inner := checker.begin();
+		checker.speculate(1);
+		_ = checker.known(big, {});
+		assert(!checker.end(&inner));
+		assert(checker.demands.len() == (1 if rounds == 0 else 0));
+		// What the outer one wrote is still there.
+		checker.speculate(2);
+		assert(checker.reported("L0310") == 2 && checker.here.failed);
+		rounds += 1;
+		if (!checker.end(&outer)) { break; }
+	}
+	assert(rounds == 2 && checker.reported("L0352") == 1);
+	checker.assert_same(inout plain);
+}
+
+// How deep an instance is counts from the call that began it, and not from the first that
+// comes by: `lokec` checks each where it is asked for.
+@(test)
+instances_without_end_are_not_ported :: proc() {
+	assert(is_lacking("grow :: proc(x: $T) { grow(map[int]T{}); } main :: proc() { grow(1); }"));
+	assert(is_lacking("grow :: proc(x: $T) { grow(map[int]T{}); grow(map[u8]T{}); } main :: proc() { grow(1); }"));
+	assert(!is_lacking("f :: proc(x: $T) { g(true); g(x); } g :: proc(x: $T) { f(x); } main :: proc() { f(1); }"));
+	assert(!is_lacking(chain(64)) && is_lacking(chain(65)));
+}
+
+// `N` is still being settled when the body that it needs asks for it, first reached from a
+// trial or not.
+@(test)
+a_constant_that_its_own_body_reads_is_not_refused_yet :: proc() {
+	broken := "N :: broken(); broken :: proc() -> int { bad: int = \"x\"; return N; }";
+	assert(is_lacking(source.say(broken, "main :: proc() { }")));
+	assert(is_lacking(source.say("main :: proc() { f(1); } f :: proc(x: $T, n: int = N) { }", broken)));
+}
+
+// `length` generic procedures, each calling the next.
+chain :: proc(length: int) -> string {
+	text := "main :: proc() { c1(1); }\n";
+	for (at := 1; at < length; at += 1) { text = source.say(text, "c", at, " :: proc(x: $T) { c", at + 1, "(x); }\n"); }
+	return source.say(text, "c", length, " :: proc(x: $T) { }\n");
+}
+
+// Whether something in the program `text` is not ported.
+is_lacking :: proc(text: string) -> bool {
+	files := fixture(source.say("package main;\n", text));
+	reports := source.Diagnostics{};
+	check_package(&files.sources, files.trees[:], inout files.program, HOME, inout reports);
+	return reports.missing != .none;
+}

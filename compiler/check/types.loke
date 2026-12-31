@@ -5,9 +5,13 @@ import "../program";
 import "../source";
 import "../syntax";
 
-// How many declarations and instances may wait for each other.
+// How many instances may each be asked for by the one before, and how many there may be.
+// `lokec` has the same limit of the first, but here the declarations between them count as
+// well, and it has twice the second. So what is within these is within its own.
 @(private)
-MAX_SETTLING :: 200;
+MAX_DEPTH :: 64;
+@(private)
+MAX_INSTANCES :: 32768;
 
 impl Checker {
 	// The type that the syntax `id` names, which is noted.
@@ -39,6 +43,10 @@ impl Checker {
 			// One of its own is reported as not ported where it is declared.
 			if (!site.plain) { return .err(self.lacks(span, "an interface with attributes")); }
 			return made;
+		case .generic(name):
+			// What it stands for in an instance.
+			symbol := self.lookup(name) or_return;
+			return self.denoted(self.program.symbol(symbol).meaning);
 		case .call(callee, arguments): return self.applied_type(span, callee, arguments);
 		case: return .err(self.lacks(span, "this kind of type"));
 		}
@@ -78,7 +86,7 @@ impl Checker {
 			if (self.package_at(id) != .none) { return program.Symbol_Id(0); }
 			symbol := self.lookup(span) or_else return program.Symbol_Id(0);
 			meaning := self.settled(symbol, span) or_else return program.Symbol_Id(0);
-			if (case .template = meaning) { return symbol; }
+			if (case .template = meaning) { return symbol if self.procedure_literal(symbol) == .none else program.Symbol_Id(0); }
 		}
 		return program.Symbol_Id(0);
 	}
@@ -88,6 +96,10 @@ impl Checker {
 	settle_record :: proc(self: inout, id: program.Symbol_Id, definition: syntax.Definition) -> Status(Refused) {
 		if (definition.conditions.count > 0) { return .err(self.lacks(self.program.symbol(id).span, "a `where` clause")); }
 		if (definition.generics.count > 0) {
+			foreach (group in syntax.part(self.tree().fields[:], definition.generics)) {
+				foreach (name in self.tree().names(group.names)) { self.check_generic_name(name); }
+				if (self.tree().expr(group.type).as(.type) == .none) { return .err(self.lacks(group.span, "a generic parameter that is no `type`")); }
+			}
 			self.program.settle(id, .template);
 			return;
 		}
@@ -139,6 +151,30 @@ impl Checker {
 		return made;
 	}
 
+	// Whether one more instance may be made here. Where one may not, none is after it, as
+	// each of those around could ask for others.
+	room :: proc(self: inout, span: source.Span) -> Status(Refused) {
+		if (self.settling.len() >= MAX_DEPTH) { self.instances = MAX_INSTANCES; }
+		if (self.instances >= MAX_INSTANCES) { return .err(self.lacks(span, "this many instances, or this deep in each other")); }
+		return;
+	}
+
+	// Refuses a `$` name that spells a literal (design.md "Predeclared names"). What has it
+	// is a generic declaration all the same, but no use of it is ported.
+	check_generic_name :: proc(self: inout, name: source.Span) {
+		if (!self.is_reserved(name)) { return; }
+		if (self.text(name) == "_") {
+			_ = self.lacks(name, "a `$` name that is `_`");
+		} else {
+			_ = self.refuse(name, "L0700", source.say("`", self.text(name), "` spells a literal, so it cannot be declared"));
+		}
+	}
+
+	no_literal :: proc(self: inout, names: []source.Span, span: source.Span) -> Status(Refused) {
+		foreach (name in names) { if (self.is_reserved(name)) { return .err(self.lacks(span, "this use of a declaration with an error")); } }
+		return;
+	}
+
 	instance :: proc(self: inout, template: program.Symbol_Id, arguments: []program.Type_Id, span: source.Span) -> Checked(program.Type_Id) {
 		site := self.site(template) or_else return .err({});
 		tree := &self.trees[int(site.tree)];
@@ -147,14 +183,15 @@ impl Checker {
 		definition := tree.expr(value).as(.struct) or_else return .err(self.lacks(span, "a generic procedure here"));
 		names: [dynamic]source.Span = {};
 		foreach (group in syntax.part(tree.fields[:], definition.generics)) {
-			if (tree.expr(group.type).as(.type) == .none) { return .err(self.lacks(group.span, "a generic parameter that is no `type`")); }
 			foreach (name in tree.names(group.names)) { names.append(name); }
 		}
 		if (names.len() != arguments.len()) { return .err(self.lacks(span, "another number of generic arguments")); }
-		if (self.settling.len() >= MAX_SETTLING) { return .err(self.lacks(span, "instances this deep in each other")); }
+		self.no_literal(names[:], span) or_return;
+		self.room(span) or_return;
 		made := self.program.instance_type(template, arguments);
 		if (!made.made) { return made.type; }
-		outer := exchange(inout self.here, Location{package = self.program.symbol(template).package, tree = site.tree});
+		self.instances += 1;
+		outer := exchange(inout self.here, self.location_of(template));
 		foreach (name, at in names.indexed()) {
 			bound := self.name(name);
 			symbol := self.program.add_symbol({name = bound, span = name, package = self.here.package, meaning = .type(arguments[at])});

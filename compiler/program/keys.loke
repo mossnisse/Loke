@@ -51,7 +51,7 @@ impl Keys {
 		case .dyn(viewed): return source.say("dyn:false:", self.declared(viewed));
 		case .struct(known):
 			if (known.template == Symbol_Id(0)) { return source.say("nominal:", self.declared(known.symbol)); }
-			return source.say("instance:", self.instance(known));
+			return source.say("instance:", self.application(known.template, known.arguments));
 		case .procedure: return source.say("procedure:", self.program.type_name(id));
 		}
 	}
@@ -65,7 +65,9 @@ impl Keys {
 		case .body:          return source.say(key, self.site(symbol));
 		case .instance(owner):
 			known := self.program.struct_type(owner) or_else return key;
-			return source.say(key, self.site(symbol), ":in{", self.instance(known), "}");
+			return source.say(key, self.site(symbol), ":in{", self.application(known.template, known.arguments), "}");
+		case .within(owner): return source.say(key, self.site(symbol), ":in{", self.declared(owner), "}");
+		case .applied(made): return self.application(made.template, made.arguments);
 		}
 	}
 
@@ -78,9 +80,9 @@ impl Keys {
 	}
 
 	@(private)
-	instance :: proc(self: inout, of: Struct_Type) -> string {
-		key := self.declared(of.template);
-		foreach (argument in syntax.part(self.program.type_lists[:], of.arguments)) { key = source.say(key, ":t{", self.type(argument), "}"); }
+	application :: proc(self: inout, template: Symbol_Id, arguments: Range) -> string {
+		key := self.declared(template);
+		foreach (argument in syntax.part(self.program.type_lists[:], arguments)) { key = source.say(key, ":t{", self.type(argument), "}"); }
 		return key;
 	}
 }

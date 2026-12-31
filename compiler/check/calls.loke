@@ -11,9 +11,10 @@ import "../syntax";
 Written :: struct { span: source.Span, name: program.Name_Id, mode: syntax.Argument_Mode, value: syntax.Expr_Id, node: program.Node_Id }
 
 /// A procedure that a call may be of, and how well it takes each argument, best first
-/// (design.md "Operator lookup and overload resolution").
+/// (design.md "Operator lookup and overload resolution"). `arguments` are what the `$`
+/// names of a generic one stand for.
 @(private)
-Candidate :: struct { procedure: program.Symbol_Id, ranks: [dynamic]int, omitted: int }
+Candidate :: struct { procedure: program.Symbol_Id, arguments: [dynamic]program.Type_Id, ranks: [dynamic]int, omitted: int }
 
 @(private)
 EXACT :: 0;
@@ -52,6 +53,9 @@ impl Checker {
 		switch (self.settled(called, span) or_return) {
 		case .procedure:
 		case .group(members): called = self.chosen(node.span, members, inout written) or_return;
+		case .template:
+			alone := program.listed(inout self.program.symbol_lists, []program.Symbol_Id{called});
+			called = self.chosen(node.span, alone, inout written) or_return;
 		case: return .err(self.lacks(span, "a call of what is no procedure"));
 		}
 		self.mention(span, self.program.type_of(called), called);
@@ -66,10 +70,10 @@ impl Checker {
 		if (written.len() == 0 && self.text(member) == "len" && self.program.type(held).as(.map) != .none) {
 			// The compiler's own, one for each type.
 			length := program.Symbol_Id(0);
-			if (case .some(known) = self.lengths.find(held)) { length = known^; } else {
+			if (case .some(known) = self.program.lengths.find(held)) { length = known^; } else {
 				signature := self.program.procedure_type([]program.Parameter_Type{{mode = .Borrow, type = held}}, program.INT, program.Symbol_Id(0));
 				length = self.program.add_symbol({name = name, place = .member(held), meaning = .procedure({type = signature})});
-				self.lengths[held] = length;
+				self.program.lengths[held] = length;
 			}
 			self.mention(span, self.program.type_of(length), length);
 			receiver := self.here.body.wrap(of, held, .borrow({false, of}));
@@ -95,38 +99,49 @@ impl Checker {
 			member := syntax.part(self.program.symbol_lists[:], members)[at];
 			if (case .some(candidate) = self.candidate(member, written[:], span) or_return) { viable.append(candidate.clone()); }
 		}
-		best: [dynamic]program.Symbol_Id = {};
+		best: [dynamic]Candidate = {};
 		foreach (one in viable) {
 			beaten := false;
 			foreach (other in viable) { beaten = beaten || other.better(one); }
-			if (!beaten) { best.append(one.procedure); }
+			if (!beaten) { best.append(one.clone()); }
 		}
 		if (best.len() != 1) { return .err(self.lacks(span, "a call that no one overload takes best")); }
-		return best[0];
+		return self.instance_of(&best[0], span);
 	}
 
 	// `member` with its ranks, or none where it does not take the arguments.
 	candidate :: proc(self: inout, member: program.Symbol_Id, written: []Written, span: source.Span) -> Checked(Option(Candidate)) {
-		procedure := self.program.symbol(member).meaning.as(.procedure) or_else return .ok(.none);
-		made := Candidate{procedure = member};
+		switch (self.program.symbol(member).meaning) {
+		case .template: return self.tried(member, written, span);
+		case .procedure(procedure):
+			made := self.fitted(procedure.parameters, written, span) or_return or_else return .ok(.none);
+			made.procedure = member;
+			return .ok(.some(made));
+		case: return .ok(.none);
+		}
+	}
+
+	// How well the `parameters` take the arguments, or none where they do not.
+	fitted :: proc(self: inout, parameters: syntax.Range, written: []Written, span: source.Span) -> Checked(Option(Candidate)) {
+		made := Candidate{};
 		filled: [dynamic]bool = {};
-		filled.resize(int(procedure.parameters.count));
+		filled.resize(int(parameters.count));
 		named := false;
 		foreach (argument, index in written.indexed()) {
 			slot := index;
 			if (argument.name != program.Name_Id(0)) {
 				named = true;
-				slot = self.slot_named(procedure.parameters, argument.name) or_else return .ok(.none);
+				slot = self.slot_named(parameters, argument.name) or_else return .ok(.none);
 			} else if (named) { return .ok(.none); }
 			if (slot >= filled.len() || filled[slot]) { return .ok(.none); }
 			filled[slot] = true;
-			parameter := self.parameter(procedure.parameters, slot);
+			parameter := self.parameter(parameters, slot);
 			if (parameter.mode == .Variadic) { return .err(self.lacks(span, "a variadic procedure in a group")); }
 			made.ranks.append((self.rank(argument, parameter) or_return) or_else return .ok(.none));
 		}
 		foreach (is_filled, slot in filled.indexed()) {
 			if (is_filled) { continue; }
-			if (self.parameter(procedure.parameters, slot).default == program.Value_Id(0)) { return .ok(.none); }
+			if (self.parameter(parameters, slot).default == program.Value_Id(0)) { return .ok(.none); }
 			made.omitted += 1;
 		}
 		return .ok(.some(made));
@@ -251,13 +266,14 @@ impl Checker {
 
 impl Candidate {
 	// Whether this one takes no argument worse than `other`, and one better or, where all
-	// are alike, leaves fewer parameters to their defaults.
+	// are alike, leaves fewer parameters to their defaults, or then is not generic.
 	better :: proc(self: ^, other: Candidate) -> bool {
 		wins := false;
 		foreach (rank, at in self.ranks.indexed()) {
 			if (rank > other.ranks[at]) { return false; }
 			wins = wins || rank < other.ranks[at];
 		}
-		return wins || self.omitted < other.omitted;
+		if (wins || self.omitted != other.omitted) { return wins || self.omitted < other.omitted; }
+		return self.arguments.len() == 0 && other.arguments.len() > 0;
 	}
 }

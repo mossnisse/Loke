@@ -124,24 +124,46 @@ impl Program {
 
 	/// The one type of procedures of this signature.
 	procedure_type :: proc(self: inout, parameters: []Parameter_Type, result: Type_Id, contract: Symbol_Id) -> Type_Id {
-		key: strings.String_Builder = {};
-		key.append(source.say(u32(result), " ", u32(contract)));
-		foreach (parameter in parameters) { key.append(source.say(" ", u32(parameter.type), parameter.mode)); }
-		if (case .some(known) = self.signatures.find(key.view())) { return known^; }
+		key := signature_key(parameters, result, contract);
+		if (case .some(known) = self.signatures.find(key)) { return known^; }
 		written := listed(inout self.parameter_types, parameters);
 		made := self.add_type(.procedure({written, result, contract}));
-		self.signatures[key.finish()] = made;
+		self.signatures[key] = made;
 		return made;
 	}
 
 	/// The record that `template` is with `arguments`, and whether it was made just now,
 	/// when its fields are the caller's to settle.
 	instance_type :: proc(self: inout, template: Symbol_Id, arguments: []Type_Id) -> (type: Type_Id, made: bool) {
-		key: strings.String_Builder = {};
-		key.append(source.say(u32(template)));
-		foreach (argument in arguments) { key.append(source.say(" ", u32(argument))); }
-		if (case .some(known) = self.instances.find(key.view())) { return {known^, false}; }
+		key := application_key(template, arguments);
+		if (case .some(known) = self.instances.find(key)) { return {known^, false}; }
 		made := self.add_type(.missing);
+		symbol := self.symbol(template);
+		symbol.name = self.application_name(template, arguments);
+		symbol.place = .instance(made);
+		symbol.meaning = .type(made);
+		self.types[int(made)] = .struct({self.add_symbol(symbol), {}, template, listed(inout self.type_lists, arguments)});
+		self.instances[key] = made;
+		return {made, true};
+	}
+
+	/// The procedure that `template` is with `arguments`, and whether it was made just now,
+	/// when what it is is the caller's to settle.
+	instance_procedure :: proc(self: inout, template: Symbol_Id, arguments: []Type_Id) -> (procedure: Symbol_Id, made: bool) {
+		key := application_key(template, arguments);
+		if (case .some(known) = self.applications.find(key)) { return {known^, false}; }
+		symbol := self.symbol(template);
+		symbol.name = self.application_name(template, arguments);
+		symbol.place = .applied({template, listed(inout self.type_lists, arguments)});
+		symbol.meaning = .unsettled;
+		made := self.add_symbol(symbol);
+		self.applications[key] = made;
+		return {made, true};
+	}
+
+	// `Table(string, int)`.
+	@(private)
+	application_name :: proc(self: inout, template: Symbol_Id, arguments: []Type_Id) -> Name_Id {
 		name: strings.String_Builder = {};
 		name.append(self.name_of(template));
 		foreach (argument, at in arguments.indexed()) {
@@ -149,13 +171,7 @@ impl Program {
 			name.append(self.type_name(argument));
 		}
 		name.append(")");
-		symbol := self.symbol(template);
-		symbol.name = self.names.intern(name.view());
-		symbol.place = .instance(made);
-		symbol.meaning = .type(made);
-		self.types[int(made)] = .struct({self.add_symbol(symbol), {}, template, listed(inout self.type_lists, arguments)});
-		self.instances[key.finish()] = made;
-		return {made, true};
+		return self.names.intern(name.view());
 	}
 
 	@(private)
@@ -199,6 +215,13 @@ impl Program {
 	is_unfixed :: proc(self: ^, id: Type_Id) -> bool {
 		if (case .basic(basic) = self.type(id)) { return basic.unfixed; }
 		return false;
+	}
+
+	/// The type a constant has where nothing asks for one (design.md "Unfixed constants").
+	default_type :: proc(self: ^, id: Type_Id) -> Type_Id {
+		if (!self.is_unfixed(id)) { return id; }
+		if (self.is_class(id, .Integer)) { return INT; }
+		return BOOL if self.is_class(id, .Bool) else STRING;
 	}
 
 	struct_type :: proc(self: ^, id: Type_Id) -> Option(Struct_Type) {
@@ -310,6 +333,23 @@ impl Program {
 	}
 }
 
+// What tells one signature, or one application of a generic declaration, from others.
+@(private)
+signature_key :: proc(parameters: []Parameter_Type, result: Type_Id, contract: Symbol_Id) -> string {
+	key: strings.String_Builder = {};
+	key.append(source.say(u32(result), " ", u32(contract)));
+	foreach (parameter in parameters) { key.append(source.say(" ", u32(parameter.type), parameter.mode)); }
+	return key.finish();
+}
+
+@(private)
+application_key :: proc(template: Symbol_Id, arguments: []Type_Id) -> string {
+	key: strings.String_Builder = {};
+	key.append(source.say(u32(template)));
+	foreach (argument in arguments) { key.append(source.say(" ", u32(argument))); }
+	return key.finish();
+}
+
 impl Layout {
 	/// Puts `part` after what is there and answers where it begins.
 	add :: proc(self: inout, part: Layout) -> u64 {
@@ -328,4 +368,9 @@ listed :: proc(table: inout [dynamic]$T, items: []T) -> Range {
 	from := table.len();
 	foreach (item in items) { table.append(item); }
 	return {from = u32(from), count = u32(items.len())};
+}
+
+/// Drops the entries of `table` from `length` on.
+cut :: proc(table: inout [dynamic]$T, length: int) {
+	for (table.len() > length) { _ = table.pop(); }
 }

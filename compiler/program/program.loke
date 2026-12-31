@@ -31,6 +31,8 @@ Value :: union {
 	zero,
 	/// A record's fields, in their order.
 	aggregate: Range,
+	/// That of a declaration which was refused. Only what is reported may hold one.
+	refused,
 }
 
 /// What tells two declarations of one name in one package apart.
@@ -41,6 +43,10 @@ Place :: union {
 	body,
 	/// In what this instance of a generic record is.
 	instance: Type_Id,
+	/// In the body of this instance of a generic procedure, where its span says.
+	within: Symbol_Id,
+	/// It is the instance of the generic procedure `template` for `arguments`.
+	applied: (template: Symbol_Id, arguments: Range),
 	/// Among the members of this type.
 	member: Type_Id,
 }
@@ -58,8 +64,9 @@ Symbol :: struct {
 Meaning :: union {
 	/// Declared, and not settled yet.
 	unsettled,
-	/// What it is was not found out, and the reason is among the reports.
-	refused,
+	/// What it is was not found out, and the reason is among the reports. It was to be of
+	/// this type, where that is known.
+	refused: Type_Id,
 	package: Package_Id,
 	type: Type_Id,
 	constant: (type: Type_Id, value: Value_Id),
@@ -115,7 +122,14 @@ Program :: struct {
 	signatures:      map[string]Type_Id,
 	@(private)
 	instances:       map[string]Type_Id,
+	@(private)
+	applications:    map[string]Symbol_Id,
+	/// The `len` of each type of map.
+	lengths:         map[Type_Id]Symbol_Id,
 }
+
+/// How long each table was, which `restore` goes back to.
+Mark :: struct { types, symbols, values, bodies, symbol_lists, type_lists, value_lists, parameter_types: int }
 
 /// A program without packages.
 empty :: proc() -> Program {
@@ -171,6 +185,52 @@ impl Program {
 	}
 
 	add_body :: proc(self: inout, @(escape=stored) body: move Body) { self.bodies.append(move(body)); }
+
+	// --------------------------------------------------------- trials --
+
+	mark :: proc(self: ^) -> Mark {
+		return {
+			types = self.types.len(), symbols = self.symbols.len(), values = self.values.len(), bodies = self.bodies.len(),
+			symbol_lists = self.symbol_lists.len(), type_lists = self.type_lists.len(), value_lists = self.value_lists.len(),
+			parameter_types = self.parameter_types.len(),
+		};
+	}
+
+	/// Drops everything added since `mark`, which what was there before must not name
+	/// (self-hosting.md "Ids and tables"). A name stays, as it says nothing but its text.
+	restore :: proc(self: inout, mark: Mark) {
+		// The indexes first, whose keys are found in the tables.
+		foreach (at in mark.types ..< self.types.len()) {
+			dropped := self.types[at];
+			switch (dropped) {
+			case .struct(known):
+				if (known.template == Symbol_Id(0)) { continue; }
+				key := application_key(known.template, syntax.part(self.type_lists[:], known.arguments));
+				_ = self.instances.remove(key);
+			case .procedure(known):
+				key := signature_key(self.parameters_of(Type_Id(at)), known.result, known.contract);
+				_ = self.signatures.remove(key);
+			case: _ = self.shapes.remove(dropped);
+			}
+		}
+		foreach (at in mark.symbols ..< self.symbols.len()) {
+			switch (self.symbols[at].place) {
+			case .member(of): _ = self.lengths.remove(of);
+			case .applied(made):
+				key := application_key(made.template, syntax.part(self.type_lists[:], made.arguments));
+				_ = self.applications.remove(key);
+			case:
+			}
+		}
+		cut(inout self.types, mark.types);
+		cut(inout self.symbols, mark.symbols);
+		cut(inout self.values, mark.values);
+		cut(inout self.bodies, mark.bodies);
+		cut(inout self.symbol_lists, mark.symbol_lists);
+		cut(inout self.type_lists, mark.type_lists);
+		cut(inout self.value_lists, mark.value_lists);
+		cut(inout self.parameter_types, mark.parameter_types);
+	}
 
 	/// The type of what `id` names, or zero where it has none.
 	type_of :: proc(self: ^, id: Symbol_Id) -> Type_Id {

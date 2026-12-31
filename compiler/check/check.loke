@@ -4,8 +4,9 @@
 	bodies").
 
 	The thin slice is here so far (self-hosting.md "Thin slice"): integers, `bool` and
-	text, records and their instances, maps, procedures and groups of them, and the
-	statements of a body without `foreach` and `switch`. The rest is reported as not ported.
+	text, records, maps, procedures and groups of them, the instances of records and of
+	procedures over types, and the statements of a body without `foreach` and `switch`.
+	The rest is reported as not ported.
 */
 @(public)
 package check;
@@ -59,6 +60,10 @@ Location :: struct {
 	defers:  Option(int),
 	/// Checking what a `return` returns.
 	returns: bool,
+	/// The instance of a generic procedure whose body it is, if it is one.
+	within:  program.Symbol_Id,
+	/// An error was reported here.
+	failed:  bool,
 	copies:  [dynamic]Open_Copy,
 }
 
@@ -75,10 +80,17 @@ Checker :: struct {
 	reports:  source.Diagnostics,
 	/// Of each symbol at file scope.
 	sites:    map[program.Symbol_Id]Site,
-	/// Those being settled now, from the outermost.
+	/// Those being settled now, from the outermost, or whose signature is tried.
 	settling: [dynamic]program.Symbol_Id,
-	/// The `len` of each type of map.
-	lengths:  map[program.Type_Id]program.Symbol_Id,
+	/// Of each procedure whose body was asked for.
+	bodies:   map[program.Symbol_Id]Body_State,
+	/// How many instances were made.
+	instances: int,
+	/// What the `$` names of each instance of a generic procedure stand for.
+	applied:  map[program.Symbol_Id][dynamic]Local,
+	/// How many trials are being made, each in the one before, and what they need.
+	trials:   int,
+	demands:  [dynamic]Demand,
 	here:     Location,
 }
 
@@ -96,6 +108,7 @@ impl Checker {
 	}
 
 	refuse :: proc(self: inout, span: source.Span, code: string, message: string) -> Refused {
+		self.here.failed = true;
 		self.reports.error(span, code, message);
 		return {};
 	}
@@ -157,8 +170,11 @@ impl Checker {
 			self.only_ported_items();
 		}
 		declared := self.program.package(id).declared.clone();
-		foreach (symbol in declared) { _ = self.settled(symbol, self.program.symbol(symbol).span); }
-		foreach (symbol in declared) { self.body_of(symbol); }
+		foreach (symbol in declared) {
+			_ = self.known(symbol, self.program.symbol(symbol).span);
+			self.check_body(symbol);
+		}
+		foreach (symbol in declared) { self.only_shown_defaults(symbol); }
 	}
 
 	// What a file has beside declarations and imports, or on them.
@@ -174,25 +190,38 @@ impl Checker {
 		}
 	}
 
-	// What `id`, which is used at `span`, is. A declaration at file scope is settled when it
-	// is first asked for.
+	// What `id`, which is used at `span`, is, and an error where it has one of its own.
 	settled :: proc(self: inout, id: program.Symbol_Id, span: source.Span) -> Checked(program.Meaning) {
-		meaning := self.program.symbol(id).meaning;
-		switch (meaning) {
-		case .unsettled:
-		case .refused: return .err({});
-		case:          return meaning;
+		meaning := self.known(id, span) or_return;
+		if (case .refused(held) = meaning) {
+			return .err(Refused{} if held == program.Type_Id(0) else self.lacks(span, "this use of a declaration with an error"));
 		}
+		return meaning;
+	}
+
+	// What `id` is, which may be refused. A declaration at file scope is settled when it is
+	// first asked for.
+	known :: proc(self: inout, id: program.Symbol_Id, span: source.Span) -> Checked(program.Meaning) {
+		meaning := self.program.symbol(id).meaning;
+		if (meaning != .unsettled) { return meaning; }
 		site := self.site(id) or_else return .err(self.lacks(span, source.say("the name `", self.program.name_of(id), "`")));
 		foreach (outer in self.settling) { if (outer == id) { return .err(self.lacks(span, "a declaration in terms of itself")); } }
-		outer := exchange(inout self.here, Location{package = self.program.symbol(id).package, tree = site.tree});
+		if (self.trials > 0) {
+			self.demands.append(.declaration({id, span}));
+			return .err({});
+		}
+		outer := exchange(inout self.here, self.location_of(id));
 		self.settling.append(id);
 		outcome := self.settle_declaration(id, site);
 		_ = self.settling.pop();
 		self.here = move(outer);
-		if (outcome != .ok({})) { self.program.settle(id, .refused); }
-		outcome or_return;
+		if (outcome != .ok({})) { self.refused_as(id, program.Type_Id(0)); }
 		return self.program.symbol(id).meaning;
+	}
+
+	// Says that `id` has an error and was to be of type `held`, unless that is known.
+	refused_as :: proc(self: inout, id: program.Symbol_Id, held: program.Type_Id) {
+		if (self.program.symbol(id).meaning == .unsettled) { self.program.settle(id, .refused(held)); }
 	}
 
 	site :: proc(self: ^, id: program.Symbol_Id) -> Option(Site) {
@@ -220,41 +249,67 @@ impl Checker {
 		if (declaration.storage != .Automatic) { return .err(self.lacks(span, "a storage modifier")); }
 		wanted := program.Type_Id(0);
 		if (declaration.type != syntax.Expr_Id(0)) { wanted = self.written_type(declaration.type) or_return; }
+		outcome := self.settle_value(id, declaration.constant, value, wanted);
+		if (outcome != .ok({})) { self.refused_as(id, wanted); }
+		return outcome;
+	}
+
+	// The constant or the variable `id`, of type `wanted` where one is written.
+	settle_value :: proc(self: inout, id: program.Symbol_Id, constant: bool, value: syntax.Expr_Id, wanted: program.Type_Id) -> Status(Refused) {
 		// What the written type names is no part of the value.
-		self.here.body = program.new_body(id, span);
-		if (declaration.constant && wanted == program.Type_Id(0) && self.names_type(value)) {
+		self.here.body = program.new_body(id, self.tree().stmt_span(self.sites[id].statement));
+		if (constant && wanted == program.Type_Id(0) && self.names_type(value)) {
 			named := self.written_type(value) or_return;
-			constant := self.program.add_value(.type(named));
-			self.program.settle(id, .constant({program.TYPE, constant}));
+			denoted := self.program.add_value(.type(named));
+			self.program.settle(id, .constant({program.TYPE, denoted}));
 		} else {
 			node := self.expression(value, wanted) or_return;
 			if (wanted != program.Type_Id(0)) {
 				node = self.value_into(node, wanted, .Initialise) or_return;
-			} else if (!declaration.constant) {
+			} else if (!constant) {
 				node = self.fixed(node) or_return;
 			}
 			known := self.here.body.node(node);
-			if (known.value == program.Value_Id(0)) { return .err(self.lacks(known.span, "a value that is not constant here")); }
+			if (known.value == program.Value_Id(0)) {
+				if (!constant) { return .err(self.lacks(known.span, "a value that is not constant here")); }
+				// Not settled until then, as the body may ask for it.
+				refused := self.computed(known);
+				self.refused_as(id, known.type);
+				return .err(refused);
+			}
 			switch (self.program.values[int(known.value)]) {
+			case .refused:          return .err({});
 			case .aggregate, .zero: return .err(self.lacks(known.span, "a constant record or map"));
 			case:
 			}
 			self.here.body.value = node;
-			self.program.settle(id, .constant({known.type, known.value}) if declaration.constant else .variable(known.type));
+			self.program.settle(id, .constant({known.type, known.value}) if constant else .variable(known.type));
 		}
 		self.program.add_body(exchange(inout self.here.body, {}));
 		return;
 	}
 
 	settle_group :: proc(self: inout, id: program.Symbol_Id, names: syntax.Range) -> Status(Refused) {
+		seen: [dynamic]program.Symbol_Id = {};
 		members: [dynamic]program.Symbol_Id = {};
 		foreach (at in 0 ..< int(names.count)) {
 			span := self.tree().names(names)[at];
 			member := self.lookup(span) or_return;
-			switch (self.settled(member, span) or_return) {
-			case .procedure: members.append(member);
-			case: return .err(self.lacks(span, "a group's member that is no plain procedure"));
+			refused := false;
+			switch (self.known(member, span) or_return) {
+			case .group, .package: return .err(self.lacks(span, "a group or a package as a member"));
+			case .refused:         refused = true;
+			case:
 			}
+			if (self.procedure_literal(member) == .none) {
+				_ = self.refuse(span, "L0393", source.say("`", self.text(span), "` is not a procedure, so it cannot be a group member"));
+				continue;
+			}
+			repeated := false;
+			foreach (other in seen) { repeated = repeated || other == member; }
+			if (repeated) { _ = self.refuse(span, "L0394", source.say("`", self.text(span), "` is already a member of this group")); }
+			seen.append(member);
+			if (!repeated && !refused) { members.append(member); }
 		}
 		listed := program.listed(inout self.program.symbol_lists, members[:]);
 		self.program.settle(id, .group(listed));
@@ -269,6 +324,25 @@ impl Checker {
 		if (signature.convention.is_some() || literal.captures.count > 0 || literal.conditions.count > 0 || literal.body == syntax.Stmt_Id(0)) {
 			return .err(self.lacks(span, "a procedure with a convention, captures, conditions, or no body"));
 		}
+		if (signature.result != 0) {
+			written := self.tree().results[int(signature.result)];
+			if (written.form != .Value) { return .err(self.lacks(written.span, "a result by `inout`, or `!`")); }
+		}
+		foreach (parameter in syntax.part(self.tree().parameters[:], signature.parameters)) {
+			foreach (name in syntax.part(self.tree().parameter_names[:], parameter.names)) {
+				if (name.inferred) { return .err(self.lacks(name.span, "a `$` parameter")); }
+			}
+		}
+		if (self.generic_names(self.tree(), signature.parameters).len() > 0) { return self.settle_template(id, signature.parameters, signature.result); }
+		known := self.signature(id, literal) or_return;
+		self.program.settle(id, .procedure(known));
+		return;
+	}
+
+	// The type and the parameters of the procedure `id`, or of an instance of it with what
+	// its `$` names stand for in reach.
+	signature :: proc(self: inout, id: program.Symbol_Id, literal: syntax.Procedure) -> Checked((type: program.Type_Id, parameters: program.Range)) {
+		signature := self.tree().expr(literal.signature).as(.signature) or_else return .err({});
 		parameters: [dynamic]program.Symbol_Id = {};
 		types: [dynamic]program.Parameter_Type = {};
 		foreach (at in 0 ..< int(signature.parameters.count)) {
@@ -295,12 +369,10 @@ impl Checker {
 			}
 			foreach (index in 0 ..< int(parameter.names.count)) {
 				name := syntax.part(self.tree().parameter_names[:], parameter.names)[index];
-				if (name.inferred) {
-					self.program.settle(id, .template);
-					return;
-				}
 				self.not_in_reach(name.span) or_return;
 				local := self.name(name.span);
+				// `lokec` makes such a default again for each call.
+				if (fallback != program.Value_Id(0) && self.names_symbol(local)) { return .err(self.lacks(name.span, "a default that names what its parameter is called")); }
 				symbol := self.program.add_symbol({
 					name = local, span = name.span, package = self.here.package, meaning = .parameter({parameter.mode, written, fallback}),
 				});
@@ -311,21 +383,26 @@ impl Checker {
 		}
 		result := program.Type_Id(0);
 		if (signature.result != 0) {
-			written := self.tree().results[int(signature.result)];
-			if (written.form != .Value) { return .err(self.lacks(written.span, "a result by `inout`, or `!`")); }
-			result = self.written_type(written.type) or_return;
+			result = self.written_type(self.tree().results[int(signature.result)].type) or_return;
 		}
 		// Whose result may hold a borrow or an owner is part of the type.
 		contract := id if self.needs_contract(result) else program.Symbol_Id(0);
 		made := self.program.procedure_type(types[:], result, contract);
 		listed := program.listed(inout self.program.symbol_lists, parameters[:]);
-		self.program.settle(id, .procedure({made, listed}));
-		return;
+		return .ok({made, listed});
 	}
 
 	default_of :: proc(self: inout, value: syntax.Expr_Id, wanted: program.Type_Id) -> Checked(program.Node_Id) {
 		node := self.expression(value, wanted) or_return;
 		return self.fixed(node) if wanted == program.Type_Id(0) else self.value_into(node, wanted, .Pass);
+	}
+
+	// Whether a node of the body here is of something that is called `name`.
+	names_symbol :: proc(self: ^, name: program.Name_Id) -> bool {
+		foreach (node in self.here.body.nodes) {
+			if (case .symbol(symbol) = node.form) { if (self.program.symbol(symbol).name == name) { return true; } }
+		}
+		return false;
 	}
 
 	// design.md "Procedure result contracts".
@@ -342,6 +419,10 @@ impl Checker {
 		if (case .procedure(procedure) = self.program.symbol(id).meaning) {
 			site := self.site(id) or_else return;
 			self.here = {package = self.program.symbol(id).package, tree = site.tree};
+			if (case .some(names) = self.applied.find(id)) {
+				self.here.within = id;
+				foreach (local in names^) { self.here.locals.append(local); }
+			}
 			declaration := self.tree().stmt(site.statement).as(.declaration) or_else return;
 			value := self.tree().expr_list(declaration.values)[int(site.name)];
 			literal := self.tree().expr(value).as(.procedure) or_else return;
@@ -354,6 +435,7 @@ impl Checker {
 			flow := Flow{passes = false};
 			self.here.body.root = self.statement_list(literal.body, inout flow);
 			self.close_copies();
+			self.here.failed = self.here.failed || literal.cut;
 			if (flow.passes && self.here.result != program.Type_Id(0) && !literal.cut) {
 				_ = self.refuse(span, "L0365", "this procedure can end without returning a value");
 				if (self.ends_in_endless_loop()) { _ = self.lacks(span, "the note on a loop with a condition that always holds"); }

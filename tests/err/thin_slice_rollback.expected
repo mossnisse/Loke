@@ -1,0 +1,11 @@
+L0344
+@22:10
+`broken` cannot be called at compile time: its body has errors
+
+L0352
+@23:12
+300 is not representable by `u8`
+
+L0310
+@26:9
+a `string` constant is not a value of `int`

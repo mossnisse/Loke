@@ -1,0 +1,99 @@
+@(public)
+package check;
+
+import "../program";
+import "../source";
+
+// Checking that is only tried, and whose ids and reports are then dropped (self-hosting.md
+// "Ids and tables"). What it needs settled for the whole program, a declaration or a body, it
+// does not settle: it says so and goes on, and the trial is made again once that is done. So
+// a trial never holds anything that is to stay, and cutting the tables undoes it.
+
+/// What a trial needs settled, and where.
+@(private)
+Demand :: union {
+	declaration: (symbol: program.Symbol_Id, span: source.Span),
+	/// The body of a procedure that is to run at compile time.
+	body: program.Symbol_Id,
+}
+
+/// What there was when a trial began. It is numbers alone: a table that `end` gave back to
+/// the checker would be followed through all that is recursive here, which took the borrow
+/// checker 13 µs more for each line of the package.
+@(private)
+Trial :: struct {
+	program: program.Mark,
+	body:    program.Body_Mark,
+	failed:  bool,
+	reports: int,
+	/// Something was not ported already.
+	missing: bool,
+}
+
+/// Whether a procedure's body is checked, and had no error.
+@(private)
+Body_State :: enum { Checking, Clean, Failed }
+
+impl Checker {
+	begin :: proc(self: inout) -> Trial {
+		self.trials += 1;
+		return {
+			program = self.program.mark(), body = self.here.body.mark(), failed = self.here.failed,
+			reports = self.reports.entries.len(), missing = self.reports.missing != .none,
+		};
+	}
+
+	/// Undoes what was done since `trial` began, whose outcome may hold none of its ids.
+	/// Whether to try again, as what it needed is settled now; then the outcome says nothing.
+	/// A trial in another leaves that to the outer one.
+	end :: proc(self: inout, trial: ^Trial) -> bool {
+		self.program.restore(trial.program);
+		self.here.body.restore(trial.body);
+		program.cut(inout self.reports.entries, trial.reports);
+		self.here.failed = trial.failed;
+		self.trials -= 1;
+		if (self.demands.len() == 0) { return false; }
+		// What the slice seemed to lack may be only what was not settled.
+		if (!trial.missing) { self.reports.missing = .none; }
+		if (self.trials > 0) { return false; }
+		foreach (demand in exchange(inout self.demands, {})) {
+			switch (demand) {
+			case .declaration(needed): _ = self.known(needed.symbol, needed.span);
+			case .body(procedure):     self.check_body(procedure);
+			}
+		}
+		return true;
+	}
+
+	/// Checks the body of the procedure `id`, unless that was done or is being done.
+	check_body :: proc(self: inout, id: program.Symbol_Id) {
+		if (self.bodies.find(id) != .none || self.program.symbol(id).meaning.as(.procedure) == .none) { return; }
+		self.bodies[id] = .Checking;
+		outer := exchange(inout self.here, Location{});
+		self.body_of(id);
+		self.bodies[id] = .Failed if self.here.failed else .Clean;
+		self.here = move(outer);
+	}
+
+	body_failed :: proc(self: ^, id: program.Symbol_Id) -> bool {
+		if (case .some(state) = self.bodies.find(id)) { return state^ == .Failed; }
+		return false;
+	}
+
+	/// The value of the constant that the call `node` is to be, which takes a checked body.
+	/// There is no evaluation yet, so there is none.
+	computed :: proc(self: inout, node: program.Node) -> Refused {
+		called := node.form.as(.call) or_else return self.lacks(node.span, "a value that is not constant here");
+		if (self.site(called.procedure) == .none) { return self.lacks(node.span, "this call at compile time"); }
+		if (self.trials > 0 && self.bodies.find(called.procedure) == .none) {
+			self.demands.append(.body(called.procedure));
+			return {};
+		}
+		self.check_body(called.procedure);
+		if (!self.body_failed(called.procedure)) { return self.lacks(node.span, "running a procedure at compile time"); }
+		name := self.program.name_of(called.procedure);
+		refused := self.refuse(node.span, "L0344", source.say("`", name, "` cannot be called at compile time: its body has errors"));
+		self.reports.note(node.span, "a constant initialiser is required at compile time");
+		return refused;
+	}
+}

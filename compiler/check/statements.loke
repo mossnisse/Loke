@@ -164,8 +164,9 @@ impl Checker {
 			// A name whose value was refused is declared all the same.
 			held := self.here.body.node(values[at]).type if wanted == program.Type_Id(0) else wanted;
 			symbol := self.program.add_symbol({
-				name = name, span = name_span, package = self.here.package, place = .body,
-				meaning = .refused if held == program.Type_Id(0) else .variable(held),
+				name = name, span = name_span, package = self.here.package,
+				place = .within(self.here.within) if self.here.within != program.Symbol_Id(0) else .body,
+				meaning = .refused(held) if held == program.Type_Id(0) else .variable(held),
 			});
 			self.here.locals.append({name, symbol});
 			symbols.append(symbol);

@@ -24,7 +24,7 @@ impl Checker {
 		node := program.Node{span = span, syntax = id};
 		switch (self.tree().expr(id)) {
 		case .literal(kind): return self.literal(node, kind);
-		case .name:          return self.name_used(node, use);
+		case .name:          return self.name_used(node, use, expected);
 		case .selector(operand, member):
 			if (case .some(alias) = self.package_at(operand)) { return .err(self.lacks(span, "a value of another package")); }
 			if (operand == syntax.Expr_Id(0)) { return .err(self.lacks(span, "a `.name` without what it is of")); }
@@ -70,8 +70,15 @@ impl Checker {
 		}
 	}
 
-	name_used :: proc(self: inout, node: program.Node, use: Use) -> Checked(program.Node_Id) {
+	name_used :: proc(self: inout, node: program.Node, use: Use, expected: program.Type_Id) -> Checked(program.Node_Id) {
 		symbol := self.lookup(node.span) or_return;
+		if (case .refused(held) = self.known(symbol, node.span) or_return) {
+			// Its error is reported once, so where it fits it passes for a value.
+			if (expected != program.Type_Id(0) && (held == program.Type_Id(0) || held == expected)) {
+				value := self.program.add_value(.refused);
+				return self.add(node, expected, .symbol(symbol), value);
+			}
+		}
 		meaning := self.settled(symbol, node.span) or_return;
 		switch (meaning) {
 		case .variable(known):
@@ -85,8 +92,9 @@ impl Checker {
 		return .err(self.lacks(node.span, "a name that is no value here"));
 	}
 
-	// A local is read, so an earlier copy of it was not its last use.
+	// A local is read, so an earlier copy of it was not its last use. A trial uses nothing.
 	read :: proc(self: inout, symbol: program.Symbol_Id) {
+		if (self.trials > 0) { return; }
 		kept: [dynamic]Open_Copy = {};
 		foreach (open in self.here.copies) { if (open.symbol != symbol) { kept.append(open); } }
 		self.here.copies = move(kept);
@@ -147,6 +155,7 @@ impl Checker {
 		wanted: program.Class = .Bool if op == .Not else .Integer;
 		if (!self.program.is_class(known.type, wanted)) { return .err(self.lacks(node.span, "this operator for its operand")); }
 		value := program.Value_Id(0);
+		if (self.is_refused(known.value)) { return .err(self.lacks(node.span, "this use of a declaration with an error")); }
 		if (known.value != program.Value_Id(0)) {
 			switch (op) {
 			case .Not:
@@ -278,6 +287,8 @@ impl Checker {
 		}
 	}
 
+	is_refused :: proc(self: ^, id: program.Value_Id) -> bool { return self.program.values[int(id)].as(.refused) != .none; }
+
 	is_zero :: proc(self: ^, id: program.Node_Id) -> bool {
 		value := self.here.body.node(id).value;
 		return value != program.Value_Id(0) && self.integer(value).is_zero();
@@ -328,13 +339,7 @@ impl Checker {
 	fixed :: proc(self: inout, id: program.Node_Id) -> Checked(program.Node_Id) {
 		held := self.here.body.node(id).type;
 		if (held == program.VOID) { return .err(self.lacks(self.here.body.node(id).span, "a call without a result as a value")); }
-		return self.materialized(id, self.default_type(held));
-	}
-
-	default_type :: proc(self: ^, id: program.Type_Id) -> program.Type_Id {
-		if (!self.program.is_unfixed(id)) { return id; }
-		if (self.program.is_class(id, .Integer)) { return program.INT; }
-		return program.BOOL if self.program.is_class(id, .Bool) else program.STRING;
+		return self.materialized(id, self.program.default_type(held));
 	}
 
 	/// `id` as a `target` where a constant or a view makes it one, and otherwise as it is.
@@ -372,7 +377,7 @@ impl Checker {
 			relation := "representable by" if self.program.is_class(target, .Integer) else "a value of";
 			return self.refuse(node.span, "L0352", source.say(self.integer(node.value), " is not ", relation, " `", name, "`"));
 		}
-		written := self.program.type_name(self.default_type(node.type));
+		written := self.program.type_name(self.program.default_type(node.type));
 		return self.refuse(node.span, "L0310", source.say("a `", written, "` constant is not a value of `", name, "`"));
 	}
 
@@ -447,8 +452,10 @@ impl Checker {
 
 	/// Whether `symbol` is a local, which owns what it holds.
 	is_owned :: proc(self: ^, symbol: program.Symbol_Id) -> bool {
-		if (case .body = self.program.symbol(symbol).place) { return true; }
-		return false;
+		switch (self.program.symbol(symbol).place) {
+		case .body, .within: return true;
+		case:                return false;
+		}
 	}
 
 	/// `id` as something that a destination keeps: a copy of a place, and any other value
@@ -461,7 +468,7 @@ impl Checker {
 		}
 		clones := self.program.is_managed(node.type);
 		if (clones && self.here.returns) { return .err(self.lacks(node.span, "a local that a returned value may take")); }
-		if (case .symbol(symbol) = node.form) { if (clones && self.is_owned(symbol)) { self.here.copies.append({symbol, node.span}); } }
+		if (case .symbol(symbol) = node.form) { if (clones && self.trials == 0 && self.is_owned(symbol)) { self.here.copies.append({symbol, node.span}); } }
 		return self.here.body.wrap(id, node.type, .copy({id, clones}));
 	}
 
@@ -480,7 +487,7 @@ impl Checker {
 		foreach (field in self.program.fields(target)) { fields.append(field); }
 		filled: [dynamic]program.Value_Id = {};
 		filled.resize(fields.len());
-		constant, named := true, false;
+		constant, named, refused := true, false, false;
 		made: [dynamic]program.Element = {};
 		foreach (at in 0 ..< int(elements.count)) {
 			element := syntax.part(self.tree().elements[:], elements)[at];
@@ -499,11 +506,14 @@ impl Checker {
 				return .err(self.lacks(element.span, "an element for no field, or for one that has a value"));
 			}
 			held := self.program.type_of(fields[index]);
-			value := self.kept(element.value, held, .Initialise) or_return;
+			// Where one is refused, the others may have errors of their own.
+			value := self.kept(element.value, held, .Initialise) or_else program.Node_Id(0);
+			refused = refused || value == program.Node_Id(0);
 			filled[index] = self.here.body.node(value).value;
 			constant = constant && filled[index] != program.Value_Id(0);
 			made.append({key = key, field = u32(index), value = value});
 		}
+		if (refused) { return .err({}); }
 		value := program.Value_Id(0);
 		if (constant) {
 			foreach (at in 0 ..< fields.len()) { if (filled[at] == program.Value_Id(0)) { filled[at] = self.zero_of(self.program.type_of(fields[at])); } }

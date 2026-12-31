@@ -1,19 +1,22 @@
 package session;
 
 import "../program";
+import "../source";
 import "core:strings";
 
 // What the comparison of the two compilers takes as an answer it must have
 // (compare_test.odin "the_compiler_in_loke_agrees").
 @(test)
 the_thin_slice_is_ported :: proc() {
-	deep := checked("tests/run/thin_slice_deep_instances.loke");
-	assert(deep.reports.missing == .none && !deep.reports.failed());
-	accepted := checked("tests/run/thin_slice.loke");
-	assert(accepted.reports.missing == .none && !accepted.reports.failed());
-	assert(strings.contains(program.dump(&accepted.program), "\nbody :sum_to\n"));
-	refused := checked("tests/err/thin_slice_refusals.loke");
-	assert(refused.reports.missing == .none && refused.reports.failed());
+	foreach (name in []string_view{"thin_slice", "thin_slice_deep_instances", "thin_slice_rollback"}) {
+		accepted := checked(source.say("tests/run/", name, ".loke"));
+		assert(accepted.reports.missing == .none && !accepted.reports.failed(), "a program of the slice is not as expected:", name);
+		if (name == "thin_slice") { assert(strings.contains(program.dump(&accepted.program), "\nbody :sum_to\n")); }
+	}
+	foreach (name in []string_view{"thin_slice_generics", "thin_slice_refusals", "thin_slice_rollback"}) {
+		refused := checked(source.say("tests/err/", name, ".loke"));
+		assert(refused.reports.missing == .none && refused.reports.failed(), "a program of the slice is not as expected:", name);
+	}
 }
 
 @(test)

@@ -1,0 +1,35 @@
+L0700
+@8:23
+`true` spells a literal, so it cannot be declared
+
+L0700
+@8:47
+`true` spells a literal, so it cannot be declared
+
+L0700
+@9:18
+`nil` spells a literal, so it cannot be declared
+
+L0352
+@13:12
+300 is not representable by `u8`
+
+L0393
+@16:17
+`Record` is not a procedure, so it cannot be a group member
+
+L0393
+@16:30
+`LIMIT` is not a procedure, so it cannot be a group member
+
+L0394
+@16:51
+`any` is already a member of this group
+
+L0393
+@16:56
+`BASE` is not a procedure, so it cannot be a group member
+
+L0394
+@16:62
+`named` is already a member of this group
