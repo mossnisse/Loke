@@ -1,0 +1,31 @@
+L0352
+@9:13
+300 is not representable by `u8`
+
+L0319
+@10:13
+division by zero
+
+L0397
+@13:15
+unsigned overflow: the result 400 does not fit `u8`
+
+L0365
+@17:12
+this procedure can end without returning a value
+
+L0310
+@22:15
+a `string` constant is not a value of `int`
+
+L0352
+@23:14
+256 is not representable by `u8`
+
+L0310
+@25:16
+cannot assign `string` to `int`
+
+L0310
+@26:15
+cannot initialise `bool` with `int`

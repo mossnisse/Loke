@@ -1,0 +1,30 @@
+package session;
+
+import "../program";
+import "core:strings";
+
+// What the comparison of the two compilers takes as an answer it must have
+// (compare_test.odin "the_compiler_in_loke_agrees").
+@(test)
+the_thin_slice_is_ported :: proc() {
+	deep := checked("tests/run/thin_slice_deep_instances.loke");
+	assert(deep.reports.missing == .none && !deep.reports.failed());
+	accepted := checked("tests/run/thin_slice.loke");
+	assert(accepted.reports.missing == .none && !accepted.reports.failed());
+	assert(strings.contains(program.dump(&accepted.program), "\nbody :sum_to\n"));
+	refused := checked("tests/err/thin_slice_refusals.loke");
+	assert(refused.reports.missing == .none && refused.reports.failed());
+}
+
+@(test)
+what_the_slice_lacks_is_said :: proc() {
+	lacking := checked("compiler/session");
+	assert(lacking.reports.missing != .none && !lacking.reports.failed());
+}
+
+checked :: proc(input: string_view) -> Session {
+	compilation := Session{};
+	foreach (name in []string_view{"base", "core"}) { compilation.collections.append({name = name.copy(), directory = name.copy()}); }
+	compilation.check(input);
+	return compilation;
+}

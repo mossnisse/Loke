@@ -1,0 +1,68 @@
+@(public)
+package syntax;
+
+/**
+	The bytes that `text`, a string literal with its quotes, stands for. They need not be
+	UTF-8, since `\xNN` is one byte. The lexer has checked the escapes.
+*/
+decode_string :: proc(text: string_view) -> [dynamic]u8 {
+	written := text.bytes()[1:text.len() - 1];
+	decoded := make([dynamic]u8, 0, written.len());
+	if (text.bytes()[0] == '`') {
+		decoded.append(..written);
+		return decoded;
+	}
+	for (at := 0; at < written.len();) {
+		if (written[at] != '\\') {
+			decoded.append(written[at]);
+			at += 1;
+			continue;
+		}
+		kind := written[at + 1];
+		value, width := decode_escape(written[at:]);
+		at += width;
+		if (kind == 'x') { decoded.append(u8(value)); } else { append_rune(inout decoded, value); }
+	}
+	return decoded;
+}
+
+// The code point or byte of the escape that begins `text`, and its length.
+@(private)
+decode_escape :: proc(text: []u8) -> (value: u32, width: int) {
+	switch (text[1]) {
+	case 'a': return {7, 2};
+	case 'b': return {8, 2};
+	case 't': return {9, 2};
+	case 'n': return {10, 2};
+	case 'v': return {11, 2};
+	case 'f': return {12, 2};
+	case 'r': return {13, 2};
+	case 'e': return {27, 2};
+	case 'x', 'u', 'U':
+		digits := 2 if text[1] == 'x' else 4 if text[1] == 'u' else 8;
+		value: u32 = 0;
+		foreach (digit in text[2:2 + digits]) { value = value * 16 + hex_value(digit); }
+		return {value, 2 + digits};
+	case: return {u32(text[1]), 2};
+	}
+}
+
+@(private)
+append_rune :: proc(bytes: inout [dynamic]u8, value: u32) {
+	if (value < 0x80) {
+		bytes.append(u8(value));
+		return;
+	}
+	followers := 1 if value < 0x800 else 2 if value < 0x10000 else 3;
+	lead: u32 = 0xc0 if followers == 1 else 0xe0 if followers == 2 else 0xf0;
+	bytes.append(u8(lead | value >> u32(followers * 6)));
+	for (at := followers - 1; at >= 0; at -= 1) { bytes.append(u8(0x80 | value >> u32(at * 6) & 0x3f)); }
+}
+
+@(test)
+decodes_each_escape :: proc() {
+	assert(string.from_utf8(decode_string(`"a\tb\\\"\x41\u00e9\U0001F600"`)[:]) == .some("a\tb\\\"Aé😀"));
+	assert(string.from_utf8(decode_string("`a\\tb`")[:]) == .some("a\\tb"));
+	assert(decode_string(`"\xff"`)[0] == 0xff);
+	assert(decode_string(`""`).len() == 0);
+}

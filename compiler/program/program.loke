@@ -1,0 +1,203 @@
+/**
+	What a program means, as the phases after parsing settle it and read it: names,
+	types, symbols, packages, and checked bodies. Each kind of thing has an id and lies in
+	a table of `Program`, and what a map finds a table holds, so that no order comes from
+	a map (self-hosting.md "Ids and tables").
+*/
+@(public)
+package program;
+
+import "../number";
+import "../source";
+import "../syntax";
+
+/// Zero is no symbol.
+Symbol_Id :: distinct u32;
+
+/// Zero is where the predeclared names are.
+Package_Id :: distinct u32;
+
+/// Zero is no value, of what is not constant.
+Value_Id :: distinct u32;
+
+/// A constant.
+Value :: union {
+	missing,
+	boolean: bool,
+	integer: number.Integer,
+	text: string,
+	type: Type_Id,
+	/// Its type's zero, whatever that is made of.
+	zero,
+	/// A record's fields, in their order.
+	aggregate: Range,
+}
+
+/// What tells two declarations of one name in one package apart.
+@(zero=file)
+Place :: union {
+	file,
+	/// In a body, where its span says.
+	body,
+	/// In what this instance of a generic record is.
+	instance: Type_Id,
+	/// Among the members of this type.
+	member: Type_Id,
+}
+
+Symbol :: struct {
+	name:    Name_Id,
+	/// Its name, where it is declared.
+	span:    source.Span,
+	package: Package_Id,
+	place:   Place,
+	meaning: Meaning,
+}
+
+@(zero=unsettled)
+Meaning :: union {
+	/// Declared, and not settled yet.
+	unsettled,
+	/// What it is was not found out, and the reason is among the reports.
+	refused,
+	package: Package_Id,
+	type: Type_Id,
+	constant: (type: Type_Id, value: Value_Id),
+	variable: Type_Id,
+	/// `default` is what an argument left out is.
+	parameter: (mode: syntax.Parameter_Mode, type: Type_Id, default: Value_Id),
+	field: (type: Type_Id, index: u32),
+	procedure: (type: Type_Id, parameters: Range),
+	/// A procedure group's members.
+	group: Range,
+	/// A generic declaration, which only its instances give a meaning.
+	template,
+}
+
+/// `tree` is the index of its syntax among the session's.
+File :: struct { source: source.Source_Id, tree: u32 }
+
+Import :: struct { alias: Name_Id, span: source.Span, target: Package_Id }
+
+Package :: struct {
+	name:     Name_Id,
+	/// `core:fmt`, or the way there from the program's own package, whose key is empty.
+	key:      string,
+	/// In the order of their names.
+	files:    [dynamic]File,
+	imports:  [dynamic]Import,
+	/// What is declared at file scope, by name and in source order.
+	scope:    map[Name_Id]Symbol_Id,
+	declared: [dynamic]Symbol_Id,
+	/// Every declaration and body in it is settled, and not only what others asked for.
+	checked:  bool,
+}
+
+/// Entry zero of each table is missing, but for `packages`.
+Program :: struct {
+	names:           Names,
+	types:           [dynamic]Type,
+	symbols:         [dynamic]Symbol,
+	packages:        [dynamic]Package,
+	values:          [dynamic]Value,
+	bodies:          [dynamic]Body,
+
+	// What ranges are of.
+	symbol_lists:    [dynamic]Symbol_Id,
+	type_lists:      [dynamic]Type_Id,
+	value_lists:     [dynamic]Value_Id,
+	parameter_types: [dynamic]Parameter_Type,
+
+	// The one type of each shape, signature, and instance.
+	@(private)
+	shapes:          map[Type]Type_Id,
+	@(private)
+	signatures:      map[string]Type_Id,
+	@(private)
+	instances:       map[string]Type_Id,
+}
+
+/// A program without packages.
+empty :: proc() -> Program {
+	made := Program{types = {.missing}, symbols = {{}}, packages = {{}}, values = {.missing}, bodies = {{}}, names = {texts = {""}}};
+	foreach (basic, at in BASICS[:].indexed()) {
+		made.types.append(.basic({basic.class, basic.unfixed, basic.signed, basic.bits}));
+		if (!basic.hidden) { made.predeclare(basic.name, .type(Type_Id(at + 1))); }
+	}
+	made.predeclare("byte", .type(U8));
+	yes, no := made.add_value(.boolean(true)), made.add_value(.boolean(false));
+	made.predeclare("true", .constant({UNFIXED_BOOL, yes}));
+	made.predeclare("false", .constant({UNFIXED_BOOL, no}));
+	return made;
+}
+
+impl Program {
+	symbol :: proc(self: ^, id: Symbol_Id) -> Symbol { return self.symbols[int(id)]; }
+
+	name_of :: proc(self: ^, id: Symbol_Id) -> string_view { return self.names.text(self.symbols[int(id)].name); }
+
+	package :: proc(self: ^, id: Package_Id) -> ^Package { return &self.packages[int(id)]; }
+
+	value :: proc(self: ^, id: Value_Id) -> ^Value { return &self.values[int(id)]; }
+
+	@(private)
+	predeclare :: proc(self: inout, name: string_view, meaning: Meaning) {
+		id := self.names.intern(name);
+		self.packages[0].scope[id] = self.add_symbol({name = id, meaning = meaning});
+	}
+
+	/// What `name` is at file scope in the package `at`, or zero.
+	declared :: proc(self: ^, at: Package_Id, name: Name_Id) -> Symbol_Id {
+		if (case .some(known) = self.package(at).scope.find(name)) { return known^; }
+		return Symbol_Id(0);
+	}
+
+	add_symbol :: proc(self: inout, symbol: Symbol) -> Symbol_Id {
+		self.symbols.append(symbol);
+		return Symbol_Id(self.symbols.len() - 1);
+	}
+
+	/// Says what a symbol added before is.
+	settle :: proc(self: inout, id: Symbol_Id, meaning: Meaning) { self.symbols[int(id)].meaning = meaning; }
+
+	add_value :: proc(self: inout, @(escape=stored) value: move Value) -> Value_Id {
+		self.values.append(move(value));
+		return Value_Id(self.values.len() - 1);
+	}
+
+	add_package :: proc(self: inout, @(escape=stored) added: move Package) -> Package_Id {
+		self.packages.append(move(added));
+		return Package_Id(self.packages.len() - 1);
+	}
+
+	add_body :: proc(self: inout, @(escape=stored) body: move Body) { self.bodies.append(move(body)); }
+
+	/// The type of what `id` names, or zero where it has none.
+	type_of :: proc(self: ^, id: Symbol_Id) -> Type_Id {
+		switch (self.symbols[int(id)].meaning) {
+		case .constant(known):  return known.type;
+		case .variable(known):  return known;
+		case .parameter(known): return known.type;
+		case .field(known):     return known.type;
+		case .procedure(known): return known.type;
+		case:                   return Type_Id(0);
+		}
+	}
+
+	/// Each package after those that it imports.
+	order :: proc(self: ^) -> [dynamic]Package_Id {
+		seen: [dynamic]bool = {};
+		seen.resize(self.packages.len());
+		order: [dynamic]Package_Id = {};
+		foreach (index in 1 ..< self.packages.len()) { self.visit(Package_Id(index), inout seen, inout order); }
+		return order;
+	}
+
+	@(private)
+	visit :: proc(self: ^, id: Package_Id, seen: inout [dynamic]bool, order: inout [dynamic]Package_Id) {
+		if (seen[int(id)]) { return; }
+		seen[int(id)] = true;
+		foreach (edge in self.package(id).imports) { self.visit(edge.target, inout seen, inout order); }
+		order.append(id);
+	}
+}

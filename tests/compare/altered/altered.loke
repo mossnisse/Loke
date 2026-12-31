@@ -1,6 +1,7 @@
 // A compiler that the comparison must tell from the one it forwards to, which
 // `LOKE_ALTERED_COMPILER` names: each kind of run comes out changed in one way
-// (compare_test.odin "comparison_catches_each_change").
+// (compare_test.odin "comparison_catches_each_change"). `LOKE_ALTERED_LACKS` says what
+// it answers as not ported: `run` every run, and `package` one package of each checked dump.
 package main;
 
 import "core:fmt";
@@ -13,6 +14,8 @@ import "core:strings";
 
 main :: proc() -> Status(io.Error) {
 	compiler := (os.get_environment("LOKE_ALTERED_COMPILER") or_return) or_else panic("LOKE_ALTERED_COMPILER is not set");
+	lacks := (os.get_environment("LOKE_ALTERED_LACKS") or_return) or_else "";
+	if (lacks == "run" && !has("-version")) { os.exit(3); }
 	arguments: [dynamic]string_view = {};
 	artifact: string_view = "";
 	foreach (argument, i in os.args.indexed()) {
@@ -21,7 +24,9 @@ main :: proc() -> Status(io.Error) {
 	}
 	ran := process.output(process.Command{program = compiler, arguments = arguments[:]}) or_return;
 	stdout := string.from_utf8(ran.stdout[:]) or_else panic("the compiler's output is not text");
-	if (has("-dump-tokens")) {
+	if (lacks == "package") {
+		if (has("-dump-checked")) { stdout = with_marked(stdout); }
+	} else if (has("-dump-tokens")) {
 		stdout = strings.replace(stdout, "Ident", "Name");
 	} else if (has("-dump-ast")) {
 		fmt.eprintln("altered");
@@ -41,6 +46,13 @@ main :: proc() -> Status(io.Error) {
 	fmt.print(stdout);
 	fmt.eprint(string_view.from_utf8(ran.stderr[:]) or_else "");
 	os.exit(ran.status);
+}
+
+// The checked dump `text`, whose first package is marked instead of written.
+with_marked :: proc(text: string_view) -> string {
+	parts := strings.cut(text, "\npackage ") or_else panic("a dump of one package");
+	header := (strings.cut(parts.before, "\n") or_else panic("an empty package")).before;
+	return strings.join([]string_view{header, " not ported\npackage ", parts.after}, "");
 }
 
 // Whether an argument is `flag`, or `flag=value`.

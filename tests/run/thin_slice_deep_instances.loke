@@ -1,0 +1,25 @@
+// A type's key holds those of its arguments, and a long one is a digest wherever it is met
+// (compiler-architecture.md "Comparing two compilers"): the checked dumps must agree on it.
+package main;
+
+import "core:fmt";
+
+Tag :: struct($A, $B: type) { first: A, second: B }
+T1 :: Tag(int, u8);
+T2 :: Tag(T1, T1);
+T3 :: Tag(T2, T2);
+T4 :: Tag(T3, T3);
+T5 :: Tag(T4, T4);
+T6 :: Tag(T5, T5);
+T7 :: Tag(T6, T6);
+T8 :: Tag(T7, T7);
+T9 :: Tag(T8, T8);
+T10 :: Tag(T9, T9);
+T11 :: Tag(T10, T10);
+T12 :: Tag(T11, T11);
+T13 :: Tag(T12, T12);
+T14 :: Tag(T13, T13);
+
+levels :: proc(value: T14) -> int { return 14; }
+
+main :: proc() { fmt.println("deep"); }

@@ -1,0 +1,685 @@
+@(public)
+package syntax;
+
+import "../source";
+import "core:strings";
+
+/**
+	A tree as `lokec -dump-ast` prints it: `(form child child)`, where `_` is a child
+	that is absent. Items and statements stand on lines of their own, `depth` levels in,
+	and an expression on the line it began.
+*/
+dump :: proc(tree: ^Tree, sources: ^source.Sources) -> string {
+	dump := Dump{tree = tree, text = sources.get(tree.file).text};
+	dump.put("(file package=");
+	dump.quote(dump.text_of(tree.package_name));
+	dump.attributes(tree.attributes);
+	dump.put("\n");
+	dump.statements(tree.items, 0);
+	return dump.out.finish();
+}
+
+@(private)
+Dump :: struct { tree: ^Tree, text: string_view, out: strings.String_Builder }
+
+impl Dump {
+	text_of :: proc(self, span: source.Span) -> string_view { return self.text[int(span.lo):int(span.hi)]; }
+
+	put :: proc(self: inout, parts: ..string_view) { foreach (text in parts) { self.out.append(text); } }
+
+	line :: proc(self: inout, depth: int, parts: ..string_view) {
+		foreach (_ in 0 ..< depth) { self.out.append("  "); }
+		self.put(..parts);
+	}
+
+	// The line that opens a form with children on lines of their own.
+	open :: proc(self: inout, depth: int, form: string_view, attributes: Range = {}) {
+		self.line(depth, "(", form);
+		self.attributes(attributes);
+		self.put("\n");
+	}
+
+	close :: proc(self: inout, depth: int) { self.line(depth, ")\n"); }
+
+	quote :: proc(self: inout, text: string_view) { self.put(quoted(text)); }
+
+	// Bytes that need not be text: each one that is not is written as `\x` and its value.
+	quote_bytes :: proc(self: inout, bytes: []u8) {
+		self.put("\"");
+		for (rest := bytes; rest.len() > 0;) {
+			text := string_view.from_utf8_prefix(rest);
+			write_escaped(inout self.out, text);
+			rest = rest[text.len():];
+			if (rest.len() > 0) {
+				write_escape(inout self.out, "\\x", rune(rest[0]), 2);
+				rest = rest[1:];
+			}
+		}
+		self.put("\"");
+	}
+
+	quoted :: proc(self: inout, span: source.Span) {
+		self.put(" ");
+		self.quote(self.text_of(span));
+	}
+
+	names :: proc(self: inout, names: Range) {
+		self.put("[");
+		foreach (name, i in self.tree.names(names).indexed()) {
+			if (i > 0) { self.put(","); }
+			self.quote(self.text_of(name));
+		}
+		self.put("]");
+	}
+
+	// ` @[name,qualified.name=value]`, or nothing.
+	attributes :: proc(self: inout, attributes: Range) {
+		foreach (attribute, i in part(self.tree.attribute_lists[:], attributes).indexed()) {
+			self.put(" @[" if i == 0 else ",");
+			foreach (name, at in self.tree.names(attribute.path).indexed()) {
+				self.put("." if at > 0 else "", self.text_of(name));
+			}
+			if (attribute.value != Expr_Id(0)) {
+				self.put("=");
+				self.expression(attribute.value, 0);
+			}
+		}
+		if (attributes.count > 0) { self.put("]"); }
+	}
+
+	// -------------------------------------------------------- items and statements --
+
+	// Each statement, and the `)` of what holds them.
+	statements :: proc(self: inout, statements: Range, depth: int) {
+		foreach (statement in self.tree.stmt_list(statements)) { self.statement(statement, depth + 1); }
+		self.close(depth);
+	}
+
+	optional_statement :: proc(self: inout, id: Stmt_Id, depth: int, label: string_view = "") {
+		if (id == Stmt_Id(0)) { return; }
+		if (label.len() == 0) {
+			self.statement(id, depth);
+			return;
+		}
+		self.open(depth, label);
+		self.statement(id, depth + 1);
+		self.close(depth);
+	}
+
+	labeled :: proc(self: inout, label: string_view, value: Expr_Id, depth: int) {
+		self.line(depth, "(", label);
+		self.finish(depth, value);
+		self.put("\n");
+	}
+
+	statement :: proc(self: inout, id: Stmt_Id, depth: int) {
+		attributes := self.tree.stmt_attributes[int(id)];
+		switch (self.tree.stmt(id)) {
+		case .missing: self.line(depth, "(error)\n");
+		case .declaration(declaration): self.declaration(declaration, attributes, depth);
+		case .import(alias, path):
+			self.line(depth, "(import");
+			self.attributes(attributes);
+			if (alias.is_some()) {
+				self.put(" alias=");
+				self.quote(self.text_of(alias));
+			}
+			self.put(" ", self.text_of(path), ")\n");
+		case .foreign_import(name, path):
+			self.line(depth, "(foreign-import");
+			self.attributes(attributes);
+			self.quoted(name);
+			self.put(" ");
+			self.quote_bytes(decode_string(self.text_of(path))[:]);
+			self.put(")\n");
+		case .foreign(library, members):
+			self.line(depth, "(foreign");
+			self.attributes(attributes);
+			self.quoted(library);
+			self.put("\n");
+			self.statements(members, depth);
+		case .impl(subject, members):
+			self.line(depth, "(impl");
+			self.attributes(attributes);
+			self.child(subject, depth);
+			self.put("\n");
+			self.statements(members, depth);
+		case .delegate(symbols):
+			self.line(depth, "(delegate");
+			self.attributes(attributes);
+			foreach (symbol in part(self.tree.operators[:], symbols)) { self.put(" \"", symbol.text(), "\""); }
+			self.put(")\n");
+		case .static_assert(call):
+			self.line(depth, "(static_assert");
+			self.attributes(attributes);
+			self.finish(depth, call);
+			self.put("\n");
+		case .items(items):
+			self.open(depth, "items", attributes);
+			self.statements(items, depth);
+		case .block(statements):
+			self.open(depth, "block", attributes);
+			self.statements(statements, depth);
+		case .expressions(expressions):
+			self.line(depth);
+			if (expressions.count == 1 && attributes.count == 0) {
+				self.expression(self.tree.expr_list(expressions)[0], depth);
+			} else {
+				self.put("(exprs");
+				self.attributes(attributes);
+				self.children(expressions, depth);
+				self.put(")");
+			}
+			self.put("\n");
+		case .assign(op, _, left, right):
+			self.line(depth, "(assign ");
+			self.kind(op);
+			self.attributes(attributes);
+			self.put(" (lhs");
+			self.children(left, depth);
+			self.put(") (rhs");
+			self.children(right, depth);
+			self.put("))\n");
+		case .if(initial, condition, then, otherwise):
+			self.open(depth, "if", attributes);
+			self.optional_statement(initial, depth + 1);
+			self.labeled("cond", condition, depth + 1);
+			self.statement(then, depth + 1);
+			self.optional_statement(otherwise, depth + 1, "else");
+			self.close(depth);
+		case .when(condition, then, otherwise):
+			self.open(depth, "when", attributes);
+			self.labeled("cond", condition, depth + 1);
+			self.statement(then, depth + 1);
+			self.optional_statement(otherwise, depth + 1, "else");
+			self.close(depth);
+		case .for(condition_only, initial, condition, post, body):
+			self.open(depth, "for cond-only" if condition_only else "for", attributes);
+			self.optional_statement(initial, depth + 1);
+			if (condition != Expr_Id(0)) { self.labeled("cond", condition, depth + 1); }
+			self.optional_statement(post, depth + 1, "post");
+			self.statement(body, depth + 1);
+			self.close(depth);
+		case .foreach(bindings, iterable, body):
+			self.line(depth, "(foreach ");
+			self.loop_bindings(bindings);
+			self.attributes(attributes);
+			self.put("\n");
+			self.labeled("in", iterable, depth + 1);
+			self.statement(body, depth + 1);
+			self.close(depth);
+		case .switch(initial, subject, cases):
+			self.open(depth, "switch", attributes);
+			self.optional_statement(initial, depth + 1);
+			self.labeled("subject", subject, depth + 1);
+			foreach (entry in part(self.tree.cases[:], cases)) {
+				self.line(depth + 1, "(case");
+				self.children(entry.values, depth + 1);
+				self.put("\n");
+				self.statements(entry.statements, depth + 1);
+			}
+			self.close(depth);
+		case .defer(on_failure, deferred):
+			self.open(depth, "errdefer" if on_failure else "defer", attributes);
+			self.statement(deferred, depth + 1);
+			self.close(depth);
+		case .break, .continue, .return:
+			self.line(depth);
+			self.exit(id, attributes, depth);
+			self.put("\n");
+		case .parallel(executor, body):
+			self.line(depth, "(parallel");
+			self.attributes(attributes);
+			if (executor != Expr_Id(0)) { self.child(executor, depth); }
+			self.put("\n");
+			self.statement(body, depth + 1);
+			self.close(depth);
+		case .spawn(result, call):
+			self.line(depth, "(spawn");
+			self.attributes(attributes);
+			if (result.is_some()) {
+				self.put(" result=");
+				self.quote(self.text_of(result));
+			}
+			self.finish(depth, call);
+			self.put("\n");
+		}
+	}
+
+	declaration :: proc(self: inout, declaration: Declaration, attributes: Range, depth: int) {
+		self.line(depth, "(const names=" if declaration.constant else "(var names=");
+		self.names(declaration.names);
+		self.attributes(attributes);
+		switch (declaration.storage) {
+		case .Automatic:
+		case .Static:       self.put(" static");
+		case .Thread_Local: self.put(" thread_local");
+		}
+		if (declaration.type != Expr_Id(0)) {
+			self.put(" type=");
+			self.expression(declaration.type, depth);
+		}
+		if (declaration.via != Expr_Id(0)) {
+			self.put(" via=");
+			self.expression(declaration.via, depth);
+		}
+		if (declaration.values.count == 0) {
+			self.put(")\n");
+			return;
+		}
+		self.put("\n");
+		foreach (value in self.tree.expr_list(declaration.values)) {
+			self.line(depth + 1);
+			if (value == Expr_Id(0)) { self.put("(uninit)"); } else { self.expression(value, depth + 1); }
+			self.put("\n");
+		}
+		self.close(depth);
+	}
+
+	exit :: proc(self: inout, id: Stmt_Id, attributes: Range, depth: int) {
+		form := self.tree.stmt(id);
+		switch (form) {
+		case .break:    self.put("(break");
+		case .continue: self.put("(continue");
+		case:           self.put("(return");
+		}
+		self.attributes(attributes);
+		if (case .return(is_inout, value) = form) {
+			if (value != Expr_Id(0)) {
+				if (is_inout) { self.put(" (inout"); }
+				self.child(value, depth);
+				if (is_inout) { self.put(")"); }
+			}
+		}
+		self.put(")");
+	}
+
+	loop_bindings :: proc(self: inout, bindings: Range) {
+		self.put("[");
+		foreach (binding, i in part(self.tree.loop_bindings[:], bindings).indexed()) {
+			if (i > 0) { self.put(","); }
+			if (binding.group.count > 0) {
+				self.loop_bindings(binding.group);
+			} else {
+				self.put("\"", "$" if binding.expanded else "", "&mut " if binding.mutable else "", self.text_of(binding.span), "\"");
+			}
+		}
+		self.put("]");
+	}
+
+	// ------------------------------------------------------------- expressions --
+
+	kind :: proc(self: inout, kind: Kind) { self.out.append(source.say(kind)); }
+
+	child :: proc(self: inout, value: Expr_Id, depth: int) {
+		self.put(" ");
+		self.expression(value, depth);
+	}
+
+	children :: proc(self: inout, values: Range, depth: int) {
+		foreach (value in self.tree.expr_list(values)) { self.child(value, depth); }
+	}
+
+	optional_child :: proc(self: inout, value: Expr_Id, depth: int, absent: string_view = " _") {
+		if (value == Expr_Id(0)) { self.put(absent); } else { self.child(value, depth); }
+	}
+
+	// The last children of a form, and its `)`.
+	finish :: proc(self: inout, depth: int, children: ..Expr_Id) {
+		foreach (child in children) { self.child(child, depth); }
+		self.put(")");
+	}
+
+	expression :: proc(self: inout, id: Expr_Id, depth: int) {
+		switch (self.tree.expr(id)) {
+		case .missing: self.put("(error)");
+		case .literal(kind):
+			self.put("(", literal_tag(kind));
+			self.quoted(self.tree.expr_span(id));
+			self.put(")");
+		case .name:
+			self.put("(ident");
+			self.quoted(self.tree.expr_span(id));
+			self.put(")");
+		case .selector(operand, member):
+			self.put("(selector");
+			self.optional_child(operand, depth);
+			self.quoted(member);
+			self.put(")");
+		case .index(operand, indices):
+			self.put("(index");
+			self.child(operand, depth);
+			self.children(indices, depth);
+			self.put(")");
+		case .slice(mutable, operand, low, high):
+			self.put("(slice-of mut" if mutable else "(slice-of");
+			self.child(operand, depth);
+			self.optional_child(low, depth);
+			self.optional_child(high, depth);
+			self.put(")");
+		case .call(callee, arguments):
+			self.put("(call");
+			self.child(callee, depth);
+			foreach (argument in part(self.tree.arguments[:], arguments)) { self.argument(argument, depth); }
+			self.put(")");
+		case .dereference(operand, _):
+			self.put("(postfix Caret");
+			self.finish(depth, operand);
+		case .or_return(operand, _, failure):
+			self.put("(postfix Or_Return");
+			self.child(operand, depth);
+			self.optional_child(failure, depth, absent = "");
+			self.put(")");
+		case .unary(op, mutable, operand):
+			self.put("(unary ");
+			self.kind(op);
+			self.put(" mut" if mutable else "");
+			self.finish(depth, operand);
+		case .binary(op, _, left, right):
+			self.put("(binary ");
+			self.kind(op);
+			self.finish(depth, left, right);
+		case .range(op, _, low, high):
+			self.put("(range ");
+			self.kind(op);
+			self.finish(depth, low, high);
+		case .or_else(attempt, fallback):
+			self.put("(or_else");
+			self.finish(depth, attempt, fallback);
+		case .or_else_exit(attempt, exit):
+			self.put("(or_else");
+			self.child(attempt, depth);
+			self.put(" ");
+			self.exit(exit, {}, depth);
+			self.put(")");
+		case .conditional(then, condition, otherwise):
+			self.put("(cond");
+			self.finish(depth, then, condition, otherwise);
+		case .move(operand):
+			self.put("(move");
+			self.finish(depth, operand);
+		case .composite(written, elements):
+			self.put("(composite");
+			self.optional_child(written, depth);
+			foreach (element in part(self.tree.elements[:], elements)) {
+				if (element.key == Expr_Id(0)) {
+					self.child(element.value, depth);
+				} else {
+					self.put(" (=");
+					self.finish(depth, element.key, element.value);
+				}
+			}
+			self.put(")");
+		case .procedure(procedure): self.procedure(procedure, depth);
+		case .procedure_group(names):
+			self.put("(proc-group ");
+			self.names(names);
+			self.put(")");
+		case .operator(symbol, implementation):
+			self.put("(operator \"", symbol.text(), "\"");
+			self.finish(depth, implementation);
+		case .hook(role, implementation):
+			self.put("(hook ", self.text_of(role));
+			self.finish(depth, implementation);
+
+		case .pointer(mutable, target):
+			self.put("(ptr mut" if mutable else "(ptr");
+			self.finish(depth, target);
+		case .c_pointer(target):
+			self.put("(c-ptr");
+			self.finish(depth, target);
+		case .slice_type(mutable, element):
+			self.put("(slice mut" if mutable else "(slice");
+			self.finish(depth, element);
+		case .dynamic_array(element):
+			self.put("(dyn-array");
+			self.finish(depth, element);
+		case .array(length, element):
+			self.put("(array");
+			self.optional_child(length, depth, absent = " ?");
+			self.finish(depth, element);
+		case .map(key, element):
+			self.put("(map");
+			self.finish(depth, key, element);
+		case .distinct(base):
+			self.put("(distinct");
+			self.finish(depth, base);
+		case .dyn(mutable, viewed):
+			self.put("(dyn mut" if mutable else "(dyn");
+			self.finish(depth, viewed);
+		case .type: self.put("(type)");
+		case .generic(name):
+			self.put("(poly");
+			self.quoted(name);
+			self.put(")");
+		case .signature(convention, parameters, result): self.signature(convention, parameters, result, depth);
+		case .struct(definition):
+			self.put("(struct");
+			self.generics(definition, depth);
+			self.fields(definition.members, depth);
+			self.put(")");
+		case .union(definition):
+			self.put("(union");
+			self.generics(definition, depth);
+			self.variants("variant", definition.members, depth);
+			self.put(")");
+		case .record(fields):
+			self.put("(record");
+			self.fields(fields, depth);
+			self.put(")");
+		case .anonymous_union(variants):
+			self.put("(anonymous-union");
+			self.variants("variant", variants, depth);
+			self.put(")");
+		case .enum(backing, members):
+			self.put("(enum");
+			self.optional_child(backing, depth, absent = "");
+			self.variants("member", members, depth);
+			self.put(")");
+		case .interface(definition):
+			self.put("(interface");
+			self.generics(definition, depth);
+			foreach (requirement in part(self.tree.requirements[:], definition.members)) { self.requirement(requirement, depth); }
+			self.put(")");
+		}
+	}
+
+	argument :: proc(self: inout, argument: Argument, depth: int) {
+		if (!argument.name.is_some() && argument.mode == .Value) {
+			self.child(argument.value, depth);
+			return;
+		}
+		self.put(" (arg");
+		if (argument.name.is_some()) { self.quoted(argument.name); }
+		switch (argument.mode) {
+		case .Value:
+		case .Inout:  self.put(" inout");
+		case .Spread: self.put(" ..");
+		}
+		self.finish(depth, argument.value);
+	}
+
+	procedure :: proc(self: inout, procedure: Procedure, depth: int) {
+		if (procedure.captures.count > 0) {
+			self.put("(capture");
+			foreach (capture in part(self.tree.captures[:], procedure.captures)) {
+				self.put(" (", capture_tag(capture.mode), " ", self.text_of(capture.name));
+				self.finish(depth, capture.value);
+			}
+			self.put(" ");
+		}
+		self.put("(proc ");
+		self.expression(procedure.signature, depth);
+		self.conditions(procedure.conditions, depth);
+		if (procedure.body == Stmt_Id(0)) {
+			self.put(" ---)");
+		} else {
+			self.put("\n");
+			self.statement(procedure.body, depth + 1);
+			self.line(depth, ")");
+		}
+		if (procedure.captures.count > 0) { self.put(")"); }
+	}
+
+	signature :: proc(self: inout, convention: source.Span, parameters: Range, result: u32, depth: int) {
+		self.put("(proc-type");
+		if (convention.is_some()) { self.quoted(convention); }
+		foreach (parameter in part(self.tree.parameters[:], parameters)) {
+			self.put(" (param");
+			self.attributes(parameter.attributes);
+			self.put(mode_tag(parameter.mode), " [");
+			foreach (name, i in part(self.tree.parameter_names[:], parameter.names).indexed()) {
+				self.put(",\"" if i > 0 else "\"", "$" if name.inferred else "", self.text_of(name.span), "\"");
+			}
+			self.put("]");
+			self.optional_child(parameter.type, depth);
+			if (parameter.default != Expr_Id(0)) {
+				self.put(" (default");
+				self.finish(depth, parameter.default);
+			}
+			self.put(")");
+		}
+		if (result != 0) {
+			written := self.tree.results[int(result)];
+			switch (written.form) {
+			case .Diverges: self.put(" (result ! _)");
+			case .Value, .Inout:
+				self.put(" (result inout" if written.form == .Inout else " (result");
+				self.finish(depth, written.type);
+			}
+		}
+		self.put(")");
+	}
+
+	generics :: proc(self: inout, definition: Definition, depth: int) {
+		foreach (generic in part(self.tree.fields[:], definition.generics)) {
+			self.put(" (generic ");
+			self.names(generic.names);
+			self.finish(depth, generic.type);
+		}
+		self.conditions(definition.conditions, depth);
+	}
+
+	conditions :: proc(self: inout, conditions: Range, depth: int) {
+		foreach (condition in self.tree.expr_list(conditions)) {
+			self.put(" (where");
+			self.finish(depth, condition);
+		}
+	}
+
+	fields :: proc(self: inout, fields: Range, depth: int) {
+		foreach (field in part(self.tree.fields[:], fields)) {
+			self.put(" (field");
+			self.attributes(field.attributes);
+			self.put(" ");
+			self.names(field.names);
+			self.finish(depth, field.type);
+		}
+	}
+
+	variants :: proc(self: inout, tag: string_view, variants: Range, depth: int) {
+		foreach (variant in part(self.tree.variants[:], variants)) {
+			self.put(" (", tag);
+			self.quoted(variant.name);
+			self.optional_child(variant.value, depth, absent = "");
+			self.put(")");
+		}
+	}
+
+	requirement :: proc(self: inout, requirement: Requirement, depth: int) {
+		switch (requirement.form) {
+		case .slot(name, written):
+			self.put(" (slot");
+			self.quoted(name);
+			self.finish(depth, written);
+		case .expression(bindings, expression, is_inout, result):
+			self.put(" (req");
+			foreach (group in part(self.tree.bindings[:], bindings)) {
+				self.put(" (binding ");
+				self.names(group.names);
+				if (group.is_inout) { self.put(" inout"); }
+				self.finish(depth, group.type);
+			}
+			self.child(expression, depth);
+			if (result != Expr_Id(0)) {
+				self.put(" (-> inout" if is_inout else " (->");
+				self.finish(depth, result);
+			}
+			self.put(")");
+		}
+	}
+}
+
+@(private)
+literal_tag :: proc(kind: Kind) -> string_view {
+	switch (kind) {
+	case .Int:        return "int";
+	case .Float:      return "float";
+	case .String:     return "string";
+	case .Raw_String: return "raw_string";
+	case:             return "rune";
+	}
+}
+
+@(private)
+capture_tag :: proc(mode: Capture_Mode) -> string_view {
+	switch (mode) {
+	case .Copy:       return "copy";
+	case .Borrow:     return "borrow";
+	case .Borrow_Mut: return "borrow-mut";
+	case .Move:       return "move";
+	}
+}
+
+@(private)
+mode_tag :: proc(mode: Parameter_Mode) -> string_view {
+	switch (mode) {
+	case .Value:    return "";
+	case .Borrow:   return " borrow";
+	case .Inout:    return " inout";
+	case .Move:     return " move";
+	case .Variadic: return " ..";
+	}
+}
+
+/// `text` as a string literal in ASCII and the printable part of Latin-1, as every dump
+/// writes it.
+quoted :: proc(text: string_view) -> string {
+	out: strings.String_Builder = {};
+	out.append("\"");
+	write_escaped(inout out, text);
+	out.append("\"");
+	return out.finish();
+}
+
+@(private)
+write_escaped :: proc(out: inout strings.String_Builder, text: string_view) {
+	foreach (r in text) {
+		switch (r) {
+		case '"', '\\':
+			out.append("\\");
+			out.append(r);
+		case ' ' ..= '~', '¡' ..= '¬', '®' ..= 'ÿ': out.append(r);
+		case '\a': out.append("\\a");
+		case '\b': out.append("\\b");
+		case '\e': out.append("\\e");
+		case '\f': out.append("\\f");
+		case '\n': out.append("\\n");
+		case '\r': out.append("\\r");
+		case '\t': out.append("\\t");
+		case '\v': out.append("\\v");
+		case '\x00' ..= '\x1f': write_escape(inout out, "\\x", r, 2);
+		case '\x7f' ..= '\uffff': write_escape(inout out, "\\u", r, 4);
+		case: write_escape(inout out, "\\U", r, 8);
+		}
+	}
+}
+
+@(private)
+write_escape :: proc(out: inout strings.String_Builder, prefix: string_view, value: rune, digits: int) {
+	out.append(prefix);
+	for (at := digits - 1; at >= 0; at -= 1) {
+		digit := u32(value) >> u32(at * 4) & 15;
+		out.append("0123456789abcdef"[int(digit):int(digit) + 1]);
+	}
+}

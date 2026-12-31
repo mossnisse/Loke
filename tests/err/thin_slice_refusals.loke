@@ -1,0 +1,28 @@
+// What the thin slice of the compiler in Loke refuses as `lokec` does (self-hosting.md
+// "Thin slice"): a constant that does not fit, one of another kind, an overflow, a
+// division by zero, a value of another type, and a procedure that may end without its
+// result.
+package main;
+
+import "core:fmt";
+
+LIMIT: u8 = 300;
+SHARE :: 10 / (LIMIT_OF - 4);
+LIMIT_OF :: 4;
+WIDE: u8 : 200;
+TWICE :: WIDE + WIDE;
+
+Entry :: struct { name: string, count: int }
+
+largest :: proc(left, right: int) -> int {
+	if (left > right) { return left; }
+}
+
+main :: proc() {
+	count: int = "three";
+	small: u8 = 256;
+	entry := Entry{name = "pears", count = 3};
+	entry.count = entry.name;
+	flag: bool = entry.count;
+	fmt.println(largest(count, 2), small, entry.name, flag);
+}

@@ -1,0 +1,109 @@
+@(public)
+package program;
+
+import "../number";
+import "../source";
+import "../syntax";
+import "core:math";
+import "core:strings";
+
+// Identities that hold no id, so that they are the same however the program was walked:
+// a declaration goes by its package and its name, and by where it is written when that is
+// not at file scope, and a type by what it is made of.
+
+/// Past this length a digest stands for a key, since a key holds those of its parts, and
+/// a chain of types that each name the last twice doubles it at every step.
+KEY_LIMIT :: 1024;
+
+/// The keys of one program, which is not changed meanwhile.
+Keys :: struct {
+	program: ^Program,
+	/// Of the types asked for, as a type may name another many times over.
+	@(private)
+	types:   map[Type_Id]string,
+}
+
+impl Keys {
+	/// The identity of a declaration.
+	symbol :: proc(self: inout, id: Symbol_Id) -> string {
+		key := self.declared(id);
+		if (case .member(owner) = self.program.symbol(id).place) { key = source.say(key, ":o{", self.type(owner), "}"); }
+		return bounded_key(key);
+	}
+
+	/// The identity of a type.
+	type :: proc(self: inout, id: Type_Id) -> string {
+		if (case .some(known) = self.types.find(id)) { return known^; }
+		key := bounded_key(self.shape(id));
+		self.types[id] = key;
+		return key;
+	}
+
+	@(private)
+	shape :: proc(self: inout, id: Type_Id) -> string {
+		switch (self.program.type(id)) {
+		case .missing: return "000:<invalid>";
+		case .basic:   return source.say("predeclared:", self.program.type_name(id));
+		case .pointer(mutable, to): return source.say("shape:Pointer:m", mutable, ":e{", self.type(to), "}");
+		case .map(key, value):
+			held := self.type(value);
+			return source.say("shape:Map:mfalse:e{", held, "}:k{", self.type(key), "}");
+		case .dyn(viewed): return source.say("dyn:false:", self.declared(viewed));
+		case .struct(known):
+			if (known.template == Symbol_Id(0)) { return source.say("nominal:", self.declared(known.symbol)); }
+			return source.say("instance:", self.instance(known));
+		case .procedure: return source.say("procedure:", self.program.type_name(id));
+		}
+	}
+
+	@(private)
+	declared :: proc(self: inout, id: Symbol_Id) -> string {
+		symbol := self.program.symbol(id);
+		key := source.say(self.program.package(symbol.package).key, ":", self.program.names.text(symbol.name));
+		switch (symbol.place) {
+		case .file, .member: return key;
+		case .body:          return source.say(key, self.site(symbol));
+		case .instance(owner):
+			known := self.program.struct_type(owner) or_else return key;
+			return source.say(key, self.site(symbol), ":in{", self.instance(known), "}");
+		}
+	}
+
+	// Where in its package a symbol is declared: which file that is, and which byte.
+	@(private)
+	site :: proc(self: ^, symbol: Symbol) -> string {
+		at := 0;
+		foreach (file, index in self.program.package(symbol.package).files.indexed()) { if (file.source == symbol.span.file) { at = index; } }
+		return source.say("@", padded(u32(at), 6), ":", padded(symbol.span.lo, 10));
+	}
+
+	@(private)
+	instance :: proc(self: inout, of: Struct_Type) -> string {
+		key := self.declared(of.template);
+		foreach (argument in syntax.part(self.program.type_lists[:], of.arguments)) { key = source.say(key, ":t{", self.type(argument), "}"); }
+		return key;
+	}
+}
+
+/// `key`, or the digest that stands for a long one.
+bounded_key :: proc(key: string) -> string {
+	if (key.len() <= KEY_LIMIT) { return key; }
+	return source.say("digest:", key.len(), ":", hexadecimal(fnv_1a(key, 0xcbf29ce484222325)), ":", hexadecimal(fnv_1a(key, 0x9e3779b97f4a7c15)));
+}
+
+@(private)
+fnv_1a :: proc(text: string_view, seed: u64) -> u64 {
+	hash := seed;
+	foreach (byte in text.bytes()) { hash = (hash ~ u64(byte)) *% 0x100000001b3; }
+	return hash;
+}
+
+// At least `width` digits.
+@(private)
+padded :: proc(value: u32, width: int) -> string {
+	digits := source.say(value);
+	return source.say(strings.repeat("0", math.max(width - digits.len(), 0)), digits);
+}
+
+@(private)
+hexadecimal :: proc(value: u64) -> string { return number.Integer.from_u64(value).to_text(radix = 16); }

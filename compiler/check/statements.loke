@@ -1,0 +1,256 @@
+@(public)
+package check;
+
+import "../program";
+import "../source";
+import "../syntax";
+
+/// Where control goes after a statement: on to the next, or out of a loop by `break`.
+@(private)
+Flow :: struct { passes, breaks: bool }
+
+impl Checker {
+	// ----------------------------------------------------------- scopes --
+
+	// Names declared until `leave` are of a scope of their own. Answers what `leave` takes.
+	enter :: proc(self: inout) -> int { return exchange(inout self.here.outer, self.here.locals.len()); }
+
+	leave :: proc(self: inout, outer: int) {
+		self.here.locals.resize(self.here.outer);
+		self.here.outer = outer;
+	}
+
+	// Refuses a name that a body cannot declare again: one of a scope around it.
+	not_in_reach :: proc(self: inout, span: source.Span) -> Status(Refused) {
+		name := self.name(span);
+		foreach (local in self.here.locals) { if (local.name == name) { return .err(self.lacks(span, "a name declared twice in reach")); } }
+		if (self.is_reserved(span)) { return .err(self.lacks(span, "a reserved name declared")); }
+		return;
+	}
+
+	// The statements of the block `id`, in the scope there is.
+	statement_list :: proc(self: inout, id: syntax.Stmt_Id, flow: inout Flow) -> program.Statement_Id {
+		span := self.tree().stmt_span(id);
+		range := self.tree().stmt(id).as(.block) or_else return program.Statement_Id(0);
+		checked: [dynamic]program.Statement_Id = {};
+		flow = {passes = true};
+		foreach (at in 0 ..< int(range.count)) {
+			statement := self.tree().stmt_list(range)[at];
+			if (!flow.passes) {
+				_ = self.lacks(self.tree().stmt_span(statement), "a statement that nothing reaches");
+				break;
+			}
+			next := Flow{passes = true};
+			// One that is refused says so, and the next may have errors of its own.
+			switch (self.statement(statement, inout next)) {
+			case .ok(done): checked.append(done);
+			case .err:
+			}
+			flow = {next.passes, flow.breaks || next.breaks};
+		}
+		statements := program.listed(inout self.here.body.statement_lists, checked[:]);
+		return self.here.body.add_statement(.block(statements), span);
+	}
+
+	// A block in a scope of its own.
+	block :: proc(self: inout, id: syntax.Stmt_Id, flow: inout Flow) -> program.Statement_Id {
+		outer := self.enter();
+		// What is copied in it may be read after it, which is not followed.
+		around := exchange(inout self.here.copies, {});
+		done := self.statement_list(id, inout flow);
+		self.close_copies();
+		self.here.copies = move(around);
+		self.leave(outer);
+		return done;
+	}
+
+	close_copies :: proc(self: inout) {
+		foreach (open in exchange(inout self.here.copies, {})) { _ = self.lacks(open.span, "a copy that may be the last use of a local"); }
+	}
+
+	// ------------------------------------------------------- statements --
+
+	statement :: proc(self: inout, id: syntax.Stmt_Id, flow: inout Flow) -> Checked(program.Statement_Id) {
+		outer, count, loops, defers := self.here.outer, self.here.locals.len(), self.here.loops, self.here.defers;
+		done := self.statement_form(id, inout flow);
+		if (case .err = done) {
+			// It may have stopped in a scope or a loop of its own.
+			self.here.locals.resize(count);
+			self.here.outer, self.here.loops, self.here.defers = outer, loops, defers;
+		}
+		return done;
+	}
+
+	statement_form :: proc(self: inout, id: syntax.Stmt_Id, flow: inout Flow) -> Checked(program.Statement_Id) {
+		if (id == syntax.Stmt_Id(0)) { return program.Statement_Id(0); }
+		span := self.tree().stmt_span(id);
+		if (self.tree().stmt_attributes[int(id)].count > 0) { return .err(self.lacks(span, "an attribute of a statement")); }
+		made: program.Statement = .missing;
+		switch (self.tree().stmt(id)) {
+		case .declaration(declaration): made = self.local_declaration(span, declaration) or_return;
+		case .assign(assignment):
+			assigned := self.assignment(assignment.op, assignment.left, assignment.right, span);
+			if (assignment.left.count > 1 && assigned.as(.err) != .none) { _ = self.lacks(span, "what else is wrong in an assignment of several values"); }
+			made = assigned or_return;
+		case .expressions(range):
+			value := self.tree().expr_list(range)[0];
+			if (range.count != 1 || self.tree().expr(value).as(.call) == .none) { return .err(self.lacks(span, "an expression that is no call as a statement")); }
+			made = .evaluate(self.expression(value) or_return);
+		case .block: return self.block(id, inout flow);
+		case .if(initial, condition, then, otherwise):
+			outer := self.enter();
+			// Where a part is refused, the others may have errors of their own.
+			first := self.statement(initial, inout flow) or_else program.Statement_Id(0);
+			test := self.condition(condition) or_else program.Node_Id(0);
+			left, right := Flow{passes = true}, Flow{passes = true};
+			body := self.block(then, inout left);
+			// An `else` is a block, or another `if`.
+			rest := self.statement(otherwise, inout right) or_else program.Statement_Id(0);
+			flow = {left.passes || right.passes, left.breaks || right.breaks};
+			self.leave(outer);
+			made = .if({first, test, body, rest});
+		case .for(loop):
+			outer := self.enter();
+			first := self.statement(loop.initial, inout flow) or_else program.Statement_Id(0);
+			test := program.Node_Id(0);
+			if (loop.condition != syntax.Expr_Id(0)) { test = self.condition(loop.condition) or_else program.Node_Id(0); }
+			self.here.loops += 1;
+			inside, after := Flow{passes = true}, Flow{passes = true};
+			body := self.block(loop.body, inout inside);
+			post := self.statement(loop.post, inout after) or_else program.Statement_Id(0);
+			self.here.loops -= 1;
+			flow = {passes = loop.condition != syntax.Expr_Id(0) || inside.breaks};
+			self.leave(outer);
+			made = .for({first, test, post, body});
+		case .defer(on_failure, deferred):
+			if (on_failure || self.here.defers != .none) { return .err(self.lacks(span, "an `errdefer`, or a `defer` in another")); }
+			self.here.defers = .some(self.here.loops);
+			inside := Flow{passes = true};
+			done := self.statement(deferred, inout inside);
+			self.here.defers = .none;
+			made = .defer(done or_return);
+		case .break, .continue:
+			leaves := false;
+			if (case .some(around) = self.here.defers) { leaves = self.here.loops <= around; }
+			if (self.here.loops == 0 || leaves) { return .err(self.lacks(span, "a branch out of no loop, or out of a `defer`")); }
+			breaks := self.tree().stmt(id).as(.break) != .none;
+			flow = {breaks = breaks};
+			made = .break if breaks else .continue;
+		case .return(is_inout, value):
+			if (is_inout || self.here.defers != .none || (value == syntax.Expr_Id(0)) != (self.here.result == program.Type_Id(0))) {
+				return .err(self.lacks(span, "a `return` by `inout`, in a `defer`, or not of the result there is"));
+			}
+			flow = {};
+			made = .return(self.returned(value) or_return);
+		case: return .err(self.lacks(span, "this kind of statement"));
+		}
+		return self.here.body.add_statement(made, span);
+	}
+
+	local_declaration :: proc(self: inout, span: source.Span, declaration: syntax.Declaration) -> Checked(program.Statement) {
+		count := int(declaration.names.count);
+		if (declaration.constant || declaration.storage != .Automatic || declaration.via != syntax.Expr_Id(0) || int(declaration.values.count) != count) {
+			return .err(self.lacks(span, "a declaration in a body but for a variable with a value"));
+		}
+		wanted := program.Type_Id(0);
+		if (declaration.type != syntax.Expr_Id(0)) { wanted = self.written_type(declaration.type) or_return; }
+		values: [dynamic]program.Node_Id = {};
+		foreach (at in 0 ..< count) { values.append(self.initial(self.tree().expr_list(declaration.values)[at], wanted) or_else program.Node_Id(0)); }
+		symbols: [dynamic]program.Symbol_Id = {};
+		foreach (at in 0 ..< count) {
+			name_span := self.tree().names(declaration.names)[at];
+			self.not_in_reach(name_span) or_return;
+			name := self.name(name_span);
+			// A name whose value was refused is declared all the same.
+			held := self.here.body.node(values[at]).type if wanted == program.Type_Id(0) else wanted;
+			symbol := self.program.add_symbol({
+				name = name, span = name_span, package = self.here.package, place = .body,
+				meaning = .refused if held == program.Type_Id(0) else .variable(held),
+			});
+			self.here.locals.append({name, symbol});
+			symbols.append(symbol);
+		}
+		locals := program.listed(inout self.here.body.locals, symbols[:]);
+		listed := program.listed(inout self.here.body.node_lists, values[:]);
+		return .ok(.declare({locals, listed}));
+	}
+
+	// The value `id` of a variable, of type `wanted` where that is written.
+	initial :: proc(self: inout, id: syntax.Expr_Id, wanted: program.Type_Id) -> Checked(program.Node_Id) {
+		if (wanted != program.Type_Id(0)) { return self.kept(id, wanted, .Initialise); }
+		node := self.expression(id) or_return;
+		node = self.fixed(node) or_return;
+		return self.taken(node);
+	}
+
+	assignment :: proc(self: inout, op: syntax.Kind, left, right: syntax.Range, span: source.Span) -> Checked(program.Statement) {
+		if (left.count != right.count) { return .err(self.lacks(span, "an assignment that takes a record apart")); }
+		targets, values: [dynamic]program.Node_Id = {}, {};
+		foreach (at in 0 ..< int(left.count)) {
+			target, value := self.tree().expr_list(left)[at], self.tree().expr_list(right)[at];
+			if (op == .Assign && self.text(self.tree().expr_span(target)) == "_") {
+				node := self.expression(value) or_return;
+				node = self.fixed(node) or_return;
+				held := self.here.body.node(node).type;
+				targets.append(self.add({span = self.tree().expr_span(target), syntax = target}, held, .discard));
+				values.append(node);
+				continue;
+			}
+			place := self.expression(target, use = .Insert if op == .Assign else .Place) or_return;
+			if (!self.is_assignable(place)) { return .err(self.lacks(self.tree().expr_span(target), "an assignment to what is no place to write")); }
+			held := self.here.body.node(place).type;
+			node := program.Node_Id(0);
+			if (op == .Assign) {
+				node = self.kept(value, held, .Assign) or_return;
+			} else {
+				node = self.compound_operand(op, held, value, span) or_return;
+			}
+			targets.append(place);
+			values.append(node);
+		}
+		places := program.listed(inout self.here.body.node_lists, targets[:]);
+		listed := program.listed(inout self.here.body.node_lists, values[:]);
+		return .ok(.assign({op, places, listed}));
+	}
+
+	// What `op`, such as `+=`, takes on its right for a place of type `held`.
+	compound_operand :: proc(self: inout, op: syntax.Kind, held: program.Type_Id, value: syntax.Expr_Id, span: source.Span) -> Checked(program.Node_Id) {
+		if (!self.program.is_class(held, .Integer)) { return .err(self.lacks(span, "a compound assignment of what is no integer")); }
+		switch (op) {
+		case .Plus_Eq, .Minus_Eq, .Star_Eq, .Plus_Wrap_Eq, .Minus_Wrap_Eq, .Star_Wrap_Eq, .Pipe_Eq, .Tilde_Eq, .Amp_Eq, .Amp_Tilde_Eq, .Slash_Eq, .Percent_Eq:
+		case: return .err(self.lacks(span, "this compound assignment"));
+		}
+		node := self.expression(value, held) or_return;
+		node = self.value_into(node, held, .Assign) or_return;
+		if ((op == .Slash_Eq || op == .Percent_Eq) && self.is_zero(node)) { return .err(self.lacks(span, "a division by zero")); }
+		return node;
+	}
+
+	condition :: proc(self: inout, id: syntax.Expr_Id) -> Checked(program.Node_Id) {
+		node := self.expression(id) or_return;
+		if (!self.program.is_class(self.here.body.node(node).type, .Bool)) { return .err(self.lacks(self.tree().expr_span(id), "a condition that is no `bool`")); }
+		return self.materialized(node, program.BOOL);
+	}
+
+	returned :: proc(self: inout, id: syntax.Expr_Id) -> Checked(program.Node_Id) {
+		if (id == syntax.Expr_Id(0)) { return program.Node_Id(0); }
+		self.here.returns = true;
+		value := self.expression(id, self.here.result);
+		self.here.returns = false;
+		node := self.value_into(value or_return, self.here.result, .Return) or_return;
+		known := self.here.body.node(node);
+		// A local moves out, and a scalar is no copy worth the name.
+		if (case .symbol(symbol) = known.form) { if (self.is_owned(symbol)) { return node; } }
+		if (case .basic(basic) = self.program.type(known.type)) { if (basic.class != .String) { return node; } }
+		return self.taken(node);
+	}
+
+	// Whether the body ends in `for` with a condition that is `true`.
+	ends_in_endless_loop :: proc(self: ^) -> bool {
+		foreach (statement in self.here.body.statements) {
+			loop := statement.as(.for) or_else continue;
+			if (self.here.body.node(loop.condition).value != program.Value_Id(0)) { return true; }
+		}
+		return false;
+	}
+}

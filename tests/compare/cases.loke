@@ -124,7 +124,7 @@ find_cases :: proc(root: string_view, options: ^Options) -> Result([dynamic]Case
 	at := 0;
 	foreach (entry in cases) {
 		if (options.only.len() > 0 && !strings.contains(entry.path, options.only)) { continue; }
-		if (at % options.sample == 0) { kept.append(entry); }
+		if (at % options.sample == 0 || options.also.len() > 0 && strings.contains(entry.path, options.also)) { kept.append(entry); }
 		at += 1;
 	}
 	return .ok(move(kept));

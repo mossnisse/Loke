@@ -36,7 +36,7 @@ milestone has shipped.
 | # | Milestone | Replaces | Status |
 | --- | --- | ---: | --- |
 | 0 | [Groundwork](#0-groundwork) | | Built, and its check passes on Windows and Linux; to pass in CI on both |
-| 1 | [Thin slice](#1-thin-slice) | | Not started |
+| 1 | [Thin slice](#1-thin-slice) | | Started: [source to checked dump](#built-so-far) |
 | 2 | [Source and syntax](#2-source-and-syntax) | 9,800 | Not started |
 | 3 | [Checking, generics, and evaluation](#3-checking-generics-and-evaluation) | 39,600 | Not started |
 | 4 | [Ownership](#4-ownership) | 5,300 | Not started |
@@ -401,6 +401,72 @@ Run that analysis as a pass over several bodies in a `parallel` block. Each
 task fills caches of its own, and the caller takes up findings and diagnostics
 in the bodies' order.
 
+#### Built so far
+
+The way from a file to its syntax tree, in `source` and `syntax`, with `-parse-only`,
+`-dump-ast`, and `-dump-tokens`, and from there to the checked dump of the slice, in
+`program` and `check`, with `-dump-checked`. `session` loads and orders, and `lokec` takes the
+options.
+
+- [The tree](../compiler/syntax/tree.loke) is tables of nodes that name each other by id and
+  text by span. A list is a range of a table for its kind of entry.
+- [The parser](../compiler/syntax/parser.loke) reads the whole grammar and not only the
+  slice's, since the slice loads `base:runtime` and `core:fmt`. It recovers from a `;` missing at
+  the end of a line, which is the rejected path's syntax error, and from nothing else. It
+  accepts a tree of exactly the depth that the Odin parser does, by the greatest depth of
+  350 shapes of type, expression, and statement.
+- What the compiler lacks it reports as not ported and exits 3, which no `lokec` does.
+  The [driver](compiler-architecture.md#comparing-two-compilers) counts such runs apart, and
+  `the_compiler_in_loke_agrees` compares the rest. Without an option that stops at one of
+  the dumps, every run ends so.
+- [The program](../compiler/program/program.loke) is tables of types, symbols, and values, and
+  a [body](../compiler/program/body.loke) is a tree of nodes in tables of its own, with every
+  conversion, copy, borrow, and omitted argument a node.
+- [Loading](../compiler/session/packages.loke) reads every package that the program reaches, but
+  `check` settles in the others only what the program's own package uses of them. The dump
+  marks each of the others as [not ported](#how-a-phase-is-shown-to-be-right) and lists it by
+  name.
+- Beside the [accepted slice](../tests/run/thin_slice.loke), the checker gives the diagnostics
+  of the [rejected one](../tests/err/thin_slice_refusals.loke): a constant or value of another
+  type, a constant that does not fit, an overflow, a division by zero, and a missing `return`.
+  Any other error is not ported, and nor is a copy that may be a local's last use, which
+  `ownership` has to decide.
+
+Over the repository's 3,174 sources, 9,522 runs, nothing differs and 191 runs are not ported.
+Over the mutation fuzzer's 2,838 programs, 8,514 runs, nothing differs and 334 are not ported.
+`compare_test.odin` keeps both counts from rising. All of those are on files with a lexical or syntax error, which the driver checks: every file
+that Odin parses gives the same tokens and the same tree. Lexical errors, the other syntax
+errors, and `-fmt` are not ported, and belong to [milestone 2](#2-source-and-syntax).
+
+| Measured on 2026-12-31 | | Limit |
+| --- | ---: | ---: |
+| Checking `source`, beyond its imports | 28 µs a line | 60 |
+| Checking `syntax`, beyond its imports | 33 µs a line | 60 |
+| Checking `program`, beyond its imports | 32 µs a line | 60 |
+| Checking `check`, beyond its imports | 43 µs a line | 60 |
+| Parsing 117,000 lines, to Odin's 158 ms (both `speed`) | 136 ms | 237 |
+
+The lines are those that are not blank. The Odin parser interns names and looks for hints as
+well, so the last row will move. The slice's checked dump takes 12 ms, to Odin's 20 ms, but Odin
+also checks every body of the libraries, so that says nothing yet about the limit of 1.5 times.
+
+Of the 2,706 programs and packages in the repository, the compiler has an answer for 25, and
+each is Odin's. That few say little of the checker, so it was also compared on some 30,000 small
+changes to the slice's own programs, of which it answers about 8,000. They found an order, a
+suppressed error, and a hang that the corpus did not. The Odin compiler had one mistake: the key of
+a type with a long name depended on where in another key it stood. It is fixed there.
+
+The borrow checker refused one natural shape in the 1,800 lines of the parser: a method that reads
+`self`, given what one that changes `self` returns, as in `self.span_of(self.advance())`. The
+receiver is borrowed before the argument runs. A method that does both, `take`, reads better
+than a local for each, so this is no reason to stop, but a checker will write the shape often.
+It does: `check` needed a local about 20 times in 1,500 lines where one method that changes
+`self` takes what another returns. The local usually has a name worth giving. No code
+needed `core:unsafe`.
+
+Still to come, in this order: the two rollback cases; `evaluate` and `ownership`; `llvm` and `build`; the
+borrow solver's pass; then the measurements that end the milestone.
+
 **Check:** both rollback cases pass, the slice's IR is identical, each rejected
 program gives the Odin compiler's diagnostics and exit status, the pass gives
 the same on one thread and on several, and none of these
@@ -413,7 +479,10 @@ Port the lexer and parser with spans, comments, recovery, and corrections.
 they lack. Include `-fmt` and doc comments, and leave `-migrate` out: it is
 [to be deleted](future-plans.md#retiring-the-earlier-spellings).
 
-**Check:** the syntax row of the table, and parsing `core/` no slower than now.
+**Check:** the syntax row of the table, with no run of `syntax` or `format` left
+unported in the corpus or in the [mutants](../tests/compare_test.odin), and parsing
+`core/` no slower than now. Neither dump holds comments and the command line prints no
+[corrections](compiler-architecture.md#corrections), so check both directly.
 
 ### 3. Checking, generics, and evaluation
 
@@ -570,7 +639,9 @@ milestone 1 estimates.
   contracts are stable. Milestones 0 and 1 depend on neither and can start at any
   time. Milestone 3 should wait until language features can be held.
 - **Whether lists in checked bodies are ranges of a shared table**, as in the
-  prototypes, or small arrays in the node. Decide by measuring in milestone 1.
-- **Whether one body or one package is the unit of a checked table.** Per body
+  prototypes and in the slice, or small arrays in the node. Decide by measuring at
+  the end of milestone 1.
+- **Whether one body or one package is the unit of a checked table.** The slice has
+  tables per body, and nothing in it names another body's node yet. That
   allows checking bodies on several threads later, and costs an id pair wherever
-  one body names another's node.
+  one body does. Evaluation and the borrow pass will tell.

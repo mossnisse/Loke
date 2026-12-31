@@ -1,0 +1,91 @@
+@(stack_size=64 * 1024 * 1024)
+package main;
+
+import "../program";
+import "../session";
+import "../source";
+import "../syntax";
+import "core:fmt";
+import "core:os";
+import "core:strings";
+
+// The compiler written in Loke, so far as it goes (self-hosting.md). It takes the
+// options of `src/main.odin` that it has. What it cannot do yet it says is not ported,
+// and exits 3, so that no answer of its own is taken for the Odin compiler's.
+
+// Joined, as tests/compare replaces a compiler's version in all it compares, this text too.
+VERSION :: "0.0.0-" + "loke";
+NOT_PORTED :: 3;
+
+Action :: enum { Build, Parse_Only, Dump_Ast, Dump_Checked, Dump_Tokens }
+
+Options :: struct { action: Action, input: string, collections: [dynamic]session.Collection }
+
+main :: proc() -> i32 {
+	options := Options{};
+	for (at := 1; at < os.args.len(); at += 1) {
+		argument := os.args[at];
+		switch (argument) {
+		case "-version":
+			fmt.println("lokec", VERSION);
+			return 0;
+		case "-parse-only":   options.action = .Parse_Only;
+		case "-dump-ast":     options.action = .Dump_Ast;
+		case "-dump-checked": options.action = .Dump_Checked;
+		case "-dump-tokens":  options.action = .Dump_Tokens;
+		case "-collection", "-o":
+			at += 1;
+			if (at == os.args.len()) { return not_ported("an option without its value"); }
+			// Nothing is written yet, wherever `-o` says.
+			if (argument == "-o") { continue; }
+			named := os.args[at];
+			parts := strings.cut(named, "=") or_else return not_ported("a collection without a directory");
+			if (parts.before != "base" && parts.before != "core") { return not_ported("a collection of the program's own"); }
+			foreach (known in options.collections) { if (known.name == parts.before) { return not_ported("a collection named twice"); } }
+			options.collections.append({name = parts.before.copy(), directory = parts.after.copy()});
+		case:
+			if (strings.starts_with(argument, "-")) {
+				return not_ported(source.say("the option ", argument));
+			}
+			if (options.input.len() > 0) { return not_ported("more than one input"); }
+			options.input = argument.copy();
+		}
+	}
+	if (options.input.len() == 0) { return not_ported("a command line without an input"); }
+	compilation := session.Session{collections = exchange(inout options.collections, {})};
+	passed := run(inout compilation, &options);
+	fmt.eprint(compilation.report());
+	if (case .some(missing) = compilation.reports.missing) {
+		return not_ported(missing.message);
+	}
+	return 0 if passed && !compilation.reports.failed() else 1;
+}
+
+not_ported :: proc(what: string_view) -> i32 {
+	fmt.eprintln("not ported:", what);
+	return NOT_PORTED;
+}
+
+// Whether it got to the end; an error is among the reports.
+run :: proc(compilation: inout session.Session, options: ^Options) -> bool {
+	if (options.action == .Dump_Checked) {
+		compilation.check(options.input);
+		// A dump is of a program that has one meaning.
+		if (!compilation.reports.failed() && compilation.reports.missing == .none) { fmt.print(program.dump(&compilation.program)); }
+		return true;
+	}
+	file := compilation.load(options.input) or_else return false;
+	if (options.action == .Dump_Tokens) {
+		out: strings.String_Builder = {};
+		foreach (token in compilation.tokens(file)) { out.append(source.say(token.lo, " ", token.hi, " ", token.kind, "\n")); }
+		fmt.print(out.view());
+		return true;
+	}
+	tree := compilation.parse(file);
+	switch (options.action) {
+	case .Dump_Ast: fmt.print(syntax.dump(&compilation.trees[tree], &compilation.sources));
+	case .Build:    compilation.reports.not_ported({}, "what follows parsing");
+	case:
+	}
+	return true;
+}

@@ -1,0 +1,25 @@
+@(public)
+package program;
+
+/// Zero is no name.
+Name_Id :: distinct u32;
+
+/// Every identifier of the program, each once.
+Names :: struct {
+	@(private)
+	texts: [dynamic]string,
+	@(private)
+	ids:   map[string]Name_Id,
+}
+
+impl Names {
+	intern :: proc(self: inout, text: string_view) -> Name_Id {
+		if (case .some(known) = self.ids.find(text)) { return known^; }
+		made := Name_Id(self.texts.len());
+		self.texts.append(text.copy());
+		self.ids[text.copy()] = made;
+		return made;
+	}
+
+	text :: proc(self: ^, id: Name_Id) -> string_view { return self.texts[int(id)]; }
+}

@@ -1,0 +1,64 @@
+// What the thin slice of the compiler in Loke covers (self-hosting.md "Thin slice"):
+// constants, records and their instances, a map, a group, text, control flow, `defer`,
+// and parameters by `inout`, by name, by default, and as a pack.
+package main;
+
+import "core:fmt";
+
+WIDTH :: 80;
+HALF: int : WIDTH / 2 - 1;
+TITLE :: "stock";
+WIDE :: WIDTH > 40 && true;
+Count :: int;
+total: int = HALF;
+
+Entry :: struct($K: type, $V: type) {
+	key:   K,
+	value: V,
+	seen:  bool,
+}
+
+Point :: struct { x, y: i32, name: string }
+
+double :: proc(value: int) -> int { return value * 2; }
+double_text :: proc(value: string_view, times: int = 2) -> string { return value + value; }
+doubled :: proc{double, double_text}
+
+sum_to :: proc(limit: int) -> int {
+	sum := 0;
+	for (i := 0; i < limit; i += 1) {
+		if (i % 2 == 0) { sum += i; } else if (i == 7) { continue; } else { sum = sum - 1; }
+	}
+	return sum;
+}
+
+report :: proc(name: string_view, entry: Entry(string, int), scale: inout int) {
+	scale = scale + 1;
+	fmt.println(name, entry.key, entry.value * scale);
+	fmt.println();
+	fmt.print("x");
+}
+
+main :: proc() {
+	defer fmt.println("done");
+	defer { fmt.println("block"); }
+	stock: map[string]int = {};
+	stock["apples"] = doubled(WIDTH);
+	stock["pears"] = 3;
+	stock["pears"] += 4;
+	pears := stock["pears"];
+	entry := Entry(string, int){key = "ten", value = sum_to(10), seen = true};
+	entry.value = -entry.value;
+	scale: int = 2;
+	small: u8 = 200;
+	report(TITLE, entry, inout scale);
+	text := doubled("ab", times = 3);
+	other := text;
+	fmt.println(text, other, small, pears, HALF, !entry.seen, stock.len(), "apples" in stock);
+	p := Point{1, 2, "a" + "b"};
+	q: Point = {name = "n", x = 3, y = p.x};
+	fmt.println(p.name, q.y == 2, text == "abab");
+	n: Count = 3;
+	{ m := n; _ = m; }
+	if (n > 2) { return; }
+}

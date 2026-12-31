@@ -1,0 +1,230 @@
+@(public)
+package syntax;
+
+import "../source";
+
+// grammar.md as tables. A node names others by id and text by span, and holds no
+// view and no pointer (self-hosting.md "Ids and tables"), so that a pass can read a
+// tree while it fills tables of its own. Nothing writes to a tree once it is parsed.
+
+/// Zero is no expression.
+Expr_Id :: distinct u32;
+
+/// Zero is no statement.
+Stmt_Id :: distinct u32;
+
+/// Consecutive entries of one of a tree's tables.
+Range :: struct { from, count: u32 }
+
+/**
+	Types are expressions: where the two overlap, only name resolution tells them
+	apart (grammar.md "Primary expressions"). `at` is where a node's operator begins.
+*/
+Expr :: union {
+	missing,
+	literal: Kind,
+	/// Its span is the name.
+	name,
+	/// No operand in `.member`.
+	selector: (operand: Expr_Id, member: source.Span),
+	index: (operand: Expr_Id, indices: Range),
+	slice: (mutable: bool, operand, low, high: Expr_Id),
+	call: (callee: Expr_Id, arguments: Range),
+	dereference: (operand: Expr_Id, at: u32),
+	or_return: (operand: Expr_Id, at: u32, failure: Expr_Id),
+	unary: (op: Kind, mutable: bool, operand: Expr_Id),
+	binary: (op: Kind, at: u32, left, right: Expr_Id),
+	range: (op: Kind, at: u32, low, high: Expr_Id),
+	or_else: (value, fallback: Expr_Id),
+	/// The exit is a `break`, a `continue`, or a `return`.
+	or_else_exit: (value: Expr_Id, exit: Stmt_Id),
+	conditional: (then, condition, otherwise: Expr_Id),
+	move: Expr_Id,
+	/// The type is missing where the context gives it.
+	composite: (type: Expr_Id, elements: Range),
+	procedure: Procedure,
+	/// Its member names.
+	procedure_group: Range,
+	operator: (symbol: Operator, value: Expr_Id),
+	hook: (role: source.Span, value: Expr_Id),
+
+	pointer: (mutable: bool, to: Expr_Id),
+	c_pointer: Expr_Id,
+	slice_type: (mutable: bool, element: Expr_Id),
+	dynamic_array: Expr_Id,
+	/// No length in `[?]T`.
+	array: (length, element: Expr_Id),
+	map: (key, value: Expr_Id),
+	distinct: Expr_Id,
+	dyn: (mutable: bool, interface: Expr_Id),
+	type,
+	/// `$T`, as the span of `T`.
+	generic: source.Span,
+	/// The type of a procedure, and the first part of a procedure literal.
+	signature: (convention: source.Span, parameters: Range, result: u32),
+	struct: Definition,
+	union: Definition,
+	/// Fields, without names in an unlabeled record.
+	record: Range,
+	anonymous_union: Range,
+	enum: (backing: Expr_Id, members: Range),
+	interface: Definition,
+}
+
+/// `body` is missing where `---` stands.
+/// `cut` is whether a syntax error left a part of the body out.
+Procedure :: struct { signature: Expr_Id, captures, conditions: Range, body: Stmt_Id, cut: bool }
+
+/// `members` are fields, variants, or requirements.
+Definition :: struct { generics, conditions, members: Range }
+
+Result_Form :: enum { Value, Inout, Diverges }
+
+Result_Type :: struct { span: source.Span, form: Result_Form, type: Expr_Id }
+
+/**
+	What an `operator` declaration defines: its token, or `.Lbracket` for `[]`,
+	`.Colon` for `[:]`, and `.Assign` for `[]=`, which are no operators themselves.
+*/
+Operator :: struct { span: source.Span, kind: Kind }
+
+impl Operator {
+	text :: proc(self) -> string_view {
+		switch (self.kind) {
+		case .Lbracket: return "[]";
+		case .Colon:    return "[:]";
+		case .Assign:   return "[]=";
+		case .In:       return "in";
+		case:           return spelling(self.kind);
+		}
+	}
+}
+
+/// What stands at file scope, in an `impl` or `foreign` block, or in a body.
+Stmt :: union {
+	missing,
+	declaration: Declaration,
+	import: (alias, path: source.Span),
+	foreign_import: (name, path: source.Span),
+	foreign: (library: source.Span, members: Range),
+	impl: (subject: Expr_Id, members: Range),
+	/// Operators.
+	delegate: Range,
+	static_assert: Expr_Id,
+	/// A file-scope `when`'s branch.
+	items: Range,
+
+	block: Range,
+	expressions: Range,
+	assign: (op: Kind, at: u32, left, right: Range),
+	if: (initial: Stmt_Id, condition: Expr_Id, then, otherwise: Stmt_Id),
+	/// At file scope the branches are `items`, or another `when`.
+	when: (condition: Expr_Id, then, otherwise: Stmt_Id),
+	/// `condition_only` is `for (condition)`, with no `;`.
+	for: (condition_only: bool, initial: Stmt_Id, condition: Expr_Id, post, body: Stmt_Id),
+	foreach: (bindings: Range, iterable: Expr_Id, body: Stmt_Id),
+	switch: (initial: Stmt_Id, subject: Expr_Id, cases: Range),
+	defer: (on_failure: bool, statement: Stmt_Id),
+	break,
+	continue,
+	return: (is_inout: bool, value: Expr_Id),
+	parallel: (executor: Expr_Id, body: Stmt_Id),
+	/// The result is a name.
+	spawn: (result: source.Span, call: Expr_Id),
+}
+
+Storage :: enum { Automatic, Static, Thread_Local }
+
+/// A value is missing where `---` stands.
+Declaration :: struct { names: Range, constant: bool, storage: Storage, type, via: Expr_Id, values: Range }
+
+/// `path` are names.
+Attribute :: struct { span: source.Span, path: Range, value: Expr_Id }
+
+Argument_Mode :: enum { Value, Inout, Spread }
+
+Argument :: struct { span, name: source.Span, mode: Argument_Mode, value: Expr_Id }
+
+/// The key is missing from an unkeyed element.
+Element :: struct { span: source.Span, key, value: Expr_Id }
+
+Capture_Mode :: enum { Copy, Borrow, Borrow_Mut, Move }
+
+Capture :: struct { span: source.Span, mode: Capture_Mode, name: source.Span, value: Expr_Id }
+
+/// `inferred` is `$name`.
+Parameter_Name :: struct { span: source.Span, inferred: bool }
+
+Parameter_Mode :: enum { Value, Borrow, Inout, Move, Variadic }
+
+/// `names` are `parameter_names`.
+Parameter :: struct { span: source.Span, attributes, names: Range, mode: Parameter_Mode, type, default: Expr_Id }
+
+/// Names that share a type: a field of a struct or record, or a generic parameter.
+Field :: struct { span: source.Span, attributes, names: Range, type: Expr_Id }
+
+/// A union's variant and its payload, or an enum's member and its value.
+Variant :: struct { span, name: source.Span, value: Expr_Id }
+
+Requirement :: struct {
+	span: source.Span,
+	form: (slot: (name: source.Span, type: Expr_Id) | expression: (bindings: Range, expression: Expr_Id, is_inout: bool, result: Expr_Id)),
+}
+
+Interface_Binding :: struct { span: source.Span, names: Range, is_inout: bool, type: Expr_Id }
+
+/// A `foreach` binding: a name, or a group of bindings.
+Binding :: struct { span: source.Span, expanded, mutable: bool, group: Range }
+
+/// No values in the arm for every other value.
+Case :: struct { span: source.Span, values: Range, statements: Range }
+
+/// Entry zero of `exprs` and `stmts` is missing.
+Tree :: struct {
+	file:            source.Source_Id,
+	package_name:    source.Span,
+	attributes:      Range,
+	items:           Range,
+
+	exprs:           [dynamic]Expr,
+	expr_spans:      [dynamic]source.Span,
+	stmts:           [dynamic]Stmt,
+	stmt_spans:      [dynamic]source.Span,
+	stmt_attributes: [dynamic]Range,
+
+	// What ranges are of. A nested list ends before the one around it does, so each is
+	// gathered first and then added.
+	expr_lists:      [dynamic]Expr_Id,
+	stmt_lists:      [dynamic]Stmt_Id,
+	name_lists:      [dynamic]source.Span,
+	attribute_lists: [dynamic]Attribute,
+	arguments:       [dynamic]Argument,
+	elements:        [dynamic]Element,
+	captures:        [dynamic]Capture,
+	parameters:      [dynamic]Parameter,
+	parameter_names: [dynamic]Parameter_Name,
+	results:         [dynamic]Result_Type,
+	fields:          [dynamic]Field,
+	variants:        [dynamic]Variant,
+	requirements:    [dynamic]Requirement,
+	bindings:        [dynamic]Interface_Binding,
+	loop_bindings:   [dynamic]Binding,
+	cases:           [dynamic]Case,
+	operators:       [dynamic]Operator,
+}
+
+impl Tree {
+	expr :: proc(self: ^, id: Expr_Id) -> Expr { return self.exprs[int(id)]; }
+	stmt :: proc(self: ^, id: Stmt_Id) -> Stmt { return self.stmts[int(id)]; }
+
+	expr_span :: proc(self: ^, id: Expr_Id) -> source.Span { return self.expr_spans[int(id)]; }
+	stmt_span :: proc(self: ^, id: Stmt_Id) -> source.Span { return self.stmt_spans[int(id)]; }
+
+	/// The expressions, statements, or names of a list.
+	expr_list :: proc(self: ^, range: Range) -> []Expr_Id { return part(self.expr_lists[:], range); }
+	stmt_list :: proc(self: ^, range: Range) -> []Stmt_Id { return part(self.stmt_lists[:], range); }
+	names :: proc(self: ^, range: Range) -> []source.Span { return part(self.name_lists[:], range); }
+}
+
+/// The entries of `table` that `range` names.
+part :: proc(table: []$T, range: Range) -> []T { return table[int(range.from):int(range.from + range.count)]; }

@@ -1,0 +1,331 @@
+@(public)
+package program;
+
+import "../source";
+import "../syntax";
+import "core:strings";
+
+/// Zero is no type, such as the result of a procedure without one.
+Type_Id :: distinct u32;
+
+Range :: syntax.Range;
+
+Class :: enum {
+	Void, Bool, Integer, Float, Rune, Raw_Pointer, Type, String, Typeid, Nil, String_View, Allocator, Allocator_Error, Cstring_View,
+}
+
+Type :: union {
+	missing,
+	/// A predeclared type, or the one an unfixed constant has (design.md "Unfixed
+	/// constants"). It takes `bits`, or no storage of its own when that is zero.
+	basic: (class: Class, unfixed, signed: bool, bits: u32),
+	pointer: (mutable: bool, to: Type_Id),
+	map: (key, value: Type_Id),
+	/// A borrowed interface value.
+	dyn: Symbol_Id,
+	struct: Struct_Type,
+	procedure: Signature,
+}
+
+/// An instance of a generic record names that and has `arguments`. The rest is so once the
+/// fields are `settled`, and follows from them.
+Struct_Type :: struct {
+	symbol:    Symbol_Id,
+	fields:    Range,
+	template:  Symbol_Id,
+	arguments: Range,
+	settled:   bool,
+	layout:    Layout,
+	/// See `is_managed` and `clone_may_allocate`.
+	managed, allocates: bool,
+}
+
+/// A variadic parameter's type is that of an element. `contract` is the procedure whose
+/// result the type says more of (design.md "Procedure result contracts").
+Signature :: struct { parameters: Range, result: Type_Id, contract: Symbol_Id }
+
+Parameter_Type :: struct { mode: syntax.Parameter_Mode, type: Type_Id }
+
+// The predeclared types, by the ids that `BASICS` gives them.
+VOID           :: Type_Id(1);
+BOOL           :: Type_Id(2);
+U8             :: Type_Id(8);
+INT            :: Type_Id(13);
+TYPE           :: Type_Id(21);
+STRING         :: Type_Id(22);
+UNFIXED_INT    :: Type_Id(24);
+UNFIXED_BOOL   :: Type_Id(26);
+UNFIXED_STRING :: Type_Id(29);
+STRING_VIEW    :: Type_Id(30);
+
+@(private)
+Basic :: struct { name: string_view, class: Class, bits: u32, signed: bool, unfixed: bool, hidden: bool }
+
+// In the order of the ids, from 1. A hidden one is no name that a program can write.
+@(private)
+BASICS :: [?]Basic{
+	{"()", .Void, 0, false, false, true},
+	{"bool", .Bool, 8, false, false, false},
+	{"i8", .Integer, 8, true, false, false},
+	{"i16", .Integer, 16, true, false, false},
+	{"i32", .Integer, 32, true, false, false},
+	{"i64", .Integer, 64, true, false, false},
+	{"i128", .Integer, 128, true, false, false},
+	{"u8", .Integer, 8, false, false, false},
+	{"u16", .Integer, 16, false, false, false},
+	{"u32", .Integer, 32, false, false, false},
+	{"u64", .Integer, 64, false, false, false},
+	{"u128", .Integer, 128, false, false, false},
+	{"int", .Integer, 64, true, false, false},
+	{"uint", .Integer, 64, false, false, false},
+	{"uintptr", .Integer, 64, false, false, false},
+	{"f16", .Float, 16, true, false, false},
+	{"f32", .Float, 32, true, false, false},
+	{"f64", .Float, 64, true, false, false},
+	{"rune", .Rune, 32, true, false, false},
+	{"rawptr", .Raw_Pointer, 64, false, false, false},
+	{"type", .Type, 0, false, false, true},
+	{"string", .String, 192, false, false, false},
+	{"typeid", .Typeid, 64, false, false, false},
+	{"untyped int", .Integer, 0, true, true, true},
+	{"untyped float", .Float, 0, true, true, true},
+	{"untyped bool", .Bool, 0, false, true, true},
+	{"untyped rune", .Rune, 0, true, true, true},
+	{"untyped nil", .Nil, 0, false, true, true},
+	{"untyped string", .String, 0, false, true, true},
+	{"string_view", .String_View, 128, false, false, false},
+	{"Allocator", .Allocator, 64, false, false, false},
+	{"Allocator_Error", .Allocator_Error, 64, false, false, false},
+	{"cstring_view", .Cstring_View, 64, false, false, false},
+};
+
+@(private)
+NAME_LIMIT :: 4096;
+
+/// In bytes.
+Layout :: struct { size, align: u64 }
+
+// The bytes of a word, and of the header that a map is.
+@(private)
+WORD :: 8;
+@(private)
+MAP_HEADER :: 32;
+
+impl Program {
+	type :: proc(self: ^, id: Type_Id) -> Type { return self.types[int(id)]; }
+
+	/// The one type of this shape, which names no list.
+	shaped :: proc(self: inout, shape: Type) -> Type_Id {
+		if (case .some(known) = self.shapes.find(shape)) { return known^; }
+		made := self.add_type(shape);
+		self.shapes[shape] = made;
+		return made;
+	}
+
+	/// The one type of procedures of this signature.
+	procedure_type :: proc(self: inout, parameters: []Parameter_Type, result: Type_Id, contract: Symbol_Id) -> Type_Id {
+		key: strings.String_Builder = {};
+		key.append(source.say(u32(result), " ", u32(contract)));
+		foreach (parameter in parameters) { key.append(source.say(" ", u32(parameter.type), parameter.mode)); }
+		if (case .some(known) = self.signatures.find(key.view())) { return known^; }
+		written := listed(inout self.parameter_types, parameters);
+		made := self.add_type(.procedure({written, result, contract}));
+		self.signatures[key.finish()] = made;
+		return made;
+	}
+
+	/// The record that `template` is with `arguments`, and whether it was made just now,
+	/// when its fields are the caller's to settle.
+	instance_type :: proc(self: inout, template: Symbol_Id, arguments: []Type_Id) -> (type: Type_Id, made: bool) {
+		key: strings.String_Builder = {};
+		key.append(source.say(u32(template)));
+		foreach (argument in arguments) { key.append(source.say(" ", u32(argument))); }
+		if (case .some(known) = self.instances.find(key.view())) { return {known^, false}; }
+		made := self.add_type(.missing);
+		name: strings.String_Builder = {};
+		name.append(self.name_of(template));
+		foreach (argument, at in arguments.indexed()) {
+			name.append("(" if at == 0 else ", ");
+			name.append(self.type_name(argument));
+		}
+		name.append(")");
+		symbol := self.symbol(template);
+		symbol.name = self.names.intern(name.view());
+		symbol.place = .instance(made);
+		symbol.meaning = .type(made);
+		self.types[int(made)] = .struct({self.add_symbol(symbol), {}, template, listed(inout self.type_lists, arguments)});
+		self.instances[key.finish()] = made;
+		return {made, true};
+	}
+
+	@(private)
+	add_type :: proc(self: inout, added: Type) -> Type_Id {
+		self.types.append(added);
+		return Type_Id(self.types.len() - 1);
+	}
+
+	/// A record that `symbol` declares, whose fields are to be settled.
+	declared_struct :: proc(self: inout, symbol: Symbol_Id) -> Type_Id { return self.add_type(.struct({symbol = symbol})); }
+
+	/// Gives the record `id` its fields.
+	settle_fields :: proc(self: inout, id: Type_Id, fields: []Symbol_Id) {
+		settled := self.struct_type(id) or_else return;
+		settled.fields = listed(inout self.symbol_lists, fields);
+		settled.settled = true;
+		settled.layout = {0, 1};
+		foreach (field in fields) {
+			held := self.type_of(field);
+			_ = settled.layout.add(self.layout(held));
+			settled.managed = settled.managed || self.is_managed(held);
+			settled.allocates = settled.allocates || self.clone_may_allocate(held);
+		}
+		settled.layout.size = align_up(settled.layout.size, settled.layout.align);
+		self.types[int(id)] = .struct(settled);
+	}
+
+	// --------------------------------------------------------- questions --
+
+	class_of :: proc(self: ^, id: Type_Id) -> Option(Class) {
+		if (case .basic(class) = self.type(id)) { return .some(class.class); }
+		return .none;
+	}
+
+	is_class :: proc(self: ^, id: Type_Id, class: Class) -> bool {
+		if (case .some(own) = self.class_of(id)) { return own == class; }
+		return false;
+	}
+
+	/// Whether it is the type of a constant that no destination has fixed yet.
+	is_unfixed :: proc(self: ^, id: Type_Id) -> bool {
+		if (case .basic(basic) = self.type(id)) { return basic.unfixed; }
+		return false;
+	}
+
+	struct_type :: proc(self: ^, id: Type_Id) -> Option(Struct_Type) {
+		if (case .struct(known) = self.type(id)) { return .some(known); }
+		return .none;
+	}
+
+	fields :: proc(self: ^, id: Type_Id) -> []Symbol_Id {
+		if (case .struct(known) = self.type(id)) { return syntax.part(self.symbol_lists[:], known.fields); }
+		return self.symbol_lists[0:0];
+	}
+
+	field_named :: proc(self: ^, id: Type_Id, name: Name_Id) -> Symbol_Id {
+		foreach (field in self.fields(id)) { if (self.symbol(field).name == name) { return field; } }
+		return Symbol_Id(0);
+	}
+
+	parameters_of :: proc(self: ^, id: Type_Id) -> []Parameter_Type {
+		if (case .procedure(signature) = self.type(id)) { return syntax.part(self.parameter_types[:], signature.parameters); }
+		return self.parameter_types[0:0];
+	}
+
+	/// Whether a value owns something, so that a copy is a clone and its end is a drop.
+	is_managed :: proc(self: ^, id: Type_Id) -> bool {
+		switch (self.type(id)) {
+		case .basic(basic): return basic.class == .String && !basic.unfixed;
+		case .map:          return true;
+		case .struct(known): return known.managed;
+		case:               return false;
+		}
+	}
+
+	/// Whether copying a value may allocate; a `string` shares its text.
+	clone_may_allocate :: proc(self: ^, id: Type_Id) -> bool {
+		switch (self.type(id)) {
+		case .map:           return true;
+		case .struct(known): return known.allocates;
+		case:                return false;
+		}
+	}
+
+	layout :: proc(self: ^, id: Type_Id) -> Layout {
+		switch (self.type(id)) {
+		case .missing: return {0, 1};
+		case .basic(basic):
+			// Text is of words.
+			size := u64(basic.bits / 8);
+			return {size, 1 if size == 0 else WORD if size > 16 || basic.class == .String_View else size};
+		case .pointer, .procedure: return {WORD, WORD};
+		case .dyn:                 return {2 * WORD, WORD};
+		case .map:                 return {MAP_HEADER, WORD};
+		case .struct(known):       return known.layout;
+		}
+	}
+
+	// ------------------------------------------------------------- names --
+
+	/// The type as a program writes it, and a contract after that. A long one ends in `...`
+	/// at `NAME_LIMIT` (standard-library.md "Printed forms").
+	type_name :: proc(self: ^, id: Type_Id) -> string {
+		out: strings.String_Builder = {};
+		self.write_type_name(inout out, id);
+		if (out.view().len() <= NAME_LIMIT) { return out.finish(); }
+		return source.say(out.view()[:strings.floor_boundary(out.view(), NAME_LIMIT)], "...");
+	}
+
+	@(private)
+	write_type_name :: proc(self: ^, out: inout strings.String_Builder, id: Type_Id) {
+		if (out.view().len() > NAME_LIMIT) { return; }
+		switch (self.type(id)) {
+		case .missing: out.append("<invalid>");
+		case .basic:   out.append(BASICS[int(id) - 1].name);
+		case .pointer(mutable, to):
+			out.append("^mut " if mutable else "^");
+			self.write_type_name(inout out, to);
+		case .map(key, value):
+			out.append("map[");
+			self.write_type_name(inout out, key);
+			out.append("]");
+			self.write_type_name(inout out, value);
+		case .dyn(viewed):
+			out.append("dyn ");
+			out.append(self.name_of(viewed));
+		case .struct(known): out.append(self.name_of(known.symbol));
+		case .procedure(signature):
+			out.append("proc(");
+			foreach (parameter, at in self.parameters_of(id).indexed()) {
+				if (at > 0) { out.append(", "); }
+				switch (parameter.mode) {
+				case .Value:
+				case .Borrow:   out.append("^");
+				case .Inout:    out.append("inout ");
+				case .Move:     out.append("move ");
+				case .Variadic: out.append("..");
+				}
+				self.write_type_name(inout out, parameter.type);
+			}
+			out.append(")");
+			if (signature.result != Type_Id(0)) {
+				out.append(" -> ");
+				self.write_type_name(inout out, signature.result);
+			}
+			if (signature.contract != Symbol_Id(0)) {
+				out.append(" [result contract: ");
+				out.append(self.name_of(signature.contract));
+				out.append("]");
+			}
+		}
+	}
+}
+
+impl Layout {
+	/// Puts `part` after what is there and answers where it begins.
+	add :: proc(self: inout, part: Layout) -> u64 {
+		offset := align_up(self.size, part.align);
+		self.size = offset + part.size;
+		if (part.align > self.align) { self.align = part.align; }
+		return offset;
+	}
+}
+
+@(private)
+align_up :: proc(size, align: u64) -> u64 { return (size + align - 1) / align * align; }
+
+/// Adds `items` to the end of `table` and says where they are.
+listed :: proc(table: inout [dynamic]$T, items: []T) -> Range {
+	from := table.len();
+	foreach (item in items) { table.append(item); }
+	return {from = u32(from), count = u32(items.len())};
+}

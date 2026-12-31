@@ -1,0 +1,170 @@
+@(public)
+package check;
+
+import "../program";
+import "../source";
+import "../syntax";
+
+// How many declarations and instances may wait for each other.
+@(private)
+MAX_SETTLING :: 200;
+
+impl Checker {
+	// The type that the syntax `id` names, which is noted.
+	written_type :: proc(self: inout, id: syntax.Expr_Id) -> Checked(program.Type_Id) {
+		span := self.tree().expr_span(id);
+		switch (self.tree().expr(id)) {
+		case .name:
+			symbol := self.lookup(span) or_return;
+			meaning := self.settled(symbol, span) or_return;
+			denoted := self.denoted(meaning);
+			if (denoted == program.Type_Id(0)) { return .err(self.lacks(span, "a name that is no plain type here")); }
+			self.mention(span, denoted, symbol);
+			return denoted;
+		case .map(key, value):
+			keys := self.written_type(key) or_return;
+			values := self.written_type(value) or_return;
+			if (case .basic = self.program.type(keys)) {
+				made := self.program.shaped(.map({keys, values}));
+				self.mention(span, made, program.Symbol_Id(0));
+				return made;
+			}
+			return .err(self.lacks(span, "a map with such a key"));
+		case .dyn(mutable, viewed):
+			if (mutable || self.tree().expr(viewed).as(.name) == .none) { return .err(self.lacks(span, "this kind of `dyn`")); }
+			interface_span := self.tree().expr_span(viewed);
+			symbol := self.lookup(interface_span) or_return;
+			site := self.site(symbol) or_else return .err(self.lacks(interface_span, "a predeclared interface"));
+			made := self.program.shaped(.dyn(symbol));
+			// One of its own is reported as not ported where it is declared.
+			if (!site.plain) { return .err(self.lacks(span, "an interface with attributes")); }
+			return made;
+		case .call(callee, arguments): return self.applied_type(span, callee, arguments);
+		case: return .err(self.lacks(span, "this kind of type"));
+		}
+	}
+
+	// The type that a name with this meaning stands for, or zero.
+	denoted :: proc(self: ^, meaning: program.Meaning) -> program.Type_Id {
+		switch (meaning) {
+		case .type(known): return known;
+		case .constant(known):
+			switch (self.program.values[int(known.value)]) {
+			case .type(alias): return alias;
+			case:              return program.Type_Id(0);
+			}
+		case: return program.Type_Id(0);
+		}
+	}
+
+	// Whether `id` is a type, as the value of a constant may be.
+	names_type :: proc(self: inout, id: syntax.Expr_Id) -> bool {
+		switch (self.tree().expr(id)) {
+		case .map, .dyn, .pointer, .c_pointer, .slice_type, .dynamic_array, .array, .signature, .record, .anonymous_union: return true;
+		case .call(callee, _): return self.template_at(callee) != program.Symbol_Id(0);
+		case .name:
+			span := self.tree().expr_span(id);
+			symbol := self.lookup(span) or_else return false;
+			meaning := self.settled(symbol, span) or_else return false;
+			return self.denoted(meaning) != program.Type_Id(0);
+		case: return false;
+		}
+	}
+
+	// The generic record that the name `id` stands for, or zero.
+	template_at :: proc(self: inout, id: syntax.Expr_Id) -> program.Symbol_Id {
+		if (case .name = self.tree().expr(id)) {
+			span := self.tree().expr_span(id);
+			if (self.package_at(id) != .none) { return program.Symbol_Id(0); }
+			symbol := self.lookup(span) or_else return program.Symbol_Id(0);
+			meaning := self.settled(symbol, span) or_else return program.Symbol_Id(0);
+			if (case .template = meaning) { return symbol; }
+		}
+		return program.Symbol_Id(0);
+	}
+
+	// ---------------------------------------------------------- records --
+
+	settle_record :: proc(self: inout, id: program.Symbol_Id, definition: syntax.Definition) -> Status(Refused) {
+		if (definition.conditions.count > 0) { return .err(self.lacks(self.program.symbol(id).span, "a `where` clause")); }
+		if (definition.generics.count > 0) {
+			self.program.settle(id, .template);
+			return;
+		}
+		// Settled before its fields, which may name it.
+		made := self.program.declared_struct(id);
+		self.program.settle(id, .type(made));
+		return self.settle_fields(made, definition);
+	}
+
+	// Gives a record its fields, with the names in reach that `here` has.
+	settle_fields :: proc(self: inout, owner: program.Type_Id, definition: syntax.Definition) -> Status(Refused) {
+		fields: [dynamic]program.Symbol_Id = {};
+		foreach (at in 0 ..< int(definition.members.count)) {
+			group := syntax.part(self.tree().fields[:], definition.members)[at];
+			if (group.attributes.count > 0) { return .err(self.lacks(group.span, "an attribute of a field")); }
+			held := self.written_type(group.type) or_return;
+			// What it holds itself, or holds what does, is still without fields.
+			if (case .struct(known) = self.program.type(held)) { if (!known.settled) { return .err(self.lacks(group.span, "a record that holds itself")); } }
+			foreach (index in 0 ..< int(group.names.count)) {
+				span := self.tree().names(group.names)[index];
+				name := self.name(span);
+				foreach (field in fields) {
+					if (self.program.symbol(field).name == name || self.text(span) == "_") { return .err(self.lacks(span, "a field declared twice, or `_`")); }
+				}
+				fields.append(self.program.add_symbol({
+					name = name, span = span, package = self.here.package, meaning = .field({held, u32(fields.len())}),
+				}));
+			}
+		}
+		self.program.settle_fields(owner, fields[:]);
+		return;
+	}
+
+	// `Record(int, string)`: the instance, made where it is first named.
+	applied_type :: proc(self: inout, span: source.Span, callee: syntax.Expr_Id, written: syntax.Range) -> Checked(program.Type_Id) {
+		template := self.template_at(callee);
+		if (template == program.Symbol_Id(0)) { return .err(self.lacks(span, "this call as a type")); }
+		arguments: [dynamic]program.Type_Id = {};
+		foreach (at in 0 ..< int(written.count)) {
+			argument := syntax.part(self.tree().arguments[:], written)[at];
+			if (argument.name.is_some() || argument.mode != .Value || !self.names_type(argument.value)) {
+				return .err(self.lacks(argument.span, "a generic argument that is no type, or is named"));
+			}
+			arguments.append(self.written_type(argument.value) or_return);
+		}
+		made := self.instance(template, arguments[:], span) or_return;
+		symbol := (self.program.type(made).as(.struct) or_else return .err({})).symbol;
+		self.mention(span, made, symbol);
+		return made;
+	}
+
+	instance :: proc(self: inout, template: program.Symbol_Id, arguments: []program.Type_Id, span: source.Span) -> Checked(program.Type_Id) {
+		site := self.site(template) or_else return .err({});
+		tree := &self.trees[int(site.tree)];
+		declaration := tree.stmt(site.statement).as(.declaration) or_else return .err({});
+		value := tree.expr_list(declaration.values)[int(site.name)];
+		definition := tree.expr(value).as(.struct) or_else return .err(self.lacks(span, "a generic procedure here"));
+		names: [dynamic]source.Span = {};
+		foreach (group in syntax.part(tree.fields[:], definition.generics)) {
+			if (tree.expr(group.type).as(.type) == .none) { return .err(self.lacks(group.span, "a generic parameter that is no `type`")); }
+			foreach (name in tree.names(group.names)) { names.append(name); }
+		}
+		if (names.len() != arguments.len()) { return .err(self.lacks(span, "another number of generic arguments")); }
+		if (self.settling.len() >= MAX_SETTLING) { return .err(self.lacks(span, "instances this deep in each other")); }
+		made := self.program.instance_type(template, arguments);
+		if (!made.made) { return made.type; }
+		outer := exchange(inout self.here, Location{package = self.program.symbol(template).package, tree = site.tree});
+		foreach (name, at in names.indexed()) {
+			bound := self.name(name);
+			symbol := self.program.add_symbol({name = bound, span = name, package = self.here.package, meaning = .type(arguments[at])});
+			self.here.locals.append({bound, symbol});
+		}
+		self.settling.append(template);
+		outcome := self.settle_fields(made.type, definition);
+		_ = self.settling.pop();
+		self.here = move(outer);
+		outcome or_return;
+		return made.type;
+	}
+}

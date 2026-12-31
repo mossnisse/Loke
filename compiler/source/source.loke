@@ -1,0 +1,80 @@
+/**
+	Source files, places in them, and the diagnostics every phase reports. A span
+	names its file, so its text and its line are found from the table alone, and
+	nothing else in the compiler holds a view of a source.
+*/
+@(public)
+package source;
+
+/// Zero names no file.
+Source_Id :: distinct u32;
+
+/**
+	A range of bytes in one file. The zero value is no place, for a diagnostic
+	about no particular one and for an optional part of the syntax not written.
+*/
+Span :: struct { file: Source_Id, lo, hi: u32 }
+
+impl Span {
+	is_some :: proc(self) -> bool { return self.file != Source_Id(0); }
+}
+
+Source :: struct {
+	path:        string,
+	text:        string,
+	/// The byte offset at which each line begins.
+	@(private)
+	line_starts: [dynamic]u32,
+	/// Every comment in source order, as the lexer found them.
+	comments:    [dynamic]Span,
+}
+
+impl Source {
+	/// The line, counted from 0, that holds the byte at `offset`.
+	line_of :: proc(self: ^, offset: u32) -> int {
+		low, high := 0, self.line_starts.len();
+		for (high - low > 1) {
+			middle := (low + high) / 2;
+			if (self.line_starts[middle] <= offset) { low = middle; } else { high = middle; }
+		}
+		return low;
+	}
+
+	line_start :: proc(self: ^, line: int) -> int { return int(self.line_starts[line]); }
+
+	/// The text of a line, without its ending.
+	line_text :: proc(self: ^, line: int) -> string_view {
+		start := self.line_start(line);
+		end := self.line_start(line + 1) if line + 1 < self.line_starts.len() else self.text.len();
+		bytes := self.text.bytes();
+		for (end > start && (bytes[end - 1] == '\n' || bytes[end - 1] == '\r')) { end -= 1; }
+		return self.text[start:end];
+	}
+}
+
+/// Every file of a compilation, in the order they were loaded.
+Sources :: struct {
+	@(private)
+	entries: [dynamic]Source,
+}
+
+impl Sources {
+	add :: proc(self: inout, @(escape=stored) path, text: move string) -> Source_Id {
+		starts := [dynamic]u32{0};
+		foreach (byte, at in text.bytes().indexed()) {
+			if (byte == '\n') { starts.append(u32(at + 1)); }
+		}
+		self.entries.append({path = move(path), text = move(text), line_starts = move(starts)});
+		return Source_Id(self.entries.len());
+	}
+
+	get :: proc(self: ^, id: Source_Id) -> ^Source { return &self.entries[int(id) - 1]; }
+
+	get_mut :: proc(self: inout, id: Source_Id) -> ^mut Source { return &mut self.entries[int(id) - 1]; }
+
+	/// Empty for no place.
+	text :: proc(self: ^, span: Span) -> string_view {
+		if (!span.is_some()) { return ""; }
+		return self.get(span.file).text[int(span.lo):int(span.hi)];
+	}
+}

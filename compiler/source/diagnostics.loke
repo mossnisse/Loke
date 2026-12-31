@@ -1,0 +1,198 @@
+@(public)
+package source;
+
+import "core:fmt";
+import "core:math";
+import "core:mem";
+import "core:os";
+import "core:path";
+import "core:slice";
+import "core:strings";
+
+Severity :: enum { Error, Warning }
+
+/// More about a diagnostic, at a place of its own or at none.
+Note :: struct { span: Span, message: string }
+
+Diagnostic :: struct {
+	severity: Severity,
+	/// Stable, such as `L0104`.
+	code:     string,
+	/// None for one about no place in a source.
+	span:     Span,
+	message:  string,
+	/// Printed after the carets; may be empty.
+	label:    string,
+	notes:    [dynamic]Note,
+}
+
+/// The text of `parts`, back to back.
+say :: proc(parts: ..dyn fmt.Formattable) -> string { return fmt.concat(mem.default_allocator(), ..parts); }
+
+/**
+	What the phases report, in the order they do. Nothing stops at an error: a
+	phase goes on where it can, and its caller asks `failed`.
+*/
+Diagnostics :: struct {
+	entries: [dynamic]Diagnostic,
+	/// What the program needs that this compiler does not have yet, where it was
+	/// first met. Such a program is neither accepted nor refused.
+	missing: Option(Note),
+}
+
+impl Diagnostics {
+	error :: proc(self: inout, span: Span, code: string, message: string, label: string = "") {
+		self.entries.append({.Error, code, span, message, label, {}});
+	}
+
+	/// Adds to the diagnostic reported last.
+	note :: proc(self: inout, span: Span, message: string) {
+		self.entries[self.entries.len() - 1].notes.append({span, message});
+	}
+
+	/// Whether the diagnostic reported last begins where `span` does.
+	ends_at :: proc(self: ^, span: Span) -> bool {
+		if (self.entries.len() == 0) { return false; }
+		last := self.entries[self.entries.len() - 1].span;
+		return last.file == span.file && last.lo == span.lo;
+	}
+
+	/// Records that `what` is outside the part of the language ported so far
+	/// (self-hosting.md "Thin slice"). The first one met stands.
+	not_ported :: proc(self: inout, span: Span, what: string) {
+		if (case .none = self.missing) { self.missing = .some({span, what}); }
+	}
+
+	failed :: proc(self: ^) -> bool {
+		foreach (entry in self.entries) { if (entry.severity == .Error) { return true; } }
+		return false;
+	}
+
+	/**
+		Every diagnostic as text, in reading order: by place, those about none
+		last. Reports of one mistake are one, with the notes of each.
+	*/
+	render :: proc(self: inout, sources: ^Sources) -> string {
+		slice.sort_by(self.entries[mut :], proc(a, b: Diagnostic) -> bool { return a.order(b) < 0; });
+		out: strings.String_Builder = {};
+		foreach (entry, at in self.entries.indexed()) {
+			repeats := at > 0 && self.entries[at - 1].order(entry) == 0;
+			if (!repeats) {
+				if (at > 0) { out.append("\n"); }
+				entry.render(sources, inout out);
+			}
+			if (repeats && slice.equal(self.entries[at - 1].notes[:], entry.notes[:])) { continue; }
+			foreach (note in entry.notes) { note.render(sources, inout out); }
+		}
+		if (self.entries.len() > 0) { out.append("\n"); }
+		return out.finish();
+	}
+}
+
+// A snippet shows at most this many bytes of its line, as generated code may be one
+// long line with an error in each part.
+@(private)
+SNIPPET_BYTES :: 240;
+
+impl Diagnostic {
+	// Reading order, by everything but the notes: under 0 before `other`, 0 for two
+	// reports of one mistake.
+	@(private)
+	order :: proc(self, other: Diagnostic) -> int {
+		// No place is after every other.
+		file, other_file := u32(self.span.file), u32(other.span.file);
+		if (file != other_file) { return -1 if other_file == 0 || file != 0 && file < other_file else 1; }
+		if (self.span.lo != other.span.lo) { return -1 if self.span.lo < other.span.lo else 1; }
+		if (self.span.hi != other.span.hi) { return -1 if self.span.hi < other.span.hi else 1; }
+		if (self.severity != other.severity) { return -1 if self.severity == .Error else 1; }
+		if (self.code != other.code) { return -1 if self.code < other.code else 1; }
+		if (self.message != other.message) { return -1 if self.message < other.message else 1; }
+		if (self.label != other.label) { return -1 if self.label < other.label else 1; }
+		return 0;
+	}
+
+	// Everything but the notes.
+	@(private)
+	render :: proc(self: ^, sources: ^Sources, out: inout strings.String_Builder) {
+		out.append(say("error[" if self.severity == .Error else "warning[", self.code, "]: ", self.message, "\n"));
+		if (!self.span.is_some()) { return; }
+		file := sources.get(self.span.file);
+		line := file.line_of(self.span.lo);
+		start := file.line_start(line);
+		text := file.line_text(line);
+		// A span may point into the line's ending, which the text leaves out.
+		at := math.min(int(self.span.lo) - start, text.len());
+		marked_end := math.max(underline_end(file, self.span, start + text.len()) - start, at);
+		from, to := snippet_window(text, at);
+		carets := math.max(text[at:math.min(marked_end, to)].rune_count(), 1) if at < math.min(marked_end, to) else 1;
+
+		number := say(line + 1);
+		gutter := strings.repeat(" ", number.len());
+		out.append(say(gutter, "--> ", display_path(file.path), ":", number, ":", at + 1, "\n", gutter, " |\n"));
+		out.append(say(number, " | ", "..." if from > 0 else "", text[from:to], "..." if to < text.len() else "", "\n"));
+		out.append(say(gutter, " | ", "   " if from > 0 else ""));
+		// The tabs of the line above keep the carets under what they mark.
+		foreach (r in text[from:at]) { out.append("\t" if r == '\t' else " "); }
+		out.append(strings.repeat("^", carets));
+		if (self.label.len() > 0) { out.append(say(" ", self.label)); }
+		out.append("\n");
+	}
+}
+
+impl Note {
+	same :: operator(==) proc(left, right: Note) -> bool { return left.span == right.span && left.message == right.message; }
+
+	@(private)
+	render :: proc(self: ^, sources: ^Sources, out: inout strings.String_Builder) {
+		out.append("  = note: ");
+		if (self.span.is_some()) {
+			file := sources.get(self.span.file);
+			line := file.line_of(self.span.lo);
+			out.append(say(display_path(file.path), ":", line + 1, ":", int(self.span.lo) - file.line_start(line) + 1, ": "));
+		}
+		out.append(say(self.message, "\n"));
+	}
+}
+
+// Where the underline of `span` ends on its first line, which ends at `line_end`: at
+// its own end, or before a `//` comment in it and the blanks before that.
+@(private)
+underline_end :: proc(file: ^Source, span: Span, line_end: int) -> int {
+	end := math.min(int(span.hi), line_end);
+	foreach (comment in file.comments) {
+		lo := int(comment.lo);
+		if (lo >= end) { break; }
+		if (comment.lo > span.lo && strings.starts_with(file.text[lo:], "//")) {
+			return int(span.lo) + strings.trim_right_space(file.text[int(span.lo):lo]).len();
+		}
+	}
+	return end;
+}
+
+// The part of `text` a snippet that marks the byte `at` shows: all of a line that
+// fits, or else whole characters around it.
+@(private)
+snippet_window :: proc(text: string_view, at: int) -> (from, to: int) {
+	if (text.len() <= SNIPPET_BYTES) { return {0, text.len()}; }
+	from := math.clamp(at - SNIPPET_BYTES / 2, 0, text.len() - SNIPPET_BYTES);
+	to := from + SNIPPET_BYTES;
+	bytes := text.bytes();
+	for (from > 0 && continues_rune(bytes[from])) { from -= 1; }
+	for (to < bytes.len() && continues_rune(bytes[to])) { to += 1; }
+	return {from, to};
+}
+
+@(private)
+continues_rune :: proc(byte: u8) -> bool { return byte & 0xc0 == 0x80; }
+
+/**
+	`file` as a diagnostic names it: below the working directory by the path from
+	there, and with `/` however it was written.
+*/
+display_path :: proc(file: string_view) -> string {
+	shown := strings.replace(file, "\\", "/");
+	if (!path.is_absolute(file)) { return shown; }
+	directory := strings.replace(os.working_directory() or_else return shown, "\\", "/");
+	below := strings.cut_prefix(shown, directory) or_else return shown;
+	return strings.copy(strings.cut_prefix(below, "/") or_else return shown);
+}

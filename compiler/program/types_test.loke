@@ -1,0 +1,34 @@
+package program;
+
+import "core:strings";
+
+// Each type names the last twice, so its full name and key would double at every step.
+@(test)
+a_deep_instance_has_a_short_name_and_key :: proc() {
+	made := empty();
+	home := made.add_package({key = "a:b"});
+	name := made.names.intern("Tag");
+	template := made.add_symbol({name = name, package = home, meaning = .template});
+	deep := INT;
+	foreach (_ in 0 ..< 60) {
+		instance := made.instance_type(template, []Type_Id{deep, deep});
+		assert(instance.made && !made.instance_type(template, []Type_Id{deep, deep}).made);
+		deep = instance.type;
+	}
+	assert(made.type_name(deep).len() == NAME_LIMIT + "...".len());
+	keys := Keys{program = &made};
+	assert(keys.type(INT) == "predeclared:int");
+	assert(strings.starts_with(keys.type(deep), "instance:a:b:Tag:t{") && keys.type(deep).len() <= KEY_LIMIT);
+}
+
+@(test)
+a_record_is_laid_out_from_its_fields :: proc() {
+	made := empty();
+	fields: [dynamic]Symbol_Id = {};
+	foreach (held, at in ([]Type_Id{U8, INT, STRING}).indexed()) { fields.append(made.add_symbol({meaning = .field({held, u32(at)})})); }
+	record := made.declared_struct(Symbol_Id(0));
+	made.settle_fields(record, fields[:2]);
+	assert(made.layout(record) == Layout{16, 8} && !made.is_managed(record));
+	made.settle_fields(record, fields[:]);
+	assert(made.layout(record) == Layout{40, 8} && made.is_managed(record) && !made.clone_may_allocate(record));
+}

@@ -206,8 +206,8 @@ impl Integer {
 		return .some(self.limb(0));
 	}
 
-	/// In decimal. The time grows with the square of the length.
-	to_text :: proc(self) -> string { return self.spelled({}); }
+	/// In base `radix`. The time grows with the square of the length.
+	to_text :: proc(self, radix := 10) -> string { return self.spelled({base = radix}); }
 
 	/// In the base and case asked for, as the integer types are.
 	format :: proc(self, writer: fmt.Writer, options: fmt.Options) {

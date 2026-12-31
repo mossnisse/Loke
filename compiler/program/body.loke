@@ -1,0 +1,144 @@
+@(public)
+package program;
+
+import "../source";
+import "../syntax";
+
+// Checked bodies (self-hosting.md "Checked bodies"): a tree of its own for each, in
+// which every node has one type and every conversion, copy, and borrow is a node.
+
+/// A node of one body. Zero is none.
+Node_Id :: distinct u32;
+
+/// A statement of one body. Zero is none.
+Statement_Id :: distinct u32;
+
+Node :: struct {
+	/// Where its syntax is, and that. A node that checking put around another has the
+	/// other's.
+	span:   source.Span,
+	syntax: syntax.Expr_Id,
+	type:   Type_Id,
+	/// What it is where that is known, and then nothing of it runs.
+	value:  Value_Id,
+	form:   Form,
+}
+
+@(zero=missing)
+Form :: union {
+	missing,
+	/// Its value says it all.
+	literal,
+	/// A constant, a variable, a parameter, or a procedure.
+	symbol: Symbol_Id,
+	unary: (op: syntax.Kind, operand: Node_Id),
+	/// A built-in operation. `in` has the key on its left and the map on its right.
+	binary: (op: syntax.Kind, left, right: Node_Id),
+	field: (of: Node_Id, field: Symbol_Id),
+	/// The value a map has for a key, which must be there unless this `inserts` it.
+	entry: (of, key: Node_Id, inserts: bool),
+	/// A record, as `elements` in written order.
+	record: Range,
+	/// `arguments` are one for each parameter, in the parameters' order. `order` has their
+	/// indices in the order of evaluation where that is another (design.md "Evaluation
+	/// order"), and is empty where it is the same.
+	call: (procedure: Symbol_Id, arguments: Range, order: Range),
+	/// A new string of a view's text.
+	text_copy: Node_Id,
+
+	// What no program writes.
+
+	/// Its operand as another type, which the value takes without being written so
+	/// (design.md "Implicit type conversions").
+	convert: Node_Id,
+	/// A value of its own from a place, which `clones` what it owns.
+	copy: (of: Node_Id, clones: bool),
+	/// The place itself, for a parameter that takes it by address.
+	borrow: (mutable: bool, of: Node_Id),
+	/// The default of a parameter that no argument is written for.
+	omitted: Symbol_Id,
+	/// What a variadic parameter receives, as `node_lists`.
+	pack: Range,
+	/// Where `_ =` puts a value.
+	discard,
+}
+
+/// A value for the field with that index. `key` is that field's name, where written.
+Element :: struct { key: source.Span, field: u32, value: Node_Id }
+
+@(zero=missing)
+Statement :: union {
+	missing,
+	/// Local variables, each with its value.
+	declare: (symbols, values: Range),
+	/// `op` is `.Assign`, or that of a compound assignment.
+	assign: (op: syntax.Kind, targets, values: Range),
+	evaluate: Node_Id,
+	block: Range,
+	if: (initial: Statement_Id, condition: Node_Id, then, otherwise: Statement_Id),
+	for: (initial: Statement_Id, condition: Node_Id, post, body: Statement_Id),
+	defer: Statement_Id,
+	return: Node_Id,
+	break,
+	continue,
+}
+
+/**
+	What a name or a written type in the body stands for where it is no node, for
+	queries: a package before a `.`, a type, or the procedure that a call names.
+*/
+Mention :: struct { span: source.Span, type: Type_Id, symbol: Symbol_Id }
+
+/**
+	What a procedure runs, or the value a constant or a file-scope variable gets, as
+	`owner` is. Entry zero of each table is missing. A body has tables of its own, so that
+	it can be checked beside others.
+*/
+Body :: struct {
+	owner:           Symbol_Id,
+	/// The declaration.
+	span:            source.Span,
+	root:            Statement_Id,
+	value:           Node_Id,
+
+	nodes:           [dynamic]Node,
+	statements:      [dynamic]Statement,
+	statement_spans: [dynamic]source.Span,
+	mentions:        [dynamic]Mention,
+
+	// What ranges are of.
+	node_lists:      [dynamic]Node_Id,
+	statement_lists: [dynamic]Statement_Id,
+	locals:          [dynamic]Symbol_Id,
+	elements:        [dynamic]Element,
+	orders:          [dynamic]u32,
+}
+
+new_body :: proc(owner: Symbol_Id, span: source.Span) -> Body {
+	return {owner = owner, span = span, nodes = {{}}, statements = {.missing}, statement_spans = {{}}};
+}
+
+impl Body {
+	node :: proc(self: ^, id: Node_Id) -> Node { return self.nodes[int(id)]; }
+
+	add :: proc(self: inout, node: Node) -> Node_Id {
+		self.nodes.append(node);
+		return Node_Id(self.nodes.len() - 1);
+	}
+
+	add_statement :: proc(self: inout, statement: Statement, span: source.Span) -> Statement_Id {
+		self.statements.append(statement);
+		self.statement_spans.append(span);
+		return Statement_Id(self.statements.len() - 1);
+	}
+
+	/// Puts a node of `form` and `type` around `inner`, with its span and its value.
+	wrap :: proc(self: inout, inner: Node_Id, as: Type_Id, form: Form) -> Node_Id {
+		outer := self.nodes[int(inner)];
+		outer.type = as;
+		outer.form = form;
+		return self.add(outer);
+	}
+
+	nodes_in :: proc(self: ^, range: Range) -> []Node_Id { return syntax.part(self.node_lists[:], range); }
+}

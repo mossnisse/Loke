@@ -1,0 +1,213 @@
+@(public)
+package session;
+
+import "../check";
+import "../program";
+import "../source";
+import "../syntax";
+import "core:fs";
+import "core:io";
+import "core:path";
+import "core:slice";
+import "core:strings";
+
+/// Where the packages that imports name by `name:` are.
+Collection :: struct { name, directory: string }
+
+/// What a use of one implies, that no source names: a `parallel` block, a `sort` member,
+/// and a float that a panic or a failed `main` may print
+/// (compiler-architecture.md "Package preparation and source selection").
+@(private)
+IMPLIED :: [?]string_view{"core:thread", "core:slice", "core:strconv/decimal"};
+
+impl Session {
+	/// Loads the program that `input`, a file or a directory, is the root of, with every
+	/// package it imports, and checks the root (self-hosting.md "Thin slice").
+	check :: proc(self: inout, input: string_view) {
+		if (in_project(input)) {
+			self.reports.not_ported({}, "a `loke.project`");
+			return;
+		}
+		self.program = program.empty();
+		// Its types are there before any other package asks for them.
+		_ = self.import_package("base:runtime", {});
+		root := self.load_root(input) or_else return;
+		for (at := 1; at < self.program.packages.len(); at += 1) { self.load_imports(program.Package_Id(at)); }
+		if (self.reports.missing != .none) { return; }
+		// What a syntax error leaves of a source is checked as well.
+		check.check_package(&self.sources, self.trees[:], inout self.program, root, inout self.reports);
+	}
+
+	@(private)
+	load_root :: proc(self: inout, input: string_view) -> Option(program.Package_Id) {
+		if (is_directory(input)) { return self.load_directory(input, {}); }
+		directory := fs.canonicalize(path.directory(input), .Keep) or_else "";
+		files: [dynamic]program.File = {};
+		files.append(self.load_file(input) or_else return .none);
+		return .some(self.add_package(directory, "", move(files)));
+	}
+
+	@(private)
+	load_file :: proc(self: inout, file: string_view) -> Option(program.File) {
+		id := self.load(file) or_else return .none;
+		return .some({source = id, tree = u32(self.parse(id))});
+	}
+
+	@(private)
+	add_package :: proc(self: inout, directory: string, key: string, @(escape=stored) files: move [dynamic]program.File) -> program.Package_Id {
+		tree := &self.trees[int(files[0].tree)];
+		name := self.program.names.intern(self.sources.text(tree.package_name));
+		foreach (file in files) {
+			other := self.trees[int(file.tree)].package_name;
+			if (self.sources.text(other) != self.program.names.text(name)) { self.reports.not_ported(other, "a package of two names"); }
+		}
+		id := self.program.add_package({name = name, key = key, files = move(files)});
+		self.by_directory[directory] = id;
+		return id;
+	}
+
+	// The package in `directory`, which is loaded once.
+	@(private)
+	load_directory :: proc(self: inout, directory: string_view, at: source.Span) -> Option(program.Package_Id) {
+		canonical := fs.canonicalize(directory, .Keep) or_else "";
+		if (case .some(known) = self.by_directory.find(canonical)) { return .some(known^); }
+		names := sources_in(directory) or_else [dynamic]string{};
+		if (names.len() == 0) {
+			self.reports.not_ported(at, source.say("a package that is not there, or has no sources: `", directory, "`"));
+			return .none;
+		}
+		files: [dynamic]program.File = {};
+		foreach (name in names) { files.append(self.load_file(path.join([]string_view{directory, name})) or_else return .none); }
+		return .some(self.add_package(canonical, self.key_of(canonical), move(files)));
+	}
+
+	// `core:fmt` for a directory in a collection, and nothing for one that is the root.
+	@(private)
+	key_of :: proc(self: ^, canonical: string_view) -> string {
+		foreach (collection in self.collections) {
+			root := fs.canonicalize(collection.directory, .Keep) or_else continue;
+			below := strings.cut_prefix(canonical, root) or_else continue;
+			if (below.len() > 1 && path.is_separator(below.bytes()[0])) { return source.say(collection.name, ":", strings.replace(below[1:], "\\", "/")); }
+		}
+		return "";
+	}
+
+	// The package that an import of `written` names, or none, which is reported.
+	@(private)
+	import_package :: proc(self: inout, written: string_view, at: source.Span) -> Option(program.Package_Id) {
+		if (case .some(parts) = strings.cut(written, ":")) {
+			foreach (collection in self.collections) {
+				if (collection.name == parts.before && !strings.contains(parts.after, "\\") && !strings.contains(parts.after, "..")) {
+					return self.load_directory(path.join([]string_view{collection.directory, parts.after}), at);
+				}
+			}
+		}
+		self.reports.not_ported(at, source.say("the import of `", written, "`, which is in no collection given"));
+		return .none;
+	}
+
+	@(private)
+	load_imports :: proc(self: inout, id: program.Package_Id) {
+		files := self.program.package(id).files.clone();
+		foreach (file in files) {
+			at := int(file.tree);
+			foreach (uses, index in implied(&self.trees[at], &self.sources).indexed()) {
+				use := uses or_else continue;
+				if (self.in_condition(at, use)) { self.reports.not_ported(use, "a file-scope `when` around what needs a package"); }
+				target := self.import_package(IMPLIED[index], use) or_else continue;
+				if (target != id) { self.program.packages[int(id)].imports.append({alias = program.Name_Id(0), span = use, target = target}); }
+			}
+			foreach (statement in self.trees[at].stmts.clone()) {
+				imported := statement.as(.import) or_else continue;
+				if (self.in_condition(at, imported.path)) { self.reports.not_ported(imported.path, "an import in a file-scope `when`"); }
+				decoded := syntax.decode_string(self.sources.text(imported.path));
+				written := string.from_utf8(decoded[:]) or_else "";
+				target := self.import_package(written, imported.path) or_else continue;
+				alias := self.sources.text(imported.alias) if imported.alias.is_some() else default_name(written);
+				name := self.program.names.intern(alias) if alias != "" && alias != "_" else program.Name_Id(0);
+				span := imported.alias if imported.alias.is_some() else imported.path;
+				self.program.packages[int(id)].imports.append({alias = name, span = span, target = target});
+			}
+		}
+	}
+
+	// Whether `span` is in a file-scope `when`, whose branch is not chosen yet.
+	@(private)
+	in_condition :: proc(self: ^, at: int, span: source.Span) -> bool {
+		tree := &self.trees[at];
+		foreach (item in tree.stmt_list(tree.items)) {
+			around := tree.stmt_span(item);
+			if (tree.stmt(item).as(.when) != .none && around.lo <= span.lo && span.hi <= around.hi) { return true; }
+		}
+		return false;
+	}
+}
+
+// The first use in `tree` of each of the `IMPLIED` packages.
+@(private)
+implied :: proc(tree: ^syntax.Tree, sources: ^source.Sources) -> [IMPLIED.len()]Option(source.Span) {
+	first: [IMPLIED.len()]Option(source.Span) = {.none, .none, .none};
+	foreach (statement, at in tree.stmts.indexed()) {
+		if (case .parallel = statement) { if (first[0] == .none) { first[0] = .some(tree.stmt_spans[at]); } }
+		if (case .declaration(declaration) = statement) {
+			if (declaration.names.count != 1 || declaration.values.count != 1 || sources.text(tree.names(declaration.names)[0]) != "main") { continue; }
+			literal := tree.expr(tree.expr_list(declaration.values)[0]).as(.procedure) or_else continue;
+			signature := tree.expr(literal.signature).as(.signature) or_else continue;
+			if (signature.result != 0 && first[2] == .none) { first[2] = .some(tree.names(declaration.names)[0]); }
+		}
+	}
+	foreach (expression in tree.exprs) {
+		if (case .selector(_, member) = expression) {
+			name := sources.text(member);
+			if ((name == "sort" || name == "reverse_sort") && first[1] == .none) { first[1] = .some(member); }
+		}
+		if (case .call(callee, arguments) = expression) {
+			if (tree.expr(callee).as(.name) == .none) { continue; }
+			name := sources.text(tree.expr_span(callee));
+			prints := name == "panic" && arguments.count > 1 || name == "assert" && arguments.count > 2;
+			if (prints && first[2] == .none) { first[2] = .some(tree.expr_span(callee)); }
+		}
+	}
+	return first;
+}
+
+// The name an import has without an alias: the last element of its path.
+@(private)
+default_name :: proc(written: string_view) -> string_view {
+	from := 0;
+	foreach (byte, at in written.bytes().indexed()) { if (byte == '/' || byte == ':') { from = at + 1; } }
+	return written[from:];
+}
+
+// Whether the directory of `input`, or one around it, has a `loke.project`.
+@(private)
+in_project :: proc(input: string_view) -> bool {
+	at := fs.canonicalize(input if is_directory(input) else path.directory(input), .Keep) or_else return false;
+	for (;;) {
+		if (fs.exists(path.join([]string_view{at, "loke.project"})) or_else false) { return true; }
+		above := path.directory(at).copy();
+		if (above == at || above.len() == 0) { return false; }
+		at = above;
+	}
+}
+
+@(private)
+is_directory :: proc(name: string_view) -> bool {
+	information := fs.metadata(name) or_else return false;
+	return information.kind == .Directory;
+}
+
+// The names of the source files in `directory`, sorted.
+@(private)
+sources_in :: proc(directory: string_view) -> Result([dynamic]string, io.Error) {
+	names: [dynamic]string = {};
+	reader := fs.read_directory(directory) or_return;
+	for (;;) {
+		switch (reader.next() or_return) {
+		case .some(entry): if (entry.kind != .Directory && path.extension(entry.name) == ".loke") { names.append(entry.name.copy()); }
+		case .none:
+			slice.sort(names[mut :]);
+			return .ok(names);
+		}
+	}
+}

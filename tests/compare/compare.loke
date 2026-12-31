@@ -21,12 +21,17 @@ import "core:time";
 // flags and relative paths. The copies' names differ in one word, which is
 // replaced in what is compared, as is each compiler's version.
 //
-// Usage: compare <compiler> <other compiler> <scratch directory>
-//                [-phases=syntax,check,emit,settings,api] [-only=<text>]
-//                [-sample=N] [-mutants=<directory>]
+// The other compiler may be the one written in Loke, which exits `NOT_PORTED` where it
+// lacks a part. Such a run is counted and not compared, and is a difference only where
+// `PORTED` says that it has the part. A checked dump may mark a package, which is counted
+// too, and compared by its name alone.
 //
-// `-only` takes the cases whose path holds the text, `-sample` every Nth one, and
-// `-mutants` adds a directory of programs, such as the mutation fuzzer writes.
+// Usage: compare <compiler> <other compiler> <scratch directory>
+//                [-phases=syntax,format,check,emit,settings,api] [-only=<text>]
+//                [-sample=N] [-also=<text>] [-mutants=<directory>]
+//
+// `-only` takes the cases whose path holds the text, `-sample` every Nth one, with those
+// whose path holds the text of `-also`, and `-mutants` adds a directory of programs, such as the mutation fuzzer writes.
 
 // What both trees hold, and what of it is a program: each file of a `FILES`
 // directory, each directory of a `PACKAGES` one, and every directory with
@@ -48,7 +53,13 @@ SETTINGS :: [?]string_view{
 COMBINED :: "-opt=speed -panic=abort -cpu=x86-64-v3 -g";
 COMBINED_EVERY :: 16;
 
-ALL_PHASES :: "syntax,check,emit,settings,api";
+ALL_PHASES :: "syntax,format,check,emit,settings,api";
+
+// `lokec` itself never exits with it.
+NOT_PORTED :: 3;
+
+// The runs of which the compiler in Loke has all that a source without errors needs.
+PORTED :: [?]string_view{"tokens", "tree", "parse"};
 
 Case_Kind :: enum {
 	Source,    // any source file, which is only parsed
@@ -70,6 +81,7 @@ Options :: struct {
 	phases:    string, // as `ALL_PHASES` lists them
 	only:      string,
 	sample:    int,
+	also:      string,
 	mutants:   string,
 }
 
@@ -80,9 +92,13 @@ Difference :: struct {
 	detail: string,
 }
 
+// The runs of one name, and how many of them the other compiler does not answer.
+Tally :: struct { name: string, runs, not_ported: int }
+
 Board :: struct {
 	next:        int,
-	runs:        int,
+	tallies:     [dynamic]Tally,
+	marks:       int, // packages that a dump marks
 	differences: [dynamic]Difference,
 }
 
@@ -121,11 +137,20 @@ main :: proc() -> Status(io.Error) {
 	} // dropping a worker joins it
 
 	guard := board.get().lock();
-	runs := guard.get().runs;
+	marks := guard.get().marks;
+	runs, not_ported := 0, 0;
+	tallies := exchange(inout guard.get().tallies, {});
+	slice.sort_by(tallies[mut :], proc(a, b: Tally) -> bool { return a.name < b.name; });
 	differences: []mut Difference = guard.get().differences[mut :];
 	slice.sort_by(differences, proc(a, b: Difference) -> bool { return a.at < b.at || a.at == b.at && a.kind < b.kind; });
 	report(differences, cases.get()^[:]);
-	fmt.println(cases.get().len(), "cases,", runs, "runs of each compiler,", differences.len(), "differences");
+	foreach (tally in tallies) {
+		runs += tally.runs;
+		not_ported += tally.not_ported;
+		if (tally.not_ported > 0) { fmt.println(strings.join([]string_view{tally.name, ":"}, ""), tally.not_ported, "of", tally.runs, "not ported"); }
+	}
+	if (marks > 0) { fmt.println(marks, "packages of checked dumps not ported"); }
+	fmt.println(cases.get().len(), "cases,", runs, "runs of each compiler,", not_ported, "not ported,", differences.len(), "differences");
 	fmt.eprintln("took", started.elapsed());
 	if (differences.len() > 0) { os.exit(1); }
 	return .ok;
@@ -168,7 +193,7 @@ report :: proc(differences: []Difference, cases: []Case) {
 }
 
 usage :: proc() -> ! {
-	fmt.eprintln("usage: compare <compiler> <other compiler> <scratch directory> [-phases=...] [-only=<text>] [-sample=N] [-mutants=<directory>]");
+	fmt.eprintln("usage: compare <compiler> <other compiler> <scratch directory> [-phases=...] [-only=<text>] [-sample=N] [-also=<text>] [-mutants=<directory>]");
 	os.exit(2);
 }
 
@@ -189,6 +214,8 @@ parse_options :: proc() -> Options {
 			options.phases = strings.copy(flag["-phases=".len():]);
 		} else if (strings.starts_with(flag, "-only=")) {
 			options.only = strings.copy(flag["-only=".len():]);
+		} else if (strings.starts_with(flag, "-also=")) {
+			options.also = strings.copy(flag["-also=".len():]);
 		} else if (strings.starts_with(flag, "-mutants=")) {
 			options.mutants = strings.copy(flag["-mutants=".len():]);
 		} else if (strings.starts_with(flag, "-sample=")) {

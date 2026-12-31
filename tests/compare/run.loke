@@ -33,7 +33,8 @@ work :: proc(job: move Job) {
 		case .err(reason): comparison.differ("harness", fmt.to_string(mem.default_allocator(), "cannot compare:", reason));
 		}
 		guard := job.board.get().lock();
-		guard.get().runs += comparison.runs;
+		foreach (tally in comparison.tallies) { count(inout guard.get().tallies, tally); }
+		guard.get().marks += comparison.marks;
 		foreach (difference in comparison.differences) { guard.get().differences.append(difference); }
 	}
 }
@@ -41,7 +42,8 @@ work :: proc(job: move Job) {
 // One case's runs so far, and what they disagreed on.
 Comparison :: struct {
 	at:          int,
-	runs:        int,
+	tallies:     [dynamic]Tally,
+	marks:       int,
 	differences: [dynamic]Difference,
 }
 
@@ -54,11 +56,12 @@ impl Comparison {
 		file := entry.path;
 		switch (entry.kind) {
 		case .Source:
-			if (!wants(options, "syntax")) { return .ok; }
-			self.run(options, entry, "tokens", []string_view{file, "-dump-tokens"}) or_return;
-			self.run(options, entry, "tree", []string_view{file, "-dump-ast"}) or_return;
-			self.run(options, entry, "parse", []string_view{file, "-parse-only"}) or_return;
-			self.run_formatter(options, entry) or_return;
+			if (wants(options, "syntax")) {
+				self.run(options, entry, "tokens", []string_view{file, "-dump-tokens"}) or_return;
+				self.run(options, entry, "tree", []string_view{file, "-dump-ast"}) or_return;
+				self.run(options, entry, "parse", []string_view{file, "-parse-only"}) or_return;
+			}
+			if (wants(options, "format")) { self.run_formatter(options, entry) or_return; }
 		case .Library:
 			if (wants(options, "check")) { self.run(options, entry, "check", []string_view{file, "-dump-checked"}) or_return; }
 			if (wants(options, "emit")) { self.run(options, entry, "analyze", []string_view{file, "-check"}) or_return; }
@@ -82,7 +85,6 @@ impl Comparison {
 			if (!wants(options, "api")) { return .ok; }
 			foreach (side in options.sides) { remove_interfaces(path.join([]string_view{options.scratch, side, file})) or_return; }
 			self.run(options, entry, "api", []string_view{strings.join([]string_view{file, "/..."}, ""), "-api"}) or_return;
-			self.compare_trees(options, "api", file, interfaces_only = true) or_return;
 		}
 		return .ok;
 	}
@@ -101,7 +103,8 @@ impl Comparison {
 	}
 
 	// Runs both compilers with `arguments` and the case's own flags, compares what
-	// they answer and write, and returns the first one's exit status.
+	// they answer and write, and returns the first one's exit status, or `NOT_PORTED`
+	// where only the second was asked.
 	run :: proc(self: inout, options: ^Options, entry: ^Case, name: string_view, arguments: []string_view) -> Result(i32, io.Error) {
 		output := output_directory(entry.path, name);
 		words: [dynamic]string_view = {};
@@ -118,17 +121,34 @@ impl Comparison {
 			}
 		}
 		foreach (side in options.sides) { fs.create_directories(path.join([]string_view{options.scratch, side, output})) or_return; }
-		left := answer(options, 0, words[:]) or_return;
 		right := answer(options, 1, words[:]) or_return;
-		self.runs += 1;
+		unported := right.status == NOT_PORTED;
+		count(inout self.tallies, {name.copy(), 1, 1 if unported else 0});
+		// The first is asked only where its answer matters, as most of the time goes to it.
+		if (unported && !slice.contains(PORTED[:], name)) {
+			remove_outputs(options, output) or_return;
+			return .ok(NOT_PORTED);
+		}
+		left := answer(options, 0, words[:]) or_return;
+		if (unported) {
+			if (left.status == 0) { self.differ(strings.join([]string_view{name, "missing"}, " "), "  not ported, and the first accepts it"); }
+			remove_outputs(options, output) or_return;
+			return .ok(left.status);
+		}
 		if (left.status != right.status) {
 			self.differ(strings.join([]string_view{name, "status"}, " "), fmt.to_string(mem.default_allocator(), "  exits with", left.status, "and", right.status));
+		}
+		if (name == "check") {
+			settled := without_marked(left.stdout, right.stdout);
+			self.marks += settled.marks;
+			left.stdout, right.stdout = settled.left, settled.right;
 		}
 		self.compare_text(strings.join([]string_view{name, "stdout"}, " "), left.stdout, right.stdout);
 		self.compare_text(strings.join([]string_view{name, "stderr"}, " "), left.stderr, right.stderr);
 		self.compare_trees(options, name, output, interfaces_only = false) or_return;
-		// A whole run would otherwise leave gigabytes of modules behind.
-		foreach (side in options.sides) { remove_tree(path.join([]string_view{options.scratch, side, output})) or_return; }
+		// Interfaces are written next to the sources.
+		if (entry.kind == .Interface) { self.compare_trees(options, name, entry.path, interfaces_only = true) or_return; }
+		remove_outputs(options, output) or_return;
 		return .ok(left.status);
 	}
 
@@ -171,6 +191,23 @@ impl Comparison {
 	}
 }
 
+// Adds `more` to the runs of its name.
+count :: proc(tallies: inout [dynamic]Tally, more: Tally) {
+	foreach (&mut tally in tallies[mut :]) {
+		if (tally.name == more.name) {
+			tally.runs += more.runs;
+			tally.not_ported += more.not_ported;
+			return;
+		}
+	}
+	tallies.append(more);
+}
+
+// A whole run would otherwise leave gigabytes of modules behind.
+remove_outputs :: proc(options: ^Options, directory: string_view) -> Status(io.Error) {
+	foreach (side in options.sides) { remove_tree(path.join([]string_view{options.scratch, side, directory})) or_return; }
+}
+
 answer :: proc(options: ^Options, side: int, arguments: []string_view) -> Result(Answer, io.Error) {
 	ran := process.output(process.Command{
 		program = options.compilers[side], arguments = arguments,
@@ -191,6 +228,27 @@ plain :: proc(options: ^Options, side: int, bytes: [dynamic]u8) -> string {
 	case .none:
 		return fmt.to_string(mem.default_allocator(), bytes);
 	}
+}
+
+// Two checked dumps, of the packages that the right one marks as not ported only the
+// first line, and how many those are (self-hosting.md "How a phase is shown to be right").
+without_marked :: proc(left: string_view, right: string_view) -> (left: string, right: string, marks: int) {
+	MARK :: " not ported";
+	marked: [dynamic]string_view = {};
+	theirs, ours: [dynamic]string_view = {}, {};
+	foreach (line in strings.lines(right)) {
+		header := strings.cut_suffix(line, MARK) or_else line;
+		if (header.len() < line.len() && strings.starts_with(line, "package ")) { marked.append(header); }
+		theirs.append(header);
+	}
+	if (marked.len() == 0) { return {left.copy(), right.copy(), 0}; }
+	left_out := false;
+	foreach (line in strings.lines(left)) {
+		is_header := strings.starts_with(line, "package ");
+		if (is_header) { left_out = slice.contains(marked[:], line); }
+		if (is_header || !left_out) { ours.append(line); }
+	}
+	return {strings.join(ours[:], "\n"), strings.join(theirs[:], "\n"), marked.len()};
 }
 
 keep_interfaces :: proc(files: inout [dynamic]string) {

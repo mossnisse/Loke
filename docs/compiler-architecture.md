@@ -1933,7 +1933,7 @@ platform difference, not a missing tool, so `-RequireTools` leaves it alone.
 | `tutorial_test.odin` | Programs, auxiliary files, outputs, panics, and diagnostics extracted from tutorial fences. |
 | `runtime_test.odin` | Runtime-header ABI agreement and concurrent runtime-cache creation/reuse. |
 | `checker_fuzz_test.odin` | Deterministic source mutation; failures reduced and saved under `tests/tmp/fuzz/`. |
-| `compare_test.odin`, `compare/` | [The comparison of two compilers](#comparing-two-compilers): two runs of `lokec` agree, on a sample or with `-Full` on every program in the repository and the fuzzer's mutants, and a compiler altered in one way for each kind of run is told from it. |
+| `compare_test.odin`, `compare/` | [The comparison of two compilers](#comparing-two-compilers): two runs of `lokec` agree, on a sample or with `-Full` on every program in the repository and the fuzzer's mutants, a compiler altered in one way for each kind of run is told from it, and the [compiler in Loke](self-hosting.md) agrees with it over what is ported. |
 | `phases_test.odin` | `check-phases.ps1` names the ported phases that a changed source reaches. |
 | `borrow_matrix_test.odin` | Generated programs crossing place forms with mutable copies, payload bindings, borrows, slices, and traversals, and the uses beside them in straight-line code, branches, and loops, judged against `matrix_expected`, a model of the reborrow rules written apart from the compiler. |
 | `carrier_store_matrix_test.odin` | Carriers stored through carriers, copied or reordered, as fields or in records, with a temporary or in a statement, through each place form, against verdicts worked out by hand. |
@@ -2026,10 +2026,20 @@ commit's `lokec` and compare.
 .\compare.exe old-lokec.exe .\lokec.exe tests\tmp\compared -phases=check,emit
 ```
 
-The whole corpus takes one to two minutes for each of the phases `syntax`,
-`check` with `api`, and `emit` on six cores, and `settings`, which repeats the
+A second compiler that exits 3 lacks a part the run needs, as the one in `compiler/` does
+for now ([Thin slice](self-hosting.md#1-thin-slice)). Such a run is counted as not ported and
+not compared. Where the first compiler accepts the source and `PORTED` in
+[compare.loke](../tests/compare/compare.loke) lists the run, it is a difference: there the
+second may lack only what the first refuses. Any other such run is not given to the first
+at all. A checked dump may end a package's line with `not ported`, and that package is compared
+by its name alone and counted. The driver prints how many runs of each kind are not ported,
+and `the_compiler_in_loke_agrees` holds limits for them.
+
+The whole corpus takes one to two minutes for each of the phases `syntax`
+with `format`, `check` with `api`, and `emit` on six cores, and `settings`, which repeats the
 emission under each option that reaches it, about ten; `-sample=N` takes every
-Nth case, and `-only=<text>` those whose path holds the text. `-mutants=<directory>`
+Nth case, `-also=<text>` adds to those the ones whose path holds the text, and `-only=<text>`
+takes no others. `-mutants=<directory>`
 adds programs of another directory, such as `tests/tmp/compare/mutants` after a
 `-Full` run.
 

@@ -1,0 +1,73 @@
+/**
+	One compilation, from the file it is given to its output: which phases run, in what
+	order, and on what.
+*/
+@(public)
+package session;
+
+import "../program";
+import "../source";
+import "../syntax";
+import "core:fs";
+import "core:io";
+
+// Tokens, spans and line starts hold a byte offset in a `u32`.
+@(private)
+MAX_SOURCE :: 0xffff_ffff;
+
+Session :: struct {
+	/// Set before anything is loaded.
+	collections:  [dynamic]Collection,
+	sources:      source.Sources,
+	reports:      source.Diagnostics,
+	trees:        [dynamic]syntax.Tree,
+	program:      program.Program,
+	/// By their canonical directories.
+	@(private)
+	by_directory: map[string]program.Package_Id,
+}
+
+impl Session {
+	/// Adds the file at `path`; `.none` where it is no source, which is reported. `limit`
+	/// is how many bytes long it may be, which a test lowers.
+	load :: proc(self: inout, path: string_view, limit := MAX_SOURCE) -> Option(source.Source_Id) {
+		bytes: [dynamic]u8 = {};
+		switch (fs.read_bytes(path, limit = limit)) {
+		case .ok(read): bytes = read;
+		case .err(error):
+			if (io.is(error, .Limit_Exceeded)) {
+				self.reports.error({}, "L0004", source.say("`", path, "` is longer than the 4 GiB a source file may be"));
+				return .none;
+			}
+			reason := "" if (fs.exists(path) or_else false) else ": it does not exist";
+			self.reports.error({}, "L0001", source.say("cannot read file `", path, "`", reason));
+			return .none;
+		}
+		if (bytes.len() >= 3 && bytes[0] == 0xef && bytes[1] == 0xbb && bytes[2] == 0xbf) {
+			self.reports.error({}, "L0002", source.say("`", path, "` starts with a UTF-8 byte order mark"));
+			return .none;
+		}
+		switch (string.from_utf8(bytes[:])) {
+		case .some(text): return .some(self.sources.add(path.copy(), move(text)));
+		case .none:
+			self.reports.not_ported({}, "a source that is not UTF-8");
+			return .none;
+		}
+	}
+
+	tokens :: proc(self: inout, file: source.Source_Id) -> [dynamic]syntax.Token {
+		tokens, comments := syntax.lex(file, self.sources.get(file).text, inout self.reports);
+		self.sources.get_mut(file).comments = comments;
+		return tokens;
+	}
+
+	/// Parses `file` and adds its tree, whose index it answers.
+	parse :: proc(self: inout, file: source.Source_Id) -> int {
+		tokens := self.tokens(file);
+		self.trees.append(syntax.parse(file, self.sources.get(file).text, tokens, inout self.reports));
+		return self.trees.len() - 1;
+	}
+
+	/// What the phases reported, as text for the error stream.
+	report :: proc(self: inout) -> string { return self.reports.render(&self.sources); }
+}

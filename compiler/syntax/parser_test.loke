@@ -1,0 +1,116 @@
+package syntax;
+
+import "../source";
+import "core:strings";
+
+// Trees are compared with the Odin compiler's over the whole corpus (tests/compare).
+// Here is what that does not show: where nodes lie, and when the parser gives up.
+
+parse_text :: proc(sources: inout source.Sources, reports: inout source.Diagnostics, text: string) -> Tree {
+	file := sources.add("a.loke", text.clone());
+	tokens, _ := lex(file, sources.get(file).text, inout reports);
+	return parse(file, sources.get(file).text, tokens, inout reports);
+}
+
+@(test)
+a_node_spans_what_was_written_for_it :: proc() {
+	sources: source.Sources = {};
+	reports: source.Diagnostics = {};
+	tree := parse_text(inout sources, inout reports, "package a; x :: (1 + 2) * f(3).y;");
+	assert(!reports.failed() && reports.missing == .none);
+	written: [dynamic]string = {};
+	foreach (span in tree.expr_spans[1:]) { written.append(sources.text(span).copy()); }
+	expected := []string_view{"1", "2", "1 + 2", "f", "3", "f(3)", "f(3).y", "(1 + 2) * f(3).y"};
+	assert(written.len() == expected.len());
+	foreach (text, at in expected.indexed()) { assert(written[at] == text); }
+}
+
+@(test)
+every_comment_is_kept_in_order :: proc() {
+	sources: source.Sources = {};
+	reports: source.Diagnostics = {};
+	file := sources.add("a.loke", "/** docs */ package p; /* outer /* inner */ end */ // line\r\n/**/x: int;//");
+	_, comments := lex(file, sources.get(file).text, inout reports);
+	expected := []string_view{"/** docs */", "/* outer /* inner */ end */", "// line", "/**/", "//"};
+	assert(!reports.failed() && comments.len() == expected.len());
+	foreach (text, at in expected.indexed()) { assert(sources.text(comments[at]) == text); }
+}
+
+@(test)
+a_statement_missing_its_semicolon_is_kept :: proc() {
+	sources: source.Sources = {};
+	reports: source.Diagnostics = {};
+	tree := parse_text(inout sources, inout reports, "package a;\nmain :: proc() {\n\tx := 1\n\ty := 2;\n}\n");
+	assert(reports.missing == .none && tree.items.count == 1);
+	assert(reports.render(&sources) ==
+		"error[L0209]: expected `;` after the declaration\n --> a.loke:3:8\n  |\n3 | \tx := 1\n  | \t      ^ no `;` here\n\n");
+}
+
+@(test)
+other_syntax_errors_stop_the_parser :: proc() {
+	sources: source.Sources = {};
+	reports: source.Diagnostics = {};
+	_ = parse_text(inout sources, inout reports, "package a;\nmain :: proc( { }\n");
+	assert(reports.failed() && reports.missing != .none);
+}
+
+// Whether `text` parses, as one that does not is reported as not ported.
+parses :: proc(text: string) -> bool {
+	sources: source.Sources = {};
+	reports: source.Diagnostics = {};
+	_ = parse_text(inout sources, inout reports, text);
+	assert(reports.failed() == (reports.missing != .none));
+	return !reports.failed();
+}
+
+@(test)
+what_reads_like_valid_code_is_refused :: proc() {
+	refused := []string{
+		"x: static thread_local int;",
+		"x: static static int;",
+		"I :: interface($T: type) { slot 1: proc(self); }",
+		"f :: proc() { take(proc{a, b}); }",
+		"f :: proc() { y := &mut x[:]; }",
+		"X :: struct where []int {}",
+		"x :: $T(a);",
+	};
+	foreach (text in refused) { if (parses(source.say("package a; ", text))) { panic("accepted:", text); } }
+	accepted := []string{
+		"x: thread_local int;",
+		"I :: interface($T: type) { slot type: proc(self); }",
+		"f :: proc() { take(proc() { }, []int, []int{1}[0] + 2); }",
+		"f :: proc() { y := &mut (x[:]); z := &mut x[mut:]; }",
+		"X :: struct where ([]int{1}[0] == 1) {}",
+		"x: $T: 1; y: []$T: z;",
+		"f :: proc() { switch (x) { case $variant(a): } }",
+	};
+	foreach (text in accepted) { if (!parses(source.say("package a; ", text))) { panic("refused:", text); } }
+}
+
+// The greatest number of times `step` may stand between `before` and `after`.
+longest :: proc(before, step, after: string_view) -> int {
+	low, high := 0, 2 * MAX_DEPTH;
+	for (low < high) {
+		middle := (low + high + 1) / 2;
+		if (parses(source.say("package a; ", before, strings.repeat(step, middle), after))) { low = middle; } else { high = middle - 1; }
+	}
+	return low;
+}
+
+// The counts are the Odin compiler's. What a chain is built on counts whether it stands
+// in parentheses or not.
+@(test)
+a_tree_is_as_deep_as_its_deepest_chain :: proc() {
+	inner := strings.repeat(".a", 100);
+	assert(longest("x :: x", ".a", ";") == 2047);
+	assert(longest("x :: x", " + x", ";") == 2047);
+	assert(longest(source.say("x :: (x", inner, ")"), ".a", ";") == 1946);
+	assert(longest(source.say("x :: (x", inner, ")"), " + x", ";") == 1946);
+	assert(longest("x: T", ".a", ";") == 2048);
+	assert(longest("x :: f(^T", ".a", ");") == 2045);
+	assert(longest("x :: f([]T{}", ".a", ");") == 2042);
+	assert(longest("x :: (^T", ".a", ");") == 2045);
+	assert(longest("x :: (a: T", ".a", ");") == 2045);
+	assert(longest("f :: proc() { switch (x) { case $v(y", ".a", "): } }") == 2042);
+	assert(longest("f :: proc() { if (a) { } else { x = y", ".a", "; } }") == 2043);
+}

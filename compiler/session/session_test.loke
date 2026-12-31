@@ -1,0 +1,12 @@
+package session;
+
+import "core:strings";
+
+@(test)
+a_source_past_the_limit_is_refused :: proc() {
+	path := "compiler/session/session_test.loke";
+	compilation := Session{};
+	assert(compilation.load(path) != .none);
+	assert(compilation.load(path, limit = 10) == .none);
+	assert(strings.starts_with(compilation.report(), "error[L0004]: `compiler/session/session_test.loke` is longer than the 4 GiB"));
+}

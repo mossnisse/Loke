@@ -1,0 +1,582 @@
+@(public)
+package syntax;
+
+import "../source";
+import "core:slice";
+import "core:strings";
+
+// grammar.md "Lexical structure". The scan works on bytes: everything outside a
+// literal or a comment is ASCII. Each step takes the offset it starts at and returns
+// the token, whose `hi` is where the next one starts.
+
+Kind :: enum {
+	EOF, Error,
+	Ident, Int, Float, String, Raw_String, Rune,
+	// keywords, reserved in every position
+	Break, Case, Continue, Default, Defer, Distinct, Dyn, Else, Enum, Errdefer, For,
+	Foreach, Foreign, If, Impl, Import, In, Inout, Interface, Map, Move,
+	Mut, Or_Else, Or_Return, Package, Proc, Return, Static, Struct, Switch, Thread_Local,
+	Type, Union, When,
+	// operators and punctuation
+	Plus, Minus, Star, Plus_Wrap, Minus_Wrap, Star_Wrap, Slash, Percent, Amp,
+	Amp_Tilde, Pipe, Tilde, Shl, Shr, And_And, Or_Or, Not, Eq_Eq, Not_Eq, Lt, Lt_Eq,
+	Gt, Gt_Eq, Assign, Plus_Eq, Minus_Eq, Star_Eq, Plus_Wrap_Eq, Minus_Wrap_Eq,
+	Star_Wrap_Eq, Slash_Eq, Percent_Eq, Pipe_Eq, Tilde_Eq, Amp_Eq, Amp_Tilde_Eq,
+	Shl_Eq, Shr_Eq, Colon, Semicolon, Comma, Period, Range, Range_Incl, Range_Excl, Arrow,
+	Uninit, Question, Dollar, Caret, At, Lparen, Rparen, Lbracket, Rbracket, Lbrace,
+	Rbrace,
+}
+
+Token :: struct { kind: Kind, lo, hi: u32 }
+
+/**
+	Every token of a file, ending with an `EOF`, and its comments. Input that is not a
+	token becomes an `Error`, so that parsing can go on.
+*/
+lex :: proc(file: source.Source_Id, text: string_view, reports: inout source.Diagnostics) -> (tokens: [dynamic]Token, comments: [dynamic]source.Span) {
+	lexer := Lexer{file = file, bytes = text.bytes()};
+	lexer.reject_lone_carriage_return();
+	tokens: [dynamic]Token = {};
+	at := 0;
+	for (;;) {
+		at = lexer.skip_trivia(at);
+		// What an unterminated comment took is missing from the tokens.
+		if (exchange(inout lexer.in_comment, false)) { tokens.append(token(.Error, at, at)); }
+		next := lexer.next_token(at);
+		tokens.append(next);
+		if (next.kind == .EOF) { break; }
+		at = int(next.hi);
+	}
+	foreach (problem in lexer.problems) {
+		reports.not_ported(problem.span, strings.join([]string_view{"the lexical error", problem.code}, " "));
+	}
+	return {tokens, exchange(inout lexer.comments, {})};
+}
+
+@(private)
+token :: proc(kind: Kind, lo, hi: int) -> Token { return {kind, u32(lo), u32(hi)}; }
+
+@(private)
+Lexer :: struct {
+	file:       source.Source_Id,
+	bytes:      []u8,
+	comments:   [dynamic]source.Span,
+	problems:   [dynamic](span: source.Span, code: string),
+	// The last string literal ran on into the next line.
+	unclosed:   bool,
+	// The text ended inside a block comment.
+	in_comment: bool,
+}
+
+impl Lexer {
+	span :: proc(self, lo, hi: int) -> source.Span { return {file = self.file, lo = u32(lo), hi = u32(hi)}; }
+
+	error :: proc(self: inout, code: string, at: int) { self.problems.append({self.span(at, at), code}); }
+
+	// Over the whole text, comments and literals too, so that every line table, which only
+	// `\n` ends, agrees with an editor's. The first is reported, as such a file usually has
+	// one on every line.
+	reject_lone_carriage_return :: proc(self: inout) {
+		foreach (at in 0 ..< self.bytes.len()) {
+			if (self.bytes[at] == '\r' && self.peek(at + 1) != '\n') {
+				self.error("L0115", at);
+				return;
+			}
+		}
+	}
+
+	// The byte at `at`, or 0 past the end, so a lookahead needs no bounds test.
+	peek :: proc(self, at: int) -> u8 {
+		if (at < self.bytes.len()) { return self.bytes[at]; }
+		return 0;
+	}
+
+	matches :: proc(self, at: int, text: string_view) -> bool {
+		wanted := text.bytes();
+		if (at + wanted.len() > self.bytes.len()) { return false; }
+		return slice.equal(self.bytes[at:at + wanted.len()], wanted);
+	}
+
+	at_literal_end :: proc(self, at: int) -> bool {
+		return at >= self.bytes.len() || self.bytes[at] == '\n' || self.bytes[at] == '\r';
+	}
+
+	ident_end :: proc(self, from: int) -> int {
+		at := from;
+		for (at < self.bytes.len() && is_ident_part(self.bytes[at])) { at += 1; }
+		return at;
+	}
+
+	digits_end :: proc(self, from: int) -> int {
+		at := from;
+		for (at < self.bytes.len() && (is_digit(self.bytes[at]) || self.bytes[at] == '_')) { at += 1; }
+		return at;
+	}
+
+	skip_trivia :: proc(self: inout, from: int) -> int {
+		at := from;
+		for (at < self.bytes.len()) {
+			switch (self.bytes[at]) {
+			case ' ', '\t', '\r', '\n': at += 1;
+			case '/':
+				if (self.peek(at + 1) == '/') {
+					start := at;
+					for (at < self.bytes.len() && self.bytes[at] != '\n') { at += 1; }
+					self.comments.append(self.span(start, at - 1 if self.bytes[at - 1] == '\r' else at));
+				} else if (self.peek(at + 1) == '*') {
+					start := at;
+					at = self.block_comment(at);
+					self.comments.append(self.span(start, at));
+				} else {
+					return at;
+				}
+			case '#':
+				end := self.foreign_line(at);
+				if (end == at) { return at; }
+				self.error("L0101", at);
+				at = end;
+			case 0x80 ..= 0xff:
+				end := self.stray_space(at);
+				if (end == at) { return at; }
+				self.error("L0102", at);
+				at = end;
+			case: return at;
+			}
+		}
+		return at;
+	}
+
+	// The end of the line that begins at `at` where it is a comment or a preprocessor line of
+	// another language, `# text` or `#include <stdio.h>`, and `at` where it is not.
+	foreign_line :: proc(self, at: int) -> int {
+		end := at;
+		for (!self.at_literal_end(end)) { end += 1; }
+		word := self.ident_end(at + 1);
+		switch (string_view.from_utf8(self.bytes[at + 1:word]) or_else "") {
+		case "":
+			next := self.peek(word);
+			if (self.at_literal_end(word) || next == ' ' || next == '\t' || next == '!' || next == '#') { return end; }
+			return at;
+		case "include", "define", "if", "ifdef", "ifndef", "else", "elif", "endif", "undef", "pragma":
+			return end;
+		case:
+			return at;
+		}
+	}
+
+	// The character at `at`, which starts one, and where it ends. The text is UTF-8.
+	decode_at :: proc(self, at: int) -> (value: u32, end: int) {
+		lead := u32(self.bytes[at]);
+		if (lead < 0x80) { return {lead, at + 1}; }
+		count := 2 if lead < 0xe0 else (3 if lead < 0xf0 else 4);
+		value := lead & (u32(0xff) >> u32(count + 1));
+		for (i := 1; i < count; i += 1) { value = value << 6 | u32(self.bytes[at + i] & 0x3f); }
+		return {value, at + count};
+	}
+
+	// The end of the spaces and invisible marks at `at`, a run of one character, or `at`.
+	stray_space :: proc(self, at: int) -> int {
+		first, after := self.decode_at(at);
+		switch (first) {
+		case 0xa0, 0x1680, 0x2000 ..= 0x200f, 0x2028, 0x2029, 0x202f, 0x205f, 0x2060, 0x3000, 0xfeff:
+		case: return at;
+		}
+		end := after;
+		for (end < self.bytes.len()) {
+			next, following := self.decode_at(end);
+			if (next != first) { break; }
+			end = following;
+		}
+		return end;
+	}
+
+	// A token that holds a character outside ASCII at `at`: a whole name, text between
+	// typographic quotes, or that character alone.
+	non_ascii :: proc(self: inout, lo, at: int) -> Token {
+		self.error("L0102", at);
+		first, after := self.decode_at(at);
+		end := after;
+		if (foreign_letter(first)) {
+			for (end < self.bytes.len()) {
+				next, following := self.decode_at(end);
+				if (!foreign_letter(next) && !(next < 0x80 && is_ident_part(u8(next)))) { break; }
+				end = following;
+			}
+		} else if (first >= 0x201c && first <= 0x201e) {
+			for (close := end; !self.at_literal_end(close);) {
+				next, following := self.decode_at(close);
+				close = following;
+				if (next == '"' || next == 0x201c || next == 0x201d) {
+					end = following;
+					break;
+				}
+			}
+		}
+		return token(.Error, lo, end);
+	}
+
+	// Block comments nest, so this counts depth rather than scanning for the first
+	// `*/`.
+	block_comment :: proc(self: inout, from: int) -> int {
+		at := from;
+		depth := 0;
+		for (at < self.bytes.len()) {
+			if (self.matches(at, "/*")) {
+				depth += 1;
+				at += 2;
+			} else if (self.matches(at, "*/")) {
+				depth -= 1;
+				at += 2;
+				if (depth == 0) { return at; }
+			} else {
+				at += 1;
+			}
+		}
+		self.error("L0103", from);
+		self.in_comment = true;
+		return at;
+	}
+
+	next_token :: proc(self: inout, lo: int) -> Token {
+		if (lo >= self.bytes.len()) { return token(.EOF, lo, lo); }
+		ch := self.bytes[lo];
+		if (is_ident_start(ch)) {
+			hi := self.ident_end(lo);
+			if (self.peek(hi) >= 0x80) {
+				next, _ := self.decode_at(hi);
+				if (foreign_letter(next)) { return self.non_ascii(lo, hi); }
+			}
+			return token(self.keyword(lo, hi), lo, hi);
+		}
+		if (is_digit(ch)) { return self.number(lo); }
+		if (ch == '"') { return self.string_literal(lo); }
+		if (ch == '`') { return self.raw_string_literal(lo); }
+		if (ch == '\'') { return self.rune_literal(lo); }
+		if (ch == '#') {
+			self.error("L0101", lo);
+			return token(.Error, lo, self.ident_end(lo + 1));
+		}
+		// Everything outside strings, comments and rune literals is ASCII.
+		if (ch >= 0x80) { return self.non_ascii(lo, lo); }
+		return self.punctuation(lo);
+	}
+
+	// Contextual keywords and shadowable predeclared names remain identifiers.
+	keyword :: proc(self, lo, hi: int) -> Kind {
+		// An identifier is ASCII, so its bytes are a whole view.
+		switch (string_view.from_utf8(self.bytes[lo:hi]) or_else "") {
+		case "break":     return .Break;
+		case "case":      return .Case;
+		case "continue":  return .Continue;
+		case "default":   return .Default;
+		case "defer":     return .Defer;
+		case "distinct":  return .Distinct;
+		case "dyn":       return .Dyn;
+		case "else":      return .Else;
+		case "enum":      return .Enum;
+		case "errdefer":  return .Errdefer;
+		case "for":       return .For;
+		case "foreach":   return .Foreach;
+		case "foreign":   return .Foreign;
+		case "if":        return .If;
+		case "impl":      return .Impl;
+		case "import":    return .Import;
+		case "in":        return .In;
+		case "inout":     return .Inout;
+		case "interface": return .Interface;
+		case "map":       return .Map;
+		case "move":      return .Move;
+		case "mut":       return .Mut;
+		case "or_else":   return .Or_Else;
+		case "or_return": return .Or_Return;
+		case "package":   return .Package;
+		case "proc":      return .Proc;
+		case "return":    return .Return;
+		case "static":    return .Static;
+		case "struct":    return .Struct;
+		case "switch":    return .Switch;
+		case "thread_local": return .Thread_Local;
+		case "type":      return .Type;
+		case "union":     return .Union;
+		case "when":      return .When;
+		case:             return .Ident;
+		}
+	}
+
+	number :: proc(self: inout, lo: int) -> Token {
+		at := lo;
+		base := self.peek(lo + 1);
+		if (self.bytes[lo] == '0' && (base == 'b' || base == 'o' || base == 'x')) {
+			at += 2;
+			digits := 0;
+			for (at < self.bytes.len()) {
+				ch := self.bytes[at];
+				valid := is_hex(ch);
+				if (base == 'b') { valid = ch == '0' || ch == '1'; }
+				if (base == 'o') { valid = ch >= '0' && ch <= '7'; }
+				if (!valid && ch != '_') { break; }
+				if (ch != '_') { digits += 1; }
+				at += 1;
+			}
+			// With a tail still to come (`0o8`, `0xzz`) `number_end` gives the better
+			// message; L0110 is for a prefix with nothing after it at all.
+			if (digits == 0 && !is_ident_part(self.peek(at))) {
+				self.error("L0110", lo);
+				return token(.Error, lo, at);
+			}
+			return self.number_end(lo, at, .Int);
+		}
+
+		kind := Kind.Int;
+		at = self.digits_end(at);
+		// A float needs a digit after the point, which is what keeps `1..5` from
+		// swallowing the range operator.
+		if (self.peek(at) == '.' && is_digit(self.peek(at + 1))) {
+			kind = .Float;
+			at = self.digits_end(at + 1);
+		}
+		if (self.peek(at) == 'e' || self.peek(at) == 'E') {
+			offset := 1;
+			if (self.peek(at + 1) == '+' || self.peek(at + 1) == '-') { offset = 2; }
+			if (!is_digit(self.peek(at + offset))) {
+				// Take a bad exponent as one token, like other malformed numbers.
+				self.error("L0112", lo);
+				return token(.Error, lo, self.ident_end(at + offset));
+			}
+			kind = .Float;
+			at += offset;
+			for (at < self.bytes.len() && is_digit(self.bytes[at])) { at += 1; }
+		}
+		return self.number_end(lo, at, kind);
+	}
+
+	// A number never abuts a name: `0b12`, `123abc` and `1_000u` are typos, not
+	// two tokens; consuming the tail keeps the parser from tripping over a stray
+	// identifier a line later.
+	number_end :: proc(self: inout, lo, at: int, kind: Kind) -> Token {
+		if (self.peek(at) == '\'' && is_digit(self.peek(at + 1))) {
+			// `1'000`, digits grouped as another language groups them.
+			end := at;
+			for (self.peek(end) == '\'' && is_digit(self.peek(end + 1))) { end = self.ident_end(end + 1); }
+			self.error("L0113", lo);
+			return token(.Error, lo, end);
+		}
+		if (!is_ident_part(self.peek(at))) { return token(kind, lo, at); }
+		self.error("L0113", lo);
+		return token(.Error, lo, self.ident_end(at));
+	}
+
+	escape :: proc(self: inout, lo: int) -> (end: int, valid: bool) {
+		at := lo + 1; // the backslash
+		// A line ending is not something a backslash escapes. Leaving it unconsumed
+		// is what lets the caller end the literal here instead of scanning into the
+		// next line looking for a closing quote.
+		if (self.at_literal_end(at)) {
+			self.error("L0105", lo);
+			return {at, false};
+		}
+		ch := self.bytes[at];
+		at += 1;
+		switch (ch) {
+		case 'a', 'b', 'e', 'f', 'n', 'r', 't', 'v', '\\', '"', '\'':
+			return {at, true};
+		case 'x', 'u', 'U':
+			count := 2 if ch == 'x' else (4 if ch == 'u' else 8);
+			value: u32 = 0;
+			for (i := 0; i < count; i += 1) {
+				if (!is_hex(self.peek(at))) {
+					self.error("L0105", lo);
+					return {at, false};
+				}
+				value = value * 16 + hex_value(self.bytes[at]);
+				at += 1;
+			}
+			// `\x` is a raw byte; `\u` and `\U` name a character, and the surrogate
+			// range has no character in it.
+			if (ch != 'x' && (value > 0x10ffff || (value >= 0xd800 && value <= 0xdfff))) {
+				self.error("L0114", lo);
+				return {at, false};
+			}
+			return {at, true};
+		case:
+			// A digit would be C's octal byte escape, which Loke does not have.
+			self.error("L0105", lo);
+			return {at, false};
+		}
+	}
+
+	string_literal :: proc(self: inout, lo: int) -> Token {
+		if (self.matches(lo, `"""`)) {
+			// `"""text"""`, which is no literal: two strings never stand side by side.
+			for (end := lo + 3; end + 3 <= self.bytes.len(); end += 1) {
+				if (self.matches(end, `"""`)) {
+					self.error("L0104", lo);
+					return token(.Error, lo, end + 3);
+				}
+			}
+		}
+		at := lo + 1;
+		valid := true;
+		after_unclosed := self.unclosed;
+		self.unclosed = false;
+		for (;;) {
+			if (self.at_literal_end(at)) {
+				end := self.given_back(lo, at);
+				// The quote that closes a string begun on an earlier line opens none.
+				if (!after_unclosed) {
+					self.unclosed = end == at;
+					self.error("L0104", lo);
+				}
+				return token(.Error, lo, end);
+			}
+			if (self.bytes[at] == '"') { return token(Kind.String if valid else .Error, lo, at + 1); }
+			if (self.bytes[at] == '\\') {
+				end, escaped := self.escape(at);
+				at = end;
+				valid = escaped && valid;
+				// The escape already diagnosed the literal ending.
+				if (!escaped && self.at_literal_end(at)) { return token(.Error, lo, at); }
+			} else {
+				at += 1;
+			}
+		}
+	}
+
+	// Where an unterminated string that its line ends at `end` stops: before the `;` that
+	// ends the line, and the `)` before it that the text does not open.
+	given_back :: proc(self, lo, end: int) -> int {
+		at := end;
+		for (at > lo && (self.bytes[at - 1] == ' ' || self.bytes[at - 1] == '\t')) { at -= 1; }
+		if (self.bytes[at - 1] != ';') { return end; }
+		at -= 1;
+		surplus := 0;
+		foreach (ch in self.bytes[lo:at]) {
+			if (ch == ')') { surplus += 1; }
+			if (ch == '(') { surplus -= 1; }
+		}
+		for (surplus > 0 && self.bytes[at - 1] == ')') {
+			at -= 1;
+			surplus -= 1;
+		}
+		return at;
+	}
+
+	raw_string_literal :: proc(self: inout, lo: int) -> Token {
+		at := lo + 1;
+		for (at < self.bytes.len() && self.bytes[at] != '`') { at += 1; }
+		if (at >= self.bytes.len()) {
+			self.error("L0111", lo);
+			return token(.Error, lo, at);
+		}
+		return token(.Raw_String, lo, at + 1);
+	}
+
+	rune_literal :: proc(self: inout, lo: int) -> Token {
+		at := lo + 1;
+		if (self.at_literal_end(at)) {
+			self.error("L0106", lo);
+			return token(.Error, lo, at);
+		}
+		// Consume a closed but empty literal without scanning past it.
+		if (self.bytes[at] == '\'') {
+			self.error("L0107", lo);
+			return token(.Error, lo, at + 1);
+		}
+
+		valid := true;
+		if (self.bytes[at] == '\\') {
+			at, valid = self.escape(at);
+		} else {
+			// One Unicode scalar: step over a whole UTF-8 sequence.
+			at += 1;
+			for (at < self.bytes.len() && self.bytes[at] >= 0x80 && self.bytes[at] < 0xc0) { at += 1; }
+		}
+
+		if (self.peek(at) != '\'') {
+			// An escape is stepped over unreported, so `'ab\''` ends at its final
+			// quote. No longer escape has a quote or a line ending after its second
+			// byte.
+			for (!self.at_literal_end(at) && self.bytes[at] != '\'') {
+				if (self.bytes[at] == '\\' && !self.at_literal_end(at + 1)) {
+					at += 2;
+				} else {
+					at += 1;
+				}
+			}
+			if (self.peek(at) == '\'') {
+				at += 1;
+				if (valid) { self.error("L0107", lo); }
+			} else if (valid) {
+				self.error("L0106", lo);
+			}
+			return token(.Error, lo, at);
+		}
+		return token(Kind.Rune if valid else .Error, lo, at + 1);
+	}
+
+	punctuation :: proc(self: inout, lo: int) -> Token {
+		foreach (op in OPERATORS) {
+			if (self.matches(lo, op.text)) { return token(op.kind, lo, lo + op.text.len()); }
+		}
+		self.error("L0101", lo);
+		return token(.Error, lo, lo + 1);
+	}
+}
+
+@(private)
+is_digit :: proc(ch: u8) -> bool { return ch >= '0' && ch <= '9'; }
+
+@(private)
+is_hex :: proc(ch: u8) -> bool {
+	return is_digit(ch) || (ch >= 'a' && ch <= 'f') || (ch >= 'A' && ch <= 'F');
+}
+
+@(private)
+hex_value :: proc(ch: u8) -> u32 {
+	if (ch <= '9') { return u32(ch - '0'); }
+	if (ch <= 'F') { return u32(ch - 'A' + 10); }
+	return u32(ch - 'a' + 10);
+}
+
+@(private)
+is_ident_start :: proc(ch: u8) -> bool {
+	return ch == '_' || (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z');
+}
+
+@(private)
+is_ident_part :: proc(ch: u8) -> bool { return is_ident_start(ch) || is_digit(ch); }
+
+// Whether a character outside ASCII belongs to a word: all but the signs for
+// multiplication and division, and the blocks of punctuation, symbols, and emoji.
+@(private)
+foreign_letter :: proc(found: u32) -> bool {
+	return (found >= 0xc0 && found < 0x2000 && found != 0xd7 && found != 0xf7) || (found >= 0x3040 && found < 0xfe00);
+}
+
+// First match wins, so longer operators must precede their prefixes. `:` stays
+// separate because `::` and `:=` are token pairs.
+@(private)
+Spelling :: struct { text: string_view, kind: Kind }
+
+@(private)
+OPERATORS :: [?]Spelling{
+	{"&~=", .Amp_Tilde_Eq}, {"+%=", .Plus_Wrap_Eq}, {"-%=", .Minus_Wrap_Eq},
+	{"*%=", .Star_Wrap_Eq}, {"..=", .Range_Incl}, {"..<", .Range_Excl}, {"<<=", .Shl_Eq},
+	{">>=", .Shr_Eq}, {"---", .Uninit}, {"&~", .Amp_Tilde}, {"+%", .Plus_Wrap},
+	{"-%", .Minus_Wrap}, {"*%", .Star_Wrap}, {"&&", .And_And},
+	{"||", .Or_Or}, {"==", .Eq_Eq}, {"!=", .Not_Eq}, {"<=", .Lt_Eq}, {">=", .Gt_Eq},
+	{"<<", .Shl}, {">>", .Shr}, {"+=", .Plus_Eq}, {"-=", .Minus_Eq}, {"*=", .Star_Eq},
+	{"/=", .Slash_Eq}, {"%=", .Percent_Eq}, {"|=", .Pipe_Eq}, {"~=", .Tilde_Eq},
+	{"&=", .Amp_Eq}, {"->", .Arrow}, {"..", .Range}, {"+", .Plus}, {"-", .Minus},
+	{"*", .Star}, {"/", .Slash}, {"%", .Percent}, {"&", .Amp}, {"|", .Pipe},
+	{"~", .Tilde}, {"!", .Not}, {"<", .Lt}, {">", .Gt}, {"=", .Assign}, {":", .Colon},
+	{";", .Semicolon}, {",", .Comma}, {".", .Period}, {"?", .Question}, {"$", .Dollar},
+	{"^", .Caret}, {"@", .At}, {"(", .Lparen}, {")", .Rparen}, {"[", .Lbracket},
+	{"]", .Rbracket}, {"{", .Lbrace}, {"}", .Rbrace},
+};
+
+/// An operator or a punctuation mark as it is written.
+spelling :: proc(kind: Kind) -> string_view {
+	foreach (op in OPERATORS) { if (op.kind == kind) { return op.text; } }
+	return "";
+}

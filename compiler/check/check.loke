@@ -1,0 +1,425 @@
+/**
+	What a program's declarations and bodies mean, or why they mean nothing. The syntax
+	is only read; what comes of it goes into the `Program` (self-hosting.md "Checked
+	bodies").
+
+	The thin slice is here so far (self-hosting.md "Thin slice"): integers, `bool` and
+	text, records and their instances, maps, procedures and groups of them, and the
+	statements of a body without `foreach` and `switch`. The rest is reported as not ported.
+*/
+@(public)
+package check;
+
+import "../program";
+import "../source";
+import "../syntax";
+
+/// What was not settled, and the reason is among the reports.
+@(private)
+Refused :: struct {}
+
+@(private)
+Checked :: Result($T, Refused);
+
+/**
+	Settles every declaration and body of the package `id`, and of the others what those
+	use. `trees` is what the packages' files index.
+*/
+check_package :: proc(
+	sources: ^source.Sources, trees: []syntax.Tree, settled: inout program.Program, id: program.Package_Id, reports: inout source.Diagnostics,
+) {
+	checker := Checker{sources = sources, trees = trees, program = exchange(inout settled, program.empty()), reports = exchange(inout reports, {})};
+	foreach (index in 1 ..< checker.program.packages.len()) { checker.declare_package(program.Package_Id(index)); }
+	checker.package(id);
+	settled = exchange(inout checker.program, program.empty());
+	reports = exchange(inout checker.reports, {});
+}
+
+/// The declaration that a symbol at file scope comes from, and `name` its index among the
+/// names there. It is `plain` without attributes but for whether it is `public`.
+@(private)
+Site :: struct { tree: u32, statement: syntax.Stmt_Id, name: u32, public, plain: bool }
+
+@(private)
+Local :: struct { name: program.Name_Id, symbol: program.Symbol_Id }
+
+/// Where the checker is: what names mean there, and the body it is in.
+@(private)
+Location :: struct {
+	package: program.Package_Id,
+	tree:    u32,
+	/// The names in reach that are not at file scope, innermost last, and how many of them
+	/// belong to the scopes around the innermost one.
+	locals:  [dynamic]Local,
+	outer:   int,
+	body:    program.Body,
+	result:  program.Type_Id,
+	/// The loops around, and those around the deferred statement it is in.
+	loops:   int,
+	defers:  Option(int),
+	/// Checking what a `return` returns.
+	returns: bool,
+	copies:  [dynamic]Open_Copy,
+}
+
+/// A copy of a whole local that nothing is known to read afterwards. Then it would be no
+/// copy (design.md "Last-use transfer"), which is for `ownership` to say.
+@(private)
+Open_Copy :: struct { symbol: program.Symbol_Id, span: source.Span }
+
+@(private)
+Checker :: struct {
+	sources:  ^source.Sources,
+	trees:    []syntax.Tree,
+	program:  program.Program,
+	reports:  source.Diagnostics,
+	/// Of each symbol at file scope.
+	sites:    map[program.Symbol_Id]Site,
+	/// Those being settled now, from the outermost.
+	settling: [dynamic]program.Symbol_Id,
+	/// The `len` of each type of map.
+	lengths:  map[program.Type_Id]program.Symbol_Id,
+	here:     Location,
+}
+
+impl Checker {
+	tree :: proc(self: ^) -> ^syntax.Tree { return &self.trees[int(self.here.tree)]; }
+
+	text :: proc(self: ^, span: source.Span) -> string_view { return self.sources.text(span); }
+
+	name :: proc(self: inout, span: source.Span) -> program.Name_Id { return self.program.names.intern(self.sources.text(span)); }
+
+	// Reports what the slice lacks.
+	lacks :: proc(self: inout, span: source.Span, what: string) -> Refused {
+		self.reports.not_ported(span, what);
+		return {};
+	}
+
+	refuse :: proc(self: inout, span: source.Span, code: string, message: string) -> Refused {
+		self.reports.error(span, code, message);
+		return {};
+	}
+
+	// ----------------------------------------------------- declarations --
+
+	// Gives each declaration at file scope its symbol, so that they may come in any order.
+	declare_package :: proc(self: inout, id: program.Package_Id) {
+		files := self.program.package(id).files.clone();
+		foreach (file in files) {
+			self.here = {package = id, tree = file.tree};
+			public := visibility(self.tree(), self.sources, self.tree().attributes, false).public;
+			items := self.tree().items;
+			foreach (at in 0 ..< int(items.count)) {
+				self.declare_item(self.tree().stmt_list(items)[at], public);
+			}
+		}
+		imports := self.program.package(id).imports.clone();
+		foreach (edge in imports) {
+			if (edge.alias == program.Name_Id(0)) { continue; }
+			known := self.program.declared(id, edge.alias);
+			if (known != program.Symbol_Id(0)) {
+				if (case .package(same) = self.program.symbol(known).meaning) { if (same == edge.target) { continue; } }
+				_ = self.lacks(edge.span, "an import named as a declaration is");
+				continue;
+			}
+			// Its key names the package it stands for.
+			self.enter_name(id, edge.alias, {name = edge.alias, span = edge.span, package = edge.target, meaning = .package(edge.target)});
+		}
+	}
+
+	declare_item :: proc(self: inout, item: syntax.Stmt_Id, public: bool) {
+		if (case .declaration(declaration) = self.tree().stmt(item)) {
+			seen := visibility(self.tree(), self.sources, self.tree().stmt_attributes[int(item)], public);
+			foreach (at in 0 ..< int(declaration.names.count)) {
+				span := self.tree().names(declaration.names)[at];
+				name := self.name(span);
+				id := self.enter_name(self.here.package, name, {name = name, span = span, package = self.here.package});
+				self.sites[id] = {self.here.tree, item, u32(at), seen.public, seen.plain};
+				self.program.packages[int(self.here.package)].declared.append(id);
+			}
+		}
+	}
+
+	enter_name :: proc(self: inout, to: program.Package_Id, name: program.Name_Id, symbol: program.Symbol) -> program.Symbol_Id {
+		if (self.program.declared(to, name) != program.Symbol_Id(0) || self.is_reserved(symbol.span)) {
+			_ = self.lacks(symbol.span, "a name declared twice, or a reserved one");
+		}
+		id := self.program.add_symbol(symbol);
+		self.program.packages[int(to)].scope[name] = id;
+		return id;
+	}
+
+	package :: proc(self: inout, id: program.Package_Id) {
+		self.program.packages[int(id)].checked = true;
+		files := self.program.package(id).files.clone();
+		foreach (file in files) {
+			self.here = {package = id, tree = file.tree};
+			self.only_ported_items();
+		}
+		declared := self.program.package(id).declared.clone();
+		foreach (symbol in declared) { _ = self.settled(symbol, self.program.symbol(symbol).span); }
+		foreach (symbol in declared) { self.body_of(symbol); }
+	}
+
+	// What a file has beside declarations and imports, or on them.
+	only_ported_items :: proc(self: inout) {
+		tree := self.tree();
+		if (tree.attributes.count > 0) { _ = self.lacks(tree.package_name, "an attribute of a package"); }
+		foreach (item in tree.stmt_list(tree.items)) {
+			if (tree.stmt_attributes[int(item)].count > 0) { _ = self.lacks(tree.stmt_span(item), "an attribute"); }
+			switch (tree.stmt(item)) {
+			case .import, .declaration:
+			case: _ = self.lacks(tree.stmt_span(item), "an item that is no declaration");
+			}
+		}
+	}
+
+	// What `id`, which is used at `span`, is. A declaration at file scope is settled when it
+	// is first asked for.
+	settled :: proc(self: inout, id: program.Symbol_Id, span: source.Span) -> Checked(program.Meaning) {
+		meaning := self.program.symbol(id).meaning;
+		switch (meaning) {
+		case .unsettled:
+		case .refused: return .err({});
+		case:          return meaning;
+		}
+		site := self.site(id) or_else return .err(self.lacks(span, source.say("the name `", self.program.name_of(id), "`")));
+		foreach (outer in self.settling) { if (outer == id) { return .err(self.lacks(span, "a declaration in terms of itself")); } }
+		outer := exchange(inout self.here, Location{package = self.program.symbol(id).package, tree = site.tree});
+		self.settling.append(id);
+		outcome := self.settle_declaration(id, site);
+		_ = self.settling.pop();
+		self.here = move(outer);
+		if (outcome != .ok({})) { self.program.settle(id, .refused); }
+		outcome or_return;
+		return self.program.symbol(id).meaning;
+	}
+
+	site :: proc(self: ^, id: program.Symbol_Id) -> Option(Site) {
+		if (case .some(known) = self.sites.find(id)) { return .some(known^); }
+		return .none;
+	}
+
+	settle_declaration :: proc(self: inout, id: program.Symbol_Id, site: Site) -> Status(Refused) {
+		span := self.tree().stmt_span(site.statement);
+		declaration := self.tree().stmt(site.statement).as(.declaration) or_else return .err(self.lacks(span, "an item that is no declaration"));
+		if (declaration.values.count != declaration.names.count || declaration.via != syntax.Expr_Id(0)) {
+			return .err(self.lacks(span, "a declaration without a value for each name, or with `via`"));
+		}
+		value := self.tree().expr_list(declaration.values)[int(site.name)];
+		if (declaration.constant) {
+			switch (self.tree().expr(value)) {
+			case .procedure(literal):    return self.settle_procedure(id, literal);
+			case .procedure_group(names): return self.settle_group(id, names);
+			case .struct(definition):    return self.settle_record(id, definition);
+			case .union, .enum, .interface, .distinct, .operator, .hook:
+				return .err(self.lacks(self.tree().expr_span(value), "this kind of type"));
+			case:
+			}
+		}
+		if (declaration.storage != .Automatic) { return .err(self.lacks(span, "a storage modifier")); }
+		wanted := program.Type_Id(0);
+		if (declaration.type != syntax.Expr_Id(0)) { wanted = self.written_type(declaration.type) or_return; }
+		// What the written type names is no part of the value.
+		self.here.body = program.new_body(id, span);
+		if (declaration.constant && wanted == program.Type_Id(0) && self.names_type(value)) {
+			named := self.written_type(value) or_return;
+			constant := self.program.add_value(.type(named));
+			self.program.settle(id, .constant({program.TYPE, constant}));
+		} else {
+			node := self.expression(value, wanted) or_return;
+			if (wanted != program.Type_Id(0)) {
+				node = self.value_into(node, wanted, .Initialise) or_return;
+			} else if (!declaration.constant) {
+				node = self.fixed(node) or_return;
+			}
+			known := self.here.body.node(node);
+			if (known.value == program.Value_Id(0)) { return .err(self.lacks(known.span, "a value that is not constant here")); }
+			switch (self.program.values[int(known.value)]) {
+			case .aggregate, .zero: return .err(self.lacks(known.span, "a constant record or map"));
+			case:
+			}
+			self.here.body.value = node;
+			self.program.settle(id, .constant({known.type, known.value}) if declaration.constant else .variable(known.type));
+		}
+		self.program.add_body(exchange(inout self.here.body, {}));
+		return;
+	}
+
+	settle_group :: proc(self: inout, id: program.Symbol_Id, names: syntax.Range) -> Status(Refused) {
+		members: [dynamic]program.Symbol_Id = {};
+		foreach (at in 0 ..< int(names.count)) {
+			span := self.tree().names(names)[at];
+			member := self.lookup(span) or_return;
+			switch (self.settled(member, span) or_return) {
+			case .procedure: members.append(member);
+			case: return .err(self.lacks(span, "a group's member that is no plain procedure"));
+			}
+		}
+		listed := program.listed(inout self.program.symbol_lists, members[:]);
+		self.program.settle(id, .group(listed));
+		return;
+	}
+
+	// ------------------------------------------------------- procedures --
+
+	settle_procedure :: proc(self: inout, id: program.Symbol_Id, literal: syntax.Procedure) -> Status(Refused) {
+		span := self.program.symbol(id).span;
+		signature := self.tree().expr(literal.signature).as(.signature) or_else return .err(self.lacks(span, "a procedure without a signature"));
+		if (signature.convention.is_some() || literal.captures.count > 0 || literal.conditions.count > 0 || literal.body == syntax.Stmt_Id(0)) {
+			return .err(self.lacks(span, "a procedure with a convention, captures, conditions, or no body"));
+		}
+		parameters: [dynamic]program.Symbol_Id = {};
+		types: [dynamic]program.Parameter_Type = {};
+		foreach (at in 0 ..< int(signature.parameters.count)) {
+			parameter := syntax.part(self.tree().parameters[:], signature.parameters)[at];
+			if (parameter.attributes.count > 0) { return .err(self.lacks(parameter.span, "an attribute of a parameter")); }
+			written := program.Type_Id(0);
+			if (parameter.type != syntax.Expr_Id(0)) { written = self.written_type(parameter.type) or_return; }
+			fallback := program.Value_Id(0);
+			if (parameter.default != syntax.Expr_Id(0)) {
+				self.here.body = program.new_body(id, parameter.span);
+				// A caller sees the procedure without a default that is refused.
+				node := self.default_of(parameter.default, written) or_else return .err(self.lacks(parameter.span, "a refused default"));
+				known := self.here.body.node(node);
+				if (known.value == program.Value_Id(0)) { return .err(self.lacks(known.span, "a default that is not constant")); }
+				written = known.type;
+				fallback = known.value;
+			}
+			switch (parameter.mode) {
+			case .Value, .Inout, .Variadic:
+			case .Borrow, .Move: return .err(self.lacks(parameter.span, "a parameter of this mode"));
+			}
+			if (written == program.Type_Id(0) || parameter.mode != .Value && fallback != program.Value_Id(0)) {
+				return .err(self.lacks(parameter.span, "a parameter without a type, or such a default"));
+			}
+			foreach (index in 0 ..< int(parameter.names.count)) {
+				name := syntax.part(self.tree().parameter_names[:], parameter.names)[index];
+				if (name.inferred) {
+					self.program.settle(id, .template);
+					return;
+				}
+				self.not_in_reach(name.span) or_return;
+				local := self.name(name.span);
+				symbol := self.program.add_symbol({
+					name = local, span = name.span, package = self.here.package, meaning = .parameter({parameter.mode, written, fallback}),
+				});
+				self.here.locals.append({local, symbol});
+				parameters.append(symbol);
+				types.append({mode = parameter.mode, type = written});
+			}
+		}
+		result := program.Type_Id(0);
+		if (signature.result != 0) {
+			written := self.tree().results[int(signature.result)];
+			if (written.form != .Value) { return .err(self.lacks(written.span, "a result by `inout`, or `!`")); }
+			result = self.written_type(written.type) or_return;
+		}
+		// Whose result may hold a borrow or an owner is part of the type.
+		contract := id if self.needs_contract(result) else program.Symbol_Id(0);
+		made := self.program.procedure_type(types[:], result, contract);
+		listed := program.listed(inout self.program.symbol_lists, parameters[:]);
+		self.program.settle(id, .procedure({made, listed}));
+		return;
+	}
+
+	default_of :: proc(self: inout, value: syntax.Expr_Id, wanted: program.Type_Id) -> Checked(program.Node_Id) {
+		node := self.expression(value, wanted) or_return;
+		return self.fixed(node) if wanted == program.Type_Id(0) else self.value_into(node, wanted, .Pass);
+	}
+
+	// design.md "Procedure result contracts".
+	needs_contract :: proc(self: ^, id: program.Type_Id) -> bool {
+		switch (self.program.type(id)) {
+		case .missing:      return false;
+		case .basic(basic): return basic.class == .String || basic.class == .String_View || basic.class == .Cstring_View;
+		case:               return true;
+		}
+	}
+
+	// Checks the body of `id`, where that is a procedure.
+	body_of :: proc(self: inout, id: program.Symbol_Id) {
+		if (case .procedure(procedure) = self.program.symbol(id).meaning) {
+			site := self.site(id) or_else return;
+			self.here = {package = self.program.symbol(id).package, tree = site.tree};
+			declaration := self.tree().stmt(site.statement).as(.declaration) or_else return;
+			value := self.tree().expr_list(declaration.values)[int(site.name)];
+			literal := self.tree().expr(value).as(.procedure) or_else return;
+			span := self.tree().expr_span(value);
+			self.here.body = program.new_body(id, span);
+			if (case .procedure(signature) = self.program.type(procedure.type)) { self.here.result = signature.result; }
+			foreach (parameter in syntax.part(self.program.symbol_lists[:], procedure.parameters)) {
+				self.here.locals.append({self.program.symbol(parameter).name, parameter});
+			}
+			flow := Flow{passes = false};
+			self.here.body.root = self.statement_list(literal.body, inout flow);
+			self.close_copies();
+			if (flow.passes && self.here.result != program.Type_Id(0) && !literal.cut) {
+				_ = self.refuse(span, "L0365", "this procedure can end without returning a value");
+				if (self.ends_in_endless_loop()) { _ = self.lacks(span, "the note on a loop with a condition that always holds"); }
+			}
+			self.program.add_body(exchange(inout self.here.body, {}));
+		}
+	}
+
+	// ------------------------------------------------------------ names --
+
+	// What the name at `span` stands for: the innermost of that name, or the one at file
+	// scope, or the predeclared one.
+	lookup :: proc(self: inout, span: source.Span) -> Checked(program.Symbol_Id) {
+		name := self.name(span);
+		for (at := self.here.locals.len() - 1; at >= 0; at -= 1) {
+			if (self.here.locals[at].name == name) { return self.here.locals[at].symbol; }
+		}
+		found := self.program.declared(self.here.package, name);
+		if (found == program.Symbol_Id(0)) { found = self.program.declared(program.Package_Id(0), name); }
+		if (found == program.Symbol_Id(0)) { return .err(self.lacks(span, source.say("the name `", self.text(span), "`"))); }
+		return found;
+	}
+
+	// The package that the name at `span` stands for, if it does.
+	package_at :: proc(self: inout, id: syntax.Expr_Id) -> Option(program.Symbol_Id) {
+		if (case .name = self.tree().expr(id)) {
+			name := self.name(self.tree().expr_span(id));
+			foreach (local in self.here.locals) { if (local.name == name) { return .none; } }
+			found := self.program.declared(self.here.package, name);
+			if (case .package = self.program.symbol(found).meaning) { return .some(found); }
+		}
+		return .none;
+	}
+
+	// What `alias.member` is, which its package has to export.
+	member_of_package :: proc(self: inout, alias: program.Symbol_Id, member: source.Span) -> Checked(program.Symbol_Id) {
+		found := program.Symbol_Id(0);
+		name := self.name(member);
+		if (case .package(target) = self.program.symbol(alias).meaning) { found = self.program.declared(target, name); }
+		site := self.site(found) or_else return .err(self.lacks(member, "this name of another package"));
+		if (!site.public || !site.plain) { return .err(self.lacks(member, "a name with attributes, or that its package does not export")); }
+		return found;
+	}
+
+	// Whether the name at `span` is none that a declaration may give (design.md
+	// "Predeclared names").
+	is_reserved :: proc(self: ^, span: source.Span) -> bool {
+		name := self.text(span);
+		return name == "_" || name == "true" || name == "false" || name == "nil";
+	}
+
+	// Notes what the syntax at `span` stands for, where that is no node.
+	mention :: proc(self: inout, span: source.Span, denoted: program.Type_Id, symbol: program.Symbol_Id) {
+		self.here.body.mentions.append({span = span, type = denoted, symbol = symbol});
+	}
+}
+
+/// Whether what has the `attributes` is exported, being so without them where `otherwise`
+/// says, and whether they say no more than that.
+@(private)
+visibility :: proc(tree: ^syntax.Tree, sources: ^source.Sources, attributes: syntax.Range, otherwise: bool) -> (public: bool, plain: bool) {
+	public, plain := otherwise, true;
+	foreach (attribute in syntax.part(tree.attribute_lists[:], attributes)) {
+		path := tree.names(attribute.path);
+		name := sources.text(path[0]) if path.len() == 1 else "";
+		if (name == "public") { public = true; } else if (name == "private") { public = false; } else { plain = false; }
+	}
+	return {public, plain};
+}

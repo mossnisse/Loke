@@ -1,0 +1,286 @@
+@(public)
+package program;
+
+import "../source";
+import "../syntax";
+import "core:slice";
+import "core:strings";
+
+/**
+	What checking settled, as `lokec -dump-checked` prints it: for each package its
+	declarations in source order, each generic one's instances below it, and then the nodes
+	of each body in source order. No id shows.
+
+	A package of which only what others use is settled has its name and `not ported`
+	(self-hosting.md "How a phase is shown to be right").
+*/
+dump :: proc(program: ^Program) -> string {
+	dump := Dump{program = program, keys = {program = program}};
+	dump.named.resize(program.types.len());
+	foreach (id in program.order()) { dump.package(id); }
+	return dump.out.finish();
+}
+
+/// `at` is its place among those written, which tells lines about one span apart.
+@(private)
+Line :: struct { lo, hi: u32, at: int, text: string }
+
+@(private)
+Dump :: struct {
+	program:   ^Program,
+	keys:      Keys,
+	out:       strings.String_Builder,
+	/// The records that a declaration or a body names, each once, and by type whether it
+	/// is one of them or says so where it is declared.
+	instances: [dynamic]Type_Id,
+	named:     [dynamic]bool,
+	/// The nodes of the body being written.
+	lines:     [dynamic]Line,
+}
+
+// What stands around a node and is written in its line.
+@(private)
+Around :: struct { to: Type_Id, copied: bool }
+
+impl Dump {
+	package :: proc(self: inout, id: Package_Id) {
+		known := self.program.package(id);
+		self.out.append(source.say("package ", self.program.names.text(known.name), " ", syntax.quoted(known.key)));
+		if (!known.checked) {
+			self.out.append(" not ported\n");
+			return;
+		}
+		self.out.append("\n");
+
+		// A body names more instances, so it is written before the declarations.
+		bodies: [dynamic](span: source.Span, text: string) = {};
+		foreach (body in self.program.bodies) {
+			if (self.program.symbol(body.owner).package == id && body.owner != Symbol_Id(0)) { bodies.append({body.span, self.body(&body)}); }
+		}
+		// They were settled as they were asked for.
+		slice.sort_by(bodies[mut :], proc(a, b: (span: source.Span, text: string)) -> bool {
+			return a.span.file < b.span.file if a.span.file != b.span.file else a.span.lo < b.span.lo if a.span.lo != b.span.lo else a.text < b.text;
+		});
+		declarations: [dynamic]string = {};
+		foreach (symbol in known.declared) { declarations.append(self.declaration(symbol)); }
+		instances: [dynamic]string = {};
+		// Writing one instance may name another.
+		for (at := 0; at < self.instances.len(); at += 1) { instances.append(self.record(self.instances[at])); }
+
+		foreach (symbol, at in known.declared.indexed()) {
+			self.out.append(declarations[at]);
+			own: [dynamic]string_view = {};
+			foreach (text, index in instances.indexed()) {
+				if (self.template_of(self.instances[index]) == symbol) { own.append(text); }
+			}
+			slice.sort(own[mut :]);
+			foreach (text in own) { self.out.append(source.say("  ", text)); }
+		}
+		foreach (body in bodies) { self.out.append(body.text); }
+	}
+
+	template_of :: proc(self: ^, id: Type_Id) -> Symbol_Id {
+		known := self.program.struct_type(id) or_else return Symbol_Id(0);
+		return known.template;
+	}
+
+	// ----------------------------------------------------- declarations --
+
+	declaration :: proc(self: inout, id: Symbol_Id) -> string {
+		key := self.keys.symbol(id);
+		switch (self.program.symbol(id).meaning) {
+		case .unsettled, .refused, .package, .parameter, .field: return "";
+		case .template:        return source.say("generic ", key, "\n");
+		case .type(record):    return self.record(record);
+		case .constant(known): return source.say("const ", key, ": ", self.type(known.type), " = ", self.constant(known.value), "\n");
+		case .variable(known): return source.say("var ", key, ": ", self.type(known), "\n");
+		case .procedure(known): return source.say("proc ", key, ": ", self.type(known.type), "\n");
+		case .group(members):
+			text := source.say("group ", key, ":");
+			foreach (member in syntax.part(self.program.symbol_lists[:], members)) { text = source.say(text, " ", self.keys.symbol(member)); }
+			return source.say(text, "\n");
+		}
+	}
+
+	record :: proc(self: inout, id: Type_Id) -> string {
+		whole := self.program.layout(id);
+		text := source.say("type ", self.keys.type(id), " struct size=", whole.size, " align=", whole.align);
+		at := Layout{0, 1};
+		foreach (field in self.program.fields(id)) {
+			held := self.program.type_of(field);
+			text = source.say(text, " ", self.program.name_of(field), "@", at.add(self.program.layout(held)), ":", self.type(held));
+		}
+		return source.say(text, "\n");
+	}
+
+	// The name of a type, whose instances are then to be written.
+	type :: proc(self: inout, id: Type_Id) -> string {
+		self.name(id);
+		return self.program.type_name(id);
+	}
+
+	name :: proc(self: inout, id: Type_Id) {
+		if (self.named[int(id)]) { return; }
+		self.named[int(id)] = true;
+		switch (self.program.type(id)) {
+		case .missing, .basic, .dyn:
+		case .pointer(_, to): self.name(to);
+		case .map(key, value):
+			self.name(key);
+			self.name(value);
+		case .struct(known):
+			if (known.template != Symbol_Id(0)) { self.instances.append(id); }
+			foreach (field in self.program.fields(id)) { self.name(self.program.type_of(field)); }
+		case .procedure(signature):
+			foreach (parameter in self.program.parameters_of(id)) { self.name(parameter.type); }
+			self.name(signature.result);
+		}
+	}
+
+	constant :: proc(self: inout, id: Value_Id) -> string {
+		switch (self.program.values[int(id)]) {
+		case .missing:         return "_";
+		case .boolean(known):  return source.say(known);
+		case .integer(known):  return known.to_text();
+		case .text(known):     return syntax.quoted(bounded_key(known));
+		case .type(known):     return self.type(known);
+		case .zero, .aggregate: return "aggregate";
+		}
+	}
+
+	// ----------------------------------------------------------- bodies --
+
+	body :: proc(self: inout, body: ^Body) -> string {
+		self.lines = {};
+		foreach (mention in body.mentions) { self.mention(mention); }
+		self.statement(body, body.root);
+		self.node(body, body.value);
+		// The outermost first where several begin at one byte.
+		slice.sort_by(self.lines[mut :], proc(a, b: Line) -> bool {
+			return a.lo < b.lo if a.lo != b.lo else a.hi > b.hi if a.hi != b.hi else a.at < b.at;
+		});
+		text: strings.String_Builder = {};
+		text.append(source.say("body ", self.keys.symbol(body.owner), "\n"));
+		foreach (line in self.lines) { text.append(source.say("  ", line.lo, " ", line.hi, " ", line.text, "\n")); }
+		return text.finish();
+	}
+
+	line :: proc(self: inout, span: source.Span, text: string) { self.lines.append({span.lo, span.hi, self.lines.len(), text}); }
+
+	mention :: proc(self: inout, mention: Mention) {
+		text := self.type(mention.type);
+		names_type := true;
+		if (mention.symbol != Symbol_Id(0)) {
+			switch (self.program.symbol(mention.symbol).meaning) {
+			case .package, .procedure: names_type = false;
+			case:
+			}
+			text = source.say(text, " is ", self.keys.symbol(mention.symbol));
+		}
+		self.line(mention.span, source.say("type " if names_type else "", text));
+	}
+
+	statement :: proc(self: inout, body: ^Body, id: Statement_Id) {
+		switch (body.statements[int(id)]) {
+		case .missing, .break, .continue:
+		case .declare(symbols, values):
+			foreach (local in syntax.part(body.locals[:], symbols)) {
+				symbol := self.program.symbol(local);
+				text := source.say(self.program.name_of(local), ": ", self.type(self.program.type_of(local)));
+				self.line(symbol.span, text);
+			}
+			foreach (value in body.nodes_in(values)) { self.stored(body, value); }
+		case .assign(_, targets, values):
+			foreach (target in body.nodes_in(targets)) { self.node(body, target); }
+			foreach (value in body.nodes_in(values)) { self.stored(body, value); }
+		case .evaluate(value): self.node(body, value);
+		case .block(statements):
+			foreach (statement in syntax.part(body.statement_lists[:], statements)) { self.statement(body, statement); }
+		case .if(initial, condition, then, otherwise):
+			self.statement(body, initial);
+			self.node(body, condition);
+			self.statement(body, then);
+			self.statement(body, otherwise);
+		case .for(initial, condition, post, looped):
+			self.statement(body, initial);
+			self.node(body, condition);
+			self.statement(body, post);
+			self.statement(body, looped);
+		case .defer(statement): self.statement(body, statement);
+		case .return(value):    self.stored(body, value);
+		}
+	}
+
+	// A value that is put somewhere, and that it is cloned for that.
+	stored :: proc(self: inout, body: ^Body, id: Node_Id) {
+		self.node(body, id);
+		self.cloned(body, id);
+	}
+
+	cloned :: proc(self: inout, body: ^Body, id: Node_Id) {
+		node := body.node(id);
+		if (case .copy(copied) = node.form) { if (copied.clones) { self.line(node.span, "clone"); } }
+	}
+
+	node :: proc(self: inout, body: ^Body, id: Node_Id, around: Around = {}) {
+		node := body.node(id);
+		// What stands around another has its line in the other's.
+		switch (node.form) {
+		case .missing, .omitted: return;
+		case .convert(inner):
+			self.node(body, inner, {to = node.type, copied = around.copied});
+			return;
+		case .copy(copied):
+			self.node(body, copied.of, {to = around.to, copied = true});
+			return;
+		case .borrow(borrowed):
+			self.node(body, borrowed.of, around);
+			return;
+		case .pack(values):
+			foreach (value in body.nodes_in(values)) { self.node(body, value); }
+			return;
+		case:
+		}
+		text := self.type(node.type);
+		if (around.to != Type_Id(0)) { text = source.say(text, " to ", self.type(around.to)); }
+		if (around.copied) { text = source.say(text, " copied"); }
+		if (node.value != Value_Id(0)) { text = source.say(text, " = ", self.constant(node.value)); }
+		switch (node.form) {
+		case .symbol(symbol):  text = source.say(text, " is ", self.keys.symbol(symbol));
+		case .field(selected): text = source.say(text, " is ", self.keys.symbol(selected.field));
+		case .text_copy:       text = source.say(text, " text Copy");
+		case .call(procedure, arguments, order):
+			text = source.say(text, " is ", self.keys.symbol(procedure), " call");
+			foreach (step, at in syntax.part(body.orders[:], order).indexed()) { text = source.say(text, " order:[" if at == 0 else ", ", step); }
+			if (order.count > 0) { text = source.say(text, "]"); }
+			foreach (argument in body.nodes_in(arguments)) {
+				if (case .pack(values) = body.node(argument).form) { text = source.say(text, " pack:", values.count); }
+			}
+		case:
+		}
+		self.line(node.span, text);
+		self.operands(body, node.form);
+	}
+
+	operands :: proc(self: inout, body: ^Body, form: Form) {
+		switch (form) {
+		case .unary(_, operand): self.node(body, operand);
+		case .binary(_, left, right):
+			self.node(body, left);
+			self.node(body, right);
+		case .field(of): self.node(body, of.of);
+		case .entry(entry):
+			self.node(body, entry.of);
+			self.node(body, entry.key);
+		case .text_copy(of): self.node(body, of);
+		case .record(elements):
+			foreach (element in syntax.part(body.elements[:], elements)) {
+				if (element.key.is_some()) { self.line(element.key, source.say("field ", element.field)); }
+				self.cloned(body, element.value);
+				self.node(body, element.value);
+			}
+		case .call(called): foreach (argument in body.nodes_in(called.arguments)) { self.node(body, argument); }
+		case:
+		}
+	}
+}

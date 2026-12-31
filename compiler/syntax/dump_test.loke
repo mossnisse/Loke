@@ -1,0 +1,13 @@
+package syntax;
+
+import "../source";
+import "core:strings";
+
+@(test)
+a_foreign_path_that_is_no_text_is_dumped_byte_for_byte :: proc() {
+	sources: source.Sources = {};
+	reports: source.Diagnostics = {};
+	tree := parse_text(inout sources, inout reports, "package a;\nforeign import lib \"a\\xffb\\xe2\\\"\\n\";\n");
+	written := dump(&tree, &sources);
+	assert(strings.contains(written, "\"a\\xffb\\xe2\\\"\\n\""));
+}
