@@ -115,7 +115,9 @@ impl Checker {
 			foreach (value in self.tree().expr_list(one.values).clone()) {
 				switch (self.case_value(value, held, inout seen)) {
 				case .ok(node): values.append(node);
-				case .err:      seen.unnamed = true;
+				case .err:
+					seen.unnamed = true;
+					values.append(self.refused_node(self.tree().expr_span(value)));
 				}
 			}
 			inside := FLOWS;
@@ -323,7 +325,7 @@ impl Checker {
 	@(private)
 	variant_in :: proc(self: inout, held: program.Type_Id, member, span: source.Span) -> Checked(u32) {
 		if (case .some(index) = self.variant_at(held, member)) { return u32(index); }
-		if ((self.program.nominal(self.program.underlying(held)) or_else {}).rejected) { return .err({}); }
+		if (self.program.is_rejected(held)) { return .err({}); }
 		refused := self.refuse(span, "L0426", source.say("`", self.program.type_name(held), "` has no variant `", self.text(member), "`"));
 		self.note_near_member(held, member);
 		return .err(refused);

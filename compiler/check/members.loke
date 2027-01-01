@@ -16,12 +16,24 @@ impl Checker {
 	// Gives each member of an `impl` block in the package `id` the type that the block names, from
 	// where a use finds it. One whose block names none that is ported has a mark.
 	place_members :: proc(self: inout, id: program.Package_Id) {
+		// Of two alike the one that was there in an earlier round stands.
+		rounds: [dynamic]u32 = {};
+		foreach (item in self.program.package(id).items) { if (!slice.contains(rounds[:], item.round)) { rounds.append(item.round); } }
+		slice.sort(rounds[mut :]);
+		foreach (round in rounds) { self.place_members_of(id, round); }
+	}
+
+	@(private)
+	place_members_of :: proc(self: inout, id: program.Package_Id, round: u32) {
+		blocks: map[(tree: u32, block: syntax.Stmt_Id)]bool = {};
+		foreach (item in self.program.package(id).items) { if (item.round == round) { blocks[{item.tree, item.statement}] = true; } }
 		declared := self.program.package(id).declared.clone();
 		tree, block, owner := u32(0), syntax.Stmt_Id(0), program.Type_Id(0);
 		why := program.Name_Id(0);
 		foreach (member, at in declared.indexed()) {
 			if (self.program.symbol(member).place.as(.member) == .none || self.program.symbol(member).meaning != .unsettled) { continue; }
 			site := self.site(member) or_else continue;
+			if (!({site.tree, site.block} in blocks)) { continue; }
 			if (site.tree != tree || site.block != block) {
 				tree, block = site.tree, site.block;
 				self.here = {package = id, tree = tree};

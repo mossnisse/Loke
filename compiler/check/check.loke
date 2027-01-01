@@ -45,6 +45,7 @@ check_program :: proc(
 	checker.program.supply_build();
 	checker.declare(order[:]);
 	foreach (id in order) { checker.place_members(id); }
+	foreach (id in order) { checker.check_conditions(id); }
 	checker.refuse_misplaced();
 	foreach (id in order) {
 		if (!runs || !checker.program.is_bundled(id)) { checker.package(id); }
@@ -85,8 +86,10 @@ declare_program :: proc(
 		checker.program.packages[at].items = move(kept);
 		checker.program.packages[at].imports = move(imports);
 	}
+	checker.program.supply_build();
 	checker.declare(packages[:]);
 	foreach (id in packages) {
+		checker.check_conditions(id);
 		foreach (item in checker.program.package(id).items.clone()) {
 			if (trees[int(item.tree)].stmt(item.statement).as(.impl) == .none) { continue; }
 			unsaid := checker.program.names.intern("the members of an `impl` block");
@@ -106,6 +109,9 @@ Local :: struct { name: program.Name_Id, symbol: program.Symbol_Id, named: bool 
 /// marks it alone, and then nothing stands of what it reported. It is numbers, as a `Trial` is.
 @(private)
 Unit :: struct { lacking: program.Name_Id, number, reporting: u32, reported: int }
+
+@(private)
+ASKED_CYCLE :: "a cycle that the condition of a `when` may have met first";
 
 @(private)
 INSTANCE_ERROR :: "the notes on an error in an instance";
@@ -537,6 +543,7 @@ impl Checker {
 		name := self.program.name_of(id);
 		// Its type is known where a default is of a written one.
 		if (slice.contains(self.defaulting[:], id)) { return self.lacks(span, "a default in terms of its procedure"); }
+		if (self.program.asked) { return self.lacks(span, ASKED_CYCLE); }
 		if (self.procedure_literal(id) != .none) { return self.refuse(span, "L0324", source.say("the signature of `", name, "` depends on itself")); }
 		declaration := self.trees[int(site.tree)].stmt(site.statement).as(.declaration) or_else return self.lacks(span, "a declaration in terms of itself");
 		return self.refuse(span, "L0324", source.say("constant" if declaration.constant else "global", " initialisation cycle involving `", name, "`"));
@@ -639,18 +646,18 @@ impl Checker {
 	settle_value :: proc(self: inout, id: program.Symbol_Id, constant: bool, value: syntax.Expr_Id, wanted: program.Type_Id) -> Status(Refused) {
 		// What the written type names is no part of the value.
 		self.here.body = program.new_body(id, self.tree().stmt_span(self.sites[id].statement));
-		what := "a constant initialiser" if constant else "a file-scope initializer";
+		purpose := CONSTANT if constant else INITIALISER;
 		if (constant && wanted == program.Type_Id(0) && self.names_type(value)) {
 			named := self.named_type(value) or_return;
 			denoted := self.program.add_value(.type(named));
 			self.program.settle(id, .constant({program.TYPE, denoted}));
 		} else {
-			made := self.initial_node(value, wanted, what, constant);
+			made := self.initial_node(value, wanted, purpose, constant);
 			if (!constant && wanted == program.Type_Id(0)) { made = self.stored(made, self.here.body.span); }
 			node := made or_return;
 			if (self.here.body.node(node).value == program.Value_Id(0)) {
 				// Not settled until then, as a body that runs may ask for it.
-				computed := self.computed(node, what);
+				computed := self.computed(node, purpose);
 				if (computed.as(.err) != .none) { self.refused_as(id, self.here.body.node(node).type, constant); }
 				self.here.body.nodes[int(node)].value = computed or_return;
 			}
@@ -662,6 +669,7 @@ impl Checker {
 			case:
 			}
 			self.here.body.value = node;
+			if (constant) { self.refuse_writable(node); }
 			self.program.settle(id, .constant({known.type, known.value}) if constant else .variable(known.type));
 		}
 		if (self.lacking != program.Name_Id(0)) { return .err({}); }

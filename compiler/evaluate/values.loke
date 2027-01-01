@@ -53,16 +53,25 @@ Content :: union {
 /// What a run may hold in the Odin compiler, which counts most of what the program dropped.
 MAX_HELD :: 64 * 1024 * 1024;
 
-/// What a value takes there.
+/// What a value takes there, and one that is kept as part of a constant.
 @(private)
 HELD_SIZE :: 112;
 @(private)
+KEPT_SIZE :: 64;
+@(private)
 NUMBER_COST :: 96;
+/// More than the calls that may be in each other take there.
+@(private)
+CALLS_COST :: 1024 * 1024;
 
 /// Whether what a run holds fits in `MAX_HELD`, as far as the costs here say so, which are the most that
 /// each thing takes there.
 @(private)
 Room :: enum { Enough, Unsure, None }
+
+/// A constant that is stored, as an `as` where it has no type of its own.
+@(private)
+Named :: struct { of: program.Symbol_Id, as: program.Type_Id, cell: Cell }
 
 /// The values of a run.
 Storage :: struct {
@@ -77,10 +86,19 @@ Storage :: struct {
 	/// Where the text of a constant is among those.
 	@(private)
 	constants: map[program.Value_Id]u32,
+	/// Where each named constant is that something asked for the address of.
+	@(private)
+	named:    [dynamic]Named,
 	@(private)
 	spent:    int,
 	@(private)
 	room:     Room,
+	/// What the result takes that is kept, in which a value that several parts share is written out for
+	/// each, and a text is not.
+	@(private)
+	kept:       int,
+	@(private)
+	kept_texts: map[(of, low, high: u32)]bool,
 }
 
 impl Row {
@@ -114,7 +132,7 @@ impl Held {
 
 impl Storage {
 	/// A storage without values.
-	empty :: proc() -> Storage { return {cells = {{}}, texts = {{}}}; }
+	empty :: proc() -> Storage { return {cells = {{}}, texts = {{}}, spent = CALLS_COST}; }
 
 	at :: proc(self: ^, cell: Cell) -> Held { return self.cells[int(cell)]; }
 
@@ -124,6 +142,15 @@ impl Storage {
 	spend :: proc(self: inout, bytes: int) {
 		self.spent += bytes;
 		if (self.spent > MAX_HELD && self.room == .Enough) { self.room = .Unsure; }
+	}
+
+	// Counts `bytes` of the result, if there is room for them.
+	@(private)
+	keep :: proc(self: inout, bytes: int) -> Status(Stopped) {
+		self.kept += bytes;
+		if (self.kept <= MAX_HELD) { return .ok; }
+		if (self.room == .Enough) { self.room = .None; }
+		return .err({});
 	}
 
 	// Cells for `count` values, if there is room for them.
@@ -262,6 +289,45 @@ impl Storage {
 
 	// ------------------------------------------------------- constants --
 
+	// Where the constant `of` is stored, as an `as` where it has no type of its own. Every use of it that
+	// needs storage shares that (design.md "Materialization").
+	@(private)
+	place_of_constant :: proc(self: inout, known: ^program.Program, of: program.Symbol_Id, as: program.Type_Id) -> Run(Cell) {
+		foreach (made in self.named) { if (made.of == of && made.as == as) { return made.cell; } }
+		declared := known.symbol(of).meaning.as(.constant) or_else return .err({});
+		value := self.constant(known, declared.value, declared.type if as == program.Type_Id(0) else as) or_return;
+		cell := self.hold(value) or_return;
+		self.named.append({of, as, cell});
+		return cell;
+	}
+
+	/// Which named constant `cell` is in, stored as which type where it has none of its own, and the way to
+	/// it there, if it is in one.
+	way_to :: proc(self: ^, known: ^program.Program, cell: Cell) -> Option((of: program.Symbol_Id, as: program.Type_Id, path: [dynamic]u32)) {
+		foreach (made in self.named) {
+			path: [dynamic]u32 = {};
+			if (self.leads_to(known, made.cell, cell, inout path)) { return .some({made.of, made.as, move(path)}); }
+		}
+		return .none;
+	}
+
+	// Whether `to` is the value at `from` or a part that this holds in itself, which `path` then leads to.
+	@(private)
+	leads_to :: proc(self: ^, known: ^program.Program, from, to: Cell, path: inout [dynamic]u32) -> bool {
+		if (from == to) { return true; }
+		row := self.at(from).is.as(.parts) or_else return false;
+		if (to >= row.first && u32(to) < u32(row.first) + row.count) {
+			path.append(u32(to) - u32(row.first));
+			return true;
+		}
+		foreach (index in 0 ..< row.len()) {
+			path.append(u32(index));
+			if (self.leads_to(known, row.at(index), to, inout path)) { return true; }
+			_ = path.pop();
+		}
+		return false;
+	}
+
 	// What is at `index` of the constant `id`, of the record or array type `of`.
 	@(private)
 	constant_part :: proc(self: inout, known: ^program.Program, id: program.Value_Id, of: program.Type_Id, index: int) -> Run(Held) {
@@ -275,10 +341,19 @@ impl Storage {
 	constant :: proc(self: inout, known: ^program.Program, id: program.Value_Id, of: program.Type_Id) -> Run(Held) {
 		switch (known.values[int(id)]) {
 		case .boolean(value):   return {of, .boolean(value)};
-		case .integer(value):   return {of, .integer(value.to_i64() or_else return self.integer_of(of, value))};
+		case .integer(value):
+			if (known.is_float(of)) {
+				made := number_as(known, .integer(value.clone()), program.UNFIXED_INT, of, false) or_else return .err({});
+				return self.float_of(of, made.as(.float) or_else return .err({}));
+			}
+			return {of, .integer(value.to_i64() or_else return self.integer_of(of, value))};
 		case .float(value):     return self.float_of(of, value);
 		case .type(named):      return {of, .type(named)};
 		case .procedure(named): return {of, .procedure(named)};
+		case .address(held):
+			cell := self.place_of_constant(known, held.of, held.as) or_return;
+			foreach (index in syntax.part(known.paths[:], held.path)) { cell = self.at(cell).row().at(int(index)); }
+			return {of, .pointer(cell)};
 		case .forged(pattern):  return self.integer_of(of, number.Integer.from_u128(u128(pattern)));
 		case .nil:              return {of, .nil};
 		case .zero:             return self.zero(known, of);

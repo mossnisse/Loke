@@ -1,0 +1,25 @@
+package main;
+import "core:fmt";
+
+// As where_predicate_keeps_body_errors.loke, where all that is wrong with the body
+// is a use after `move`, which is found once its control flow is known.
+
+show :: proc(x: $T) where allowed(size_of(T)) {
+	fmt.println(x);
+}
+
+main :: proc() {
+	show(3);
+}
+
+consume :: proc(xs: move [dynamic]int) {}
+
+allowed :: proc(n: int) -> bool {
+	if (n > 100) {
+		xs: [dynamic]int = {};
+		xs.append(1);
+		consume(move(xs));
+		fmt.println(xs[0]);
+	}
+	return true;
+}

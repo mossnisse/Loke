@@ -156,7 +156,11 @@ impl Checker {
 
 	// The type that `symbol` stands for where it is written at `span`.
 	type_called :: proc(self: inout, span: source.Span, symbol: program.Symbol_Id) -> Checked(program.Type_Id) {
+		// A procedure is no type, whatever its signature is or whether that is known yet.
+		is_procedure := self.procedure_literal(symbol) != .none;
+		if (is_procedure && slice.contains(self.settling[:], symbol)) { return .err(self.refuse_type(span, .procedure({}))); }
 		meaning := self.known(symbol, span) or_return;
+		if (is_procedure && meaning == .refused) { return .err(self.refuse_type(span, .procedure({}))); }
 		if (meaning == .refused) {
 			// A variable is no type, whatever its own is.
 			place := self.program.symbol(symbol).place;
@@ -215,10 +219,7 @@ impl Checker {
 		if (self.tree().expr(id).as(.generic) != .none) { return .err(self.lacks(self.tree().expr_span(id), "a `$` name for a number")); }
 		span := self.tree().expr_span(id);
 		node := self.expression(id, program.INT) or_return;
-		if (self.here.body.node(node).value == program.Value_Id(0)) {
-			computed := self.computed(node, what) or_return;
-			self.here.body.nodes[int(node)].value = computed;
-		}
+		_ = self.constant_of(node, {what = what, code = code}) or_return;
 		known := self.here.body.node(node);
 		self.here.body.keep_aside(node);
 		switch (self.program.values[int(known.value)]) {
@@ -229,7 +230,6 @@ impl Checker {
 				if (wide < 0) { return .err(self.refuse(span, code, source.say(what, " must be a non-negative constant"))); }
 				return u64(wide);
 			}
-		case .refused: return .err({});
 		case:
 		}
 		return .err(self.refuse(span, code, source.say(what, " must be a constant integer")));
@@ -676,8 +676,7 @@ impl Checker {
 		if (case .some(aligned) = self.tree().attribute(self.sources, attributes, "align")) {
 			if (aligned.value == syntax.Expr_Id(0)) { return .err(self.refuse(aligned.span, "L0423", "`@(align=N)` needs a value")); }
 			node := self.expression(aligned.value, program.INT) or_return;
-			if (self.here.body.node(node).value == program.Value_Id(0)) { self.here.body.nodes[int(node)].value = self.computed(node, "an alignment") or_return; }
-			value := self.here.body.node(node).value;
+			value := self.constant_of(node, {what = "an alignment", code = "L0423"}) or_return;
 			if (case .integer(number) = self.program.values[int(value)]) {
 				wide := number.to_i64() or_else 0;
 				if (wide <= 0 || wide > LARGEST_ALIGNMENT || wide & (wide - 1) != 0) {
@@ -822,13 +821,11 @@ impl Checker {
 	enum_value :: proc(self: inout, id: syntax.Expr_Id, holds: program.Type_Id, bits: u32, signed: bool) -> Checked(number.Integer) {
 		span := self.tree().expr_span(id);
 		node := self.expression(id, holds) or_return;
-		value := self.here.body.node(node).value;
-		if (value == program.Value_Id(0)) { value = self.computed(node, "an enum member's value") or_return; }
+		value := self.constant_of(node, {what = "an enum member's value", code = "L0380"}) or_return;
 		if (case .integer(written) = self.program.values[int(value)]) {
 			if (written.fits(int(bits), signed)) { return written.clone(); }
 			return .err(self.refuse(span, "L0352", source.say(written.to_text(), " is not representable by `", self.program.type_name(holds), "`")));
 		}
-		if (self.is_refused(value)) { return .err({}); }
 		return .err(self.refuse(span, "L0380", "an enum member's value must be a constant integer"));
 	}
 

@@ -1,0 +1,12 @@
+// design.md "Procedures": the name of a procedure is no type, which is said where a signature
+// uses it as one, its own included. Only a type that a signature has to ask a value for, as `K`
+// is not, makes it depend on itself.
+package main;
+
+f32 :: proc() -> f32 { return 1; }
+g :: proc(x: f32) {}
+h :: proc(x: g) -> h {}
+K :: k();
+k :: proc() -> K { return 1; }
+
+main :: proc() {}

@@ -73,7 +73,9 @@ impl Machine {
 		case .symbol(symbol):
 			if (node.value == program.Value_Id(0)) { return self.place_of_name(node, symbol); }
 			// One without a type is stored as what it is used as.
-			return self.place_of_constant(self.node(id) if self.known().is_unfixed(node.type) else node, symbol);
+			known := self.known();
+			as := self.node(id).type if known.is_unfixed(known.type_of(symbol)) else program.Type_Id(0);
+			return self.storage.place_of_constant(known, symbol, as);
 		case .field(selected):
 			of := self.carrier(selected.of) or_return;
 			return self.field_of(node, self.storage.at(of), selected.field);
@@ -110,16 +112,6 @@ impl Machine {
 			return .err(self.fail(node.span, "L0341", source.say("`", name, "` is a mutable variable and cannot be used at compile time")));
 		}
 		return .err(self.fail(node.span, "L0341", source.say("`", name, "` is not compile-time storage")));
-	}
-
-	// Every use of a named constant that needs storage shares one place.
-	@(private)
-	place_of_constant :: proc(self: inout, node: program.Node, symbol: program.Symbol_Id) -> Run(Cell) {
-		foreach (made in self.constants) { if (made.symbol == symbol && self.storage.at(made.cell).type == node.type) { return .ok(made.cell); } }
-		value := self.constant(node) or_return;
-		cell := self.held(value) or_return;
-		self.constants.append({symbol, cell});
-		return .ok(cell);
 	}
 
 	// Where the local `symbol` is, if the frame here has it.

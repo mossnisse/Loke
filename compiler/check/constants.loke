@@ -143,8 +143,15 @@ impl Checker {
 			if (case .type = second^) { return self.order_of(right, left); }
 			return .order(0) if x == (second^.as(.forged) or_else return .unknown) else .unequal;
 		case .procedure(x): return .order(0) if x == (second^.as(.procedure) or_else return .unknown) else .unequal;
+		// Two ways into a constant may lead to one place, as to a record and to its first field do.
+		case .address(x):
+			if (second^ == .nil) { return .unequal; }
+			y := second^.as(.address) or_else return .unknown;
+			first, other := syntax.part(self.program.paths[:], x.path), syntax.part(self.program.paths[:], y.path);
+			return .order(0) if x.of == y.of && x.as == y.as && slice.equal(first, other) else .unknown;
 		// The null address is before any other, and no failure before each.
 		case .nil:
+			if (second^.as(.address) != .none) { return .unequal; }
 			if (second^.as(.integer) != .none) { return .order(-1); }
 			return .order(0) if second^.as(.nil) != .none else .unknown;
 		case .variant, .aggregate, .zero: return .parts;

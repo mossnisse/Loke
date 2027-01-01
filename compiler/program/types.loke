@@ -350,6 +350,9 @@ impl Program {
 		self.replace(id, known);
 	}
 
+	/// Whether a member of the type `id` was refused, so that another may be missing for that.
+	is_rejected :: proc(self: ^, id: Type_Id) -> bool { return (self.nominal(self.underlying(id)) or_else {}).rejected; }
+
 	/// Says that a member of the type `id` was refused.
 	reject_members :: proc(self: inout, id: Type_Id) {
 		known := self.nominal(id) or_else return;
@@ -532,6 +535,22 @@ impl Program {
 		case .array(_, count): return int(count);
 		case .simd(_, count):  return int(count);
 		case:                  return self.fields(own).len();
+		}
+	}
+
+	/// The type of a `[]mut T` with elements in the constant `id` of type `of`, or zero.
+	writable_view :: proc(self: ^, id: Value_Id, of: Type_Id) -> Type_Id {
+		switch (self.values[int(id)]) {
+		case .variant(held): return self.writable_view(held.payload, self.payload_type(of, held.index)) if held.payload != Value_Id(0) else Type_Id(0);
+		case .aggregate(parts):
+			if (parts.count == 0) { return Type_Id(0); }
+			if (case .slice(mutable, _) = self.type(self.underlying(of))) { if (mutable) { return of; } }
+			foreach (part, at in syntax.part(self.value_lists[:], parts).indexed()) {
+				found := self.writable_view(part, self.part_type(of, at));
+				if (found != Type_Id(0)) { return found; }
+			}
+			return Type_Id(0);
+		case: return Type_Id(0);
 		}
 	}
 

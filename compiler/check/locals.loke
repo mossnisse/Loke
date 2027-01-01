@@ -1,6 +1,7 @@
 @(public)
 package check;
 
+import "../evaluate";
 import "../program";
 import "../source";
 import "../syntax";
@@ -28,7 +29,8 @@ impl Checker {
 		foreach (symbol in symbols) {
 			if (symbol != program.Symbol_Id(0) && self.program.symbol(symbol).meaning == .unsettled) { self.program.settle(symbol, .refused); }
 		}
-		return .ok(made or_else .missing);
+		if (case .ok(done) = made) { return .ok(done); }
+		return .ok(.missing if declaration.constant else self.left_out(span));
 	}
 
 	@(private)
@@ -171,10 +173,14 @@ impl Checker {
 		if (value == syntax.Expr_Id(0)) { return self.unset_value(span, declaration.constant, wanted); }
 		switch (declaration.storage) {
 		case .Automatic:
-			if (declaration.constant) { return self.constant_value(value, wanted, "a constant initialiser", true); }
+			if (declaration.constant) {
+				node := self.constant_value(value, wanted, CONSTANT, true) or_return;
+				self.refuse_writable(node);
+				return node;
+			}
 			return self.initial(value, wanted, keeps);
-		case .Static:       return self.constant_value(value, wanted, "a `static` initializer", false);
-		case .Thread_Local: return self.constant_value(value, wanted, "a `thread_local` initializer", false);
+		case .Static:       return self.constant_value(value, wanted, {what = "a `static` initializer", code = "L0506"}, false);
+		case .Thread_Local: return self.constant_value(value, wanted, {what = "a `thread_local` initializer", code = "L0506"}, false);
 		}
 	}
 
@@ -208,24 +214,21 @@ impl Checker {
 	}
 
 
-	/// The value of `id` at compile time, of type `wanted` where that is written, which `what` has to
-	/// be. A constant `keeps` a type that is not fixed.
-	constant_value :: proc(self: inout, id: syntax.Expr_Id, wanted: program.Type_Id, what: string, keeps: bool) -> Checked(program.Node_Id) {
-		node := self.initial_node(id, wanted, what, keeps) or_return;
-		if (self.here.body.node(node).value == program.Value_Id(0)) {
-			value := self.computed(node, what) or_return;
-			self.here.body.nodes[int(node)].value = value;
-		}
+	/// The value of `id` at compile time, of type `wanted` where that is written. A constant `keeps` a type
+	/// that is not fixed.
+	constant_value :: proc(self: inout, id: syntax.Expr_Id, wanted: program.Type_Id, purpose: evaluate.Purpose, keeps: bool) -> Checked(program.Node_Id) {
+		node := self.initial_node(id, wanted, purpose, keeps) or_return;
+		if (self.here.body.node(node).value == program.Value_Id(0)) { _ = self.constant_of(node, purpose) or_return; }
 		return node;
 	}
 
 	/// The same, whose value is still to be computed where it is no constant.
-	initial_node :: proc(self: inout, id: syntax.Expr_Id, wanted: program.Type_Id, what: string, keeps: bool) -> Checked(program.Node_Id) {
+	initial_node :: proc(self: inout, id: syntax.Expr_Id, wanted: program.Type_Id, purpose: evaluate.Purpose, keeps: bool) -> Checked(program.Node_Id) {
 		node := self.expression(id, wanted) or_return;
 		if (wanted == program.Type_Id(0)) { return .ok(node) if keeps else self.fixed(node); }
 		made := self.value_into(node, wanted, .Initialise);
 		// That it is of another type does not say that it is a constant.
-		if (made.as(.err) != .none && self.lacking == program.Name_Id(0) && self.here.body.node(node).value == program.Value_Id(0)) { _ = self.computed(node, what); }
+		if (made.as(.err) != .none && self.lacking == program.Name_Id(0) && self.here.body.node(node).value == program.Value_Id(0)) { _ = self.computed(node, purpose); }
 		return made;
 	}
 

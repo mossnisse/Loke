@@ -43,6 +43,9 @@ Value :: union {
 	/// What a union is, and its payload, which is zero where that has none.
 	variant: (index: u32, payload: Value_Id),
 	procedure: Symbol_Id,
+	/// Where the constant `of` is stored, as an `as` where it has no type of its own, or the part of it
+	/// that `path` leads to, as `Program.paths` (design.md "Materialization").
+	address: (of: Symbol_Id, as: Type_Id, path: Range),
 	/// That of a declaration which was refused, and of what is made of one. Only what is
 	/// reported may hold one.
 	refused,
@@ -187,6 +190,8 @@ Package :: struct {
 	/// The same in source order, with the members of `impl` and `foreign` blocks, and with each
 	/// `static_assert`. Zero stands for a name that declares nothing.
 	declared: [dynamic]Symbol_Id,
+	/// The `when`s whose conditions the program itself had to answer, decided or refused.
+	conditions: [dynamic]Item,
 	/// What was not checked of it that no declaration and no body shows, and is not ported, or zero.
 	unported: Name_Id,
 }
@@ -206,6 +211,8 @@ Program :: struct {
 	symbol_lists:    [dynamic]Symbol_Id,
 	type_lists:      [dynamic]Type_Id,
 	value_lists:     [dynamic]Value_Id,
+	/// The index of each field or element on the way into a constant.
+	paths:           [dynamic]u32,
 	parameter_types: [dynamic]Parameter_Type,
 
 	// The one type of each shape, signature, and instance.
@@ -252,6 +259,8 @@ Program :: struct {
 	unbound:         [dynamic]Unbound,
 	/// Why it may have more packages than there are, or zero.
 	unloaded:        Name_Id,
+	/// A `when` at file scope asked for what is declared, so that some of that was settled before the rest.
+	asked:           bool,
 }
 
 /// A member of a type that no program declares: the `len` of a map, how a value prints, and
@@ -265,7 +274,7 @@ Own_Member :: enum { Length, Format, Copy }
 Gaps :: enum { All, Own, Run }
 
 /// How long each table was, which `restore` goes back to.
-Mark :: struct { types, symbols, values, bodies, defaults, symbol_lists, type_lists, value_lists, parameter_types, contributions, waiting: int }
+Mark :: struct { types, symbols, values, bodies, defaults, symbol_lists, type_lists, value_lists, paths, parameter_types, contributions, waiting: int }
 
 /// A program without packages.
 empty :: proc() -> Program {
@@ -285,6 +294,17 @@ empty :: proc() -> Program {
 }
 
 impl Program {
+	/// The same packages before anything of them is declared.
+	undeclared :: proc(self: ^) -> Program {
+		made := empty();
+		made.names = self.names;
+		foreach (known in self.packages[1:]) {
+			made.packages.append({name = known.name, key = known.key, files = known.files, imports = known.imports, items = known.items});
+		}
+		made.build, made.root, made.runtime, made.unbound = self.build, self.root, self.runtime, self.unbound;
+		return made;
+	}
+
 	symbol :: proc(self: ^, id: Symbol_Id) -> Symbol { return self.symbols[int(id)]; }
 
 	name_of :: proc(self: ^, id: Symbol_Id) -> string_view { return self.names.text(self.symbols[int(id)].name); }
@@ -341,7 +361,7 @@ impl Program {
 	mark :: proc(self: ^) -> Mark {
 		return {
 			types = self.types.len(), symbols = self.symbols.len(), values = self.values.len(), bodies = self.bodies.len(), defaults = self.defaults.len(),
-			symbol_lists = self.symbol_lists.len(), type_lists = self.type_lists.len(), value_lists = self.value_lists.len(),
+			symbol_lists = self.symbol_lists.len(), type_lists = self.type_lists.len(), value_lists = self.value_lists.len(), paths = self.paths.len(),
 			parameter_types = self.parameter_types.len(), contributions = self.contributions.len(),
 			waiting = self.waiting.len(),
 		};
@@ -381,6 +401,7 @@ impl Program {
 		cut(inout self.symbol_lists, mark.symbol_lists);
 		cut(inout self.type_lists, mark.type_lists);
 		cut(inout self.value_lists, mark.value_lists);
+		cut(inout self.paths, mark.paths);
 		cut(inout self.parameter_types, mark.parameter_types);
 		cut(inout self.waiting, mark.waiting);
 	}
@@ -517,6 +538,15 @@ impl Program {
 		seen.resize(self.packages.len());
 		order: [dynamic]Package_Id = {};
 		foreach (index in 1 ..< self.packages.len()) { self.visit(Package_Id(index), inout seen, inout order); }
+		return order;
+	}
+
+	/// The package `from` and every one that it imports, itself or by way of others.
+	reached :: proc(self: ^, from: Package_Id) -> [dynamic]Package_Id {
+		seen: [dynamic]bool = {};
+		seen.resize(self.packages.len());
+		order: [dynamic]Package_Id = {};
+		self.visit(from, inout seen, inout order);
 		return order;
 	}
 

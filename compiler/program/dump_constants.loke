@@ -19,10 +19,20 @@ impl Dump {
 		case .bytes:           return quoted_bytes(self.program.values[int(id)]);
 		case .type(known):     return self.type(known) if known != Type_Id(0) else "n0";
 		case .forged(number):  return source.say("n", number);
+		case .address(held):   return self.constant_address(held.of, held.as, held.path);
 		case .nil:             return "nil";
 		case .procedure(known): return self.keys.symbol(known);
 		case .zero, .aggregate, .variant: return "aggregate";
 		}
+	}
+
+	@(private)
+	constant_address :: proc(self: inout, of: Symbol_Id, as: Type_Id, path: Range) -> string {
+		text: strings.String_Builder = {};
+		text.append(source.say(self.keys.symbol(of), ":" if as != Type_Id(0) else "", self.keys.type(as) if as != Type_Id(0) else "", "["));
+		foreach (index, at in syntax.part(self.program.paths[:], path).indexed()) { text.append(source.say(", " if at > 0 else "", index)); }
+		text.append("]");
+		return text.finish();
 	}
 
 	// A constant of type `of` as its declaration shows it, where one that is made of others has each.
@@ -54,7 +64,7 @@ impl Dump {
 			text.append("}");
 			return text.finish();
 		case .type(known): return source.say("t{", self.keys.type(known), "}") if known != Type_Id(0) else "n0";
-		case .forged:      return self.constant(id);
+		case .forged, .address: return self.constant(id);
 		case .text(known): return source.say(known.len(), ":", known);
 		case .bytes:       return source.say("?:", self.constant(id));
 		case .procedure(known): return self.keys.symbol(known);

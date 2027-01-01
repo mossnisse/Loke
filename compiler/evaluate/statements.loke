@@ -45,7 +45,7 @@ impl Machine {
 			at := self.frames.len() - 1;
 			flow = exchange(inout self.frames[at].leaving, .On);
 			// One that stops the run leaves the frames as they were.
-			if (flow == .On) { return .err({}); }
+			if (flow == .On || self.has_failed()) { return .err({}); }
 		}
 		if (!self.declares(id)) { program.cut(inout self.locals, locals); }
 		return .ok(flow);

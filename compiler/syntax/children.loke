@@ -1,0 +1,65 @@
+@(public)
+package syntax;
+
+// What an expression is made of.
+
+impl Tree {
+	/**
+		Adds the expressions that `id` is made of, in source order. None are of one that binds names of its
+		own: a procedure, and the types with members that are declared. The key of a composite is none where it
+		may name a field.
+	*/
+	children :: proc(self: ^, id: Expr_Id, out: inout [dynamic]Expr_Id) {
+		switch (self.expr(id)) {
+		case .pointer(_, to):            out.append(to);
+		case .c_pointer(to):             out.append(to);
+		case .slice_type(_, element):    out.append(element);
+		case .dynamic_array(element):    out.append(element);
+		case .distinct(of):              out.append(of);
+		case .dyn(_, viewed):            out.append(viewed);
+		case .array(length, element):    out.append(..[]Expr_Id{length, element});
+		case .map(key, value):           out.append(..[]Expr_Id{key, value});
+		case .selector(operand, _):      out.append(operand);
+		case .index(operand, indices):
+			out.append(operand);
+			out.append(..self.expr_list(indices));
+		case .slice(_, operand, low, high): out.append(..[]Expr_Id{operand, low, high});
+		case .call(callee, arguments):
+			out.append(callee);
+			foreach (argument in part(self.arguments[:], arguments)) { out.append(argument.value); }
+		case .dereference(operand, _):   out.append(operand);
+		case .or_return(operand, _, failure): out.append(..[]Expr_Id{operand, failure});
+		case .unary(_, _, operand):      out.append(operand);
+		case .binary(_, _, left, right): out.append(..[]Expr_Id{left, right});
+		case .range(_, _, low, high):    out.append(..[]Expr_Id{low, high});
+		case .or_else(value, fallback):  out.append(..[]Expr_Id{value, fallback});
+		case .or_else_exit(value, exit):
+			out.append(value);
+			if (case .return(_, returned) = self.stmt(exit)) { out.append(returned); }
+		case .conditional(then, condition, otherwise): out.append(..[]Expr_Id{then, condition, otherwise});
+		case .move(value):               out.append(value);
+		case .composite(written, elements):
+			out.append(written);
+			foreach (element in part(self.elements[:], elements)) {
+				if (self.expr(element.key).as(.name) == .none || self.is_sequence(written)) { out.append(element.key); }
+				out.append(element.value);
+			}
+		case .operator(_, value):        out.append(value);
+		case .hook(_, value):            out.append(value);
+		case .signature(signature):
+			foreach (parameter in part(self.parameters[:], signature.parameters)) { out.append(..[]Expr_Id{parameter.type, parameter.default}); }
+			if (signature.result != 0) { out.append(self.results[int(signature.result)].type); }
+		case .record(fields):            foreach (field in part(self.fields[:], fields)) { out.append(field.type); }
+		case .anonymous_union(variants): foreach (variant in part(self.variants[:], variants)) { out.append(variant.value); }
+		case .missing, .error, .literal, .name, .procedure, .procedure_group, .type, .generic, .struct, .union, .enum, .interface:
+		}
+	}
+
+	/// Whether `id` writes a type whose literals have values for keys.
+	is_sequence :: proc(self: ^, id: Expr_Id) -> bool {
+		switch (self.expr(id)) {
+		case .array, .slice_type, .dynamic_array, .map: return true;
+		case:                                           return false;
+		}
+	}
+}

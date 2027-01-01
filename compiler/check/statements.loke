@@ -63,6 +63,9 @@ impl Checker {
 			switch (self.statement(self.tree().stmt_list(range)[at], inout next)) {
 			case .ok(done): checked.append(done);
 			case .err:
+				at_fault := self.tree().stmt_span(self.tree().stmt_list(range)[at]);
+				instead := self.left_out(at_fault);
+				checked.append(self.here.body.add_statement(instead, at_fault));
 			}
 			// An `or_else break` that nothing reaches ends no loop either.
 			if (!flow.passes) { self.here.broken = broken; }
@@ -70,6 +73,14 @@ impl Checker {
 		}
 		listed := program.listed(inout self.here.body.statement_lists, checked[:]);
 		return self.here.body.add_statement(.block(listed), span);
+	}
+
+	// What stands in a body for what was refused at `span`, which ends a run that gets there.
+	left_out :: proc(self: inout, span: source.Span) -> program.Statement { return .evaluate(self.refused_node(span)); }
+
+	refused_node :: proc(self: inout, span: source.Span) -> program.Node_Id {
+		value := self.program.add_value(.refused);
+		return self.here.body.add({span = span, type = program.VOID, value = value});
 	}
 
 	// A block in a scope of its own.
@@ -154,7 +165,7 @@ impl Checker {
 		case .if(initial, condition, then, otherwise):
 			begun := self.header(initial, inout flow);
 			// Where a part is refused, the others may have errors of their own.
-			test := self.condition(condition) or_else program.Node_Id(0);
+			test := self.condition(condition) or_else self.refused_node(span);
 			flow.then(self.past());
 			left, right := FLOWS, FLOWS;
 			body := self.block(then, inout left);
@@ -168,7 +179,7 @@ impl Checker {
 			in_header := exchange(inout self.here.in_header, true);
 			begun := self.header(initial, inout flow);
 			endless := condition == syntax.Expr_Id(0);
-			test := program.Node_Id(0) if endless else self.condition(condition) or_else program.Node_Id(0);
+			test := program.Node_Id(0) if endless else self.condition(condition) or_else self.refused_node(span);
 			flow.then(self.past());
 			inside, after := FLOWS, FLOWS;
 			repeated := self.looped(body, inout inside);
@@ -183,7 +194,7 @@ impl Checker {
 		case .foreach(bindings, iterable, body): return self.traversal(span, bindings, iterable, body, inout flow);
 		case .switch(initial, subject, cases):
 			begun := self.header(initial, inout flow);
-			made := self.choice(span, begun.initial, subject, cases, inout flow) or_else .missing;
+			made := self.choice(span, begun.initial, subject, cases, inout flow) or_else self.left_out(span);
 			self.end_header(begun);
 			return .ok(made);
 		case .when(condition, then, otherwise):  return self.selection(condition, then, otherwise, inout flow);
@@ -286,8 +297,7 @@ impl Checker {
 			return .err(self.refuse(self.tree().expr_span(id), "L0389", source.say("a `when` condition must be `bool`, found `", self.program.type_name(held), "`")));
 		}
 		node = self.materialized(node, program.BOOL) or_return;
-		if (self.here.body.node(node).value == program.Value_Id(0)) { return .err(self.lacks(self.tree().expr_span(id), "a `when` in a body that asks for a call")); }
-		if (self.is_refused(self.here.body.node(node).value)) { return .err({}); }
+		_ = self.constant_of(node, CONDITION) or_return;
 		return node;
 	}
 

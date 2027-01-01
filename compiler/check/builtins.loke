@@ -188,7 +188,7 @@ impl Checker {
 			} else { told = false; }
 		}
 		condition := tested or_return;
-		value := self.constant_of(condition, "a `static_assert` condition") or_return;
+		value := self.constant_of(condition, ASSERTION) or_return;
 		if (self.boolean(value)) {
 			if (!told) { return .err({}); }
 			passed.insert(0, condition);
@@ -217,7 +217,7 @@ impl Checker {
 				}
 				if (basic.class != .Integer && basic.class != .Rune && basic.class != .Bool) { continue; }
 			}
-			value := self.constant_of(side, "a `static_assert` condition") or_else continue;
+			value := self.constant_of(side, ASSERTION) or_else continue;
 			text := self.shown(value, node.type);
 			written := self.excerpt(node.syntax);
 			if (!strings.ends_with(written, text)) { self.reports.note({}, source.say("`", written, "` is `", text, "`")); }
@@ -235,17 +235,6 @@ impl Checker {
 			}
 		}
 		return source.say(self.integer(value));
-	}
-
-	// The value of `id`, which `what` needs while compiling. The node has it from then on.
-	constant_of :: proc(self: inout, id: program.Node_Id, what: string) -> Checked(program.Value_Id) {
-		if (self.here.body.node(id).value == program.Value_Id(0)) {
-			known := self.computed(id, what) or_return;
-			self.here.body.nodes[int(id)].value = known;
-		}
-		value := self.here.body.node(id).value;
-		if (self.is_refused(value)) { return .err({}); }
-		return value;
 	}
 
 	// ------------------------------------------------------- printing --

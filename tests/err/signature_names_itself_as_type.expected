@@ -1,0 +1,15 @@
+L0306
+@6:18
+`f32` is a procedure, not a type
+L0306
+@7:14
+`f32` is a procedure, not a type
+L0306
+@8:14
+`g` is a procedure, not a type
+L0306
+@8:20
+`h` is a procedure, not a type
+L0324
+@9:6
+the signature of `k` depends on itself

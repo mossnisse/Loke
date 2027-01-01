@@ -98,8 +98,6 @@ Machine :: struct {
 	locals:   [dynamic]Local,
 	deferred: [dynamic](statement: program.Statement_Id, on_failure: bool),
 	steps:    int,
-	/// The named constants that something asked for the address of.
-	constants: [dynamic]Local,
 	failure:  Option(Failure),
 }
 
@@ -370,12 +368,27 @@ impl Machine {
 			return .err(self.fail(self.origin, "L0594", source.say("a `", name, "` cannot escape compile-time evaluation", why)));
 		}
 		switch (held.is) {
-		case .parts(row): foreach (index in 0 ..< row.len()) { self.escapes(self.storage.at(row.at(index))) or_return; }
-		case .view(row):  foreach (index in 0 ..< row.len()) { self.escapes(self.storage.at(row.at(index))) or_return; }
-		case .variant(_, payload): if (payload != Cell(0)) { return self.escapes(self.storage.at(payload)); }
-		case .pointer: return .err(self.lacks(self.origin, "a pointer that a run at compile time gives"));
+		case .parts(row): return self.all_escape(row);
+		case .view(row):  return self.all_escape(row);
+		case .variant(_, payload): if (payload != Cell(0)) { return self.all_escape({payload, 1, 1}); }
+		case .text(of, low, high):
+			if (self.storage.kept_texts.find({of, low, high}) != .none) { return; }
+			self.storage.keep(int(high - low)) or_return;
+			self.storage.kept_texts[{of, low, high}] = true;
+		case .pointer(cell):
+			known := self.known();
+			if (self.storage.way_to(known, cell).as(.none) != .none) {
+				return .err(self.fail(self.origin, "L0341", "only a pointer to a named constant, or into one, can escape compile-time evaluation"));
+			}
 		case:
 		}
+		return;
+	}
+
+	@(private)
+	all_escape :: proc(self: inout, row: Row) -> Status(Stopped) {
+		self.storage.keep(row.len() * KEPT_SIZE) or_return;
+		foreach (index in 0 ..< row.len()) { self.escapes(self.storage.at(row.at(index))) or_return; }
 		return;
 	}
 }

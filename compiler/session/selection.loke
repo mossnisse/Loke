@@ -1,6 +1,7 @@
 @(public)
 package session;
 
+import "../check";
 import "../number";
 import "../program";
 import "../source";
@@ -9,8 +10,7 @@ import "core:strings";
 
 // Which branch of a `when` at file scope is part of the program, where its condition asks only
 // which build this is (compiler-architecture.md "Package preparation and source selection").
-// What a declaration has to answer is undecided, and not ported (self-hosting.md "3. Checking,
-// generics, and evaluation").
+// What a declaration has to answer, `check.choose_branches` does.
 
 // A `when`, in the tree of that index.
 @(private)
@@ -18,6 +18,11 @@ When :: struct { tree: u32, statement: syntax.Stmt_Id }
 
 @(private)
 Member :: struct { of, at: int }
+
+// Where a condition is, and the names there that hide a predeclared one or may. `at_once` is as of a package
+// just loaded, whose imports are not known.
+@(private)
+Scope :: struct { package: program.Package_Id, tree: u32, at_once: bool, names: map[string]bool }
 
 // A part of a condition.
 @(private)
@@ -51,7 +56,7 @@ impl Session {
 		case .items(members): foreach (member in tree.stmt_list(members)) { self.add_active(at, member, round, inout items); }
 		case .when(choice):
 			if (case .some(taken) = self.choices.find({at, item})) {
-				self.add_active(at, choice.then if taken.first else choice.otherwise, taken.round, inout items);
+				if (taken.branch != .Neither) { self.add_active(at, choice.then if taken.branch == .First else choice.otherwise, taken.round, inout items); }
 			} else {
 				items.append({tree = at, statement = item, undecided = true, round = round});
 			}
@@ -68,30 +73,64 @@ impl Session {
 		return tree.has_attribute(&self.sources, tree.stmt_attributes[int(item)], "intrinsic");
 	}
 
-	// Chooses for each undecided `when` of the package that can be, as far as they are not in each
-	// other. `at_once` is when a package is loaded, and only for what holds a dependency: then the
-	// condition has to name the build and nothing else, so that the order of the packages is that
-	// of their imports.
+	// The `when`s of the package that are not decided yet, as far as they are not in each other.
 	@(private)
-	choose :: proc(self: inout, id: program.Package_Id, at_once: bool) -> bool {
-		undecided: [dynamic]When = {};
-		foreach (item in self.program.package(id).items) { if (item.undecided) { undecided.append({item.tree, item.statement}); } }
-		if (undecided.len() == 0) { return false; }
-		own: map[string]bool = {};
+	undecided :: proc(self: ^, id: program.Package_Id) -> [dynamic]program.Item {
+		found: [dynamic]program.Item = {};
+		foreach (item in self.program.package(id).items) { if (item.undecided) { found.append(item); } }
+		return found;
+	}
+
+	// Chooses for the `when`s of a package just loaded, where one holds a dependency. The condition has to
+	// name the build and nothing else, so that the order of the packages is that of their imports.
+	@(private)
+	choose_at_once :: proc(self: inout, id: program.Package_Id) {
+		if (self.undecided_dependency(id) == .none) { return; }
+		for (self.choose_known(id, self.undecided(id)[:], true)) { self.settle_items(id); }
+	}
+
+	// Chooses for each of the `whens` of the package that asks only which build this is, and with `at_once`
+	// names nothing else. Whether there was one.
+	@(private)
+	choose_known :: proc(self: inout, id: program.Package_Id, whens: []program.Item, at_once: bool) -> bool {
+		scope := Scope{package = id, at_once = at_once};
 		chosen, seen := false, Option(u32).none;
-		foreach (when_ in undecided) {
-			if (seen != .some(when_.tree)) {
-				own = self.names_in(id, when_.tree, at_once);
-				seen = .some(when_.tree);
+		foreach (item in whens) {
+			if (seen != .some(item.tree)) {
+				scope.tree, scope.names = item.tree, self.names_in(id, item.tree, at_once);
+				seen = .some(item.tree);
 			}
-			tree := &self.trees[int(when_.tree)];
-			choice := tree.stmt(when_.statement).as(.when) or_else continue;
+			tree := &self.trees[int(item.tree)];
+			choice := tree.stmt(item.statement).as(.when) or_else continue;
 			if (at_once && !self.names_only_the_build(tree, choice.condition)) { continue; }
-			answer := self.known(tree, choice.condition, &own) or_else continue;
-			self.choices[when_] = {answer.as(.boolean) or_else continue, 0 if at_once else self.round};
+			taken := (self.known(tree, choice.condition, &scope) or_else continue).as(.boolean) or_else continue;
+			self.choices[{item.tree, item.statement}] = {.First if taken else .Second, 0 if at_once else self.round};
 			chosen = true;
 		}
-		if (chosen) { self.settle_items(id); }
+		return chosen;
+	}
+
+	// Chooses a round of the `when`s of the `packages`, each of the program as it was before, and whether any
+	// had an answer. With `last`, those that are left are refused instead.
+	@(private)
+	choose :: proc(self: inout, packages: []program.Package_Id, last: bool) -> bool {
+		chosen, left := false, false;
+		foreach (id in packages) {
+			whens := self.undecided(id);
+			chosen = whens.len() > 0 && self.choose_known(id, whens[:], false) || chosen;
+			foreach (item in whens) { left = left || !({item.tree, item.statement} in self.choices); }
+		}
+		if (left) {
+			self.program.asked = true;
+			foreach (one in check.choose_branches(&self.sources, self.trees[:], &self.program, packages, last, inout self.reports)) {
+				key := When{one.tree, one.statement};
+				if (key in self.choices) { continue; }
+				self.choices[key] = {one.branch, self.round};
+				chosen = true;
+				if (one.stands) { self.program.packages[int(one.package)].conditions.append({tree = one.tree, statement = one.statement}); }
+			}
+		}
+		if (chosen) { foreach (id in packages) { self.settle_items(id); } }
 		return chosen;
 	}
 
@@ -133,10 +172,9 @@ impl Session {
 		}
 	}
 
-	// What `id` is where that is known without a declaration, given the names of its package's
-	// `own`. None is also what an error gives, which is not ported.
+	// What `id` is where that is known without a declaration. None is also what an error gives.
 	@(private)
-	known :: proc(self: ^, tree: ^syntax.Tree, id: syntax.Expr_Id, own: ^map[string]bool) -> Option(Known) {
+	known :: proc(self: ^, tree: ^syntax.Tree, id: syntax.Expr_Id, scope: ^Scope) -> Option(Known) {
 		text := self.sources.text(tree.expr_span(id));
 		switch (tree.expr(id)) {
 		case .literal(kind):
@@ -145,23 +183,54 @@ impl Session {
 			case .Int:                 return .some(.integer(number.Integer.literal(text) or_else return .none));
 			case:                      return .none;
 			}
-		case .name:             return self.constant(text) if !(text in own^) || text == "true" || text == "false" else .none;
+		case .name:             return self.constant(text) if !(text in scope.names) || text == "true" || text == "false" else .none;
 		case .selector(operand, member): return .some(.selected(self.sources.text(member))) if operand == syntax.Expr_Id(0) else .none;
 		case .unary(op, _, operand):
-			held := self.known(tree, operand, own) or_return;
+			held := self.known(tree, operand, scope) or_return;
 			if (case .boolean(value) = held) { if (op == .Not) { return .some(.boolean(!value)); } }
 			return .none;
 		case .binary(op, _, left, right):
-			return compared(op, self.known(tree, left, own) or_return, self.known(tree, right, own) or_return);
+			first, second := self.known(tree, left, scope) or_return, self.known(tree, right, scope) or_return;
+			if ((first.is_of_enum() || second.is_of_enum()) && self.may_declare(op, scope)) { return .none; }
+			return compared(op, first, second);
 		case .call(callee, arguments):
-			if (self.sources.text(tree.expr_span(callee)) != "build_config" || "build_config" in own^ || arguments.count != 2) { return .none; }
+			if (self.sources.text(tree.expr_span(callee)) != "build_config" || "build_config" in scope.names || arguments.count != 2) { return .none; }
 			given := syntax.part(tree.arguments[:], arguments);
 			foreach (one in given) { if (one.name.is_some() || one.mode != .Value) { return .none; } }
 			if (tree.expr(given[0].value).as(.name) == .none) { return .none; }
-			fallback := self.known(tree, given[1].value, own) or_return;
+			fallback := self.known(tree, given[1].value, scope) or_return;
 			return self.configured(self.sources.text(tree.expr_span(given[0].value)), fallback);
 		case: return .none;
 		}
+	}
+
+	// Whether a branch that is not decided may declare the comparison `op` of two enums, or what such a
+	// declaration asks for.
+	@(private)
+	may_declare :: proc(self: ^, op: syntax.Kind, scope: ^Scope) -> bool {
+		base := syntax.Kind.Eq_Eq if op == .Eq_Eq || op == .Not_Eq else syntax.Kind.Lt;
+		foreach (id in [1]program.Package_Id{scope.package}[:] if scope.at_once else self.program.reached(scope.package)[:]) {
+			if (!scope.at_once) {
+				waits := false;
+				foreach (reached in self.program.reached(id)) { waits = waits || self.undecided(reached).len() > 0; }
+				if (!waits) { continue; }
+			}
+			whens := self.undecided(id);
+			foreach (file in self.loaded) {
+				if (file.package != id) { continue; }
+				foreach (one in file.operators) {
+					if (one.kind != op && one.kind != base) { continue; }
+					if (!scope.at_once || self.is_within(one.span, whens[:])) { return true; }
+				}
+			}
+		}
+		return false;
+	}
+
+	@(private)
+	is_within :: proc(self: ^, span: source.Span, items: []program.Item) -> bool {
+		foreach (item in items) { if (contains(self.trees[int(item.tree)].stmt_span(item.statement), span)) { return true; } }
+		return false;
 	}
 
 	@(private)
@@ -189,6 +258,15 @@ impl Session {
 		case .integer: return .some(.integer(written.as(.integer) or_else return .none));
 		case .text:    return .some(.text(written.as(.text) or_else return .none));
 		case:          return .none;
+		}
+	}
+}
+
+impl Known {
+	is_of_enum :: proc(self: ^) -> bool {
+		switch (self^) {
+		case .member, .selected: return true;
+		case:                    return false;
 		}
 	}
 }
