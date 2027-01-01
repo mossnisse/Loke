@@ -12,12 +12,12 @@ impl Checker {
 	/// `.name`, which is of the type `expected`.
 	contextual :: proc(self: inout, node: program.Node, member: source.Span, expected: program.Type_Id) -> Checked(program.Node_Id) {
 		name := self.text(member).copy();
-		if (name == "") { return .err(self.lacks(node.span, "a name that is missing")); }
 		if (expected == program.Type_Id(0) || self.program.is_unfixed(expected)) {
 			return .err(self.refuse(node.span, "L0385", source.say("nothing here says what type `.", name, "` belongs to; write it first, as in `Type.", name, "`")));
 		}
 		gap := self.program.gap_in(expected);
 		if (gap != program.Name_Id(0)) { return .err(self.depends(gap)); }
+		if (self.has_refused_part(expected)) { return .err({}); }
 		if (case .some(index) = self.variant_at(expected, member)) {
 			if (self.is_bare(expected, index)) { return self.bare_variant(node, expected, index); }
 			return .err(self.refuse(node.span, "L0425", source.say("`", self.program.type_name(expected), ".", name, "` carries a payload: write `.", name, "(value)`")));
@@ -41,10 +41,26 @@ impl Checker {
 	own_member :: proc(self: inout, node: program.Node, owner: program.Type_Id, member: source.Span) -> Option(Checked(program.Node_Id)) {
 		if (case .some(index) = self.variant_at(owner, member)) {
 			if (self.is_bare(owner, index)) { return .some(.ok(self.bare_variant(node, owner, index))); }
-			return .some(.err(self.lacks(node.span, "a variant as the procedure that makes it")));
+			return .some(self.variant_maker(node, owner, member, index));
 		}
 		known := self.enum_member(owner, member) or_else return .none;
 		return .some(.ok(self.add(node, owner, .symbol(known.symbol), known.value)));
+	}
+
+	// The variant at `index` of `owner` as the procedure that makes one of what it carries (design.md
+	// "Constructing a variant").
+	@(private)
+	variant_maker :: proc(self: inout, node: program.Node, owner: program.Type_Id, member: source.Span, index: int) -> Checked(program.Node_Id) {
+		name := self.name(member);
+		maker := self.program.provide(owner, name, []program.Parameter_Type{{mode = .Move, type = self.payload_of(owner, u32(index))}}, owner);
+		return self.named_value(node, maker, member, program.Type_Id(0));
+	}
+
+	// Whether the value `id` is what its syntax says alone, a variant of `owner` as a procedure.
+	makes_variant :: proc(self: ^, id: program.Node_Id, owner: program.Type_Id) -> bool {
+		node := self.here.body.node(id);
+		named := self.program.symbol(node.form.as(.symbol) or_else return false);
+		return named.place == .provided(owner) && self.program.is_union(owner) && self.tree().expr(node.syntax).as(.selector) != .none;
 	}
 
 	@(private)
@@ -84,10 +100,16 @@ impl Checker {
 		return refused;
 	}
 
+	/// A call of the variant `member` of `owner`, which carries nothing.
+	refuse_payload :: proc(self: inout, span: source.Span, owner: program.Type_Id, member: source.Span) -> Refused {
+		return self.refuse(span, "L0425", source.say("`", self.program.type_name(owner), ".", self.text(member), "` carries no payload: write it without a call"));
+	}
+
 	/// A call of `.name`, which is of the type `expected`, or of `U.name`, or none where that is some
 	/// other call.
 	variant_called :: proc(self: inout, node: program.Node, callee: syntax.Expr_Id, arguments: syntax.Range, expected: program.Type_Id) -> Option(Checked(program.Node_Id)) {
 		operand, member := self.tree().expr(callee).as(.selector) or_else return .none;
+		if (self.text(member) == "") { return .none; }
 		owner, mentioned := expected, self.here.body.mentions.len();
 		if (operand != syntax.Expr_Id(0)) {
 			if (self.package_at(operand) != .none || !self.names_type(operand)) { return .none; }
@@ -96,14 +118,17 @@ impl Checker {
 			case .err(refused): return .some(.err(refused));
 			}
 		}
+		if (operand == syntax.Expr_Id(0) && self.has_refused_part(owner)) { return .some(.err({})); }
 		if (case .some(index) = self.variant_at(owner, member)) {
-			if (self.payload_of(owner, u32(index)) == program.VOID) { return .some(.err(self.lacks(node.span, "a call of what is no procedure"))); }
+			if (self.payload_of(owner, u32(index)) == program.VOID) { return .some(.err(self.refuse_payload(node.span, owner, member))); }
 			return .some(self.made_variant(node, owner, u32(index), self.tree().expr_span(callee), arguments));
 		}
 		if (operand == syntax.Expr_Id(0)) {
 			span := self.tree().expr_span(callee);
-			if (case .err(refused) = self.contextual({span = span, syntax = callee}, member, owner)) { return .some(.err(refused)); }
-			return .some(.err(self.lacks(span, "a call of what is no procedure")));
+			switch (self.contextual({span = span, syntax = callee}, member, owner)) {
+			case .err(refused): return .some(.err(refused));
+			case .ok(of):       return .some(.err(self.refuse_called({callee = callee, span = span, member = member}, of, int(arguments.count))));
+			}
 		}
 		// Whatever it calls looks the type up again.
 		program.cut(inout self.here.body.mentions, mentioned);
@@ -120,7 +145,7 @@ impl Checker {
 		returned := self.is_handed_on(node);
 		if (returned) { self.here.constructs = argument.value; }
 		payload := self.kept(argument.value, self.payload_of(owner, index), .Supply, .Variant, returned) or_return;
-		return self.constructed(node, owner, index, named, payload);
+		return .err({}) if self.is_typeless(payload) else .ok(self.constructed(node, owner, index, named, payload));
 	}
 
 	/// The variant at `index` of `owner`, which is called by its name at `named`, with the value `payload`.

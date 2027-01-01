@@ -1,0 +1,42 @@
+// Names that are missing after a point, and declarations that do not fit the type they give.
+package main;
+P :: struct { x: int }
+g1 := 99999999999999999999;
+g2 := "a" + "\xc3";
+g3 := [99999999999]int;
+gs: string = "x\xff";
+C1 :: "a" + "\xc3";
+arr: [2][P]int;
+ar2: [P]int;
+f :: proc(p: P, s: string) {
+	a := 99999999999999999999;
+	b := "a" + "\xc3";
+	c := 1e400;
+	x: P = a; y: P = b; z: P = c; w: P = g1; v: P = g2; u: P = gs;
+	a = b; b &= "s"; b = a;
+	
+	j: static int = 4; k: thread_local string = "s";
+	m := 5;
+	n := p.; 
+	_ = s.;
+	_ = 1 + p.;
+	e: [P]int;
+	r := nil;
+	rr: P = r;
+	t := 1 << 70; tt: P = t;
+	q := -a; qq := !b;
+	o := {}; oo: P = o;
+	P.; 
+}
+
+g :: proc(p: P, s: string) -> P {
+	a: int = .;
+	_ = s.(1);
+	_ = s.(nope);
+	_ = .(nope);
+	b: P = .{};
+	c := . + 1;
+	d: int = . + 1;
+	return .;
+}
+main :: proc() {}

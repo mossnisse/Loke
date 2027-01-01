@@ -151,7 +151,7 @@ impl Graph {
 		node := self.body.node(id);
 		if (node.value != program.Value_Id(0)) { return false; }
 		switch (node.form) {
-		case .missing, .literal, .variant, .symbol, .omitted, .discard, .denoted, .unset, .procedure: return false;
+		case .missing, .literal, .variant, .symbol, .failed, .omitted, .discard, .denoted, .unset, .procedure: return false;
 		case .range(_, low, high): return self.may_write(low) || self.may_write(high);
 		case .field(selected): return self.may_write(selected.of);
 		case .convert(of):     return self.may_write(of);

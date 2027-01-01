@@ -1,0 +1,7 @@
+.err(.code(Bad)) .err(.code(Bad)) .err(.code(Bad)) .err(.text("text")) .ok(4)
+.err(.text("of a literal")) .err(.code(Bad)) .err(.text("i")) .err(3)
+.err(0) .err(0) .err(0.0)
+[1, 2] one [5] [3] 4
+true true true [8]
+["h" = "other"] ["i" = "i"] [9] k
+.some(1) .none

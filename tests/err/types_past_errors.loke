@@ -1,0 +1,34 @@
+// What has an error and still has a type, which what uses it is judged by.
+package main;
+P :: struct { x, y: int }
+M :: struct { t: string }
+g0: ^int = (P{1, 2} if M{} else P{3, 4}).x;
+g1: ^int = (P{1, 2} if 5 else P{3, 4}).x;
+g2: ^int = 1 if M{} else 2;
+g3: ^int = (P{1, 2} if nope else P{3, 4}).x;
+C0 : ^int : (P{1, 2} if M{} else P{3, 4}).x;
+C1 : string : 1 if M{} else 2;
+f :: proc(m: M, q: P) {
+	a: ^int = (P{1, 2} if M{} else P{3, 4}).x;
+	b: ^int = (q if m else P{3, 4}).x;
+	c: string = 1 if m else 2;
+	d: string = q.x if m else 2;
+	e := (7 if 256 else q) + 1;
+	x := 0;
+	h := x if 256 else q;
+	i := (7 if true else q);
+}
+
+bad: Nope;
+g9 :: proc() { a: ^int = (P{1, 2} if bad else P{3, 4}).x; }
+g5 := 1 if 5 else 2;
+g6 := (P{1, 2} if M{} else P{3, 4});
+C7 :: 1 if 5 else 2;
+C8 :: (P{1, 2} if M{} else P{3, 4});
+g8 :: proc(m: M, z: int) {
+	a: string = g5; b: string = g6; c: string = C7; d: string = C8;
+	s: static = 1 if 5 else 2;
+	t: static = (P{1, z} if m else P{3, 4});
+	e: string = s; f: string = t;
+}
+main :: proc() {}

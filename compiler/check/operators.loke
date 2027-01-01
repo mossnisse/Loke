@@ -120,7 +120,7 @@ impl Checker {
 
 	// Each arm has a value of its own, which the result takes.
 	conditional :: proc(self: inout, node: program.Node, then, condition, otherwise: syntax.Expr_Id, expected: program.Type_Id) -> Checked(program.Node_Id) {
-		tested := self.condition(condition);
+		tested := self.tested(condition);
 		returned := self.is_handed_on(node);
 		if (returned) { self.here.constructs = then; }
 		first := self.expression_apart(then, expected);
@@ -128,7 +128,7 @@ impl Checker {
 		second := self.expression_apart(otherwise, expected);
 		test := tested or_return;
 		operands := Two{first or_return, second or_return};
-		if (self.is_typeless(operands.a) || self.is_typeless(operands.b)) { return .err({}); }
+		if (self.is_typeless(test) || self.is_typeless(operands.a) || self.is_typeless(operands.b)) { return .err({}); }
 		x, y := self.here.body.node(operands.a).type, self.here.body.node(operands.b).type;
 		if (self.program.type(expected).as(.procedure) != .none && self.program.takes(expected, x) && self.program.takes(expected, y)) {
 			operands = {self.materialized(operands.a, expected) or_return, self.materialized(operands.b, expected) or_return};

@@ -787,7 +787,7 @@ impl Graph {
 			foreach (argument in self.body.nodes_in(called.arguments)) { self.expression(argument); }
 		case .unary, .field, .range, .dereference, .address, .construct, .conversion, .text, .unbox, .from_int, .as:
 			foreach (operand in self.body.operands(bare)) { if (operand != program.Node_Id(0)) { self.expression(operand); } }
-		case .missing, .literal, .variant, .symbol, .convert, .weaken, .copy, .borrow, .omitted, .pack, .discard, .denoted, .unset, .procedure:
+		case .missing, .literal, .variant, .symbol, .convert, .weaken, .copy, .borrow, .failed, .omitted, .pack, .discard, .denoted, .unset, .procedure:
 		}
 		self.link_unwind_after_moves(id);
 		if (self.body.never_ends(self.program, node)) { self.current = Block_Id(0); }

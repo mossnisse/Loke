@@ -1,0 +1,51 @@
+L0310
+@4:4
+`E` is a type, so its declaration cannot give it the type `int`
+L0310
+@6:4
+`T` is a type, so its declaration cannot give it the type `string`
+L0310
+@7:4
+`V` is a type, so its declaration cannot give it the type `E`
+L0310
+@8:4
+`D` is a type, so its declaration cannot give it the type `int`
+L0310
+@9:4
+`p` has its signature's type `proc(int) -> int`, not `int`
+L0310
+@11:4
+`r` has its signature's type `proc(int) -> U [result contract: r]`, not `proc(move int) -> U`
+L0310
+@12:4
+`g` has no type to write: declare it with `::`
+L0310
+@13:4
+`h` has no type to write: declare it with `::`
+L0306
+@14:4
+unknown type `Nope`
+L0310
+@17:10
+cannot initialise `int` with `U`
+L0306
+@18:27
+unknown type `Nope`
+L0209
+@19:7
+expected `;` after the declaration
+L0310
+@21:5
+`E` is a type, so its declaration cannot give it the type `int`
+L0310
+@23:5
+`D` is a type, so its declaration cannot give it the type `int`
+L0310
+@24:5
+`p` has its signature's type `proc(int) -> int`, not `int`
+L0310
+@26:5
+`g` has no type to write: declare it with `::`
+L0385
+@28:7
+nothing here says what type `.num` belongs to; write it first, as in `Type.num`

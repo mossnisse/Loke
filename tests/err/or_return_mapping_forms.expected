@@ -1,0 +1,63 @@
+L0310
+@8:78
+cannot pass `string` as `F`
+L0309
+@9:60
+this expression produces no value
+L0429
+@10:60
+`.text` wraps `string`, but this failure carries `F`
+L0352
+@11:60
+5 is not a value of `W`
+L0320
+@12:66
+`int` is not callable
+L0310
+@13:65
+cannot supply `W` as `string`
+L0385
+@14:64
+nothing here says what type `.len` belongs to; write it first, as in `Type.len`
+after `or_return`, `.len()` is its failure operand; to reach the success payload, write `(get() or_return).len()`
+L0315
+@15:60
+unknown name `nope`
+did you mean `none`?
+L0363
+@18:60
+`proc(F) -> W [result contract: wrap]` has no field or member `x`
+L0310
+@19:60
+cannot supply `int` as `W`
+L0310
+@23:70
+cannot supply `proc(F) -> W [result contract: wrap]` as `W`
+this is the procedure itself; its result is `wrap(...)`
+`Option(int).none` carries no error to map; write the failure to return instead
+L0352
+@24:70
+5 is not a value of `W`
+L0315
+@25:70
+unknown name `nope`
+did you mean `none`?
+L0310
+@26:70
+a `string` constant is not a value of `W`
+`W` holds it as `.text(value)`
+L0363
+@27:62
+`F` has no member `len`
+it has `Bad`
+after `or_return`, `.len()` is its failure operand; to reach the success payload, write `(list() or_return).len()`
+L0363
+@28:62
+`F` has no member `len`
+it has `Bad`
+after `or_return`, `.len` is its failure operand; to reach the success payload, write `(list() or_return).len`
+L0363
+@29:62
+`F` has no member `Worse`
+it has `Bad`
+after `or_return`, `.Worse` is its failure operand; to reach the success payload, write `(list() or_return).Worse`

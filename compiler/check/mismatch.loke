@@ -15,9 +15,10 @@ impl Checker {
 	/// The value `id` is no `target`, which it is given to for `purpose`.
 	mismatch :: proc(self: inout, id: program.Node_Id, target: program.Type_Id, purpose: Purpose) -> Refused {
 		node := self.here.body.node(id);
-		if (self.tree().expr(node.syntax).as(.call) != .none) { return self.lacks(node.span, "the note on an overload that was selected"); }
 		if (self.program.type(target).as(.dyn) != .none) { return self.lacks(node.span, "the notes on what is no borrowed interface value"); }
 		given := node.type;
+		// Where a part of either was refused, it is reported where that is written.
+		if (self.has_refused_part(given) || self.has_refused_part(target)) { return {}; }
 		found, wanted := self.program.type_name(given), self.program.type_name(target);
 		message := "";
 		switch (purpose) {
@@ -38,6 +39,7 @@ impl Checker {
 		refused := self.refuse(node.span, "L0310", message);
 		self.note_wrapped_value(given, target, id);
 		self.note_named_alike(given, target);
+		self.note_selected(id, target);
 		self.note_widening(node.span, given, target);
 		self.note_read_only_slice(node, target);
 		self.note_uncalled(id, target);
@@ -61,6 +63,7 @@ impl Checker {
 	}
 
 	inapplicable :: proc(self: inout, sign: source.Span, op: syntax.Kind, x, y: program.Type_Id) -> Refused {
+		if (self.has_refused_part(x) || self.has_refused_part(y)) { return {}; }
 		refused := self.refuse(sign, "L0318", source.say("`", syntax.spelling(op), "` does not apply to `", self.program.type_name(x), "` and `", self.program.type_name(y), "`"));
 		switch (op) {
 		case .Percent:         self.note_float_remainder(y if self.program.is_unfixed(x) else x);
@@ -74,6 +77,7 @@ impl Checker {
 	/// Two operands that meet at no type.
 	mismatched :: proc(self: inout, operands: Two, span: source.Span, op: syntax.Kind) -> Refused {
 		x, y := self.here.body.node(operands.a).type, self.here.body.node(operands.b).type;
+		if (self.has_refused_part(x) || self.has_refused_part(y)) { return {}; }
 		refused := self.refuse(span, "L0354", source.say("mismatched operand types `", self.program.type_name(x), "` and `", self.program.type_name(y), "`"));
 		self.note_named_alike(x, y);
 		self.note_operand_kinds(operands.a, y, op);
@@ -88,6 +92,11 @@ impl Checker {
 	// out of it for `target`. The value is zero where none is written.
 	note_wrapped_value :: proc(self: inout, given, target: program.Type_Id, id: program.Node_Id) {
 		if (self.program.is_union(target)) {
+			if (self.makes_variant(id, target)) {
+				written := self.text(self.tree().expr_span(self.here.body.node(id).syntax));
+				self.reports.note({}, source.say("`", written, "` carries a payload: write `", written, "(value)`"));
+				return;
+			}
 			own := self.program.underlying(target);
 			holds: Option(int) = .none;
 			foreach (at in 0 ..< self.program.members(own).len()) {
@@ -112,6 +121,30 @@ impl Checker {
 
 	note_held_value :: proc(self: inout, held: program.Type_Id) {
 		self.reports.note({}, source.say("`or_else` or `or_return` takes out what the `", self.program.type_name(held), "` holds, and a `switch` tells its cases apart"));
+	}
+
+	// A destination never selects an overload, so this names the one that the arguments of the call `id`
+	// did, and those whose result would fit.
+	@(private)
+	note_selected :: proc(self: inout, id: program.Node_Id, target: program.Type_Id) {
+		call := self.here.body.bare(id);
+		members := syntax.Range{};
+		foreach (one in self.here.selecting) { if (one.call == call) { members = one.members; } }
+		if (members.count == 0) { return; }
+		chosen := (self.here.body.node(call).form.as(.call) or_else return).procedure;
+		name := self.program.name_of(chosen).copy();
+		self.reports.note(self.program.symbol(chosen).span, source.say(
+			"the arguments select `", name, "`, which returns `", self.program.type_name(self.here.body.node(call).type), "`; a destination type does not choose an overload",
+		));
+		foreach (at in 0 ..< int(members.count)) {
+			member := syntax.part(self.program.symbol_lists[:], members)[at];
+			signature := self.program.type(self.program.type_of(member)).as(.procedure) or_else continue;
+			gives := signature.result;
+			if (self.program.name_of(member) == name || !self.program.takes(target, gives)) { continue; }
+			self.reports.note(self.program.symbol(member).span, source.say(
+				"`", self.program.name_of(member), "` returns `", self.program.type_name(gives), "`; call it by name, or pass arguments that select it",
+			));
+		}
 	}
 
 	// Two types with one name, or that hold such.
@@ -172,6 +205,8 @@ impl Checker {
 	note_uncalled :: proc(self: inout, id: program.Node_Id, target: program.Type_Id) {
 		node := self.here.body.node(id);
 		signature := self.program.type(self.program.underlying(node.type)).as(.procedure) or_else return;
+		// That it carries a payload, `note_wrapped_value` says.
+		if (self.makes_variant(id, signature.result)) { return; }
 		if (signature.result == program.Type_Id(0) || !self.is_written_as_place(node.syntax) || !self.may_be(signature.result, target)) { return; }
 		self.reports.note({}, source.say("this is the procedure itself; its result is `", self.excerpt(node.syntax), "(", "..." if signature.parameters.count > 0 else "", ")`"));
 	}

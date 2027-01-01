@@ -1,0 +1,88 @@
+L0306
+@3:15
+unknown type `nope`
+L0306
+@6:31
+unknown type `nope`
+L0310
+@16:27
+a `string` constant is not a value of `int`
+L0310
+@19:31
+a `string` constant is not a value of `int`
+L0385
+@25:27
+nothing here says what type `.x` belongs to; write it first, as in `Type.x`
+L0317
+@32:23
+`-` does not apply to `D`
+L0355
+@33:29
+`D` is not comparable
+L0587
+@34:29
+`in` tests a `map[K]V` for a key or a `Range(T)` for a value, found `E`
+L0317
+@35:23
+`!` does not apply to `E`
+L0352
+@37:26
+1 is not a value of `E`
+L0310
+@38:33
+a `string` constant is not a value of `E`
+L0392
+@41:23
+no overload of `three` applies to these arguments
+`d8` does not apply: argument 1 is `untyped string` where `V` is wanted
+`d2` does not apply: argument 1 is `untyped string` where `int` is wanted
+L0392
+@43:23
+no overload of `three` applies to these arguments
+`d8` does not apply: argument 1 is `untyped string` where `V` is wanted
+`d2` does not apply: argument 1 is `untyped string` where `int` is wanted
+L0363
+@45:23
+`E` has no field or member `e`
+L0362
+@46:23
+`E` cannot be indexed
+L0355
+@47:28
+`^` needs a pointer, found `E`
+L0373
+@48:27
+`D` cannot be converted to `int`
+L0320
+@49:23
+`E` is not callable
+L0315
+@50:31
+unknown name `bar`
+L0355
+@52:42
+a condition must be `bool`, found `E`
+L0355
+@53:32
+a condition must be `bool`, found `D`
+L0428
+@54:23
+`or_else` needs an `Option`, a `Result`, or another union with a failure variant on its left, found `D`
+L0355
+@55:23
+a condition must be `bool`, found `D`
+L0355
+@56:24
+a condition must be `bool`, found `E`
+L0355
+@57:27
+`D` is not comparable
+L0357
+@60:23
+`&` needs an addressable operand
+L0497
+@61:28
+`move` names a variable, and this is a value none holds; it is handed over as it is, without `move`
+L0363
+@62:23
+`D` has no field or member `x`

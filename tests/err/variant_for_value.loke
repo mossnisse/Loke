@@ -1,0 +1,24 @@
+// Variants and members of an enum where a value, or what maps a failure, belongs.
+package main;
+U :: union { none, num: int }
+E :: enum { Red }
+F :: enum { Bad, Worse }
+get :: proc() -> Result(int, int) { return .ok(1); }
+f :: proc(u: inout U, l: [dynamic]U) {
+	x: U = U.num;
+	u = U.num;
+	y := [2]U{U.num, (U.num)};
+	z: U = U.num if true else .none;
+	w: U = (U.num);
+	g(U.num);
+	i: int = U.num;
+	l.append(U.num);
+	v: Option(U) = U.num;
+	u = .num;
+	t := get() or_else U.num;
+}
+g :: proc(u: U) -> Result(int, U) { n := get() or_return F.Worse; m := get() or_return F.Nope; o := get() or_return F; k := get() or_return E.Red;  return U.num; }
+h :: proc(u: U) -> Result(int, F) { n := get() or_return F.Worse; m := get() or_return F.Nope; o := get() or_return F; k := get() or_return E.Red; return .err(F.Worse()); }
+i :: proc(u: U) -> U { return U.num; }
+
+main :: proc() {}

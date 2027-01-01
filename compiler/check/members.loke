@@ -176,7 +176,12 @@ impl Checker {
 		signature := tree.expr(literal.signature).as(.signature) or_else return false;
 		if (signature.parameters.count == 0) { return false; }
 		names := syntax.part(tree.parameter_names[:], syntax.part(tree.parameters[:], signature.parameters)[0].names);
-		return names.len() > 0 && !names[0].inferred && self.text(names[0].span) == "self";
+		if (names.len() == 0 || names[0].inferred || self.text(names[0].span) != "self") { return false; }
+		// One of another type is a parameter as any other, as is a `^mut`.
+		member := self.program.symbol(id);
+		owner := member.place.as(.member) or_else return true;
+		known := member.meaning.as(.procedure) or_else return true;
+		return self.program.parameters_of(known.type)[0].type == owner;
 	}
 
 	// The member `name` that the type `owner` has where the package here looks, or zero.

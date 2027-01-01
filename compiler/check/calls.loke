@@ -39,6 +39,11 @@ impl Checker {
 	call :: proc(self: inout, node: program.Node, callee: syntax.Expr_Id, arguments: syntax.Range, expected: program.Type_Id) -> Checked(program.Node_Id) {
 		written := self.written_arguments(arguments);
 		self.check_spread(inout written) or_return;
+		return self.call_with(node, callee, inout written, expected);
+	}
+
+	// The call of `callee` with the arguments `written`.
+	call_with :: proc(self: inout, node: program.Node, callee: syntax.Expr_Id, written: inout [dynamic]Written, expected: program.Type_Id) -> Checked(program.Node_Id) {
 		at := Naming{callee = callee, span = self.tree().expr_span(callee), expected = expected};
 		switch (self.tree().expr(callee)) {
 		case .name:
@@ -46,6 +51,7 @@ impl Checker {
 			return self.call_of(node, at, called, inout written);
 		case .selector(operand, member):
 			at.member = member;
+			if (self.text(member) == "") { return self.unnamed(node, operand, program.Type_Id(0)); }
 			if (case .some(alias) = self.package_at(operand)) {
 				self.mention(self.tree().expr_span(operand), program.VOID, alias);
 				called := self.member_of_package(at.span, alias, member) or_return;
@@ -55,7 +61,6 @@ impl Checker {
 			if (self.names_type(operand)) { return self.associated_call(node, at, operand, inout written); }
 			return self.method(node, at, operand, inout written);
 		case:
-
 			of := self.effect(callee) or_return;
 			return self.value_call(node, at, of, inout written);
 		}
@@ -144,8 +149,15 @@ impl Checker {
 		chosen := self.chosen(node.span, source.say("`", self.program.name_of(group), "`"), members, inout written) or_return;
 		self.refuse_hook(chosen, node.span) or_return;
 		made := self.named_call(node, at, chosen, written[:]) or_return;
+		self.note_choice(made, members);
 		self.demand_use(group, chosen, made);
 		return made;
+	}
+
+	// Keeps what the call `made` chose among, for what is said where its value does not fit.
+	@(private)
+	note_choice :: proc(self: inout, made: program.Node_Id, members: syntax.Range) {
+		if (self.trials == 0 && members.count > 1) { self.here.selecting.append({made, members}); }
 	}
 
 	// A group may say what the procedure that it chose does not: that the result is to be used.
@@ -161,6 +173,10 @@ impl Checker {
 		owner := self.named_type(operand) or_return;
 		called := self.text(at.member).copy();
 		if (case .some(made) = self.of_enum(node, called, owner, written[:])) { return made; }
+		if (case .some(known) = self.enum_member(owner, at.member)) {
+			of := self.add({span = at.span, syntax = at.callee}, owner, .symbol(known.symbol), known.value);
+			return .err(self.refuse_called(at, of, written.len()));
+		}
 		if (case .some(made) = self.made_text(node, called, owner, written[:])) { return made; }
 		name := self.name(at.member);
 		members := self.members_called(owner, name, false) or_return;
@@ -194,7 +210,8 @@ impl Checker {
 	refuse_called :: proc(self: inout, at: Naming, of: program.Node_Id, count: int) -> Refused {
 		held := self.here.body.node(of).type;
 		refused := self.refuse(at.span, "L0320", source.say("`", self.program.type_name(held), "` is not callable"));
-		if (at.member.is_some() && count == 0 && self.here.body.node(of).form.as(.field) != .none) {
+		is_member := self.here.body.node(of).form.as(.field) != .none || self.program.is_enum(held) && self.enum_member(held, at.member) != .none;
+		if (at.member.is_some() && count == 0 && is_member) {
 			self.reports.note({}, source.say("`", self.text(at.member), "` is a field, which is read without `()`"));
 		}
 		name := self.program.names.intern("call");
@@ -235,6 +252,7 @@ impl Checker {
 		chosen := self.choose(node.span, source.say("method `", called, "`"), members, all[:]) or_return;
 		self.refuse_hook(chosen, node.span) or_return;
 		made := self.named_call(node, at, chosen, all[:]) or_return;
+		self.note_choice(made, members);
 		group := self.member_of(held.type, name);
 		if (group != program.Symbol_Id(0)) { self.demand_use(group, chosen, made); }
 		return made;

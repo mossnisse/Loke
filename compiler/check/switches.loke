@@ -34,7 +34,8 @@ Coverage :: struct {
 Pattern :: struct { value: syntax.Expr_Id, names: [dynamic]Payload_Name }
 
 impl Checker {
-	choice :: proc(self: inout, span: source.Span, initial: program.Statement_Id, subject: syntax.Expr_Id, cases: syntax.Range, flow: inout Flow) -> Checked(program.Statement) {
+	// The switch over the `subject`. Where a syntax error is in it, which is `mistaken`, it may be of a case.
+	choice :: proc(self: inout, span: source.Span, initial: program.Statement_Id, subject: syntax.Expr_Id, cases: syntax.Range, mistaken: bool, flow: inout Flow) -> Checked(program.Statement) {
 		// Where the subject is refused it is not said that the switch ends.
 		passes := exchange(inout flow.passes, false);
 		if (self.refuse_header_binding(subject)) { return .err({}); }
@@ -48,8 +49,8 @@ impl Checker {
 		foreach (one in written) { if (self.is_expanded(one)) { return .err(self.lacks(one.span, "a `case` for each variant")); } }
 		made: [dynamic]program.Case = {};
 		inside := Flow{};
-		complete := self.value_cases(span, of, held, written[:], inout made, inout inside) or_return if !self.program.is_union(held) && self.program.type(held).as(.dyn) == .none
-			else self.variant_cases(span, of, held, written[:], inout made, inout inside) or_return;
+		complete := self.value_cases(span, of, held, written[:], mistaken, inout made, inout inside) or_return if !self.program.is_union(held) && self.program.type(held).as(.dyn) == .none
+			else self.variant_cases(span, of, held, written[:], mistaken, inout made, inout inside) or_return;
 		inside.passes = inside.passes || !complete;
 		flow = {passes, flow.breaks};
 		flow.then(past);
@@ -104,12 +105,12 @@ impl Checker {
 	// The cases of a switch that compares the subject, which is a `held`. Whether one always applies.
 	@(private)
 	value_cases :: proc(
-		self: inout, span: source.Span, of: program.Node_Id, held: program.Type_Id, cases: []syntax.Case, made: inout [dynamic]program.Case, flow: inout Flow,
+		self: inout, span: source.Span, of: program.Node_Id, held: program.Type_Id, cases: []syntax.Case, mistaken: bool, made: inout [dynamic]program.Case, flow: inout Flow,
 	) -> Checked(bool) {
 		if (!self.program.is_comparable(held)) { return .err(self.refuse(self.here.body.node(of).span, "L0355", source.say("`", self.program.type_name(held), "` is not comparable"))); }
 		if (!self.compares_itself(held)) { return .err(self.lacks(self.here.body.node(of).span, "a switch over what has an `==` of its own")); }
 		defaults := self.check_defaults(cases);
-		seen := Coverage{};
+		seen := Coverage{unnamed = mistaken};
 		foreach (one in cases) {
 			values: [dynamic]program.Node_Id = {};
 			foreach (value in self.tree().expr_list(one.values).clone()) {
@@ -215,7 +216,7 @@ impl Checker {
 	// ownership").
 	@(private)
 	variant_cases :: proc(
-		self: inout, span: source.Span, of: program.Node_Id, held: program.Type_Id, cases: []syntax.Case, made: inout [dynamic]program.Case, flow: inout Flow,
+		self: inout, span: source.Span, of: program.Node_Id, held: program.Type_Id, cases: []syntax.Case, mistaken: bool, made: inout [dynamic]program.Case, flow: inout Flow,
 	) -> Checked(bool) {
 		patterns: [dynamic]Pattern = {};
 		binds, writes := false, false;
@@ -234,7 +235,7 @@ impl Checker {
 		if (writes && !self.is_assignable(of)) { return .err(self.refuse_write(of, "switched with a mutable payload binding")); }
 		if (binds && lent && self.packed_field(of) != "") { return .err(self.lacks(self.here.body.node(of).span, "a binding of what a packed record holds")); }
 		defaults := self.check_defaults(cases);
-		seen := Coverage{};
+		seen := Coverage{unnamed = mistaken};
 		foreach (one, at in cases.indexed()) {
 			pattern := [1]syntax.Expr_Id{patterns[at].value};
 			nodes := self.variants_named(held, pattern[:] if patterns[at].names.len() > 0 else self.tree().expr_list(one.values), inout seen);

@@ -1,0 +1,29 @@
+// What a type may be that is written for a definition (design.md "Constant declarations").
+package main;
+U :: union { none, num: int }
+E: int : enum { A }
+S: type : struct { a: int }
+T: string : struct { a: int }
+V: E : union { none }
+D: int : distinct int;
+p: int : proc(a: int) -> int { return a; }
+q: proc(a: int) -> int : proc(a: int) -> int { return a; }
+r: proc(a: move int) -> U : proc(n: int) -> U { return .none; };
+g: int : proc{p, q};
+h: int : proc(a: $T) { }
+i: Nope : proc() { }
+j: PD : proc() { }
+PD :: distinct proc();
+k: int : U.none;
+l: proc(a: int) : proc(a: Nope) { }
+m: int, n : struct { }
+main :: proc() {
+	E: int : enum { A }
+	S: type : struct { a: int }
+	D: int : distinct int;
+	p: int : proc(a: int) -> int { return a; };
+	q: proc(a: int) -> int : proc(a: int) -> int { return a; };
+	g: int : proc{p, q};
+	_ = q(1); _ = S{1}; _ = D(2);
+	n := .num(1) or_else 2;
+}

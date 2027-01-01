@@ -1,0 +1,50 @@
+// What a range does not hold, what a vector is not changed by, and calls that make no value of a union.
+package main;
+V :: Simd(i32, 4);
+W :: union { text: string, code: int, none, u: Unit }
+E :: enum { Red }
+a :: proc(x: int, r: Range(int), s: string, f: f64, l: []int) {
+	_ = x in s;
+	_ = x in l;
+	_ = s in r;
+	_ = f in r;
+	_ = f in 1 ..= 4;
+	_ = 1.5 in r;
+	_ = .Red in l;
+	_ = {} in l;
+	_ = nope in l;
+	_ = x in 1.0 ..< 2.0;
+	_ = s in 1 ..< 5;
+	_ = x in nope;
+	_ = "a" in 1 ..< 3;
+}
+v :: proc(v: inout V, x: int, k: V, w: Simd(bool, 4)) {
+	v += x;
+	v += w;
+	v += 1.5;
+	v <<= {1, -1};
+	v /= 0;
+	v %= V{1, 2, 3};
+	w2 := w;
+	w2 += true;
+	w2 &= true;
+}
+m :: proc(f: proc(x: int) -> W) {
+	x: E = .Red(1);
+	y := E.Red(2);
+	z: W = .code;
+	g: proc(x: int) -> W = W.code;
+	h: proc(x: move int) -> W = .code;
+	W.code;
+	W.code(1);
+}
+
+made_a :: proc() { x: W = .none(1); }
+made_b :: proc() { _ = W.none(1); }
+made_c :: proc() { x: E = .Red(1); }
+made_d :: proc() { _ = E.Red(); }
+made_e :: proc() { x: W = .u({}); }
+made_f :: proc() { x: W = .u(); }
+made_g :: proc() { x: W = .none(); _ = W.none(1, 2); _ = W.nine(1); }
+
+main :: proc() {}

@@ -96,6 +96,8 @@ Form :: union {
 	copy: (of: Node_Id, clones: bool),
 	/// The place itself, for a parameter that takes it by address.
 	borrow: (mutable: bool, of: Node_Id),
+	/// What the failure that an `or_return` is after carries, for what makes another of it.
+	failed,
 	/// The default of a parameter that no argument is written for.
 	omitted: Symbol_Id,
 	/// What a variadic parameter receives, as `node_lists`. Of a place in it that is a copy, and a
@@ -312,7 +314,7 @@ impl Body {
 	operands :: proc(self: ^, id: Node_Id) -> [dynamic]Node_Id {
 		made: [dynamic]Node_Id = {};
 		switch (self.nodes[int(id)].form) {
-		case .missing, .literal, .symbol, .omitted, .variant, .discard, .denoted, .unset, .procedure:
+		case .missing, .literal, .symbol, .failed, .omitted, .variant, .discard, .denoted, .unset, .procedure:
 		case .unary(_, operand):         made.append(operand);
 		case .binary(_, _, left, right): made.append(left, right);
 		case .field(selected):           made.append(selected.of);
@@ -361,6 +363,24 @@ impl Body {
 	failure_of :: proc(self: ^, exit: Statement_Id) -> Node_Id {
 		if (case .construct(held) = self.nodes[int(self.returned_by(exit))].form) { return held.payload; }
 		return Node_Id(0);
+	}
+
+	// Whether `id` makes one failure of another, as a call or as a variant that wraps it.
+	@(private)
+	maps_failure :: proc(self: ^, id: Node_Id) -> bool {
+		switch (self.node(self.bare(id)).form) {
+		case .construct(made):  return self.nodes[int(self.bare(made.payload))].form == .failed;
+		case .call(called):     return self.has_failed(called.arguments);
+		case .invoke(called):   return self.has_failed(called.arguments);
+		case .conversion(of):   return self.nodes[int(self.bare(of))].form == .failed;
+		case:                   return false;
+		}
+	}
+
+	@(private)
+	has_failed :: proc(self: ^, arguments: Range) -> bool {
+		foreach (argument in self.nodes_in(arguments)) { if (self.nodes[int(self.bare(argument))].form == .failed) { return true; } }
+		return false;
 	}
 
 	@(private)

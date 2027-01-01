@@ -1,0 +1,110 @@
+L0587
+@7:8
+`in` tests a `map[K]V` for a key or a `Range(T)` for a value, found `string`
+L0587
+@8:8
+`in` tests a `map[K]V` for a key or a `Range(T)` for a value, found `[]int`
+L0310
+@9:6
+cannot test `string` against a range of `int`
+`core:strconv` reads a number from text, as in `strconv.parse_int(text)`
+L0310
+@10:6
+cannot test `f64` against a range of `int`
+a conversion is written: `int(value)`
+L0310
+@11:6
+cannot test `f64` against a range of `int`
+a conversion is written: `int(value)`
+L0353
+@12:6
+a float does not convert implicitly to `int`; an explicit `int(...)` truncates it
+L0587
+@13:11
+`in` tests a `map[K]V` for a key or a `Range(T)` for a value, found `[]int`
+L0587
+@14:9
+`in` tests a `map[K]V` for a key or a `Range(T)` for a value, found `[]int`
+L0315
+@15:6
+unknown name `nope`
+L0353
+@16:11
+a float does not convert implicitly to `int`; an explicit `int(...)` truncates it
+L0310
+@17:6
+cannot test `string` against a range of `int`
+`core:strconv` reads a number from text, as in `strconv.parse_int(text)`
+L0315
+@18:11
+unknown name `nope`
+L0310
+@19:6
+a `string` constant is not a value of `int`
+L0310
+@22:7
+cannot splat `int` to `i32`
+a conversion is written: `i32(value)`
+L0310
+@23:7
+cannot assign `Simd(bool, 4)` to `Simd(i32, 4)`
+L0353
+@24:7
+1.5 is not representable by `Simd(i32, 4)`
+L0356
+@25:8
+a shift count cannot be negative, found -1 in lane 1
+L0319
+@26:4
+division by zero in lane 0
+L0319
+@27:4
+division by zero in lane 3
+L0318
+@29:5
+`+` does not apply to `Simd(bool, 4)`
+L0320
+@33:9
+`E` is not callable
+L0320
+@34:7
+`E` is not callable
+L0425
+@35:9
+`W.code` carries a payload: write `.code(value)`
+L0310
+@36:25
+cannot initialise `proc(int) -> W` with `proc(move int) -> W`
+L0425
+@37:30
+a variant used as a procedure names its union: write `W.code`
+L0313
+@38:2
+this expression statement has no effect
+a procedure runs where it is called: `W.code(...)`
+L0425
+@42:27
+`W.none` carries no payload: write it without a call
+L0425
+@43:24
+`W.none` carries no payload: write it without a call
+L0320
+@44:27
+`E` is not callable
+L0320
+@45:24
+`E` is not callable
+`Red` is a field, which is read without `()`
+L0425
+@47:27
+`W.u` takes exactly one payload argument, found 0
+L0425
+@48:27
+`W.none` carries no payload: write it without a call
+L0425
+@48:40
+`W.none` carries no payload: write it without a call
+L0408
+@48:58
+`W` has no member `nine`
+did you mean `none`?

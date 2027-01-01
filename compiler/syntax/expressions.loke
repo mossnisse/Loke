@@ -476,7 +476,7 @@ impl Parser {
 		arguments: [dynamic]Argument = {};
 		bad := false;
 		for (more := true; more && self.in_list(.Rparen);) {
-			lo := self.here();
+			start := self.current();
 			name: source.Span = {};
 			if (self.at(.Ident) && self.kind(1) == .Assign) {
 				name = self.take();
@@ -485,7 +485,7 @@ impl Parser {
 			mode := Argument_Mode.Value;
 			if (self.accept(.Inout)) { mode = .Inout; } else if (!name.is_some() && self.accept(.Range)) { mode = .Spread; }
 			value := self.argument_value() if mode == .Value else self.expression();
-			arguments.append({self.since(lo), name, mode, value});
+			arguments.append({self.from(start), name, mode, value});
 			more = self.another(self.bad(value), "`,` or `)` after the argument", inout bad);
 		}
 		closed := self.accept_or_expect(.Rparen, "L0217", "`)` to close the argument list");
@@ -555,7 +555,7 @@ impl Parser {
 		edits: [dynamic]source.Edit = {};
 		mark := -1;
 		for (more := true; more && self.in_list(.Rbrace);) {
-			start := self.here();
+			start := self.current();
 			// A reserved word before `=` is a field's name.
 			value := self.word() if is_keyword(self.kind()) && self.kind(1) == .Assign else self.expression();
 			if (self.at(.Colon) && !self.bad(value)) {
@@ -571,7 +571,7 @@ impl Parser {
 				key = value;
 				value = self.expression();
 			}
-			elements.append({self.since(start), key, value});
+			elements.append({self.from(start), key, value});
 			more = self.another(self.bad(key, value), "`,` or `}` after the composite element", inout bad);
 		}
 		if (self.at(.Rbrace)) { self.correct_marked(mark, "Write `=`", ..edits[:]); }

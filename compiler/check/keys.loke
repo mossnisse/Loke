@@ -1,0 +1,123 @@
+@(public)
+package check;
+
+import "../program";
+import "../source";
+import "../syntax";
+import "core:slice";
+
+// What may be the key of a map (design.md "Maps").
+
+@(private)
+ODD_KEY :: "a map with such a key";
+@(private)
+NEEDS_PAIR :: "needs an inherent `==` and `value.hash(seed: uint) -> uint` pair in its own package";
+
+impl Checker {
+	// The type of a map from `keys` to `values`, which `is_usable` refuses where it is used if those are no
+	// keys. Where they are of a record that is being settled, it is known only there what they are.
+	map_type :: proc(self: inout, span: source.Span, keys, values: program.Type_Id) -> Checked(program.Type_Id) {
+		if (!self.is_usable_key(keys)) {
+			if (!self.program.waits(keys)) { self.knows_key(keys, span) or_return; }
+			self.has_odd_keys = true;
+		}
+		return self.shaped(span, .map({keys, values}));
+	}
+
+	// Whether all is known that makes `keys` no key. What an `impl` block says of them is not ported.
+	@(private)
+	knows_key :: proc(self: inout, keys: program.Type_Id, span: source.Span) -> Status(Refused) {
+		gap := self.program.gap_in(keys);
+		if (gap != program.Name_Id(0)) { return .err(self.depends(gap)); }
+		known := !self.program.waits(keys) && !self.program.is_operated(keys) && !self.program.is_uninit(keys) && self.here.within == program.Symbol_Id(0);
+		if (!known) { return .err(self.lacks(span, ODD_KEY)); }
+		return;
+	}
+
+	@(private)
+	is_usable_key :: proc(self: ^, id: program.Type_Id) -> bool { return self.program.is_key(id) && !self.program.is_only_moved(id); }
+
+	/// Refuses the type `held` at `span`, where something is declared or made with it, for what is wrong in
+	/// it. A part that was refused is reported where it is written.
+	is_usable :: proc(self: inout, held: program.Type_Id, span: source.Span) -> Status(Refused) {
+		if (!self.has_refused_parts && !self.has_odd_keys) { return; }
+		reached: [dynamic]program.Type_Id = {};
+		self.reach(held, inout reached);
+		if (self.has_refused_parts && slice.contains(reached[:], program.Type_Id(0))) { return .err({}); }
+		foreach (id in reached) {
+			keys := (self.program.type(id).as(.map) or_else continue).key;
+			if (!self.is_usable_key(keys)) { return .err(self.refuse_keys(keys, span)); }
+		}
+		return;
+	}
+
+	// Whether something of the type `held` was refused, so that more about that would add nothing.
+	has_refused_part :: proc(self: ^, held: program.Type_Id) -> bool {
+		if (!self.has_refused_parts || held == program.Type_Id(0)) { return false; }
+		reached: [dynamic]program.Type_Id = {};
+		self.reach(held, inout reached);
+		return slice.contains(reached[:], program.Type_Id(0));
+	}
+
+	// Says that `keys` are none, once for each type of them.
+	@(private)
+	refuse_keys :: proc(self: inout, keys: program.Type_Id, span: source.Span) -> Refused {
+		if (self.knows_key(keys, span).as(.err) != .none || slice.contains(self.refused_keys[:], keys)) { return {}; }
+		if (self.trials == 0) { self.refused_keys.append(keys); }
+		why := "is move-only, and a key must be copyable" if self.program.is_only_moved(keys) else self.without_hash(keys);
+		refused := self.refuse(span, "L0586", source.say("`", self.program.type_name(keys), "` cannot be a map key: it ", why));
+		if (!self.program.is_only_moved(keys)) {
+			self.reports.note({}, "an extension block does not qualify; wrap the key in a local `distinct` type with its own inherent operations");
+		}
+		return refused;
+	}
+
+	// Adds to `seen` the type `id` and those that it is written with or that a value of it holds. One that
+	// was refused is zero.
+	@(private)
+	reach :: proc(self: ^, id: program.Type_Id, seen: inout [dynamic]program.Type_Id) {
+		if (slice.contains(seen[:], id)) { return; }
+		seen.append(id);
+		foreach (held in self.program.named_in(id)) { self.reach(held, inout seen); }
+	}
+
+	// Why `keys` has no hash, which says what holds one that has none.
+	@(private)
+	without_hash :: proc(self: ^, keys: program.Type_Id) -> string {
+		inner := self.program.underlying(keys);
+		for (;;) {
+			of := (self.program.type(inner).as(.array) or_else break).of;
+			inner = self.program.underlying(of);
+		}
+		if (self.program.is_class(inner, .Float)) {
+			return "holds a float, and NaN never equals itself, so no float is hashable; key by an integer image of the value instead";
+		}
+		foreach (member in self.program.members(self.program.underlying(keys))) {
+			held := self.program.type_of(member);
+			if (held != program.VOID && !self.program.is_key(held)) {
+				return source.say("has `", self.program.name_of(member), ": ", self.program.type_name(held), "`, which is not hashable, so it ", NEEDS_PAIR);
+			}
+		}
+		return NEEDS_PAIR;
+	}
+
+	// Asks that of the type that the symbol `id` declares, if it is one.
+	check_keys_of :: proc(self: inout, id: program.Symbol_Id) {
+		if (!self.has_odd_keys) { return; }
+		made := self.program.symbol(id).meaning.as(.type) or_else return;
+		site := self.site(id) or_else return;
+		_ = self.is_usable(made, self.trees[int(site.tree)].stmt_span(site.statement));
+	}
+
+	// Marks the package here for a map that nothing is made with, whose keys are none.
+	leave_odd_keys :: proc(self: inout) {
+		if (!self.has_odd_keys) { return; }
+		left := false;
+		foreach (known in self.program.types) {
+			keys := (known.as(.map) or_else continue).key;
+			if (self.has_refused_part(keys)) { continue; }
+			left = left || !self.is_usable_key(keys) && !slice.contains(self.refused_keys[:], keys);
+		}
+		if (left) { self.leave_unchecked(ODD_KEY); }
+	}
+}

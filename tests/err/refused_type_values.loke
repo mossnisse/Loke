@@ -1,0 +1,65 @@
+// What is done with a value of a type that was refused reports nothing more of its parts.
+package main;
+D :: distinct nope;
+E :: struct { d: D }
+U :: union { none, e: E, n: int }
+V :: union { none, n: int, x: nope }
+d2 :: proc(x: int) -> D { return 1; }
+d3 :: proc(x: int) -> E { return {}; }
+d4 :: proc(x: D, y: int) -> int { return y; }
+d7 :: proc(x: U, y: int) -> int { return y; }
+d8 :: proc(x: V, y: int) -> int { return y; }
+d9 :: proc(x: ..E) -> int { return 1; }
+both :: proc{d4, d7};
+alone :: proc{d7};
+three :: proc{d8, d2};
+g1 :: proc() { _ = d4(.x, "s"); }
+g2_1 :: proc() { _ = d4(.x(1), 1); }
+g2_2 :: proc() { _ = d7(.none, 1); }
+g2_3 :: proc() { _ = d7(.zip, "s"); }
+g2_4 :: proc() { _ = d7(.n(1), 1); }
+g2_5 :: proc() { _ = d8(.x, 1); }
+g2_6 :: proc() { _ = d8(.zip(1), 1); }
+g2_7 :: proc() { _ = d8(.n(1), 1); }
+g3_8 :: proc() { _ = both(1, 2); }
+g3_9 :: proc() { _ = both(.x, 1); }
+g3_10 :: proc() { _ = both("s", "s"); }
+g3_11 :: proc() { _ = both(d2(1), 1); }
+g3_12 :: proc() { _ = alone(1, 1); }
+g3_13 :: proc() { _ = alone("s"); }
+g4_14 :: proc() { _ = d2(1) + 1; }
+g4_15 :: proc() { _ = d2(1) + d3(1); }
+g4_16 :: proc() { _ = -d2(1); }
+g4_17 :: proc() { _ = d2(1) == d2(2); }
+g4_18 :: proc() { _ = d2(1) in d3(2); }
+g4_19 :: proc() { _ = !d3(1); }
+g4_20 :: proc() { _ = d3(1) && true; }
+g5_21 :: proc() { _ = d9(1); }
+g5_22 :: proc() { _ = d9(d3(1), "s"); }
+g5_23 :: proc() { _ = d9(..[]int{}); }
+g5_24 :: proc() { _ = d9(..[]E{}); }
+g5_25 :: proc() { _ = three("s", 1); }
+g5_26 :: proc() { _ = three(1); }
+g5_27 :: proc() { _ = three("s"); }
+g6_28 :: proc() { _ = d3(1).d; }
+g6_29 :: proc() { _ = d3(1).e; }
+g6_30 :: proc() { _ = d3(1)[0]; }
+g6_31 :: proc() { _ = d3(1)^; }
+g6_32 :: proc() { _ = int(d2(1)); }
+g6_33 :: proc() { _ = d3(1)(); }
+g6_34 :: proc() { _ = d2(1) + bar; }
+g7 :: proc() -> int { return d2(1); }
+g8 :: proc() -> string { return d2(1) if d3(1) else d2(2); }
+g9_35 :: proc() { _ = d3(1) if d2(2) else 1; }
+g9_36 :: proc() { _ = d2(1) or_else 2; }
+g9_37 :: proc() { if (d2(1)) { } }
+g9_38 :: proc() { for (d3(1)) { } }
+g9_39 :: proc() { switch (d2(1)) { case 1: } }
+h1_41 :: proc() { _ = d2; }
+h1_42 :: proc() { _ = [2]int{d2(1), 1}; }
+h1_43 :: proc() { _ = &d2(1); }
+h1_44 :: proc() { _ = move(d3(1)); }
+h1_45 :: proc() { _ = d3(1).d.x; }
+h1_46 :: proc() { _ = V.x; }
+h1_47 :: proc() { _ = V.x(1); }
+main :: proc() { }

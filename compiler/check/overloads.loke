@@ -270,6 +270,13 @@ impl Checker {
 
 	@(private)
 	refuse_misfits :: proc(self: inout, span: source.Span, described: string, all: []Candidate, written: []Written) -> Refused {
+		foreach (argument in written) {
+			if (argument.node != program.Node_Id(0) && self.has_refused_part(self.here.body.node(argument.node).type)) { return {}; }
+		}
+		foreach (one in all) {
+			misfit := one.misfit.clone() or_else continue;
+			if (case .argument(_, wanted, _) = misfit) { if (self.has_refused_part(wanted)) { return {}; } }
+		}
 		if (all.len() == 1) {
 			// One alone says of an `inout` argument what it says where it is called by its name.
 			if (case .some(misfit) = all[0].misfit) {

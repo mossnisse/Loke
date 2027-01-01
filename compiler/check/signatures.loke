@@ -39,6 +39,8 @@ impl Checker {
 	// names stand for in reach.
 	signature :: proc(self: inout, id: program.Symbol_Id, literal: syntax.Procedure) -> Checked((type: program.Type_Id, parameters: program.Range)) {
 		signature := self.tree().expr(literal.signature).as(.signature) or_else return .err({});
+		// The lengths in its types are of nodes.
+		self.here.body = program.new_body(id, self.tree().expr_span(literal.signature));
 		refused := false;
 		outer := self.here.locals.len();
 		known := self.signature_start(&signature, self.here.convention, self.literal_span(id), inout refused);
@@ -98,9 +100,6 @@ impl Checker {
 				}
 				self.take(name.span, of, {of.mode, written, fallback}, inout taken) or_return;
 			}
-		}
-		if (known.result != program.Type_Id(0) && self.program.type(self.program.underlying(known.result)) == .missing) {
-			return .err(self.lacks(self.program.symbol(id).span, "a result of a type that is not known"));
 		}
 		if (literal.body != syntax.Stmt_Id(0) && self.needs_contract(known.result, known.inout)) { known.contract = id; }
 		if (taken.repeats) {

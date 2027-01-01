@@ -360,6 +360,8 @@ impl Machine {
 
 	binary :: proc(self: inout, node: program.Node, op: syntax.Kind, at: u32, left, right: program.Node_Id) -> Run(Held) {
 		if (op == .In) {
+			held := self.node(right).type;
+			if (self.bodies.current().type(held).as(.range) != .none) { return .err(self.lacks(node.span, "a range at compile time")); }
 			key := self.expression(left) or_return;
 			of := self.place(right, true) or_return;
 			found := self.find(&of, &key) or_return;

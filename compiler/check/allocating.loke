@@ -37,7 +37,7 @@ impl Checker {
 		}
 		if (!is_map && passed.len() > 0 && self.here.body.node(passed[0]).type == program.INT && !self.is_zero(passed[0])) {
 			element := self.program.type(self.program.underlying(made)).as(.dynamic_array) or_else made;
-			if (!self.program.has_zero(element)) { return .err(self.lacks(span, "a length of elements without a zero")); }
+			self.has_zero_value(element, self.here.body.node(passed[0]).span, "a `make` length") or_return;
 		}
 		held := self.or_allocation_error(made, call.which == .Try_Make, span) or_return;
 		return self.supplied(call, passed[:], held);

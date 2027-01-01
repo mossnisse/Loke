@@ -57,9 +57,14 @@ impl Checker {
 	handed :: proc(self: inout, id: program.Node_Id, site: Copy_Site, returned: bool) -> Checked(program.Node_Id) {
 		node := self.here.body.node(id);
 		if (case .symbol(symbol) = node.form) {
-			if (returned && self.program.is_managed(node.type) && self.program.is_owned(symbol) && self.is_returned_once(symbol)) {
-				self.here.hands_over = true;
-				return self.here.body.wrap(id, node.type, .move({id, .Return}));
+			if (returned && self.program.is_managed(node.type) && self.program.is_owned(symbol)) {
+				use := self.returned_use(symbol);
+				// `lokec` asks again once the whole value is checked.
+				if (use == .Either) { _ = self.lacks(node.span, "a key with the name of what is returned"); }
+				if (use == .Field) {
+					self.here.hands_over = true;
+					return self.here.body.wrap(id, node.type, .move({id, .Return}));
+				}
 			}
 		}
 		return self.taken(id, site);
@@ -127,70 +132,5 @@ impl Checker {
 			foreach (at in 0 ..< int(known.members.count)) { self.copies(self.program.type_of(self.program.fields(held)[at])); }
 		case:
 		}
-	}
-
-	// Whether what a `return` returns names `symbol` once.
-	is_returned_once :: proc(self: inout, symbol: program.Symbol_Id) -> bool {
-		if (self.here.returned == syntax.Expr_Id(0) || symbol == program.Symbol_Id(0)) { return false; }
-		name := self.program.name_of(symbol).copy();
-		return self.names_in(self.here.returned, name) == 1;
-	}
-
-	// How often the syntax `id` has `name` as a name of its own, and not as that of a field.
-	names_in :: proc(self: inout, id: syntax.Expr_Id, name: string_view) -> int {
-		if (id == syntax.Expr_Id(0)) { return 0; }
-		if (self.tree().expr(id).as(.name) != .none) { return 1 if self.text(self.tree().expr_span(id)) == name else 0; }
-		count := 0;
-		if (case .composite(written, elements) = self.tree().expr(id)) {
-			foreach (at in 0 ..< int(elements.count)) {
-				element := syntax.part(self.tree().elements[:], elements)[at];
-				count += self.names_in(element.value, name);
-				if (element.key == syntax.Expr_Id(0)) { continue; }
-				in_key := self.names_in(element.key, name);
-				// A bare name is a field's in a record, and a value in any other literal.
-				if (in_key > 0 && self.tree().expr(element.key).as(.name) != .none) {
-					switch (self.tree().expr(written)) {
-					case .array, .dynamic_array, .map, .slice_type:
-					case:
-						_ = self.lacks(self.tree().expr_span(element.key), "a key with the name of what is returned");
-						in_key = 0;
-					}
-				}
-				count += in_key;
-			}
-			return count;
-		}
-		foreach (child in values_in(self.tree(), id)) { count += self.names_in(child, name); }
-		return count;
-	}
-
-}
-
-// The expressions that the value `id` is made of, but for a literal in braces.
-@(private)
-values_in :: proc(tree: ^syntax.Tree, id: syntax.Expr_Id) -> [dynamic]syntax.Expr_Id {
-	switch (tree.expr(id)) {
-	case .selector(operand, _):       return {operand};
-	case .slice(_, operand, low, high): return {operand, low, high};
-	case .dereference(operand, _):    return {operand};
-	case .or_return(operand, _, failure): return {operand, failure};
-	case .unary(_, _, operand):       return {operand};
-	case .binary(_, _, left, right):  return {left, right};
-	case .range(_, _, low, high):     return {low, high};
-	case .or_else(value, fallback):   return {value, fallback};
-	case .or_else_exit(value, exit):
-		returned := tree.stmt(exit).as(.return) or_else return {value};
-		return {value, returned.value};
-	case .conditional(then, condition, otherwise): return {then, condition, otherwise};
-	case .move(operand): return {operand};
-	case .index(operand, indices):
-		parts := [dynamic]syntax.Expr_Id{operand};
-		foreach (index in tree.expr_list(indices)) { parts.append(index); }
-		return parts;
-	case .call(callee, arguments):
-		parts := [dynamic]syntax.Expr_Id{callee};
-		foreach (argument in syntax.part(tree.arguments[:], arguments)) { parts.append(argument.value); }
-		return parts;
-	case: return {};
 	}
 }
