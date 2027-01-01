@@ -77,15 +77,17 @@ impl Checker {
 	// Follows what a value of the type `id` holds.
 	@(private)
 	walk_parts :: proc(self: inout, id: program.Type_Id, walk: inout Walk) {
-		if (walk.seen.find(id) != .none) { return; }
 		foreach (met, at in walk.path.clone().indexed()) {
 			if (met != id) { continue; }
 			cycle: [dynamic]program.Type_Id = {};
 			cycle.append(..walk.path[at:]);
 			foreach (held in cycle) { if (!slice.contains(walk.endless[:], held)) { walk.endless.append(held); } }
-			walk.cycles.append(move(cycle));
+			// That it holds itself is said once, however many ways it does.
+			if (walk.seen.find(id) == .none) { walk.cycles.append(move(cycle)); }
+			walk.seen[id] = true;
 			return;
 		}
+		if (walk.seen.find(id) != .none) { return; }
 		parts: [dynamic]program.Type_Id = {};
 		if (case .array(element, _) = self.program.type(id)) { parts.append(element); } else {
 			known := self.program.nominal(id) or_else return;

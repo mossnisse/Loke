@@ -1,0 +1,8 @@
+L0364
+@4:1
+`Node` contains itself by value: Node -> [2]Node -> Node
+an owned value of its own type is held through a box, as in `Option(Box(Node))`
+L0364
+@5:1
+`First` contains itself by value: First -> First
+an owned value of its own type is held through a box, as in `Option(Box(First))`

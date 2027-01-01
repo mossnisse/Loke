@@ -1,0 +1,10 @@
+package main;
+
+import "core:fmt";
+
+// What is printed is wanted as a view of something that prints itself.
+main :: proc() {
+	fmt.println(nil);
+	fmt.println(.red);
+	fmt.println({});
+}

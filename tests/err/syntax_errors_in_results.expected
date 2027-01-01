@@ -1,0 +1,10 @@
+L0211
+@4:14
+expected `(` to open the parameter list
+a procedure is written `proc(...) -> Result { ... }`
+L0254
+@4:16
+a record type has at least one field
+L0315
+@4:21
+unknown name `missing`

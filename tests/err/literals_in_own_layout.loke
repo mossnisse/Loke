@@ -1,0 +1,16 @@
+package main;
+
+// A literal asks how large its type is, which a name in that type cannot wait for.
+Origin :: Point{};
+Point :: struct { from: Origin }
+
+Listed :: struct { all: [dynamic]Empty }
+Empty :: Listed{};
+
+// What is spread into a conversion to a type with an error is checked.
+Broken :: struct { part: missing }
+
+main :: proc() {
+	Broken(..absent);
+	Broken(1, absent);
+}

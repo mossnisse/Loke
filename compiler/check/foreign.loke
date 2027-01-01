@@ -94,6 +94,7 @@ impl Checker {
 			if (self.foreign_convention(text) == "") { self.here.convention = self.program.names.intern(text); }
 		}
 		if (case .procedure(literal) = self.declared_value(site)) { return self.settle_procedure(id, literal); }
+		if (tree.damaged) { return .err(self.lacks(tree.stmt_span(site.statement), DAMAGED_BLOCK)); }
 		declaration := tree.stmt(site.statement).as(.declaration) or_else return .err({});
 		if (declaration.constant) {
 			if (self.declared_value(site).as(.signature) != .none) { return .err({}); }
@@ -103,7 +104,7 @@ impl Checker {
 		}
 		if (declaration.values.count > 0 || declaration.storage != .Automatic) { return .err({}); }
 		held := self.written_type(declaration.type) or_return;
-		if (tree.damaged) { self.leave_unchecked(DAMAGED_BLOCK); } else { self.foreign_part(held, "global", tree.stmt_span(site.statement)); }
+		self.foreign_part(held, "global", tree.stmt_span(site.statement));
 		self.program.settle(id, .variable(held));
 		return;
 	}

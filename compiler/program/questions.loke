@@ -297,7 +297,7 @@ impl Program {
 	is_owned :: proc(self: ^, id: Symbol_Id) -> bool {
 		symbol := self.symbol(id);
 		switch (symbol.meaning) {
-		case .variable:         return symbol.place != .file && symbol.storage == .Automatic;
+		case .variable, .refused: return symbol.place != .file && symbol.storage == .Automatic;
 		case .binding(known):   return known.how == .Owned;
 		case .parameter(known): return known.mode == .Move;
 		case:                   return false;

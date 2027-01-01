@@ -112,7 +112,10 @@ impl Checker {
 			held := self.written_type(element) or_return;
 			if (length == syntax.Expr_Id(0)) { return .err(self.refuse(span, "L0384", "`[?]T` takes its length from a composite literal, so it is not a type on its own")); }
 			reported, at := self.reports.entries.len(), self.tree().expr_span(length);
+			// The types in it have errors of their own.
+			around := exchange(inout self.here.written, {});
 			counted := self.count(length, "an array length", "L0384");
+			self.here.written = around;
 			if (counted.as(.err) != .none && self.has_reported(reported) && self.reports.entries[reported].span == at && self.names_type(length)) {
 				self.reports.note({}, "a map is written `map[Key]Value`");
 			}
@@ -130,6 +133,8 @@ impl Checker {
 			keys, values := found or_return, self.written_type(value) or_return;
 			return self.map_type(span, keys, values);
 		case .distinct(of):
+			// To `lokec` it is a type all the same where the parser found none for it to be.
+			if (self.tree().is_mistaken(of)) { return .err(self.lacks(span, "what a syntax error leaves of a distinct type")); }
 			// Each that is written in place is another type.
 			held := self.wrapped(span, of) or_return;
 			place: program.Place = .within(self.here.within) if self.here.within != program.Symbol_Id(0) else .body;
@@ -152,12 +157,15 @@ impl Checker {
 		case .generic(name):
 			// What it stands for in an instance.
 			symbol := self.found(name);
-			if (symbol == program.Symbol_Id(0)) { return .err(self.refuse(span, "L0437", source.say("`$", self.text(name), "` is not bound here"))); }
-			return self.denoted(self.program.symbol(symbol).meaning);
+			held := self.denoted(self.program.symbol(symbol).meaning);
+			if (held == program.Type_Id(0)) { return .err(self.refuse(span, "L0437", source.say("`$", self.text(name), "` is not bound here"))); }
+			return held;
 		case .call(callee, arguments):
 			if (case .some(name) = self.builtin_type(callee)) { return self.applied_builtin(span, name, arguments); }
 			return self.applied_type(span, callee, arguments);
 		case .struct, .union, .enum, .interface: return .err(self.lacks(span, "a declaration of a type in place"));
+		// The parser said what is wrong.
+		case .error, .missing: return .err({});
 		case: return .err(self.lacks(span, "this kind of type"));
 		}
 	}
@@ -462,6 +470,7 @@ impl Checker {
 		case .call(callee, _): return self.builtin_type(callee) != .none || self.template_at(callee) != program.Symbol_Id(0);
 		case .name, .selector:
 			symbol := self.named(id) or_else return false;
+			if (self.site(symbol) == .none && self.program.symbol(symbol).meaning == .unsettled) { return false; }
 			meaning := self.known(symbol, self.tree().expr_span(id)) or_else return false;
 			return self.denoted(meaning) != program.Type_Id(0);
 		case: return false;

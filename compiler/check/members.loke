@@ -19,6 +19,8 @@ impl Checker {
 		declared := self.program.package(id).declared.clone();
 		tree, block, owner := u32(0), syntax.Stmt_Id(0), program.Type_Id(0);
 		why := program.Name_Id(0);
+		// The names of fields that a member was refused for, which another of the name is said to be after.
+		given: [dynamic](owner: program.Type_Id, name: program.Name_Id) = {};
 		foreach (member, at in declared.indexed()) {
 			if (self.program.symbol(member).place.as(.member) == .none || self.program.symbol(member).meaning != .unsettled) { continue; }
 			site := self.site(member) or_else continue;
@@ -34,7 +36,7 @@ impl Checker {
 					self.program.settle(member, .unported({why, false}));
 					self.unplaced[self.program.symbol(member).name] = true;
 				}
-			} else if (!self.place_member(member, owner)) {
+			} else if (!self.place_member(member, owner, inout given)) {
 				// A value is checked all the same, as what no name reaches.
 				if (self.defines(member)) {
 					self.program.packages[int(id)].declared[at] = program.Symbol_Id(0);
@@ -111,11 +113,14 @@ impl Checker {
 
 	// Whether the type `owner` takes `id` for a member, or has one of that name already.
 	@(private)
-	place_member :: proc(self: inout, id: program.Symbol_Id, owner: program.Type_Id) -> bool {
+	place_member :: proc(self: inout, id: program.Symbol_Id, owner: program.Type_Id, given: inout [dynamic](owner: program.Type_Id, name: program.Name_Id)) -> bool {
 		member := self.program.symbol(id);
 		is_own := (self.program.nominal(owner) or_else {}).symbol;
 		home := program.Package_Id(0) if is_own != program.Symbol_Id(0) && self.program.symbol(is_own).package == member.package else member.package;
 		clash := self.clash_of(owner, home, member.name);
+		if (clash == "field") {
+			if (slice.contains(given[:], {owner, member.name})) { clash = "member"; } else { given.append({owner, member.name}); }
+		}
 		if (clash != "") {
 			_ = self.refuse(member.span, "L0409", source.say("`", self.program.type_name(owner), "` already has a ", clash, " `", self.program.names.text(member.name), "`"));
 			return false;

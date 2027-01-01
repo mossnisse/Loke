@@ -14,19 +14,23 @@ import "core:strings";
 Taken :: struct { symbols: [dynamic]program.Symbol_Id, types: [dynamic]program.Parameter_Type, defaults: [dynamic]Default, refused: bool }
 
 impl Checker {
+	// What is wrong with how the procedure `literal` at `span` is declared, whatever its signature says.
+	check_shape :: proc(self: inout, span: source.Span, literal: ^syntax.Procedure) {
+		if (literal.body == syntax.Stmt_Id(0)) {
+			_ = self.refuse(span, "L0630", "only a foreign declaration ends with `---`; a procedure declared here needs a body");
+		} else if (literal.conditions.count > 0 && !has_generic_parameter(self.tree(), literal.signature)) {
+			condition := self.tree().expr_list(literal.conditions)[0];
+			_ = self.refuse(self.tree().expr_span(condition), "L0433", "a `where` clause needs a generic parameter in scope; use `if` or `assert` for a runtime precondition");
+		}
+	}
+
 	settle_procedure :: proc(self: inout, id: program.Symbol_Id, literal: syntax.Procedure) -> Status(Refused) {
 		span := self.program.symbol(id).span;
 		if (literal.captures.count > 0) { return .err(self.lacks(span, "a procedure with captures")); }
 		is_foreign := self.here.convention != program.Name_Id(0);
 		bodiless := literal.body == syntax.Stmt_Id(0);
-		if (bodiless && !is_foreign) {
-			_ = self.refuse(self.literal_span(id), "L0630", "only a foreign declaration ends with `---`; a procedure declared here needs a body");
-		}
+		if (!bodiless || !is_foreign) { self.check_shape(self.literal_span(id), &literal); }
 		if (has_generic_parameter(self.tree(), literal.signature)) { return self.settle_template(id, literal.signature); }
-		if (literal.conditions.count > 0 && !bodiless) {
-			condition := self.tree().expr_list(literal.conditions)[0];
-			_ = self.refuse(self.tree().expr_span(condition), "L0433", "a `where` clause needs a generic parameter in scope; use `if` or `assert` for a runtime precondition");
-		}
 		if (is_foreign && !bodiless || literal.conditions.count > 0) { self.bodies[id] = .skipped; }
 		reported := self.reports.entries.len();
 		first, taken := self.here.locals.len(), Taken{};
@@ -254,6 +258,7 @@ impl Checker {
 		known := program.Signature{convention = convention};
 		if (signature.result != 0) {
 			written := self.tree().results[int(signature.result)];
+			if (self.tree().is_mistaken(written.type)) { _ = self.lacks(span, "what a syntax error leaves of a result"); }
 			if (written.form != .Diverges) { known.result = or_refused(self.written_type(written.type), inout known.refused); }
 			refused = refused || known.refused;
 			known.inout = written.form == .Inout;

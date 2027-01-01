@@ -85,7 +85,7 @@ impl Checker {
 			case .Payload:       return {true, false, .Payload};
 			}
 		case .constant: return {false, false, .Constant};
-		case:           return {false, false, .Value};
+		case:           return WRITABLE if self.is_variable(symbol) else {false, false, .Value};
 		}
 	}
 
@@ -117,15 +117,17 @@ impl Checker {
 	/// The same of what `node` is to be, for the reason `bar`.
 	refuse_write_of :: proc(self: inout, node: program.Node, bar: Bar, what: string_view) -> Refused {
 		text := self.text(node.span).copy();
-		switch (bar) {
+		named := node.form.as(.symbol) or_else program.Symbol_Id(0);
+		// What another name is given to by `::` is a constant, a type too.
+		if (node.form.as(.denoted) != .none) { named = self.named(node.syntax) or_else program.Symbol_Id(0); }
+		is_constant := self.program.symbol(named).meaning.as(.constant) != .none;
+		switch (Bar.Constant if is_constant else bar) {
 		case .Constant:
 			refused := self.refuse(node.span, "L0358", source.say("a constant cannot be ", what));
-			if (case .symbol(named) = node.form) {
-				symbol := self.program.symbol(named);
-				if (symbol.meaning.as(.constant) != .none && symbol.package == self.here.package) {
-					name := self.program.names.text(symbol.name);
-					self.reports.note(symbol.span, source.say("`::` declares `", name, "` a constant here; a variable is declared by `", name, " := value;`"));
-				}
+			symbol := self.program.symbol(named);
+			if (is_constant && symbol.package == self.here.package) {
+				name := self.program.names.text(symbol.name);
+				self.reports.note(symbol.span, source.say("`::` declares `", name, "` a constant here; a variable is declared by `", name, " := value;`"));
 			}
 			return refused;
 		case .Parameter:
@@ -149,12 +151,10 @@ impl Checker {
 		));
 		case .Temporary: return self.refuse(node.span, "L0359", source.say("a temporary value cannot be ", what));
 		case .Value, .None:
-			named := "this expression";
-			if (case .type(denoted) = self.program.values[int(node.value)]) { named = source.say("the type `", self.program.type_name(denoted), "`"); }
-			if (case .symbol(symbol) = node.form) {
-				if (self.program.symbol(symbol).meaning.as(.procedure) != .none) { named = source.say("the procedure `", self.program.name_of(symbol), "`"); }
-			}
-			return self.refuse(node.span, "L0359", source.say(named, " cannot be ", what));
+			called := "this expression";
+			if (case .type(denoted) = self.program.values[int(node.value)]) { called = source.say("the type `", self.program.type_name(denoted), "`"); }
+			if (self.program.symbol(named).meaning.as(.procedure) != .none) { called = source.say("the procedure `", self.program.name_of(named), "`"); }
+			return self.refuse(node.span, "L0359", source.say(called, " cannot be ", what));
 		}
 	}
 

@@ -24,6 +24,7 @@ impl Checker {
 		gap := self.program.gap_in(target);
 		if (gap != program.Name_Id(0)) { return .err(self.depends(gap)); }
 		self.is_usable(target, node.span) or_return;
+		_ = self.can_be_measured(target, node.span) or_return;
 		self.copies(target);
 		own := self.program.type(self.program.underlying(target));
 		if (listed.len() == 0) {

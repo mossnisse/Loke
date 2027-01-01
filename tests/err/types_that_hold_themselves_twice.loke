@@ -1,0 +1,8 @@
+package main;
+
+// That a type holds itself is said once, however many ways it does.
+Node :: struct { next: [2]Node, other: Node }
+First :: struct { itself: First, second: Second }
+Second :: struct { first: First }
+
+main :: proc() {}

@@ -1,0 +1,12 @@
+L0378
+@9:14
+`type` is compile-time only and cannot be stored in a variable
+a type is given a name by `Name :: ...;`
+L0378
+@10:14
+`type` is compile-time only and cannot be stored in a variable
+a type is given a name by `Name :: ...;`
+L0378
+@10:23
+`type` is compile-time only and cannot be stored in a variable
+a type is given a name by `Name :: ...;`

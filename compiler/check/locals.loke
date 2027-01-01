@@ -146,6 +146,7 @@ impl Checker {
 	// Refuses a variable of type `held` that lasts and is written without a value, which is then its zero,
 	// where there is none. It is a variable of that type even so.
 	lasts_as_zero :: proc(self: inout, held: program.Type_Id, span: source.Span) -> Status(Refused) {
+		if (self.program.waits(held)) { return .err(self.lacks(span, OWN_DEFINITION)); }
 		if (self.program.has_zero(held)) { return; }
 		gap := self.program.gap_in(held);
 		if (gap != program.Name_Id(0)) { return .err(self.depends(gap)); }

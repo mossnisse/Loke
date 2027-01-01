@@ -101,6 +101,17 @@ impl Checker {
 		return;
 	}
 
+	// The same of the `arguments` of a conversion or of a variant, which is not made of each variant of
+	// a union yet.
+	check_what_is_spread :: proc(self: inout, arguments: syntax.Range) -> Status(Refused) {
+		written := self.written_arguments(arguments);
+		self.check_spread(inout written) or_return;
+		foreach (argument in written) {
+			if (argument.node != program.Node_Id(0) && self.program.is_union(self.here.body.node(argument.node).type)) { return .err(self.lacks(argument.span, "a conversion of each variant of a union")); }
+		}
+		return;
+	}
+
 	// The call of what `symbol` is, which the callee names.
 	@(private)
 	call_of :: proc(self: inout, node: program.Node, at: Naming, symbol: program.Symbol_Id, written: inout [dynamic]Written) -> Checked(program.Node_Id) {

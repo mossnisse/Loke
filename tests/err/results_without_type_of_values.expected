@@ -1,0 +1,12 @@
+L0306
+@3:25
+unknown type `missing`
+L0309
+@12:11
+this expression produces no value
+L0309
+@13:20
+this expression produces no value
+L0500
+@15:11
+`holder` cannot be used here: it has no value yet

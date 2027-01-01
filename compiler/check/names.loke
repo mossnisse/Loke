@@ -38,7 +38,7 @@ impl Checker {
 		found := self.found(span);
 		if (found != program.Symbol_Id(0)) { return found; }
 		if (case .some(why) = self.unsaid(span)) { return .err(self.lacks(span, why)); }
-		if (self.is_left_out(span)) { return .err({}); }
+		if (wanted == .Value && self.is_left_out(span)) { return .err({}); }
 		text := self.text(span);
 		switch (wanted) {
 		case .Value:

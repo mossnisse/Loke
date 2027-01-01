@@ -272,8 +272,9 @@ impl Machine {
 				self.step(node.span) or_return;
 				if (case .some(place) = self.frames[self.frames.len() - 1].locals.find(symbol)) { return .ok(place^.clone()); }
 				name := self.name(symbol);
-				if (self.bodies.current().symbol(symbol).meaning.as(.procedure) != .none) { return .err(self.lacks(node.span, "a procedure as a value at compile time")); }
-				if (self.bodies.current().symbol(symbol).meaning.as(.variable) == .none) {
+				meaning := self.bodies.current().symbol(symbol).meaning;
+				if (meaning.as(.procedure) != .none) { return .err(self.lacks(node.span, "a procedure as a value at compile time")); }
+				if (meaning.as(.variable) == .none && meaning.as(.binding) == .none) {
 					return .err(self.fail(node.span, "L0341", source.say("`", name, "` ", "has no compile-time value" if reads else "is not compile-time storage")));
 				}
 				use := "read" if reads else "used";

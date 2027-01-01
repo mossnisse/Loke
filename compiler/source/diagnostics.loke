@@ -88,9 +88,9 @@ impl Diagnostics {
 		return last.file == span.file && last.lo >= span.lo && last.hi <= span.hi;
 	}
 
-	/// Whether something was reported of what is at `span`.
-	are_at :: proc(self: ^, span: Span) -> bool {
-		foreach (entry in self.entries) { if (entry.span == span) { return true; } }
+	/// Whether something but a `besides` was reported of what is at `span`.
+	are_at :: proc(self: ^, span: Span, besides: string_view) -> bool {
+		foreach (entry in self.entries) { if (entry.span == span && entry.code != besides) { return true; } }
 		return false;
 	}
 

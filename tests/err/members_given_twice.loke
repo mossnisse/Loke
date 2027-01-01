@@ -1,0 +1,24 @@
+package main;
+
+Point :: struct { x: int }
+
+// The field takes the name, and the members of that name are after the first of them all the same.
+impl Point {
+	x :: 1;
+	x :: proc() {}
+}
+
+impl Point {
+	x :: 2;
+}
+
+Colour :: enum { red }
+
+impl Colour {
+	from_int :: 1;
+	red :: 1;
+	from_int :: 2;
+	red :: 2;
+}
+
+main :: proc() {}

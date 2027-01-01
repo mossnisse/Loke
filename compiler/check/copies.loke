@@ -34,7 +34,11 @@ impl Checker {
 			self.here.body.nodes[int(id)].form = .convert(copied);
 			return id;
 		}
-		if (!self.is_place(id)) { return id; }
+		if (self.is_typeless(id)) {
+			// A variable without a type passes for one of what is wanted, which only these copy.
+			copies := site == .Binding || site == .Assignment || site == .Variadic;
+			if (!copies || !self.is_variable(self.here.body.named(id))) { return id; }
+		} else if (!self.is_place(id)) { return id; }
 		node := self.here.body.node(id);
 		if (self.program.is_only_moved(node.type)) {
 			if (site == .Return) { self.refuse_borrowed_result(id); } else { self.refuse_copy(id, node.span, node.type, source.say("this ", site_text(site), " cannot copy it")); }
@@ -50,9 +54,14 @@ impl Checker {
 
 	/// The value `id` for something of type `held` that keeps it, and that is `returned`.
 	kept :: proc(self: inout, id: syntax.Expr_Id, held: program.Type_Id, purpose: Purpose, site: Copy_Site, returned := false) -> Checked(program.Node_Id) {
-		node := self.expression(id, held) or_return;
-		node = self.value_into(node, held, purpose) or_return;
-		return self.handed(node, site, returned);
+		given := self.expression(id, held) or_return;
+		made := self.value_into(given, held, purpose);
+		if (case .ok(node) = made) { return self.handed(node, site, returned); }
+		// That what it is given is no value of such a type does not say that it has no copy.
+		if ((site == .Binding || site == .Assignment) && self.is_place(given) && self.program.is_only_moved(held)) {
+			self.refuse_copy(given, self.here.body.node(given).span, held, source.say("this ", site_text(site), " cannot copy it"));
+		}
+		return made;
 	}
 
 	/// The value `id` as what keeps it has it. One that is `returned` takes a local that it names
