@@ -79,6 +79,9 @@ impl Program {
 		}
 	}
 
+	/// The members of the type `id`, and of a range, which is no record, its fields.
+	members_or_fields :: proc(self: ^, id: Type_Id) -> []Symbol_Id { return self.fields(id) if self.type(id).as(.range) != .none else self.members(id); }
+
 	/// What the field of a record, or the element of an array or a vector, at `index` is.
 	part_type :: proc(self: ^, id: Type_Id, index: int) -> Type_Id {
 		own := self.underlying(id);

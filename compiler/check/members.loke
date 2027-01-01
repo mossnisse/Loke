@@ -155,9 +155,9 @@ impl Checker {
 		return found;
 	}
 
-	// Every procedure that a type has as `name`, which is asked for at `span`, where the package here looks, those of a group one by
-	// one, of which a value is called on only what are `methods`. A member that is no procedure is there
-	// alone.
+	// Every procedure that a type has as `name`, which is asked for at `span`, where the package here looks,
+	// those of a group one by one, of which a value is called on only what are `methods`. A member that is no
+	// procedure is there alone.
 	members_called :: proc(self: inout, span: source.Span, owner: program.Type_Id, name: program.Name_Id, methods: bool) -> Checked(syntax.Range) {
 		found: [dynamic]program.Symbol_Id = {};
 		supplied := self.supplied_member(owner, name, span) or_return;

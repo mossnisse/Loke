@@ -115,11 +115,14 @@ impl Checker {
 			if (declaration.type != syntax.Expr_Id(0)) { self.written_with(&declaration, span) or_return; }
 			return .err(self.refuse_lasting_via(self.tree().expr_span(declaration.via), "file-scope storage"));
 		}
-		if (declaration.values.count == 0 && !declaration.constant && declaration.type != syntax.Expr_Id(0)) { return self.settle_zero(id, &declaration, span); }
+		if (declaration.values.count == 0) {
+			// What is wrong with all of them is said at the first.
+			if (site.name == 0) { self.may_lack_value(span, &declaration) or_return; }
+			return .err({}) if declaration.constant || declaration.type == syntax.Expr_Id(0) else self.settle_zero(id, &declaration, span);
+		}
 		if (declaration.values.count != declaration.names.count) {
-			if (declaration.constant || declaration.values.count == 0) { return .err(self.lacks(span, "a declaration without a value for each name")); }
-			if (declaration.values.count == 1) { return self.settle_parts(id, &site, declaration); }
-			if (site.name == 0) { self.refuse_count(span, declaration, self.tree().is_mistaken_stmt(site.statement)); }
+			if (declaration.values.count == 1) { return self.settle_parts(&site, declaration); }
+			if (site.name == 0) { self.refuse_count(span, &declaration, self.tree().is_mistaken_stmt(site.statement)); }
 			if (site.name >= declaration.values.count) { return .err({}); }
 		}
 		value := self.tree().expr_list(declaration.values)[int(site.name)];
@@ -183,7 +186,6 @@ impl Checker {
 	}
 
 	// Keeps the finished body here as that of `id`.
-	@(private)
 	keep_body :: proc(self: inout, id: program.Symbol_Id) {
 		self.program.add_body(exchange(inout self.here.body, {}));
 		self.bodies[id] = .clean(self.program.bodies.len() - 1);

@@ -43,7 +43,7 @@ impl Emitter {
 	statement :: proc(self: inout, id: program.Statement_Id) {
 		switch (self.body().statements[int(id)]) {
 		case .missing:
-		case .define(symbols, _):
+		case .define(symbols, _, _):
 			foreach (symbol in syntax.part(self.body().locals[:], symbols)) { if (self.program.symbol(symbol).storage != .Automatic) { self.lacks("a variable that lasts"); } }
 		case .expanded: self.lacks("an expanded `foreach`");
 		case .declare_via: self.lacks("a declaration with `via`");

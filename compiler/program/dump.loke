@@ -374,7 +374,7 @@ impl Dump {
 				self.provider(body, via, value);
 				self.stored(body, value);
 			}
-		case .define(symbols, values):
+		case .define(symbols, values, _):
 			foreach (known in syntax.part(body.locals[:], symbols)) { self.local(body, known); }
 			foreach (value in body.nodes_in(values)) { self.node(body, value); }
 		case .declare_parts(symbols, value):
@@ -383,8 +383,10 @@ impl Dump {
 		case .assign_parts(targets, value):
 			foreach (target in body.nodes_in(targets)) { self.target(body, target); }
 			self.node(body, value);
-		case .assign(_, _, targets, values):
+		case .assign(op, _, targets, values):
 			foreach (target in body.nodes_in(targets)) { self.target(body, target); }
+			// A view of joined text is assigned as one that is written, which reads it once more.
+			if (op != .Assign && self.program.is_class(body.node(body.nodes_in(targets)[0]).type, .String_View)) { self.node(body, body.nodes_in(targets)[0]); }
 			foreach (value, at in body.nodes_in(values).indexed()) {
 				if (at < int(targets.count)) {
 					via := body.provider_of(body.root_symbol(body.nodes_in(targets)[at]));

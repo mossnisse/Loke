@@ -109,7 +109,12 @@ impl Checker {
 	/// other call.
 	variant_called :: proc(self: inout, node: program.Node, callee: syntax.Expr_Id, arguments: syntax.Range, expected: program.Type_Id) -> Option(Checked(program.Node_Id)) {
 		operand, member := self.tree().expr(callee).as(.selector) or_else return .none;
-		if (self.text(member) == "") { return .none; }
+		if (self.text(member) == "") {
+			if (operand != syntax.Expr_Id(0) || expected == program.Type_Id(0) || self.program.is_broken(expected)) { return .none; }
+			span := self.tree().expr_span(callee);
+			of := self.unnamed({span = span, syntax = callee}, operand, expected) or_else return .none;
+			return .some(.err(self.refuse_called({callee = callee, span = span, member = member}, of, int(arguments.count))));
+		}
 		owner, mentioned := expected, self.here.body.mentions.len();
 		if (operand != syntax.Expr_Id(0)) {
 			if (self.package_at(operand) != .none || !self.names_type(operand)) { return .none; }

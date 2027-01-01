@@ -155,7 +155,8 @@ impl Checker {
 
 	// The type that `symbol` stands for where it is written at `span`.
 	type_called :: proc(self: inout, span: source.Span, symbol: program.Symbol_Id) -> Checked(program.Type_Id) {
-		// Nothing more is asked of a procedure, whose own signature may be what names it.
+		// Nothing more is asked of a variable or a procedure, whose own type may be what names it.
+		if (!self.is_constant(symbol)) { return .err(self.refuse_as_type(span, "a variable")); }
 		if (self.is_plain_procedure(symbol)) { return .err(self.refuse_as_type(span, "a procedure")); }
 		meaning := self.known(symbol, span) or_return;
 		if (meaning == .refused) { return .err({}); }
@@ -180,7 +181,7 @@ impl Checker {
 	refuse_type :: proc(self: inout, span: source.Span, meaning: program.Meaning) -> Refused {
 		what := "";
 		switch (meaning) {
-		case .variable:          what = "a variable";
+		case .variable, .binding: what = "a variable";
 		case .parameter:         what = "a parameter";
 		case .procedure, .group, .builtin: what = "a procedure";
 		case .package:           what = "a package";
@@ -464,6 +465,8 @@ impl Checker {
 	// The generic record that the name `id` stands for, or zero.
 	template_at :: proc(self: inout, id: syntax.Expr_Id) -> program.Symbol_Id {
 		symbol := self.named(id) or_else return program.Symbol_Id(0);
+		// The type of a variable may be what asks.
+		if (!self.is_constant(symbol)) { return program.Symbol_Id(0); }
 		meaning := self.settled(symbol, self.tree().expr_span(id)) or_else return program.Symbol_Id(0);
 		if (case .template = meaning) { return symbol if self.procedure_literal(symbol) == .none else program.Symbol_Id(0); }
 		return program.Symbol_Id(0);

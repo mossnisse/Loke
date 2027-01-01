@@ -1,0 +1,23 @@
+// What is wrong in a signature leaves its body alone, and a call of it is checked.
+package main;
+f :: proc(false: int, nil: string) { a: bool = false; true := 1; b: int = true; }
+g :: proc(a: int, a: string) { b: int = a; }
+h :: proc(a: ..int, b: string) { c: int = b; }
+i :: proc "q" (a: int, b: string) { c: int = b; }
+j :: proc "c" (a: int, b: string) { c: int = b; }
+k :: proc(a: = int, b: int) { _ = nope; }
+true: string;
+C: int : true;
+m :: proc() {
+	f(nil = "s", false = 1);
+	f(1, "s");
+	g(1, "s");
+	g("s", 1);
+	g(a = 1, a = "s");
+	h(1, "s");
+	i(1, "s");
+	i("s", 1);
+}
+foo: [2]P;
+P :: struct { x: foo }
+main :: proc() { }

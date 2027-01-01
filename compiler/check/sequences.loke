@@ -214,6 +214,7 @@ impl Checker {
 			}
 			key := self.expression(element.key, keys) or_else continue;
 			key = self.value_into(key, keys, .Key) or_else continue;
+			if (self.is_typeless(key)) { continue; }
 			value := self.element_value(element.value, values, returned) or_else continue;
 			made.append({count = 1, at = key, value = value});
 		}

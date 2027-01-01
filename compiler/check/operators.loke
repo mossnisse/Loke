@@ -153,7 +153,7 @@ impl Checker {
 				found := Option(bool).some(false) if refused else self.compared(op, first.value, second.value, met);
 				if (case .some(holds) = found) {
 					value := self.program.add_value(.boolean(holds) if !refused else .refused);
-					return self.add(node, program.UNFIXED_BOOL, .binary({op, at, operands.a, operands.b}), value);
+					return self.add(node, program.BOOL if refused else program.UNFIXED_BOOL, .binary({op, at, operands.a, operands.b}), value);
 				}
 			}
 		} else if (self.program.is_unfixed(met)) {

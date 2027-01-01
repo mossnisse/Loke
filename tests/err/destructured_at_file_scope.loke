@@ -1,0 +1,22 @@
+package main;
+
+// design.md "Destructuring": one record fills several variables at file scope, each of
+// which has its field's type, and an error of the record is said once.
+Pair :: struct { first: int, second: string }
+
+typed, by: int = Pair{1, "a"};
+short, of := 3;
+many, more, most := Pair{1, "a"};
+twice, twice := Pair{1, "a"};
+_, _ := Pair{third = 3};
+count, name := Pair{1, "a"};
+
+main :: proc() {
+	x: string = count;
+	y: int = name;
+	z := most;
+	a, b: static = Pair{2, "b"};
+	a = b;
+	c, d: thread_local = 3;
+	e, f: static int = Pair{2, "b"};
+}

@@ -28,6 +28,7 @@ impl Checker {
 			_ = self.refuse(self.tree().expr_span(condition), "L0433", "a `where` clause needs a generic parameter in scope; use `if` or `assert` for a runtime precondition");
 		}
 		if (is_foreign && !bodiless || literal.conditions.count > 0) { self.bodies[id] = .skipped; }
+		reported := self.reports.entries.len();
 		first, taken := self.here.locals.len(), Taken{};
 		found := self.signature(id, literal, inout taken);
 		known := found or_else {type = program.Type_Id(0), parameters = {}};
@@ -39,8 +40,8 @@ impl Checker {
 		signature := self.tree().expr(literal.signature).as(.signature) or_else return .err({});
 		diverges := signature.result != 0 && self.tree().results[int(signature.result)].form == .Diverges;
 		self.program.settle(id, .procedure({known.type, known.parameters, diverges}));
-		misnamed := signature.convention.is_some() && (self.program.type(known.type).as(.procedure) or_else {}).convention == program.Name_Id(0);
-		if (misnamed || taken.refused || self.program.is_broken(known.type)) { self.bodies[id] = .skipped; }
+		// With an error in it a call is still checked, and the body is not.
+		if (self.has_reported(reported) || taken.refused || self.program.is_broken(known.type)) { self.bodies[id] = .skipped; }
 		self.settle_defaults(id, &taken, first);
 		return;
 	}
@@ -93,7 +94,8 @@ impl Checker {
 				if (written == program.Type_Id(0)) {
 					found := self.inferred_default(id, &parameter) or_return;
 					written, fallback = found.type, found.value;
-					if (written == program.Type_Id(0)) {
+					if (written == program.Type_Id(0) || self.program.underlying(written) == program.TYPE) {
+						if (written != program.Type_Id(0)) { _ = self.has_storage(written, parameter.span); }
 						taken.refused = true;
 						fallback = self.program.add_value(.computed);
 						self.take_refused(&parameter, first, fallback, inout taken) or_return;
@@ -140,7 +142,9 @@ impl Checker {
 			local = self.name(span);
 			repeated := false;
 			foreach (known in taken.symbols) { repeated = repeated || self.program.symbol(known).name == local; }
-			if (repeated) { _ = self.refuse(span, "L0304", source.say("`", self.text(span), "` is already a parameter of this procedure")); } else if (!self.refuse_literal(span, span)) {
+			if (repeated) {
+				_ = self.refuse(span, "L0304", source.say("`", self.text(span), "` is already a parameter of this procedure"));
+			} else if (!self.refuse_literal(span, span)) {
 				// It may be called as what a procedure around this one has.
 				foreach (known in self.here.locals[self.here.captured:]) { if (known.name == local) { return .err(self.lacks(span, "a parameter called as a `$` name is")); } }
 			}

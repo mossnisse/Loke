@@ -5,9 +5,13 @@ import "../number";
 import "../program";
 import "../source";
 import "../syntax";
+import "core:slice";
 
 // The built-in procedures that ask about a type, or that of a value, which is not evaluated for that
 // (design.md "Built-in procedures").
+
+@(private)
+OWN_DEFINITION :: "a question about a type in its own definition";
 
 /// What is written where a type or a value may be.
 @(private)
@@ -65,7 +69,14 @@ impl Checker {
 		held := self.stored_type(written[0].value, name) or_return;
 		gap := self.program.gap_in(held);
 		if (gap != program.Name_Id(0)) { return .err(self.depends(gap)); }
-		if (self.program.waits(held)) { return .err(self.refuse_question(call.node.span, name, held) if call.which == .Offset_Of else self.refuse_measure(call.node.span, held)); }
+		if (self.program.waits(held)) {
+			if (call.which == .Offset_Of) { return .err(self.refuse_question(call.node.span, name, held)); }
+			self.refuse_measure(call.node.span, held) or_return;
+			// It counts as empty, as more would be said of it otherwise.
+			empty := self.program.add_value(.integer(number.Integer.from_u64(0)));
+			return self.supplied(call, {}, program.INT, empty);
+		}
+		if (self.unsized.len() > 0) { return .err(self.lacks(call.node.span, OWN_DEFINITION)); }
 		whole := self.program.layout(held);
 		if (whole.size > program.LARGEST_LAYOUT) { return .err(self.lacks(call.node.span, TOO_LARGE)); }
 		count := whole.size if call.which == .Size_Of else whole.align;
@@ -98,18 +109,21 @@ impl Checker {
 	// "Built-in procedures").
 	@(private)
 	refuse_question :: proc(self: inout, span: source.Span, asked: string, held: program.Type_Id) -> Refused {
-		of := self.program.unsettled_part(held) or_else return self.lacks(span, "a question about a type in its own definition");
+		of := self.program.unsettled_part(held) or_else return self.lacks(span, OWN_DEFINITION);
 		named := self.program.type_name(of);
 		return self.refuse(span, "L0364", source.say("`", asked, "` asks about `", named, "` inside the definition of `", named, "`"));
 	}
 
-	// The same of the layout of `held`, which is said of its declaration.
+	// The same of the layout of `held`, which is said of its declaration, and once.
 	@(private)
-	refuse_measure :: proc(self: inout, span: source.Span, held: program.Type_Id) -> Refused {
-		of := self.program.unsettled_part(held) or_else return self.lacks(span, "a question about a type in its own definition");
-		known := self.program.nominal(of) or_else return {};
-		if (self.program.is_enum(of)) { return self.lacks(span, "the size of an enum in its own definition"); }
-		return self.refuse(self.program.symbol(known.symbol).span, "L0364", source.say("the layout of `", self.program.type_name(of), "` is written in terms of its own layout"));
+	refuse_measure :: proc(self: inout, span: source.Span, held: program.Type_Id) -> Status(Refused) {
+		of := self.program.unsettled_part(held) or_else return .err(self.lacks(span, OWN_DEFINITION));
+		known := self.program.nominal(of) or_else return .err({});
+		if (self.program.is_enum(of)) { return .err(self.lacks(span, "the size of an enum in its own definition")); }
+		if (slice.contains(self.unsized[:], of)) { return .err(self.lacks(span, OWN_DEFINITION)); }
+		self.unsized.append(of);
+		_ = self.refuse(self.program.symbol(known.symbol).span, "L0364", source.say("the layout of `", self.program.type_name(of), "` is written in terms of its own layout"));
+		return;
 	}
 
 	// `is_copyable` and `is_union`.

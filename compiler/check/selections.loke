@@ -71,8 +71,8 @@ impl Checker {
 		return self.missing_member(node.span, of, member, syntax.Expr_Id(0), false);
 	}
 
-	/// The methods called `name`, as is written at `span`, of the value `of`, or else of what a box or a pointer there leads to, or of
-	/// the type that a constant has by default; and the node that they are called on.
+	/// The methods called `name`, as is written at `span`, of the value `of`, or else of what a box or a pointer
+	/// there leads to, or of the type that a constant has by default; and the node that they are called on.
 	methods_reached :: proc(self: inout, span: source.Span, of: program.Node_Id, name: program.Name_Id) -> Checked((of: program.Node_Id, methods: syntax.Range)) {
 		at, held := of, self.here.body.node(of).type;
 		methods := self.members_called(span, held, name, true) or_return;
@@ -140,7 +140,7 @@ impl Checker {
 		hidden := false;
 		names := "";
 		members: [dynamic]program.Symbol_Id = {};
-		members.append(..self.program.fields(own) if self.program.type(own).as(.range) != .none else self.program.members(own));
+		foreach (member in self.program.members_or_fields(own)) { members.append(member); }
 		foreach (member in members) {
 			hidden = hidden || !self.is_visible(member) || self.program.name_of(member) == "";
 			if (!self.is_visible(member)) { continue; }

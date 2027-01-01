@@ -1,0 +1,15 @@
+package main;
+
+// design.md "Constant declarations": a constant of a body that has an error of its own
+// is no variable where a type is written, and a type that takes no arguments says so.
+main :: proc() {
+	Unknown :: Missing;
+	a: Unknown;
+	b: Unknown(3);
+	Count :: -true;
+	c: [2]Count;
+	Named :: struct { n: int }
+	d: Named(int);
+	e := Named(3){};
+	foreach (at in 0..<3) { f: at; g: at(int); }
+}

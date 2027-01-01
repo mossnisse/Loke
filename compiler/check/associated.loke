@@ -76,7 +76,7 @@ impl Checker {
 		name := self.text(written).copy();
 		foreach (one in self.program.unbound) { if (one.reported && one.file == span.file && one.name == name) { return {}; } }
 		refused := self.refuse(span, "L0306", source.say("unknown type `", name, ".", self.text(member), "`: `", name, "` is not an imported package"));
-		self.note_unknown(written, .Type);
+		self.note_unknown(written, .Value);
 		return refused;
 	}
 

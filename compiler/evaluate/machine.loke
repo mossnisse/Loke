@@ -504,7 +504,7 @@ impl Machine {
 		flow := Flow.On;
 		switch (statement) {
 		case .missing:
-		case .define(symbols, _):
+		case .define(symbols, _, _):
 			foreach (symbol in syntax.part(self.body().locals[:], symbols)) {
 				switch (self.bodies.current().symbol(symbol).storage) {
 				case .Automatic:

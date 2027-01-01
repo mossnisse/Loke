@@ -12,7 +12,9 @@ import "../syntax";
 /// since each of those is asked where it runs.
 statement_is_calm :: proc(known: ^program.Program, body: ^program.Body, id: program.Statement_Id) -> bool {
 	switch (body.statements[int(id)]) {
-	case .missing, .block, .defer, .break, .continue, .define: return true;
+	case .missing, .block, .defer, .break, .continue: return true;
+	// `lokec` asks nothing of a variable that lasts.
+	case .define(_, _, lasts): return !lasts;
 	case .declare(symbols, values):
 		locals := syntax.part(body.locals[:], symbols);
 		foreach (value, at in body.nodes_in(values).indexed()) {

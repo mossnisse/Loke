@@ -149,6 +149,7 @@ impl Checker {
 			name := self.name(key);
 			found := self.program.field_named(own, name);
 			if (found == program.Symbol_Id(0)) {
+				if (self.program.may_lack_member(target)) { return .err({}); }
 				refused := self.refuse(element.span, "L0363", source.say("`", self.program.type_name(target), "` has no field `", self.text(key), "`"));
 				self.note_near_member(target, key);
 				return .err(refused);
@@ -163,6 +164,7 @@ impl Checker {
 		fields: [dynamic]program.Symbol_Id = {};
 		foreach (field in self.program.fields(own)) { if (self.program.symbol(field).name != program.Name_Id(0)) { fields.append(field); } }
 		if (index >= fields.len()) {
+			if (self.program.may_lack_member(target)) { return .err({}); }
 			return .err(self.refuse(element.span, "L0376", source.say("`", self.program.type_name(target), "` has ", fields.len(), " field", "" if fields.len() == 1 else "s")));
 		}
 		self.require_visible(element.span, target, fields[index], "L0474", "initialised positionally") or_return;

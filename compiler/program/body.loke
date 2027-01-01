@@ -172,9 +172,9 @@ Statement :: union {
 	/// Local variables that are the fields of one record, of which a place keeps its own. A name is zero
 	/// for a field that is dropped.
 	declare_parts: (symbols: Range, value: Node_Id),
-	/// What nothing runs for: constants, types, procedures, and variables that last, each with its
-	/// value if that is a node.
-	define: (symbols, values: Range),
+	/// What nothing runs for: constants, types, procedures, and variables where it `lasts`, each with
+	/// its value if that is a node.
+	define: (symbols, values: Range, lasts: bool),
 	/// `op` is `.Assign`, or that of a compound assignment, and begins at the byte `at`.
 	assign: (op: syntax.Kind, at: u32, targets, values: Range),
 	/// The same, of one record.

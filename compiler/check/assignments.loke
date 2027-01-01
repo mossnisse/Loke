@@ -44,8 +44,11 @@ impl Checker {
 		}
 		if (self.is_discard(target)) { return .err(self.joined_operand(op, program.VOID, value, sign_at(span, at, op), false).as(.err) or_else {}); }
 		found := self.destination(target, .Insert if op == .Assign else .Place);
-		// The value may have errors of its own.
-		if (case .err = found) { _ = self.effect(value); }
+		if (case .err = found) {
+			// The value may have errors of its own, and `lokec` still says what a copy of it costs.
+			given := self.effect(value) or_return;
+			self.here.owns = self.here.owns || self.is_place(given) && self.program.clone_may_allocate(self.here.body.node(given).type);
+		}
 		place := found or_return;
 		held := self.here.body.node(place).type;
 		if (op == .Assign) {
@@ -145,16 +148,15 @@ impl Checker {
 	}
 
 	// The same where the language does not calculate in the place. Text and more of it is new text, which
-	// replaces what is there, or is kept by it where that is `local`.
+	// replaces what is there. A view of it `keeps` that alive.
 	@(private)
-	joined_operand :: proc(self: inout, op: syntax.Kind, held: program.Type_Id, value: syntax.Expr_Id, sign: source.Span, local: bool) -> Checked(program.Node_Id) {
+	joined_operand :: proc(self: inout, op: syntax.Kind, held: program.Type_Id, value: syntax.Expr_Id, sign: source.Span, keeps: bool) -> Checked(program.Node_Id) {
 		node := self.expression(value) or_return;
 		if (self.is_typeless(node)) { return .err({}); }
 		given, plain := self.here.body.node(node).type, syntax.plain_operator(op);
 		is_text := plain == .Plus && self.program.is_text(held) && self.program.underlying(held) != program.CSTRING_VIEW;
 		if (is_text && self.is_defined(plain, held, given)) {
-			if (held != program.STRING_VIEW) { return self.materialized(node, program.STRING_VIEW) if self.program.is_unfixed(given) else .ok(node); }
-			if (local) { return .err(self.lacks(sign, "text that a view is joined to")); }
+			if (held != program.STRING_VIEW || keeps) { return self.materialized(node, program.STRING_VIEW) if self.program.is_unfixed(given) else .ok(node); }
 			_ = self.refuse(sign, "L0417", source.say("`+` produces `string`, which a compound assignment cannot borrow as `", self.program.type_name(held), "`"));
 			self.reports.note({}, "only a whole local variable keeps the result it views alive");
 			return .err({});

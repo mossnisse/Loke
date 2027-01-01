@@ -1,0 +1,18 @@
+L0315
+@6:13
+unknown name `Missing`
+L0317
+@9:11
+`-` does not apply to `untyped bool`
+L0306
+@12:5
+`Named` is not generic, so it takes no arguments
+L0306
+@13:7
+`Named` is not generic, so it takes no arguments
+L0306
+@14:29
+`at` is a variable, not a type
+L0306
+@14:36
+`at` is a variable, not a type

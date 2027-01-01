@@ -210,8 +210,13 @@ Checker :: struct {
 	incomplete: [dynamic]program.Type_Id,
 	/// Whether a type holds itself, and whether `lokec` has measured those of the package by now.
 	has_endless, has_sizes: bool,
+	/// How those found before that do, and which of them an instance holds that was made before.
+	endless:  [dynamic][dynamic]program.Type_Id,
+	held:     [dynamic]program.Type_Id,
 	/// How many types are being settled, each asked for by the one before.
 	forming:  int,
+	/// Those whose own size their definition asks for, which was refused.
+	unsized:  [dynamic]program.Type_Id,
 	/// Those being settled now, from the outermost, or whose signature is tried.
 	settling: [dynamic]program.Symbol_Id,
 	/// The parameters whose defaults are being checked, each asked for by the one before, and those whose
@@ -334,7 +339,7 @@ impl Checker {
 		// Types and signatures come before values, so that a cycle through both is found in the latter. Those
 		// that other packages asked for are settled.
 		foreach (symbol in declared) { if (self.defines(symbol)) { _ = self.known(symbol, self.program.symbol(symbol).span); } }
-		self.has_sizes = true;
+		self.report_endless();
 		foreach (symbol in declared) {
 			if (symbol == program.Symbol_Id(0)) { continue; }
 			_ = self.known(symbol, self.program.symbol(symbol).span);

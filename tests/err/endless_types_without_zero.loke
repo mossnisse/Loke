@@ -1,0 +1,25 @@
+package main;
+
+// design.md "Zero values": that a type holds itself does not say whether it has a zero value,
+// which a union without a zero variant and what holds one have not.
+A :: union { a: A, b: int }
+B :: union { none, b: B }
+C :: union { b: C, none }
+@(zero=none) D :: union { b: D, none }
+E :: enum { X = 1 }
+F :: struct { f: F, e: E }
+G :: struct { f: G, e: int }
+H :: struct { a: [2]H, c: A }
+I :: struct { b: I, c: B }
+M :: distinct [2]M;
+main :: proc() {
+	a: A = {};
+	b: B = {};
+	c: C = {};
+	d: D = {};
+	f: F = {};
+	g: G = {};
+	h: H = {};
+	i: I = {};
+	m: M = {};
+}
