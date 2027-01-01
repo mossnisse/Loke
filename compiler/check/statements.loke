@@ -186,7 +186,7 @@ impl Checker {
 		if (!unwritten && int(declaration.values.count) != count) { return .err(self.lacks(span, "a declaration without a value for each name")); }
 		wanted := program.Type_Id(0);
 		if (declaration.type != syntax.Expr_Id(0)) {
-			switch (self.written_type(declaration.type)) {
+			switch (self.type_of_declaration(declaration.type)) {
 			case .ok(written): wanted = written;
 			case .err:
 				// The names are declared all the same, and nothing is said of their values.

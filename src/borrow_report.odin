@@ -100,11 +100,6 @@ report_at_call :: proc(c: ^Compiler, mark: int, event: Prov_Event) {
 	}
 }
 
-@(private = "file")
-span_within :: proc(inner, outer: Span) -> bool {
-	return inner.file == outer.file && inner.lo >= outer.lo && inner.hi <= outer.hi
-}
-
 // Whether the last diagnostic has a note at an argument of `call`.
 @(private = "file")
 noted_within_arguments :: proc(c: ^Compiler, call: Span) -> bool {

@@ -146,9 +146,16 @@ impl Checker {
 		return .err(self.lacks(node.span, "an index into what is no map"));
 	}
 
+	// Whether the node names what has not even a type, and only passes for what was asked for.
+	is_typeless :: proc(self: ^, node: program.Node_Id) -> bool {
+		symbol := self.here.body.node(node).form.as(.symbol) or_else return false;
+		return self.program.symbol(symbol).meaning == .refused;
+	}
+
 	// A key of a map. A `string_view` finds an entry, which only a `string` can make.
 	key :: proc(self: inout, id: syntax.Expr_Id, keys: program.Type_Id, borrows: bool) -> Checked(program.Node_Id) {
 		node := self.expression(id, keys) or_return;
+		if (self.is_typeless(node)) { return .err({}); }
 		if (keys == program.STRING && self.here.body.node(node).type == program.STRING_VIEW) {
 			if (borrows) { return node; }
 			return .err(self.lacks(self.here.body.node(node).span, "an entry made for a `string_view`"));

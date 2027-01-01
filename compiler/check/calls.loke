@@ -54,7 +54,7 @@ impl Checker {
 			}
 		case: return .err(self.lacks(span, "a call of what is no name"));
 		}
-		switch (self.settled(called, span) or_return) {
+		switch (self.callable(called, span) or_return) {
 		case .procedure:
 		case .group(members):
 			if (self.requires_use(called)) { return .err(self.lacks(span, "a group whose results may not be passed over")); }
@@ -68,9 +68,18 @@ impl Checker {
 		return self.bound(node, called, written[:]);
 	}
 
+	// What `id` is, which a call names. What `lokec` says of a call of one with an error in its
+	// declaration, and of the arguments, depends on what it made of that.
+	callable :: proc(self: inout, id: program.Symbol_Id, span: source.Span) -> Checked(program.Meaning) {
+		if ((self.known(id, span) or_return) == .refused) { return .err(self.lacks(span, "a call of what has an error in its declaration")); }
+		return self.settled(id, span);
+	}
+
 	// `operand.member()` for the members that the slice has of a map and of text.
 	method :: proc(self: inout, node: program.Node, span: source.Span, operand: syntax.Expr_Id, member: source.Span, written: []Written) -> Checked(program.Node_Id) {
-		of := self.expression(operand) or_return;
+		found_at := self.expression(operand);
+		if (found_at.as(.err) != .none && written.len() > 0) { return .err(self.lacks(span, "the arguments of a call on what has an error")); }
+		of := found_at or_return;
 		held := self.here.body.node(of).type;
 		name := self.name(member);
 		if (written.len() == 0 && self.text(member) == "len" && self.program.type(held).as(.map) != .none) {
@@ -108,7 +117,7 @@ impl Checker {
 	// The call of the method `member` with the node `of` before what is written.
 	@(private)
 	called_on :: proc(self: inout, node: program.Node, span: source.Span, of: program.Node_Id, member: program.Symbol_Id, written: []Written) -> Checked(program.Node_Id) {
-		procedure := (self.settled(member, span) or_return).as(.procedure) or_else return .err(self.lacks(span, "a generic method, or a group of them"));
+		procedure := (self.callable(member, span) or_return).as(.procedure) or_else return .err(self.lacks(span, "a generic method, or a group of them"));
 		if (procedure.parameters.count == 0) { return .err(self.lacks(span, "a call of an associated procedure on a value")); }
 		receiver := self.parameter(procedure.parameters, 0);
 		if (receiver.type != self.here.body.node(of).type || receiver.mode == .Move || receiver.mode == .Variadic) { return .err(self.lacks(span, "a method with such a `self`")); }
@@ -315,8 +324,11 @@ impl Checker {
 			if (slot >= count || passed[slot] != program.Node_Id(0)) { return .err(self.lacks(argument.span, "an argument for no parameter, or for one that has a value")); }
 			order.append(u32(slot));
 			switch (self.passed(argument, self.parameter(procedure.parameters, slot))) {
-			case .ok(value): passed[slot] = value;
-			case .err:       refused = true;
+			case .ok(value):
+				passed[slot] = value;
+				// With one that has no type, neither has the call.
+				refused = refused || self.is_typeless(value);
+			case .err: refused = true;
 			}
 		}
 		if (refused) { return .err({}); }

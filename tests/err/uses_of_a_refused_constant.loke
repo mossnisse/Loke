@@ -1,0 +1,33 @@
+package main;
+
+// A constant whose value is refused has its type all the same, if it has one, and each
+// use of it is checked with that, whether the use or the declaration is met first.
+early: string = Late;
+Of_Late :: Late;
+Late :: count;
+Of_Early :: Early;
+count := 1;
+Early :: count;
+late: string = Of_Early;
+later: string = Of_Late;
+
+// It is no type, which a type with another mistake says of the first part alone.
+lists: []Of_Late;
+payload: map[Of_Early]int;
+both: map[count]Late;
+pair: (Typeless, int);
+
+// One without a type says nothing more.
+Typeless :: 1 / 0;
+text: string = Typeless;
+result: string = given(Typeless);
+variable := 1 / 0;
+as_type: variable;
+
+given :: proc(a: int) -> int { return a; }
+
+main :: proc() {
+	value := variable;
+	copied: string = value;
+	entry: string = given(Typeless) + 1;
+}

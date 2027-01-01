@@ -136,6 +136,15 @@ errors_since :: proc(c: ^Compiler, mark: int) -> bool {
 	return false
 }
 
+// Whether one of them is of what was checked itself, and not of a declaration that was
+// only settled then. So what is made of it is the same where that was settled before.
+own_errors_since :: proc(c: ^Compiler, mark: int) -> bool {
+	for d in diagnostics_since(c, mark) {
+		if d.severity == .Error && !d.elsewhere { return true }
+	}
+	return false
+}
+
 // Whether an error was reported anywhere so far, one held aside included: what a
 // check asks before a report that would only repeat a cause said elsewhere.
 any_error_reported :: proc(c: ^Compiler) -> bool {

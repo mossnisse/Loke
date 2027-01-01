@@ -2367,7 +2367,11 @@ checklist.
 - An error about the type in `value q = 1;`, which is read as `q: value = 1;`, underlines the type alone,
   not the name after it too.
 - A record that is a variant's payload, as in `union { a: (x: u8, y: N) }` for a constant `N`, is no longer
-  reported as a defect of the compiler, `L0350`, beside the error of its field.
+  reported as a defect of the compiler, `L0350`, beside the error of its field. Nor is a record type of one
+  that has an error in its own declaration, as `(Q, int)` with `Q :: 1 / 0;`.
+- What is reported of a use of a constant with an error no longer depends on whether the use or the constant is
+  checked first. With `Q :: R; R :: v;` for a variable `v`, `[]Q` is no type and `text: string = Q;` is of another
+  type, as they are with the two the other way round.
 
 ## [0.11.0] - 2026-12-06
 

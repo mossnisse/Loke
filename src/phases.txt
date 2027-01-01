@@ -50,7 +50,7 @@ src/capture.odin - check ownership borrow
 src/carrier_shape.odin - borrow check ownership emission tools
 src/cfg.odin - ownership check borrow
 src/cfg_provenance.odin - borrow ownership
-src/check.odin f54dae2b0b003055 check syntax ownership emission borrow tools
+src/check.odin f8913e2aa0712623 check syntax ownership emission borrow tools
 src/check_builtin.odin - check ownership emission borrow
 src/check_calls.odin - check ownership emission borrow
 src/check_composite.odin - check
@@ -211,8 +211,8 @@ src/semantic.odin 50dab18fb280b09b check syntax ownership emission borrow tools
 src/session.odin - tools
 src/simd.odin 63f66df654b02e34 check syntax emission
 src/slice.odin - check emission borrow
-src/source.odin 45fcaa618a8668ec syntax check ownership emission borrow tools
-src/speculation.odin 8d764daabe03984b check syntax ownership emission borrow
+src/source.odin 0c65cd5dd95e4b86 syntax check ownership emission borrow tools
+src/speculation.odin a78237cfd6113eca check syntax ownership emission borrow
 src/stack.odin ca9fc40352adfe75 tools syntax
 src/stack_linux.odin 666ab139fbba0302 tools syntax check
 src/stack_windows.odin 304dea29fe18bfa0 tools syntax check

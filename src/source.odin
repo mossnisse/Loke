@@ -59,13 +59,16 @@ Note :: struct {
 }
 
 Diagnostic :: struct {
-	severity: Severity,
-	code:     string, // stable, e.g. "L0104"
-	span:     Span,
-	message:  string,
-	label:    string, // short text printed after the caret; may be empty
-	notes:    [dynamic]Note,
-	fixes:    [dynamic]Fix, // what an editor may offer (fixes.odin)
+	severity:  Severity,
+	code:      string, // stable, e.g. "L0104"
+	span:      Span,
+	message:   string,
+	label:     string, // short text printed after the caret; may be empty
+	notes:     [dynamic]Note,
+	fixes:     [dynamic]Fix, // what an editor may offer (fixes.odin)
+	// It is about a declaration that was only checked then as something else used it,
+	// and says nothing of that (`own_errors_since`).
+	elsewhere: bool,
 }
 
 // Loads a file and registers it, reporting the failure itself.
@@ -311,6 +314,18 @@ add_notef :: proc(c: ^Compiler, span: Span, format: string, args: ..any) {
 	context.allocator = diagnostic_allocator(c)
 	diagnostic := &c.diagnostics[len(c.diagnostics) - 1]
 	append(&diagnostic.notes, Note{span = span, message = fmt.aprintf(format, ..args)})
+}
+
+// Whether the last diagnostic is about something in `span`.
+last_error_is_in :: proc(c: ^Compiler, span: Span) -> bool {
+	if len(c.diagnostics) == 0 {
+		return false
+	}
+	return span_within(c.diagnostics[len(c.diagnostics) - 1].span, span)
+}
+
+span_within :: proc(inner, outer: Span) -> bool {
+	return inner.file == outer.file && inner.lo >= outer.lo && inner.hi <= outer.hi
 }
 
 // Names the copy of a body that every diagnostic since `mark`, a length of the list, was

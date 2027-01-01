@@ -1,0 +1,33 @@
+L0310
+@5:17
+cannot initialise `string` with `int`
+L0341
+@7:9
+`count` is a mutable variable and cannot be read at compile time
+L0341
+@10:10
+`count` is a mutable variable and cannot be read at compile time
+L0310
+@11:16
+cannot initialise `string` with `int`
+L0310
+@12:17
+cannot initialise `string` with `int`
+L0306
+@15:10
+`Of_Late` is a constant, not a type
+L0306
+@16:14
+`Of_Early` is a constant, not a type
+L0306
+@17:11
+`count` is a variable, not a type
+L0319
+@21:15
+division by zero
+L0319
+@24:15
+division by zero
+L0306
+@25:10
+`variable` is a variable, not a type

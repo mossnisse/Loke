@@ -16,7 +16,7 @@ MAX_DEPTH :: 64;
 MAX_INSTANCES :: 32768;
 
 // `lokec` reads all of a type before it says that a part names none, and then says so of the first
-// and only if it met no other error, in the type or in the declaration of a part.
+// and only if it met no other error in the type.
 @(private)
 UNORDERED :: "which of the errors in a type `lokec` says";
 
@@ -36,6 +36,14 @@ impl Checker {
 		return found;
 	}
 
+	// The type `id` of something else that is declared with it, which may have errors of its own
+	// beside that: a distinct type is one for `lokec` with an error in it too.
+	type_of_declaration :: proc(self: inout, id: syntax.Expr_Id) -> Checked(program.Type_Id) {
+		found := self.written_type(id);
+		if (found.as(.err) != .none && self.tree().expr(id).as(.distinct) != .none) { _ = self.lacks(self.tree().expr_span(id), UNORDERED); }
+		return found;
+	}
+
 	// The type that the syntax `id` names, which is noted.
 	named_type :: proc(self: inout, id: syntax.Expr_Id) -> Checked(program.Type_Id) {
 		if (self.here.in_type) {
@@ -51,10 +59,14 @@ impl Checker {
 		self.here.in_type = false;
 		if (found.as(.err) == .none) { return found; }
 		// A syntax error in the type is one that it met.
-		own, others := false, false;
-		foreach (entry in self.reports.entries[reported:]) { if (entry.unit == self.reports.unit) { own = true; } else { others = true; } }
-		if (own && (others || self.here.gives_twice || self.tree().is_mistaken(id))) { _ = self.lacks(self.tree().expr_span(id), UNORDERED); }
+		if ((self.here.gives_twice || self.tree().is_mistaken(id)) && self.has_reported(reported)) { _ = self.lacks(self.tree().expr_span(id), UNORDERED); }
 		return found;
+	}
+
+	// Whether what is being settled has an error that was not among the first `count` reports.
+	has_reported :: proc(self: ^, count: int) -> bool {
+		foreach (entry in self.reports.entries[count:]) { if (entry.unit == self.reports.unit) { return true; } }
+		return false;
 	}
 
 	formed_type :: proc(self: inout, id: syntax.Expr_Id) -> Checked(program.Type_Id) {
@@ -95,23 +107,20 @@ impl Checker {
 			held := self.written_type(element) or_return;
 			return self.shaped(span, .dynamic_array(held));
 		case .array(length, element):
-			held := self.written_type(element) or_else program.Type_Id(0);
-			if (held == program.Type_Id(0)) {
-				reported := self.reports.entries.len();
-				if (length != syntax.Expr_Id(0)) { _ = self.count(length, "an array length", "L0384"); }
-				return .err(self.lacks(span, UNORDERED) if self.reports.entries.len() > reported else {});
-			}
+			held := self.written_type(element) or_return;
 			if (length == syntax.Expr_Id(0)) { return .err(self.refuse(span, "L0384", "`[?]T` takes its length from a composite literal, so it is not a type on its own")); }
 			count := self.count(length, "an array length", "L0384") or_return;
 			made := self.shaped(span, .array({held, count})) or_return;
 			if (self.program.layout(made).size > program.LARGEST_LAYOUT) { return .err(self.lacks(span, "a type of more bytes than there are")); }
 			return made;
 		case .map(key, value):
-			first := self.written_type(key);
-			reported := self.reports.entries.len();
-			second := self.written_type(value);
-			if (first.as(.err) != .none && self.reports.entries.len() > reported) { return .err(self.lacks(span, UNORDERED)); }
-			keys, values := first or_return, second or_return;
+			found := self.written_type(key);
+			if (found.as(.err) != .none && self.tree().expr(value).as(.name) == .none) {
+				reported := self.reports.entries.len();
+				_ = self.written_type(value);
+				if (self.has_reported(reported)) { _ = self.lacks(span, UNORDERED); }
+			}
+			keys, values := found or_return, self.written_type(value) or_return;
 			if (!self.is_key(keys)) { return .err(self.lacks(span, "a map with such a key")); }
 			made := self.shaped(span, .map({keys, values})) or_return;
 			if (!self.is_plain_key(keys)) { self.program.leave_map(made, "a value with a map of such keys"); }
@@ -146,7 +155,12 @@ impl Checker {
 	// The type that `symbol` stands for where it is written at `span`.
 	type_called :: proc(self: inout, span: source.Span, symbol: program.Symbol_Id) -> Checked(program.Type_Id) {
 		meaning := self.known(symbol, span) or_return;
-		if (meaning == .refused) { return .err({}); }
+		if (meaning == .refused) {
+			// A variable is no type, whatever its own is.
+			place := self.program.symbol(symbol).place;
+			is_variable := place.as(.body) != .none || place.as(.within) != .none || !self.is_constant(symbol);
+			return .err(self.refuse_type(span, .variable(program.Type_Id(0))) if is_variable else {});
+		}
 		denoted := self.denoted(meaning);
 		if (denoted == program.Type_Id(0)) { return .err(self.refuse_type(span, meaning)); }
 		_ = self.settled(symbol, span) or_return;
@@ -313,12 +327,10 @@ impl Checker {
 		refused := false;
 		foreach (at in 0 ..< int(fields.count)) {
 			group := syntax.part(self.tree().fields[:], fields)[at];
-			reported := self.reports.entries.len();
 			held := self.written_type(group.type) or_else program.Type_Id(0);
 			if (held == program.Type_Id(0)) {
 				// `(a, b)` written for a value is a record type of two types.
-				if (!refused && group.names.count == 0) {
-					if (self.reports.entries.len() == reported) { return .err(self.lacks(span, "a record type of what has an error elsewhere")); }
+				if (!refused && group.names.count == 0 && self.reports.last_is_in(span)) {
 					self.reports.note(span, "parentheses around a comma list describe a record type; a record value is written `{...}`");
 				}
 				refused = true;
@@ -750,7 +762,7 @@ impl Checker {
 		holds := program.INT;
 		if (backing != syntax.Expr_Id(0)) {
 			self.program.note_traits(made, {backed = true});
-			holds = self.written_type(backing) or_return;
+			holds = self.type_of_declaration(backing) or_return;
 			if (!self.program.is_class(self.program.underlying(holds), .Integer)) {
 				_ = self.refuse(self.tree().expr_span(backing), "L0380", "an enum's backing type must be an integer type");
 				holds = program.INT;

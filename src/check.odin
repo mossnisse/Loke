@@ -703,7 +703,18 @@ resolve_symbol_signature_in_place :: proc(k: ^Checker, symbol_id: Symbol_Id, sub
 	defer k.location = saved
 	enter_symbol_location(k, sym, subject)
 	leave_grants(k)
+	mark := len(k.c.diagnostics)
 	resolve_declaration_signature(k, sym.decl)
+	leave_errors_elsewhere(k.c, mark)
+}
+
+// Those since `mark` are of a declaration that what goes on now only asked for.
+@(private = "file")
+leave_errors_elsewhere :: proc(c: ^Compiler, mark: int) {
+	settled := diagnostics_since(c, mark)
+	for &d in settled {
+		d.elsewhere = true
+	}
 }
 
 // `member` with its signature resolved, for a lookup that goes on to read it.
@@ -725,7 +736,9 @@ check_symbol_decl_in_place :: proc(k: ^Checker, symbol_id: Symbol_Id, subject :=
 	if sym.decl.top_level {
 		k.body = {}
 	}
+	mark := len(k.c.diagnostics)
 	check_decl(k, sym.decl)
+	leave_errors_elsewhere(k.c, mark)
 }
 
 // The type a constant names, as an alias does, or INVALID_TYPE. Nothing may have
@@ -1001,8 +1014,9 @@ resolve_anon_record :: proc(k: ^Checker, value: ^Type_Anon_Record) -> Type_Id {
 	for &field, index in value.fields {
 		field_type := resolve_type_reporting(k, field.type)
 		if field_type == INVALID_TYPE {
-			// `(a, b)` written for a value is a record type of two types.
-			if !bad && len(field.names) == 0 {
+			// `(a, b)` written for a value is a record type of two types. What an error in
+			// another declaration is about has nothing to do with that.
+			if !bad && len(field.names) == 0 && last_error_is_in(k.c, value.span) {
 				add_notef(k.c, value.span, "parentheses around a comma list describe a record type; a record value is written `{{...}}`")
 			}
 			bad = true
@@ -1976,7 +1990,7 @@ check_decl_value :: proc(k: ^Checker, d: ^Decl, value: Expr, declared: Type_Id, 
 	type := check_single_expr(k, value, declared)
 	// An initializer that reported an error may have unresolved nodes, so it
 	// is never evaluated; a constant without a value stays invalid.
-	evaluable := !errors_since(k.c, value_mark)
+	evaluable := !own_errors_since(k.c, value_mark)
 	if type == INVALID_TYPE || (d.kind == .Const && !evaluable) {
 		if symbol := symbol_of(k.c, symbol_id); symbol != nil {
 			symbol.type = declared

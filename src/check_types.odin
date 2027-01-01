@@ -213,9 +213,9 @@ resolve_type_reporting :: proc(k: ^Checker, syntax: Expr) -> Type_Id {
 	if syntax == nil {
 		return INVALID_TYPE
 	}
-	reported := k.c.error_count
+	mark := len(k.c.diagnostics)
 	resolved := resolve_type_syntax(k, syntax)
-	if resolved == INVALID_TYPE && k.c.error_count == reported {
+	if resolved == INVALID_TYPE && !own_errors_since(k.c, mark) {
 		report_unresolved_type(k, syntax)
 	}
 	return resolved
@@ -948,15 +948,13 @@ report_unresolved_type :: proc(k: ^Checker, syntax: Expr) {
 				report_unresolved_type(k, poly)
 				return
 			}
-			// The element resolves, so the length failed, and the constant it reads
-			// said why, perhaps when its declaration was settled, before the caller
-			// began, so a mark the caller took would not see it. With no error
-			// anywhere, nothing did.
-			if any_error_reported(k.c) {
-				return
-			}
 		}
-		unsupported_construct(k, expr_span(syntax))
+		// The length of an array whose element resolves, or a field of a record, reads a
+		// declaration that said why, perhaps when it was settled, before the caller began,
+		// so a mark the caller took would not see it. With no error anywhere, nothing did.
+		if !any_error_reported(k.c) {
+			unsupported_construct(k, expr_span(syntax))
+		}
 	}
 }
 

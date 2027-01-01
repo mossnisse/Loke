@@ -434,7 +434,11 @@ impl Checker {
 	known :: proc(self: inout, id: program.Symbol_Id, span: source.Span) -> Checked(program.Meaning) {
 		meaning := self.program.symbol(id).meaning;
 		if (case .unported(mark) = meaning) { return .err(self.depends(mark.why)); }
-		if (meaning != .unsettled) { return meaning; }
+		if (meaning != .unsettled) {
+			// What is made of it is not whole either.
+			if (meaning == .refused) { self.here.failed = true; }
+			return meaning;
+		}
 		site := self.site(id) or_else return .err(self.lacks(span, source.say("the name `", self.program.name_of(id), "`")));
 		foreach (outer in self.settling) { if (outer == id) { return .err(self.lacks(span, "a declaration in terms of itself")); } }
 		if (self.trials > 0) {
@@ -519,7 +523,7 @@ impl Checker {
 		}
 		wanted := program.Type_Id(0);
 		if (declaration.type != syntax.Expr_Id(0)) {
-			wanted = (self.named_type(declaration.type) if declaration.constant else self.written_type(declaration.type)) or_return;
+			wanted = (self.named_type(declaration.type) if declaration.constant else self.type_of_declaration(declaration.type)) or_return;
 		}
 		outcome := self.settle_value(id, declaration.constant, value, wanted);
 		if (outcome != .ok({})) { self.refused_as(id, wanted, declaration.constant); }
@@ -552,7 +556,7 @@ impl Checker {
 			if (self.here.body.node(node).value == program.Value_Id(0)) {
 				// Not settled until then, as a body that runs may ask for it.
 				computed := self.computed(node, "a constant initialiser" if constant else "a file-scope initializer");
-				if (case .err = computed) { self.refused_as(id, self.here.body.node(node).type, constant); }
+				if (computed.as(.err) != .none) { self.refused_as(id, self.here.body.node(node).type, constant); }
 				self.here.body.nodes[int(node)].value = computed or_return;
 			}
 			known := self.here.body.node(node);

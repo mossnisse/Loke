@@ -72,6 +72,13 @@ impl Diagnostics {
 		self.entries[self.entries.len() - 1].notes.append({span, message});
 	}
 
+	/// Whether what was reported last is about something in `span`.
+	last_is_in :: proc(self: ^, span: Span) -> bool {
+		if (self.entries.len() == 0) { return false; }
+		last := self.entries[self.entries.len() - 1].span;
+		return last.file == span.file && last.lo >= span.lo && last.hi <= span.hi;
+	}
+
 	/// Attaches a correction to it.
 	correct :: proc(self: inout, title: string, edits: ..Edit) {
 		made: [dynamic]Edit = {};
