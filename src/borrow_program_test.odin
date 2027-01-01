@@ -104,6 +104,22 @@ callers_are_summarized_after_what_they_call :: proc(t: ^testing.T) {
 	}
 }
 
+// A recursion is settled before what calls into it, which is built once for its summary,
+// though `odd`'s grows when `even`, visited after it, has one.
+@(test)
+a_recursion_is_settled_before_its_callers :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	p: Checked
+	defer destroy_checked(&p)
+	builds := provenance_builds(t, &p, `package main;
+even :: proc(values: []int, at: int) -> []int { if (at == 0) { return values; } return odd(values, at - 1); }
+odd :: proc(values: []int, at: int) -> []int { return even(values, at - 1); }
+outer :: proc(values: []int) -> []int { return odd(values, 3); }
+`)
+	expect_builds(t, builds, 8)
+	testing.expect_value(t, len(p.c.diagnostics), 0)
+}
+
 // A summary leaves a callback the body received to its callers, and a
 // diagnosing graph does not, so such a body is built for each.
 @(test)

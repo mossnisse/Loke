@@ -334,7 +334,7 @@ prov_define_stored_contents :: proc(graph: ^Flow_Graph, root: Root_Id, path: []P
 		prov_define_stored_content(graph, root, path, region, owned)
 		return
 	}
-	for content in contents {
+	for &content in contents {
 		at := prov_concat_path(graph, path, content.path)
 		if from, copied := content.from.?; copied {
 			prov_define_copied_region(graph, root, at, prov_concat_path(graph, path, from.path), from.query, content.handle, content.own)
@@ -377,7 +377,7 @@ prov_define_copied_content :: proc(graph: ^Flow_Graph, root: Root_Id, contents: 
 @(private = "file")
 prov_contents_held_at :: proc(graph: ^Flow_Graph, contents: []Prov_Region_Content, held: []Proj_Step, targets: []Written_Alias, record: Value_Id) -> []Prov_Region_Content {
 	out := make([dynamic]Prov_Region_Content, 0, len(contents), graph.alloc)
-	for content in contents {
+	for &content in contents {
 		if !paths_overlap(held, content.path) {
 			continue
 		}

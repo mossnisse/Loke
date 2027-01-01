@@ -2505,6 +2505,41 @@ semantic_arena_serves_maps_and_large_blocks :: proc(t: ^testing.T) {
 	}
 }
 
+// A table of members gives those of a name in its order, and once one has taken the
+// place of another that one, whether it is long enough for an index or not.
+@(test)
+members_are_found_by_name_in_their_order :: proc(t: ^testing.T) {
+	c: Compiler
+	defer destroy_compilation(&c)
+	init_semantic_stores(&c)
+	k := Checker{c = &c}
+	names: [7]Identifier_Id
+	for &name, index in names { name = intern_identifier(&c, fmt.tprintf("member%d", index)) }
+	expect_scanned :: proc(t: ^testing.T, c: ^Compiler, table: []Symbol_Id, names: []Identifier_Id) {
+		for name in names {
+			it := members_of_name(c, table, name)
+			for member in table {
+				if symbol_of(c, member).name != name { continue }
+				found, ok := next_of_name(c, &it)
+				testing.expect(t, ok && found == member)
+			}
+			_, more := next_of_name(c, &it)
+			testing.expect(t, !more)
+		}
+	}
+	for count in ([]int{1, INDEXED_MEMBERS - 1, INDEXED_MEMBERS, 3 * INDEXED_MEMBERS}) {
+		members := make([]Symbol_Id, count, context.temp_allocator)
+		// The last name has no member.
+		for &member, index in members { member = new_symbol(&c, Symbol{name = names[index * index % 11 % 6], kind = .Proc}) }
+		type := new_type(&c, Type_Info{kind = .Struct})
+		install_impl_members(&k, .Impl, type, members, INVALID_PACKAGE)
+		table := impl_member_table(&k, .Impl, type, INVALID_PACKAGE)
+		expect_scanned(t, &c, table, names[:])
+		replace_impl_member(&k, .Impl, type, INVALID_PACKAGE, table[count / 2], new_symbol(&c, Symbol{name = names[6], kind = .Proc}))
+		expect_scanned(t, &c, impl_member_table(&k, .Impl, type, INVALID_PACKAGE), names[:])
+	}
+}
+
 // A worklist holds each item at most once, so its storage is the item count
 // however often two items wake each other before it drains, in either order.
 @(test)

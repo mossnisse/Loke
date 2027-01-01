@@ -96,6 +96,9 @@ Program_Summaries :: struct {
 Type_Caches :: struct {
 	// The members of a long record or enum by name (`field_named`).
 	field_names: map[Type_Id]map[Identifier_Id]Symbol_Id,
+	// The same of a long table of an `impl` or `extend` block's members, by its storage
+	// (`members_of_name`).
+	member_indexes: map[rawptr]Member_Index,
 	// Lifecycle classification (`src/hooks.odin`), cached per nominal type.
 	lifecycles: map[Type_Id]^Lifecycle,
 	// Entries a hook may still change, dropped once the outermost `lifecycle_of` of

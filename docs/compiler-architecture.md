@@ -196,10 +196,11 @@ A summary round's graph is also the body's diagnosing graph wherever the two
 modes build alike. `summarize_body` solves it once, reads the summaries off the
 solve, and runs the diagnostic checks on it; the driver keeps what a body's
 last round reported until every summary has settled (`Body_Report` in
-[borrow_program.odin](../src/borrow_program.odin)). Bodies are first visited
+[borrow_program.odin](../src/borrow_program.odin)). Bodies are visited
 callees first (`bodies_callees_first`), over the direct calls the pass
-collecting global effects found, and the worklist visits a body
-again whenever a summary it read grew, so its last round read the summaries its
+collecting global effects found. Those that call each other are settled as one group
+before their callers: each is visited in turn, and again whenever a summary it read grew
+(`settle_bodies`), so its last round read the summaries its
 diagnostics would. A body is built again in `Prov_Diagnose` when:
 
 - it receives a callback, which a summary leaves to its callers to name and a
@@ -215,7 +216,7 @@ diagnostics would. A body is built again in `Prov_Diagnose` when:
   write through.
 
 A summary walk marks the first three (`Prov_State.summary_only`). The
-diagnostics therefore rest on the worklist's dependency record as the summaries
+diagnostics therefore rest on the visits' dependency record as the summaries
 do: every read of a settling summary records its callee
 (`prov_note_summary_dependency`). A compiler built with
 `-define:LOKE_RECHECK_PROVENANCE=true` also builds the diagnosing graph of each
@@ -1658,7 +1659,7 @@ be file-private. Paths below are relative to `src/`.
 | `prov_paths.odin` | Projection paths, the steps from a root's storage to a place in it, and how two paths compare. |
 | `body_pass.odin` | A pass that looks at each checked body by itself, on several threads ([Passes over the bodies](#passes-over-the-bodies)). |
 | `fact_index.odin` | Finds the entry of a storage's facts that another merges into, by hash where the list is long. |
-| `borrow_program.odin` | The whole program's provenance: result summaries settled over a worklist of callers, declared escape contracts, then each body's diagnostics, from its last summary round or a graph of their own. |
+| `borrow_program.odin` | The whole program's provenance: result summaries settled callees first, a recursion at a time, declared escape contracts, then each body's diagnostics, from its last summary round or a graph of their own. |
 | `borrow.odin` | The provenance solver: roots, loans, and slots; reaching loans, links, publication, and liveness in one body. |
 | `borrow_tables.odin` | What the solver keeps at block boundaries, in pages shared between neighbors and interned rows, and the bit-row primitives and joins over them. |
 | `borrow_summaries.odin` | What a body leaves for its callers' summaries: the carriers it moves, its `thread_local` writes, the regions it leaves in written arguments, and what may escape. |

@@ -111,45 +111,37 @@ check_abandoned :: proc(c: ^Compiler) -> bool {
 
 // Bodies are visited callees first, so that most read only settled summaries: a
 // body that takes a whole program's state costs much of the analysis to visit once,
-// and one visited early is visited again for each growth of what it calls.
-// Recursion and calls through values still read a summary too soon, so a body is
-// queued again, and revisited, only if one it read grew since its last visit
-// (`clock` stamps `grew_at` and `visited_at`). A body's last visit therefore read
-// every summary as settled as its diagnostics would, so it solves for them too, and
-// its report is by its index in `checked_bodies`. A body whose diagnosing graph
-// would be another (`Prov_State.summary_only`), or that read a summary still to be
-// made (`made_at`), is left to `analyze_provenance` instead: a caller reads a
-// summary that is there, even an empty one, otherwise than one that is not, and
-// making an empty one is no growth to visit the caller again for.
+// and one visited early is visited again for each growth of what it calls. So each
+// group of bodies that call each other is settled before those that call into it, and
+// its bodies take turns, so that one is visited again only after all it calls were.
+// The groups know only direct calls: what was read through values is settled last,
+// over all bodies. A body is visited again only if a summary it read grew since its
+// last visit (`clock` stamps `grew_at` and `visited_at`).
+//
+// A body's last visit therefore read every summary as settled as its diagnostics
+// would, so it solves for them too, and its report is by its index in
+// `checked_bodies`. A body whose diagnosing graph would be another
+// (`Prov_State.summary_only`), or that read a summary still to be made (`made_at`),
+// is left to `analyze_provenance` instead: a caller reads a summary that is there,
+// even an empty one, otherwise than one that is not, and making an empty one is no
+// growth to visit the caller again for.
 @(private)
 settle_result_summaries :: proc(k: ^Checker, diagnose: bool) -> (reports: []Body_Report, settled: bool) {
 	c := k.c
 	reports = make([]Body_Report, len(c.checked_bodies), context.temp_allocator)
 	rounds := Summary_Rounds {
 		reports    = reports if diagnose else nil,
+		clock      = 1,
 		grew_at    = make([]int, len(c.symbols), context.temp_allocator),
 		made_at    = make([]int, len(c.symbols), context.temp_allocator),
 		visited_at = make([]int, len(c.symbols), context.temp_allocator),
-		callers    = make(map[Symbol_Id][dynamic]int, context.temp_allocator),
-		registered = make([]int, len(c.symbols), context.temp_allocator),
 	}
-	for index in c.effect_program.callees_first {
-		if analysis_abandoned(c) { return reports, false }
-		_ = visit_summary(k, &rounds, index)
+	bodies, first := c.effect_program.callees_first, 0
+	for end in c.effect_program.group_ends {
+		if !settle_bodies(k, &rounds, bodies[first:end]) { return reports, false }
+		first = end
 	}
-	// Bodies by their index in `checked_bodies`.
-	queue := worklist_make(len(c.checked_bodies), context.temp_allocator)
-	for index in c.effect_program.callees_first {
-		if summary_is_stale(c, &rounds, rounds.grew_at, index) { worklist_wake(&queue, index) }
-	}
-	for index in worklist_pop(&queue) {
-		if analysis_abandoned(c) { return reports, false }
-		if summary_is_stale(c, &rounds, rounds.grew_at, index) && visit_summary(k, &rounds, index) {
-			// Bound to a local first: iterating the map index directly miscompiles.
-			affected := rounds.callers[c.checked_bodies[index].literal.symbol]
-			worklist_wake_all(&queue, affected[:])
-		}
-	}
+	if !settle_bodies(k, &rounds, bodies) { return reports, false }
 	for &report, index in reports {
 		if report.diagnosed && summary_is_stale(c, &rounds, rounds.made_at, index) { drop_body_report(c, &report) }
 	}
@@ -162,18 +154,31 @@ Summary_Rounds :: struct {
 	// Where each visit leaves what it found to report, nil for a caller that wants none.
 	reports: []Body_Report,
 	clock:   int,
-	// `clock` as each body's summary last grew or was made, and at the body's last visit.
+	// `clock` as each body's summary last grew or was made, and at the body's last
+	// visit, or 0.
 	grew_at, made_at, visited_at: []int,
-	// The bodies that read each summary, by their index in `checked_bodies`, and how many
-	// of each body's dependencies are in it: a resolved callback adds more on a later
-	// round, appended after them.
-	callers:    map[Symbol_Id][dynamic]int,
-	registered: []int,
 }
 
-// Visits the body `index` of `checked_bodies`; returns whether its summary grew.
+// Visits `bodies`, by their index in `checked_bodies`, until no summary that one of them
+// read grew since. False when the analysis was abandoned.
 @(private = "file")
-visit_summary :: proc(k: ^Checker, rounds: ^Summary_Rounds, index: int) -> (grew: bool) {
+settle_bodies :: proc(k: ^Checker, rounds: ^Summary_Rounds, bodies: []int) -> (finished: bool) {
+	for visited := true; visited; {
+		visited = false
+		for index in bodies {
+			body := k.c.checked_bodies[index].literal.symbol
+			if rounds.visited_at[body] != 0 && !summary_is_stale(k.c, rounds, rounds.grew_at, index) { continue }
+			if analysis_abandoned(k.c) { return false }
+			visit_summary(k, rounds, index)
+			visited = true
+		}
+	}
+	return true
+}
+
+// Visits the body `index` of `checked_bodies` and stamps what that did to its summary.
+@(private = "file")
+visit_summary :: proc(k: ^Checker, rounds: ^Summary_Rounds, index: int) {
 	c := k.c
 	summarized :: proc(c: ^Compiler, body: Symbol_Id) -> bool {
 		return body in c.result_summaries || body in c.written_summaries
@@ -182,17 +187,11 @@ visit_summary :: proc(k: ^Checker, rounds: ^Summary_Rounds, index: int) -> (grew
 	body := literal.symbol
 	rounds.visited_at[body] = rounds.clock
 	had := summarized(c, body)
-	grew = summarize_body(k, literal, &rounds.reports[index] if rounds.reports != nil else nil)
+	grew := summarize_body(k, literal, &rounds.reports[index] if rounds.reports != nil else nil)
 	made := !had && summarized(c, body)
 	if grew || made { rounds.clock += 1 }
 	if grew { rounds.grew_at[body] = rounds.clock }
 	if made { rounds.made_at[body] = rounds.clock }
-	dependencies := c.result_summary_dependencies[body]
-	for callee in dependencies[rounds.registered[body]:] {
-		append_to_list(&rounds.callers, callee, index, context.temp_allocator)
-	}
-	rounds.registered[body] = len(dependencies)
-	return
 }
 
 // Whether a summary the body `index` read changed, by `changed_at`, since its last visit.

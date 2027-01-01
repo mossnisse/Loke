@@ -671,3 +671,46 @@ of a directory it lists, for a file ID the compiler does not read. A listing by
 was the virus scanner's at each file's first opening, which reading the file then
 pays: the game's front end and the language server on `bench/workspace` each got
 1% to 3% faster.
+
+## Recursions settled before their callers
+
+Measured on 2027-01-01 on the same machine, with others using it, for settling the
+result summaries a [group of bodies that call each
+other](../../docs/compiler-architecture.md#disposable-control-flow-graphs) at a time and for
+finding the members of a long `impl` table by name, against commit `db3e29ef`. The fastest of
+6 to 10 runs of `lokec -check` taken in turn, before / after, in milliseconds, and in
+microseconds for each line that is not blank beyond what a file with only the package's
+imports takes:
+
+| Package | Lines | Time | For a line |
+| --- | ---: | ---: | ---: |
+| `compiler/check` | 5,008 | 853 / 735 | 56 / 39 |
+| `compiler/evaluate` | 778 | 540 / 499 | 120 / 100 |
+| `compiler/llvm` | 3,007 | 581 / 538 | 54 / 36 |
+| `check` once | 5,008 | 816 / 717 | 52 / 42 |
+| `check` 3 times | 13,824 | 1,300 / 1,027 | 54 / 38 |
+| `check` 10 times | 44,680 | 3,158 / 2,083 | 58 / 35 |
+| `check` 3 times, wide | 13,862 | 1,426 / 1,021 | 63 / 37 |
+| `check` 10 times, wide | 44,851 | 4,589 / 2,608 | 90 / 47 |
+
+The last five are the package `check` with the methods of its one record 1, 3, and 10 times
+over, where one call in ten goes to another copy, so that all are in one recursion. In the
+wide ones each copy has 19 fields of its own too. So the cost of a line no longer grows with
+the methods, and still does with the fields, as each call says what it leaves in them.
+
+`compiler/lokec`, all of that compiler, takes 1,095 ms rather than 1,270. `bench/workspace`,
+`bench/json.loke`, `bench/geometry.loke`, `bench/dense.loke`, and
+`examples/corpus_runner.loke` differ by -1% to +3%, and their processor cycles by -2% to +2%.
+
+For `check`, settling took 561 visits of its 318 bodies, seven at most of one, and takes
+430, three at most. Other orders for a group were tried, in milliseconds for `check`, its tenfold
+copy, and the wide one:
+
+| Order | Visits of `check` | | | |
+| --- | ---: | ---: | ---: | ---: |
+| One queue of callers for the program, as before | 561 | 250 | 2,490 | 4,058 |
+| A queue for each group | 455 | 195 | 1,509 | 2,838 |
+| Its bodies in turn, callees first | 430 | 186 | 1,435 | 2,169 |
+| The first that has something to read | 431 | 178 | 1,381 | 2,371 |
+| Its bodies in turn, callers first | 458 | 231 | 1,585 | 2,923 |
+| The last that has something to read | 495 | 291 | 2,197 | 3,716 |

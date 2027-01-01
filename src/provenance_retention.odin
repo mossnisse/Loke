@@ -895,9 +895,14 @@ prov_call_written_regions :: proc(graph: ^Flow_Graph, id: Value_Id) {
 			}
 			if has_rows && !packed && index < len(rows) {
 				contents = make([]Prov_Region_Content, len(rows[index]), graph.alloc)
-				for entry, position in rows[index] {
+				for &entry, position in rows[index] {
 					contents[position] = entry
-					contents[position].region = prov_substitute_region(graph, form, entry.region, &taken)
+					// Most rows of a callee that takes a whole program's state have one region.
+					if position > 0 && entry.region == rows[index][position - 1].region {
+						contents[position].region = contents[position - 1].region
+					} else {
+						contents[position].region = prov_substitute_region(graph, form, entry.region, &taken)
+					}
 				}
 			}
 		} else if packed || !prov_argument_is_place(graph, v, index) {

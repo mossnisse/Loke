@@ -60,7 +60,7 @@ src/check_index.odin - check borrow
 src/check_stmt.odin - check ownership emission borrow
 src/check_types.odin - check ownership borrow
 src/checked_dump.odin - tools
-src/compiler.odin 4deda8f9559ae9e2 check syntax ownership emission borrow tools
+src/compiler.odin 35fe5ac7b85e78bf check syntax ownership emission borrow tools
 src/const_float.odin - check emission
 src/const_ops.odin 314bff2cdfb3b83e check syntax emission borrow tools
 src/container.odin - check ownership emission borrow

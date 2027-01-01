@@ -7259,11 +7259,11 @@ according to whether global writes have settled, and reports diagnostics only
 in their own pass. Each later visit differs in one of those, so a retained
 graph could not stand for the next build without also recording everything it
 read; retaining every graph until its diagnostic pass would also have held
-tens of megabytes. The summary worklist instead skips a visit when no summary
+tens of megabytes. The settling instead skips a visit when no summary
 the body reads has grown since its last one.
 
 One pair of visits does read the same things: a body's last summary round and
-its diagnosing build, since the worklist returns to a body whenever a summary
+its diagnosing build, since a body is visited again whenever a summary
 it read grew. That round therefore runs the diagnostic checks as well, on the
 solve its summaries were read off, and each round's report replaces the one
 before. The bodies visited more than once are solved for diagnostics more than
@@ -7280,8 +7280,16 @@ added a visit for each caller then visited before its callee.
 Visits go callees first. In the order the bodies were checked, procedures that
 each run a game's whole frame were visited before the frame, and about thirteen
 times each as the frame's summary grew. The order needs only the direct calls,
-which the write effects have collected by then: a call through a value, like
-recursion, is left to the worklist. Within one visit, the regions a call's
+which the write effects have collected by then: what is read through a value is settled
+last, over every body.
+
+A recursion is settled before what calls into it, by visiting its bodies in turn for as
+long as one read a summary that grew. A queue of the callers of each grown summary, over the whole
+program, visited a caller outside for each growth inside, and a body inside before all it
+calls had been visited again: seven times at most in the `check` package of the compiler in Loke,
+where 80 of 320 procedures call each other, and three times now. To take the first
+body in the order that has something to read, or the last, was tried as well. The first
+costs a little more than taking them in turn, and the last up to 18 visits. Within one visit, the regions a call's
 arguments give are found once for all the paths the callee's summary keeps
 (`Prov_Argument_Regions`), since a summary of a whole program's state names the
 same few parameters at thousands of paths. The profiling records in the
