@@ -1,0 +1,122 @@
+@(public)
+package program;
+
+import "../source";
+import "../syntax";
+
+// What C can hold of a program's values, and the names that both see (design.md "Foreign system").
+
+/// What the linker knows `symbol` by, which another module gives where it is `foreign`, and which this
+/// one gives to others otherwise.
+Link :: struct { symbol: Symbol_Id, name: string, foreign: bool }
+
+impl Program {
+	/// Why C has no value like one of the type `id`, if that is so (design.md "Foreign-ABI-safe types").
+	unsafe_in_c :: proc(self: ^, id: Type_Id) -> Option(string) {
+		name := self.type_name(id);
+		if (self.type(self.underlying(id)).as(.array) != .none) {
+			return .some(source.say("`", name, "` is a fixed array (write `[^]T` or `^T` at a C boundary)"));
+		}
+		safe: map[Type_Id]bool = {};
+		found := self.unsafe_part(id, inout safe) or_return;
+		if (found.path == "") { return .some(source.say("`", name, "` is ", found.noun)); }
+		return .some(source.say("member `", found.path, "` of `", name, "` is ", found.noun));
+	}
+
+	// The member of a value of the type `id` that C has none like, or "" for all of it, and what that
+	// is. The types that are `safe` were looked at.
+	@(private)
+	unsafe_part :: proc(self: ^, id: Type_Id, safe: inout map[Type_Id]bool) -> Option((path: string, noun: string)) {
+		own := self.underlying(id);
+		abi := "Win64" if self.build.windows else "System V x86-64";
+		noun := "";
+		switch (self.type(own)) {
+		case .missing, .pointer, .c_pointer: return .none;
+		case .basic(basic):
+			switch (basic.class) {
+			case .Bool, .Rune, .Raw_Pointer, .Cstring_View: if (!basic.unfixed) { return .none; }
+			case .Integer:
+				if (!basic.unfixed && basic.bits <= 64) { return .none; }
+				if (!basic.unfixed) { noun = source.say("an integer wider than 64 bits on the ", abi, " C ABI"); }
+			case .Float:
+				if (!basic.unfixed && basic.bits > 16) { return .none; }
+				if (!basic.unfixed) { noun = source.say("not classified by the ", abi, " C ABI"); }
+			case .String:                      if (!basic.unfixed) { noun = "a managed `string`"; }
+			case .String_View:                 noun = "a `string_view` (two words, not a C type)";
+			case .Typeid:                      noun = "a `typeid`";
+			case .Type:                        noun = "a compile-time `type`, which has no runtime ABI";
+			case .Allocator, .Allocator_Error: noun = "a Loke-specific runtime handle";
+			case .Void, .Nil:
+			}
+			if (noun == "") { noun = "not foreign-ABI-safe"; }
+		case .simd:          noun = "a SIMD vector";
+		case .box:           noun = "a `box`";
+		case .slice:         noun = "a slice";
+		case .dynamic_array: noun = "a managed dynamic array";
+		case .map:           noun = "a managed map";
+		case .dyn:           noun = "a `dyn` interface value";
+		case .interface:     noun = "an interface, which has no runtime ABI";
+		case .procedure(signature):
+			// What it takes is asked where the type is written.
+			if (signature.convention != Name_Id(0)) { return .none; }
+			noun = "a `loke`-convention procedure pointer";
+		case .enum(known):
+			if (known.traits.backed) { return self.unsafe_part(known.element, inout safe); }
+			noun = "an enum without an explicit integer backing type";
+		case .union(known):
+			// An `Option` of an address is that address, which may be null. A union that a program declares
+			// in that shape may have an alignment of its own.
+			if (known.template != Symbol_Id(0) && known.template == self.of_runtime("Option")) {
+				foreach (variant in self.members(own)) {
+					held := self.underlying(self.type_of(variant));
+					switch (self.type(held)) {
+					case .pointer, .procedure: return self.unsafe_part(held, inout safe);
+					case: if (self.is_class(held, .Cstring_View)) { return .none; }
+					}
+				}
+			}
+			noun = "a tagged union";
+		case .array(of, _): return self.unsafe_part(of, inout safe);
+		case .struct:
+			if (own in safe) { return .none; }
+			foreach (field in self.members(own)) {
+				found := self.unsafe_part(self.type_of(field), inout safe) or_else continue;
+				name := self.name_of(field);
+				return .some({source.say(name, ".", found.path) if found.path != "" else name.copy(), found.noun});
+			}
+			if (self.is_managed(own)) {
+				noun = "a record with a non-trivial lifecycle";
+			} else if (self.layout(own).size == 0) {
+				noun = source.say("a zero-sized record with no compatible ", abi, " C layout");
+			} else {
+				safe[own] = true;
+				return .none;
+			}
+		case .distinct: return .none;
+		}
+		return .some({"", noun});
+	}
+
+	/// Whether two declarations of one name that the linker sees say the same of it, but for what only
+	/// the body of one says of its result.
+	links_agree :: proc(self: inout, one, other: Symbol_Id) -> bool {
+		left, right := self.symbol(one).meaning, self.symbol(other).meaning;
+		switch (left) {
+		case .procedure(known):
+			against := right.as(.procedure) or_else return false;
+			return self.without_contract(known.type) == self.without_contract(against.type);
+		case .variable(held): return right == .variable(held);
+		case: return false;
+		}
+	}
+
+	@(private)
+	without_contract :: proc(self: inout, id: Type_Id) -> Type_Id {
+		signature := self.type(id).as(.procedure) or_else return id;
+		if (signature.contract == Symbol_Id(0)) { return id; }
+		taken: [dynamic]Parameter_Type = {};
+		foreach (parameter in syntax.part(self.parameter_types[:], signature.parameters)) { taken.append(parameter); }
+		signature.contract = Symbol_Id(0);
+		return self.procedure_type(taken[:], signature);
+	}
+}

@@ -27,6 +27,8 @@ Trial :: struct {
 	failed:  bool,
 	reports: int,
 	lacking: program.Name_Id,
+	/// Of what is asked about once every record has its fields.
+	borrowers, foreign_parts: int,
 }
 
 /// Whether a body is checked, and had no error. Then it is there among the program's. It is
@@ -40,6 +42,7 @@ impl Checker {
 		return {
 			program = self.program.mark(), body = self.here.body.mark(), failed = self.here.failed,
 			reports = self.reports.entries.len(), lacking = self.lacking,
+			borrowers = self.borrowers.len(), foreign_parts = self.foreign_parts.len(),
 		};
 	}
 
@@ -50,6 +53,8 @@ impl Checker {
 		self.program.restore(trial.program);
 		self.here.body.restore(trial.body);
 		program.cut(inout self.reports.entries, trial.reports);
+		program.cut(inout self.borrowers, trial.borrowers);
+		program.cut(inout self.foreign_parts, trial.foreign_parts);
 		self.here.failed = trial.failed;
 		self.trials -= 1;
 		if (self.demands.len() == 0) { return false; }

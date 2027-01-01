@@ -45,6 +45,7 @@ impl Session {
 		check.check_program(&self.sources, self.trees[:], inout self.program, inout self.reports, root if runs else program.Package_Id(0));
 		foreach (tree in self.trees) { syntax.check_doc_comments(self.sources.get(tree.file), &tree, inout self.reports); }
 		if (runs && self.reports.missing == .none) { borrow.check_borrows(&self.program, inout self.reports); }
+		if (runs && !self.reports.failed()) { check.check_links(inout self.program, inout self.reports); }
 		self.outcome = .Checked;
 	}
 

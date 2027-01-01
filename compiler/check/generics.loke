@@ -15,6 +15,14 @@ impl Checker {
 		return self.declared_value(&site).as(.procedure);
 	}
 
+	// Where the procedure is written that `id` is declared as.
+	literal_span :: proc(self: ^, id: program.Symbol_Id) -> source.Span {
+		symbol := self.program.symbol(id);
+		site := self.site((symbol.place.as(.applied) or_else {template = id}).template) or_else return symbol.span;
+		literal := self.literal_at(&site) or_else return symbol.span;
+		return self.trees[int(site.tree)].expr_span(literal.written);
+	}
+
 	// The syntax of what is declared at `site`, which may have no value.
 	declared_value :: proc(self: ^, site: ^Site) -> syntax.Expr {
 		tree := &self.trees[int(site.tree)];
@@ -70,6 +78,11 @@ impl Checker {
 	// `$` names has to be there for each.
 	settle_template :: proc(self: inout, id: program.Symbol_Id, written: syntax.Expr_Id) -> Status(Refused) {
 		signature := self.tree().expr(written).as(.signature) or_else return .err({});
+		// That a foreign one is generic is wrong already.
+		if (signature.convention.is_some() && self.here.convention == program.Name_Id(0)) {
+			site := self.site(id) or_else return .err({});
+			_ = self.refuse(self.tree().stmt_span(site.statement), "L0438", "a generic procedure cannot use a foreign calling convention");
+		}
 		bound: [dynamic]source.Span = {};
 		foreach (at in 0 ..< int(signature.parameters.count)) {
 			parameter := syntax.part(self.tree().parameters[:], signature.parameters)[at];

@@ -99,30 +99,6 @@ impl Checker {
 		}
 	}
 
-	// The member `id` of a `foreign` block, which is a procedure without a body or a variable (design.md
-	// "Foreign system"). What else there is there is an error, which the package has a mark for.
-	settle_foreign :: proc(self: inout, id: program.Symbol_Id, site: ^Site) -> Status(Refused) {
-		tree := self.tree();
-		self.here.convention = self.program.names.intern("c");
-		if (case .some(attribute) = tree.attribute(self.sources, tree.stmt_attributes[int(site.block)], "default_calling_convention")) {
-			text := self.attribute_text(&attribute) or_else "";
-			self.here.convention = self.convention(attribute.span, text) or_return;
-		}
-		if (case .procedure(literal) = self.declared_value(site)) { return self.settle_procedure(id, literal); }
-		span := tree.stmt_span(site.statement);
-		declaration := tree.stmt(site.statement).as(.declaration) or_else return .err({});
-		if (declaration.constant || declaration.values.count > 0 || declaration.type == syntax.Expr_Id(0)) { return .err(self.lacks(span, "this member of a `foreign` block")); }
-		held := self.written_type(declaration.type) or_return;
-		self.program.settle(id, .variable(held));
-		return;
-	}
-
-	// The calling convention `text`, which is written at `span`.
-	convention :: proc(self: inout, span: source.Span, text: string_view) -> Checked(program.Name_Id) {
-		if (text != "c" && (text != "stdcall" || !self.program.build.windows)) { return .err(self.lacks(span, "a calling convention but that of C")); }
-		return self.program.names.intern(text);
-	}
-
 	// What `member` is of the type that `operand` names.
 	member_of_type :: proc(self: inout, operand: syntax.Expr_Id, member: source.Span) -> Checked(program.Symbol_Id) {
 		owner := self.named_type(operand) or_return;

@@ -40,7 +40,10 @@ check_program :: proc(
 	order := checker.program.order();
 	checker.declare(order[:]);
 	foreach (id in order) { checker.place_members(id); }
-	foreach (id in order) { if (!runs || !checker.program.is_bundled(id)) { checker.package(id); } }
+	foreach (id in order) {
+		if (!runs || !checker.program.is_bundled(id)) { checker.package(id); }
+		checker.note_links(id);
+	}
 	// A program with an error needs nothing of the library's bodies.
 	if (runs && !checker.reports.failed()) {
 		checker.check_entry(root);
@@ -153,6 +156,9 @@ Checker :: struct {
 	/// to hold a borrow. Both are asked about once every record has its fields.
 	zeros:    [dynamic](of: program.Type_Id, span: source.Span),
 	borrowers: [dynamic](type: program.Type_Id, span: source.Span, package: program.Package_Id),
+	foreign_parts: [dynamic]Foreign_Part,
+	/// Where the procedure types are written that were looked at, which are settled at each use.
+	signed:   map[source.Span]bool,
 	/// The types that hold one that is being settled.
 	incomplete: [dynamic]program.Type_Id,
 	/// How many types are being settled, each asked for by the one before.
@@ -257,6 +263,7 @@ impl Checker {
 	package :: proc(self: inout, id: program.Package_Id) {
 		self.note_unported_checks(id);
 		self.check_attributes(id);
+		self.check_foreign(id);
 		declared := self.program.package(id).declared.clone();
 		// Those that other packages asked for are settled.
 		foreach (symbol in declared) {
@@ -272,6 +279,7 @@ impl Checker {
 		foreach (symbol in declared) { self.note_unmet_defaults(symbol); }
 		self.check_zeros();
 		self.check_borrowers();
+		self.check_foreign_parts();
 	}
 
 	// The program begins in the `main` of the package `id`.
@@ -333,8 +341,6 @@ impl Checker {
 				attributes := tree.stmt_attributes[int(item)];
 				if (tree.has_attribute(self.sources, attributes, "intrinsic")) { _ = self.lacks(tree.stmt_span(item), "an `@(intrinsic)` declaration"); }
 				switch (tree.stmt(item)) {
-				case .foreign_import: _ = self.lacks(tree.stmt_span(item), "a foreign import");
-				case .foreign:        _ = self.lacks(tree.stmt_span(item), "a `foreign` block");
 				case .impl(block):    if (!self.is_plain_block(block.subject, block.members)) { _ = self.lacks(tree.stmt_span(item), "what an `impl` block may declare"); }
 				case:
 				}
@@ -367,9 +373,9 @@ impl Checker {
 
 	// Whether the procedure `id`, if it is a test, could be one (design.md "Test procedures").
 	check_test :: proc(self: inout, id: program.Symbol_Id) {
-		literal := self.procedure_literal(id) or_else return;
-		// One without a body is of a `foreign` block, where it may be no test.
-		if (!self.program.symbol(id).marked || literal.body == syntax.Stmt_Id(0)) { return; }
+		site := self.site(id) or_else return;
+		// In a `foreign` block there may be none.
+		if (!self.program.symbol(id).marked || site.block != syntax.Stmt_Id(0) || self.procedure_literal(id) == .none) { return; }
 		written := self.attribute_of(id, "test") or_else return;
 		known := self.program.symbol(id);
 		procedure := program.Signature{};
@@ -380,12 +386,11 @@ impl Checker {
 		case .procedure(settled): procedure = self.program.type(settled.type).as(.procedure) or_else return;
 		case: return;
 		}
-		may_fail := self.program.type(self.program.underlying(procedure.result)).as(.union) != .none;
-		if (procedure.parameters.count > 0 || procedure.result != program.Type_Id(0) && !may_fail) {
+		if (procedure.parameters.count > 0 || procedure.result != program.Type_Id(0) && !self.program.is_status(procedure.result)) {
 			_ = self.refuse(known.span, "L0615", "a test procedure takes no parameters and returns nothing or a fallible union such as `Status(E)`: `parses_digits :: proc() { ... }`");
 		} else if (procedure.inout || procedure.convention != program.Name_Id(0) || self.attribute_of(id, "export") != .none) {
 			_ = self.refuse(known.span, "L0615", "a test procedure is an ordinary `loke` procedure, called only by the test build");
-		} else if (may_fail) { self.leave_unchecked("the result of a test"); }
+		}
 	}
 
 	// Whether a public declaration of the package could name a private one (design.md "Private names
@@ -468,7 +473,8 @@ impl Checker {
 		span := self.tree().stmt_span(site.statement);
 		if (case .member(owner) = self.program.symbol(id).place) {
 			self.here.subject = owner;
-		} else if (site.block != syntax.Stmt_Id(0)) { return self.settle_foreign(id, &site); }
+		} else if (site.block != syntax.Stmt_Id(0)) { self.settle_foreign(id, &site) or_return; }
+		if (self.program.symbol(id).meaning != .unsettled) { return; }
 		declaration := self.tree().stmt(site.statement).as(.declaration) or_else return .err(self.lacks(span, "an item that is no declaration"));
 		if (declaration.via != syntax.Expr_Id(0)) { return .err(self.lacks(span, "a declaration with `via`")); }
 		if (declaration.values.count == 0 && !declaration.constant && declaration.type != syntax.Expr_Id(0)) { return self.settle_zero(id, &declaration, span); }

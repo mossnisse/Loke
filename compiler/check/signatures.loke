@@ -18,8 +18,14 @@ impl Checker {
 		span := self.program.symbol(id).span;
 		if (literal.captures.count > 0) { return .err(self.lacks(span, "a procedure with captures")); }
 		if (has_generic_parameter(self.tree(), literal.signature)) { return self.settle_template(id, literal.signature); }
-		if (literal.conditions.count > 0) { self.leave_unchecked("a `where` clause"); }
-		if (literal.body == syntax.Stmt_Id(0) && self.here.convention == program.Name_Id(0)) { self.leave_unchecked("a procedure without a body"); }
+		is_foreign := self.here.convention != program.Name_Id(0);
+		if (literal.body == syntax.Stmt_Id(0) && !is_foreign) {
+			_ = self.refuse(self.literal_span(id), "L0630", "only a foreign declaration ends with `---`; a procedure declared here needs a body");
+		} else if (literal.conditions.count > 0) {
+			condition := self.tree().expr_list(literal.conditions)[0];
+			_ = self.refuse(self.tree().expr_span(condition), "L0433", "a `where` clause needs a generic parameter in scope; use `if` or `assert` for a runtime precondition");
+		}
+		if (is_foreign && literal.body != syntax.Stmt_Id(0) || literal.conditions.count > 0) { self.bodies[id] = .skipped; }
 		known := self.signature(id, literal) or_return;
 		signature := self.tree().expr(literal.signature).as(.signature) or_else return .err({});
 		diverges := signature.result != 0 && self.tree().results[int(signature.result)].form == .Diverges;
@@ -31,12 +37,23 @@ impl Checker {
 	// names stand for in reach.
 	signature :: proc(self: inout, id: program.Symbol_Id, literal: syntax.Procedure) -> Checked((type: program.Type_Id, parameters: program.Range)) {
 		signature := self.tree().expr(literal.signature).as(.signature) or_else return .err({});
-		known := self.signature_start(&signature) or_return;
+		known := self.signature_start(&signature, self.here.convention, self.literal_span(id)) or_return;
 		taken := Taken{};
+		is_foreign := self.here.convention != program.Name_Id(0);
 		foreach (at in 0 ..< int(signature.parameters.count)) {
 			parameter := syntax.part(self.tree().parameters[:], signature.parameters)[at];
-			if (self.is_c_variadic(&parameter)) {
+			if (self.tree().has_attribute(self.sources, parameter.attributes, "c_vararg")) {
 				known.c_variadic = true;
+				problem := "";
+				if (parameter.mode != .Variadic || parameter.type != syntax.Expr_Id(0)) {
+					problem = "marks a C variadic parameter, which has no Loke type: `@(c_vararg) args: ..`";
+				} else if (at + 1 < int(signature.parameters.count) || parameter.names.count > 1) { problem = "must mark the final parameter"; }
+				// The attribute is wrong already where nothing is foreign.
+				if (is_foreign && problem != "") { _ = self.refuse(parameter.span, "L0627", source.say("`@(c_vararg)` ", problem)); }
+				continue;
+			}
+			if (parameter.mode == .Variadic && parameter.type == syntax.Expr_Id(0)) {
+				_ = self.refuse(parameter.span, "L0627", "a bare `..` is a C variadic parameter, written `@(c_vararg)` on a foreign procedure; a Loke one names its element type, as in `..T`");
 				continue;
 			}
 			first := 0;
@@ -52,7 +69,7 @@ impl Checker {
 				return .err(self.lacks(parameter.span, "a parameter without a type, or such a default"));
 			}
 			last := at + 1 == int(signature.parameters.count);
-			made := self.parameter_type(&parameter, written) or_return;
+			made := self.parameter_type(&parameter, written, is_foreign) or_return;
 			foreach (index in first ..< int(parameter.names.count)) {
 				name := syntax.part(self.tree().parameter_names[:], parameter.names)[index];
 				if (name.inferred) { return .err(self.lacks(name.span, "a `$` parameter")); }
@@ -74,6 +91,7 @@ impl Checker {
 			self.bodies[id] = .skipped;
 			self.leave_unchecked("a body whose parameters are called the same");
 		}
+		if (known.convention != program.Name_Id(0)) { self.check_foreign_signature(self.literal_span(id), known, taken.types[:]); }
 		made := self.program.procedure_type(taken.types[:], known);
 		listed := program.listed(inout self.program.symbol_lists, taken.symbols[:]);
 		return .ok({made, listed});
@@ -124,57 +142,74 @@ impl Checker {
 			mode = .Borrow;
 		} else if (mode == .Variadic || names.len() > 1) { return 0; }
 		lent := self.program.shaped(.pointer({false, owner}));
-		of := self.parameter_type(parameter, owner) or_return;
+		of := self.parameter_type(parameter, owner, false) or_return;
 		of.mode = mode;
 		self.take(span, of, {.Value, lent, program.Value_Id(0)} if mode == .Borrow else {mode, owner, program.Value_Id(0)}, inout taken) or_return;
 		return 1;
 	}
 
-	// Whether `parameter` stands for what C takes after the others (design.md "`@(c_vararg)`").
-	@(private)
-	is_c_variadic :: proc(self: ^, parameter: ^syntax.Parameter) -> bool {
-		return parameter.mode == .Variadic && parameter.type == syntax.Expr_Id(0) && self.here.convention != program.Name_Id(0)
-			&& self.tree().has_attribute(self.sources, parameter.attributes, "c_vararg");
-	}
-
 	// `proc(int) -> bool` where a type is written, which is at `span`.
 	signature_type :: proc(self: inout, span: source.Span, signature: ^syntax.Signature) -> Checked(program.Type_Id) {
-		known := self.signature_start(signature) or_return;
+		known := self.signature_start(signature, program.Name_Id(0), span) or_return;
+		// What is wrong with it is said once. An instance has types of its own to look at.
+		first := self.trials > 0 || self.is_shared() || !(span in self.signed);
+		if (self.trials == 0) { self.signed[span] = true; }
+		if (first) { self.check_parameter_attributes(signature.parameters, .Global); }
 		types: [dynamic]program.Parameter_Type = {};
+		untyped := false;
 		foreach (at in 0 ..< int(signature.parameters.count)) {
 			parameter := syntax.part(self.tree().parameters[:], signature.parameters)[at];
-			if (parameter.type == syntax.Expr_Id(0) || parameter.default != syntax.Expr_Id(0) || parameter.mode == .Borrow) {
+			if (parameter.type == syntax.Expr_Id(0)) {
+				if (first) { self.refuse_untyped(&parameter); }
+				untyped = true;
+			} else if (parameter.default != syntax.Expr_Id(0) || parameter.mode == .Borrow) {
 				return .err(self.lacks(parameter.span, "such a parameter of a procedure type"));
 			}
-			written := self.written_type(parameter.type) or_return;
-			made := self.parameter_type(&parameter, written) or_return;
-			if (made.mode == .Variadic && (at + 1 != int(signature.parameters.count) || parameter.names.count > 1)) {
+			made := program.Parameter_Type{mode = parameter.mode};
+			if (parameter.type != syntax.Expr_Id(0)) {
+				written := self.written_type(parameter.type) or_return;
+				made = self.parameter_type(&parameter, written, false) or_return;
+			}
+			if (made.mode == .Variadic && made.type != program.Type_Id(0) && (at + 1 != int(signature.parameters.count) || parameter.names.count > 1)) {
 				_ = self.refuse(parameter.span, "L0574", "a variadic parameter must be the last one");
 				made.mode = .Value;
 			}
 			types.append(made);
 			foreach (_ in 1 ..< int(parameter.names.count)) { types.append(made); }
 		}
+		if (first && known.convention != program.Name_Id(0)) { self.check_foreign_signature(span, known, types[:]); }
+		if (untyped) { return .err({}); }
 		made := self.program.procedure_type(types[:], known);
 		return self.composed(span, made);
 	}
 
-	// What a signature says but for its parameters.
-	signature_start :: proc(self: inout, signature: ^syntax.Signature) -> Checked(program.Signature) {
-		known := program.Signature{};
+	// A procedure type has no receiver that could go without a type.
+	@(private)
+	refuse_untyped :: proc(self: inout, parameter: ^syntax.Parameter) {
+		names := syntax.part(self.tree().parameter_names[:], parameter.names);
+		name := self.text(names[0].span) if names.len() > 0 else "value";
+		_ = self.refuse(parameter.span, "L0697", source.say(
+			"`", name, "` is a parameter name here, not a type: a procedure type is written `proc(value: ", name, ")`",
+		) if parameter.default == syntax.Expr_Id(0) && parameter.mode == .Value
+			else source.say("a parameter of a procedure type needs a written type, as in `proc(", name, ": T)`"));
+	}
+
+	// What the signature at `span` says but for its parameters, of what is called as `convention` says
+	// unless it is written.
+	signature_start :: proc(self: inout, signature: ^syntax.Signature, convention: program.Name_Id, span: source.Span) -> Checked(program.Signature) {
+		known := program.Signature{convention = convention};
 		if (signature.result != 0) {
 			written := self.tree().results[int(signature.result)];
 			if (written.form != .Diverges) { known.result = self.written_type(written.type) or_return; }
 			known.inout = written.form == .Inout;
 		}
-		known.convention = self.here.convention;
-		if (signature.convention.is_some()) { known.convention = self.convention(signature.convention, strings.trim(self.text(signature.convention), "\"")) or_return; }
-		if (known.convention != program.Name_Id(0)) { self.leave_unchecked("what a C procedure may take"); }
+		if (signature.convention.is_some()) { known.convention = self.convention(span, strings.trim(self.text(signature.convention), "\"")); }
 		return known;
 	}
 
-	// How a parameter takes the type that is `written` (design.md "Attributes").
-	parameter_type :: proc(self: inout, parameter: ^syntax.Parameter, written: program.Type_Id) -> Checked(program.Parameter_Type) {
+	// How a parameter, of a foreign procedure or not, takes the type that is `written` (design.md
+	// "Attributes").
+	parameter_type :: proc(self: inout, parameter: ^syntax.Parameter, written: program.Type_Id, is_foreign: bool) -> Checked(program.Parameter_Type) {
 		made := program.Parameter_Type{mode = parameter.mode, type = written};
 		if (parameter.attributes.count == 0) { return made; }
 		tree := self.tree();
@@ -184,10 +219,7 @@ impl Checker {
 				"`@(allocator_reset)` marks an `Allocator` parameter whose region a call may end, found `", self.program.type_name(written), "`",
 			)));
 		}
-		made.by_ptr = tree.has_attribute(self.sources, parameter.attributes, "by_ptr");
-		if (made.by_ptr && self.here.convention == program.Name_Id(0) || tree.has_attribute(self.sources, parameter.attributes, "c_vararg")) {
-			return .err(self.lacks(parameter.span, "a parameter that only C has"));
-		}
+		made.by_ptr = is_foreign && tree.has_attribute(self.sources, parameter.attributes, "by_ptr");
 		if (case .some(escape) = tree.attribute(self.sources, parameter.attributes, "escape")) {
 			switch (self.text(tree.expr_span(escape.value))) {
 			case "none":   made.escape = .None;
@@ -203,7 +235,6 @@ impl Checker {
 				} else { self.borrowers.append({written, parameter.span, self.here.package}); }
 			}
 		}
-		is_foreign := self.here.convention != program.Name_Id(0);
 		crosses := tree.has_attribute(self.sources, parameter.attributes, "cross_thread");
 		if (tree.has_attribute(self.sources, parameter.attributes, "concurrent_regions")) {
 			problem := "";

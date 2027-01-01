@@ -66,15 +66,19 @@ Nominal :: struct {
 	managed, allocates, borrows: bool,
 }
 
-/// What the attributes of a record or a union say.
+/// What the declaration of a type says beside its members, mostly by attributes.
 Traits :: struct {
 	/// The alignment that is written, or zero.
 	align:    u32,
 	packed:   bool,
 	/// The first variant may be the zero of the union.
 	zero:     bool,
+	/// Of a union of two, the variant that is its failure, if it says which.
+	failure:  Option(u32),
 	/// A statement may not pass over a value of it.
 	required: bool,
+	/// An enum says which integers hold it.
+	backed:   bool,
 }
 
 /// `contract` is the procedure whose result the type says more of (design.md "Procedure result
@@ -612,16 +616,29 @@ impl Program {
 		}
 	}
 
+	// Whether a variant of the type `id` says no more than that it is there.
+	@(private)
+	is_empty :: proc(self: ^, id: Type_Id) -> bool {
+		unit := self.of_runtime("Unit");
+		return id == VOID || unit != Symbol_Id(0) && self.symbol(unit).meaning == .type(id);
+	}
+
+	/// Whether `id` is a union that may be a failure, and says nothing of a success (design.md "The
+	/// failure protocol and `@(failure=)`").
+	is_status :: proc(self: ^, id: Type_Id) -> bool {
+		own := self.underlying(id);
+		known := self.type(own).as(.union) or_else return false;
+		failure := known.traits.failure or_else return false;
+		return self.is_empty(self.type_of(self.members(own)[1 - int(failure)]));
+	}
+
 	/// Whether the union `id` is its payload alone, as an `Option(^T)` is one address, so that the
 	/// null one is the variant without a payload.
 	has_niche :: proc(self: ^, id: Type_Id) -> bool {
 		variants := self.members(id);
 		if (variants.len() != 2) { return false; }
-		unit := self.of_runtime("Unit");
 		foreach (variant, at in variants.indexed()) {
-			other := self.type_of(variants[1 - at]);
-			is_empty := other == VOID || unit != Symbol_Id(0) && self.symbol(unit).meaning == .type(other);
-			if (is_empty && self.is_non_null(self.type_of(variant))) { return true; }
+			if (self.is_empty(self.type_of(variants[1 - at])) && self.is_non_null(self.type_of(variant))) { return true; }
 		}
 		return false;
 	}

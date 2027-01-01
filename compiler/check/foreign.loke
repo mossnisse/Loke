@@ -1,0 +1,231 @@
+@(public)
+package check;
+
+import "../program";
+import "../source";
+import "../syntax";
+import "core:slice";
+import "core:strings";
+
+// What goes between a program and code that is not in Loke (design.md "Foreign system"): what
+// `foreign` blocks hold, what C can take and return, and the names that the linker sees.
+
+/// What C takes or returns at `span`, which is asked about once every record has its fields.
+@(private)
+Foreign_Part :: struct { type: program.Type_Id, what: string, span: source.Span, package: program.Package_Id }
+
+impl Checker {
+	// What is wrong with the foreign imports and blocks of the package `id`.
+	check_foreign :: proc(self: inout, id: program.Package_Id) {
+		foreach (item in self.program.package(id).items.clone()) {
+			self.here = {package = id, tree = item.tree};
+			if (item.undecided) { continue; }
+			span := self.tree().stmt_span(item.statement);
+			switch (self.tree().stmt(item.statement)) {
+			case .foreign_import(named): self.check_foreign_import(span, named.path);
+			case .foreign: self.check_foreign_block(item.statement);
+			case:
+			}
+		}
+	}
+
+	// What is wrong with the `block` and with how each member of it is written. What a member is of is
+	// settled by its name.
+	check_foreign_block :: proc(self: inout, block: syntax.Stmt_Id) {
+		tree := self.tree();
+		if (case .some(attribute) = tree.attribute(self.sources, tree.stmt_attributes[int(block)], "default_calling_convention")) {
+			if (case .some(text) = self.attribute_text(&attribute)) { _ = self.convention(attribute.span, text); }
+		}
+		written := tree.stmt(block).as(.foreign) or_else return;
+		foreach (member in tree.stmt_list(written.members)) { self.check_foreign_member(member); }
+	}
+
+	@(private)
+	check_foreign_member :: proc(self: inout, member: syntax.Stmt_Id) {
+		tree := self.tree();
+		span := tree.stmt_span(member);
+		declaration := tree.stmt(member).as(.declaration) or_else return;
+		if (!declaration.constant) {
+			if (declaration.values.count > 0) {
+				_ = self.refuse(span, "L0625", "a foreign global is declared without an initializer");
+			} else if (declaration.storage != .Automatic) {
+				storage := "static" if declaration.storage == .Static else "thread_local";
+				_ = self.refuse(span, "L0625", source.say("a foreign global takes no `", storage, "` modifier: the foreign definition decides its storage"));
+			}
+			return;
+		}
+		value := tree.expr_list(declaration.values)[0] if declaration.values.count == 1 else syntax.Expr_Id(0);
+		switch (tree.expr(value)) {
+		case .procedure(literal):
+			if (literal.body != syntax.Stmt_Id(0)) {
+				_ = self.refuse(tree.expr_span(value), "L0623", "a foreign procedure has no Loke body; end its declaration with `---`");
+			}
+			if (has_generic_parameter(tree, literal.signature)) {
+				_ = self.refuse(span, "L0624", "a generic declaration has no ABI and cannot appear in a foreign block");
+			}
+		case .signature:
+			if (declaration.names.count == 1) {
+				name := self.text(tree.names(declaration.names)[0]);
+				_ = self.refuse(span, "L0625", source.say("a foreign procedure's declaration ends with `---`: `", name, " :: proc(...) ---;`"));
+			} else { self.refuse_foreign(span); }
+		case: self.refuse_foreign(span);
+		}
+	}
+
+	@(private)
+	refuse_foreign :: proc(self: inout, span: source.Span) {
+		_ = self.refuse(span, "L0625", "a foreign block declares only `---` procedures and `x: T;` variables");
+	}
+
+	// The member `id` of a `foreign` block, as far as it is one: what is wrong with its form is said of
+	// the block.
+	settle_foreign :: proc(self: inout, id: program.Symbol_Id, site: ^Site) -> Status(Refused) {
+		tree := self.tree();
+		self.here.convention = self.program.names.intern("c");
+		if (case .some(attribute) = tree.attribute(self.sources, tree.stmt_attributes[int(site.block)], "default_calling_convention")) {
+			text := self.attribute_text(&attribute) or_else "";
+			if (self.foreign_convention(text) == "") { self.here.convention = self.program.names.intern(text); }
+		}
+		if (case .procedure(literal) = self.declared_value(site)) { return self.settle_procedure(id, literal); }
+		declaration := tree.stmt(site.statement).as(.declaration) or_else return .err({});
+		if (declaration.constant) {
+			if (self.declared_value(site).as(.signature) != .none) { return .err({}); }
+			if (self.is_definition(site)) { return .err(self.lacks(tree.stmt_span(site.statement), "a definition in a `foreign` block")); }
+			// A use of it is checked as of any other.
+			return;
+		}
+		if (declaration.values.count > 0 || declaration.storage != .Automatic) { return .err({}); }
+		held := self.written_type(declaration.type) or_return;
+		self.foreign_part(held, "global", tree.stmt_span(site.statement));
+		self.program.settle(id, .variable(held));
+		return;
+	}
+
+	// The calling convention `text`, which is written at `span`, or zero where C has none of that name.
+	convention :: proc(self: inout, span: source.Span, text: string_view) -> program.Name_Id {
+		problem := self.foreign_convention(text);
+		if (problem == "") { return self.program.names.intern(text); }
+		_ = self.refuse(span, "L0618", problem);
+		return program.Name_Id(0);
+	}
+
+	// Why C has no calling convention `text` here, or "" (design.md "Calling conventions").
+	@(private)
+	foreign_convention :: proc(self: ^, text: string_view) -> string {
+		if (text == "c" || text == "stdcall" && self.program.build.windows) { return ""; }
+		// Windows alone has that, and the other target is Linux.
+		if (text == "stdcall") { return "the Linux x86-64 target has no `stdcall` calling convention; write `c`"; }
+		return source.say("unknown calling convention `", text, "`; ", "the accepted conventions are `c` and `stdcall`" if self.program.build.windows else "the accepted convention is `c`");
+	}
+
+	// Asks whether C can be given and give what the signature at `span` says, whose convention is that
+	// of C (design.md "Parameter semantics and ABI lowering").
+	check_foreign_signature :: proc(self: inout, span: source.Span, signature: program.Signature, parameters: []program.Parameter_Type) {
+		foreach (parameter in parameters) {
+			if (parameter.mode == .Move) {
+				_ = self.refuse(span, "L0621", "a foreign parameter cannot use `move`: a C call acquires no cleanup responsibility");
+			} else if (parameter.mode == .Variadic) {
+				_ = self.refuse(span, "L0619", "a foreign parameter is not ABI-safe: a variadic `..T` is a slice, which has no C form");
+			} else if (parameter.mode == .Value && !parameter.by_ptr) { self.foreign_part(parameter.type, "parameter", span); }
+		}
+		if (signature.result != program.Type_Id(0) && !signature.inout) { self.foreign_part(signature.result, "result", span); }
+	}
+
+	@(private)
+	foreign_part :: proc(self: inout, held: program.Type_Id, what: string, span: source.Span) {
+		if (held == program.Type_Id(0)) { return; }
+		self.foreign_parts.append({held, what, span, self.here.package});
+	}
+
+	// Asked once every record has its fields.
+	check_foreign_parts :: proc(self: inout) {
+		foreach (part in exchange(inout self.foreign_parts, {})) {
+			self.here.package = part.package;
+			if (self.program.gap_in(part.type) != program.Name_Id(0)) {
+				self.leave_unchecked("whether C can hold a value of a type");
+				continue;
+			}
+			reason := self.program.unsafe_in_c(part.type) or_else continue;
+			_ = self.refuse(part.span, "L0619", source.say("a foreign ", part.what, " is not ABI-safe: ", reason));
+		}
+	}
+
+	// Notes the names that the linker sees of what the package `id` declares.
+	note_links :: proc(self: inout, id: program.Package_Id) {
+		foreach (symbol in self.program.package(id).declared.clone()) {
+			site := self.site(symbol) or_else continue;
+			tree := &self.trees[int(site.tree)];
+			is_bound := tree.stmt(site.block).as(.foreign) != .none;
+			attributes := tree.stmt_attributes[int(site.statement)];
+			if (!is_bound && (site.attributes == .None || !tree.has_attribute(self.sources, attributes, "export"))) { continue; }
+			name := self.program.name_of(symbol).copy();
+			if (case .some(written) = tree.attribute(self.sources, attributes, "link_name")) { name = tree.string_value(self.sources, written.value) or_else move(name); }
+			self.program.links.append({symbol = symbol, name = move(name), foreign = is_bound});
+		}
+	}
+
+	// What a foreign import at `span` names, which the linker is given (design.md "Foreign system").
+	check_foreign_import :: proc(self: inout, span, written: source.Span) {
+		name := syntax.decode_string(self.text(written));
+		library := string.from_utf8(name[:]) or_else return;
+		if (strings.index_byte(library, 0) != .none) {
+			_ = self.refuse(span, "L0756", source.say("`", syntax.quoted(library), "` names no library or file: a name holds no NUL character"));
+		} else if (case .some(system) = strings.cut_prefix(library, "system:")) {
+			if (slice.contains([]string_view{"", ".lib", ".a"}, strings.to_lower(system))) {
+				_ = self.refuse(span, "L0756", source.say("`", library, "` names no system library; write its name, as `system:kernel32.lib`"));
+			}
+		} else if (library.len() == 0) {
+			_ = self.refuse(span, "L0756", "a foreign import's path is empty; name a library, as `system:kernel32.lib`, or a file");
+			self.reports.note({}, "a foreign block needs no foreign import when the program's other inputs already define what it declares");
+		}
+	}
+}
+
+/// Reports the exported and foreign names that clash, and what may not be exported, which is only asked
+/// of a program without another error (design.md "`@(export)`").
+check_links :: proc(known: inout program.Program, reports: inout source.Diagnostics) {
+	exported, bound: map[string]program.Symbol_Id = {}, {};
+	foreach (link in known.links.clone()) {
+		symbol := known.symbol(link.symbol);
+		if (link.foreign) {
+			if (case .some(first) = bound.find(link.name)) {
+				if (!known.links_agree(first^, link.symbol)) {
+					reports.error(symbol.span, "L0600", source.say("the foreign symbol `", link.name, "` is already declared with a different type"));
+					reports.note(known.symbol(first^).span, source.say("`", link.name, "` is first declared here"));
+				}
+			} else { bound[link.name] = link.symbol; }
+			continue;
+		}
+		problem := "the reserved `loke_rt_` runtime prefix" if strings.starts_with(link.name, "loke_rt_")
+			// A binding may name an intrinsic, but no module can define one.
+			else "the `llvm.` prefix, which names LLVM's intrinsics" if strings.starts_with(link.name, "llvm.") else "";
+		if (problem != "") {
+			reports.error(symbol.span, "L0635", source.say("an exported symbol cannot use ", problem, ": `", link.name, "`"));
+			continue;
+		}
+		switch (symbol.meaning) {
+		case .procedure(procedure):
+			signature := known.type(procedure.type).as(.procedure) or_else continue;
+			if (signature.convention == program.Name_Id(0)) {
+				reports.error(symbol.span, "L0629", "an exported procedure must use a foreign calling convention: `proc \"c\" (...)`");
+				continue;
+			}
+		case .variable(held):
+			if (case .some(reason) = known.unsafe_in_c(held)) {
+				reports.error(symbol.span, "L0619", source.say("an exported global is not ABI-safe: ", reason));
+				continue;
+			}
+		case: continue;
+		}
+		if (case .some(first) = exported.find(link.name)) {
+			reports.error(symbol.span, "L0634", source.say("two declarations export the symbol `", link.name, "`"));
+			reports.note(known.symbol(first^).span, source.say("`", link.name, "` is also exported here"));
+		} else { exported[link.name] = link.symbol; }
+	}
+	foreach (name, symbol in bound) {
+		defined := (exported.find(name) or_else continue)^;
+		if (known.links_agree(symbol, defined)) { continue; }
+		reports.error(known.symbol(symbol).span, "L0600", source.say("the foreign symbol `", name, "` is exported with a different type"));
+		reports.note(known.symbol(defined).span, source.say("`", name, "` is exported here"));
+	}
+}

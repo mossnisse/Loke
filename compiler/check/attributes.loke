@@ -163,18 +163,17 @@ impl Checker {
 			}
 		}
 		switch (value) {
-		case .procedure(literal): self.check_parameter_attributes(literal.signature, scope);
+		case .procedure(literal): if (case .signature(signature) = self.tree().expr(literal.signature)) { self.check_parameter_attributes(signature.parameters, scope); }
 		case .struct(definition): self.check_field_attributes(definition.members);
 		case:
 		}
 	}
 
 	@(private)
-	check_parameter_attributes :: proc(self: inout, id: syntax.Expr_Id, scope: Scope) {
-		signature := self.tree().expr(id).as(.signature) or_else return;
-		foreach (at in 0 ..< int(signature.parameters.count)) {
+	check_parameter_attributes :: proc(self: inout, parameters: syntax.Range, scope: Scope) {
+		foreach (at in 0 ..< int(parameters.count)) {
 			tree := self.tree();
-			parameter := syntax.part(tree.parameters[:], signature.parameters)[at];
+			parameter := syntax.part(tree.parameters[:], parameters)[at];
 			generic := false;
 			foreach (name in syntax.part(tree.parameter_names[:], parameter.names)) { generic = generic || name.inferred; }
 			variadic := scope == .Foreign && tree.has_attribute(self.sources, parameter.attributes, "c_vararg");

@@ -595,9 +595,15 @@ impl Checker {
 				self.zeros.append({owner, span});
 			}
 		}
-		if (self.designated(attributes, "failure", variants) != .none && variants.len() != 2) {
-			span := (self.tree().attribute(self.sources, attributes, "failure") or_else return).span;
-			_ = self.refuse(span, "L0423", source.say("`@(failure=...)` needs a union of exactly two variants, found ", variants.len()));
+		if (case .some(index) = self.designated(attributes, "failure", variants)) {
+			if (variants.len() == 2) {
+				traits := (self.program.nominal(owner) or_else return).traits;
+				traits.failure = .some(u32(index));
+				self.program.note_traits(owner, traits);
+			} else {
+				span := (self.tree().attribute(self.sources, attributes, "failure") or_else return).span;
+				_ = self.refuse(span, "L0423", source.say("`@(failure=...)` needs a union of exactly two variants, found ", variants.len()));
+			}
 		}
 		return;
 	}
@@ -638,6 +644,7 @@ impl Checker {
 		self.here.body = program.new_body(id, self.tree().stmt_span(self.sites[id].statement));
 		holds := program.INT;
 		if (backing != syntax.Expr_Id(0)) {
+			self.program.note_traits(made, {backed = true});
 			holds = self.written_type(backing) or_return;
 			if (!self.program.is_class(self.program.underlying(holds), .Integer)) {
 				_ = self.refuse(self.tree().expr_span(backing), "L0380", "an enum's backing type must be an integer type");
