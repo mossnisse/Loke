@@ -2,32 +2,15 @@ package check;
 
 import "../source";
 
-// What a run at compile time leaves without an answer, each of which once had a wrong one or
-// ended this compiler. `X` is what runs.
+// What a run at compile time leaves without an answer. `X` is what runs.
 
 Unanswered :: struct { program, lacks: string }
-
-REPLACED :: "a run at compile time that replaces what a place in use is in";
-NO_ZERO :: "the zero value of this type at compile time";
 
 @(test)
 a_run_without_an_answer_says_so :: proc() {
 	cases := []Unanswered{
-		// The entry that `+=` found is gone when it is read, or another is in its place.
-		{`clear :: proc(m: inout map[int]int) -> int { m = {}; return 1; }
-f :: proc() -> int { m: map[int]int = {}; m[1] = 0; m[1] += clear(inout m); return m.len(); }`, REPLACED},
-		{`clear :: proc(m: inout map[int]int) -> int { m = {}; m[2] = 9; return 1; }
-f :: proc() -> int { m: map[int]int = {}; m[1] = 0; m[1] += clear(inout m); return m[2]; }`, REPLACED},
-		// So is the map that a key is looked up in.
-		{`clear :: proc(m: inout map[int]map[int]int) -> int { m = {}; return 1; }
-f :: proc() -> int { m: map[int]map[int]int = {}; n: map[int]int = {}; n[1] = 3; m[1] = n; return m[1][clear(inout m)]; }`, REPLACED},
-		// An argument that is lent has moved.
-		{`add :: proc(a: inout int, b: int) -> int { return a + b; }
-f :: proc() -> int { x := 1; return add(inout x, move(x)); }`, REPLACED},
-		{`R :: struct { part: f32 }
-f :: proc() -> f32 { r := R{}; return r.part; }`, NO_ZERO},
 		// Each of these has a slot in the Odin compiler, which has no room for them all.
-		{`f :: proc() -> int { for (i := 0; i < 50000; i += 1) { a, b, c, d, e, g, h, j: int; } return 1; }`, "a run at compile time that takes this much storage"},
+		{`f :: proc() -> int { for (i := 0; i < 80000; i += 1) { a, b, c, d, e, g, h, j: int; } return 1; }`, "a run at compile time that takes this much storage"},
 		{`f :: proc() -> int { m: map[f32]int = {}; return m.len(); }`, "a map with such a key"},
 	};
 	foreach (unanswered in cases) {

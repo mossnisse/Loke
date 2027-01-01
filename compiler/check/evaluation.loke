@@ -7,16 +7,17 @@ import "../program";
 // Constants that a body has to run for (design.md "Compile-time procedure evaluation").
 
 impl Checker {
-	/// The value of the node `id` of the body here, which `what` needs at compile time.
-	computed :: proc(self: inout, id: program.Node_Id, what: string) -> Checked(program.Value_Id) {
+	/// The value of the node `id` of the body here, which `what` needs at compile time. Where it has none and
+	/// nothing else says why, the error has that `code`.
+	computed :: proc(self: inout, id: program.Node_Id, what: string, code := "L0340") -> Checked(program.Value_Id) {
 		node := self.here.body.node(id);
 		if (node.type == program.VOID) { return .err(self.lacks(node.span, "a call without a result as a value")); }
-		// Bodies are checked while it runs, each in the place of this one.
-		root := exchange(inout self.here.body, program.Body{});
-		outcome := evaluate.value_of((dyn mut evaluate.Bodies)(&mut self), &root, id, what);
-		self.here.body = move(root);
+		// Bodies are checked while it runs, each in the place of this one, which may be for another run.
+		around := exchange(inout self.program.bodies[0], exchange(inout self.here.body, {}));
+		outcome := evaluate.value_of((dyn mut evaluate.Bodies)(&mut self), id, {what = what, code = code});
+		self.here.body = exchange(inout self.program.bodies[0], move(around));
 		switch (outcome) {
-		case .ok(held): return self.kept_constant(&held, node.type);
+		case .ok(held, storage): return self.kept_constant(&storage, held);
 		case .err(failure):
 			if (failure.message == "") { return .err({}); }
 			if (failure.code == "") { return .err(self.lacks(failure.span, failure.message)); }
@@ -26,24 +27,35 @@ impl Checker {
 		}
 	}
 
-	kept_constant :: proc(self: inout, held: ^evaluate.Held, of: program.Type_Id) -> program.Value_Id {
-		switch (held^) {
-		case .missing:        return self.program.add_value(.missing);
-		case .boolean(value): return self.program.add_value(.boolean(value));
-		case .integer(value): return self.program.add_value(.integer(value.clone()));
-		case .text(value):    return self.program.add_value(.text(value));
-		case .parts(parts):
-			// No map but an empty one gets here.
-			if (self.program.type(of).as(.map) != .none) { return self.program.add_value(.zero); }
-			kept: [dynamic]program.Value_Id = {};
-			foreach (part, at in parts.indexed()) {
-				field := self.program.fields(of)[at];
-				declared := self.program.type_of(field);
-				kept.append(self.kept_constant(&part, declared));
-			}
-			listed := program.listed(inout self.program.value_lists, kept[:]);
-			return self.program.add_value(.aggregate(listed));
+	// `held` among the program's constants, which each part of it is as well.
+	@(private)
+	kept_constant :: proc(self: inout, storage: ^evaluate.Storage, held: evaluate.Held) -> program.Value_Id {
+		made := program.Value.missing;
+		switch (held.is) {
+		case .missing, .pointer: made = .missing;
+		case .nil:               made = .nil;
+		case .boolean(value):    made = .boolean(value);
+		case .integer, .large:   made = .integer(storage.integer(held));
+		case .float, .exact:     made = .float(storage.float(held));
+		case .text:              made = .text(storage.text(held).copy());
+		case .type(named):       made = .type(named);
+		case .procedure(named):  made = .procedure(named);
+		// No map or dynamic array but an empty one gets here.
+		case .contents:          made = .zero;
+		case .parts(row):        made = .aggregate(self.kept_row(storage, row));
+		case .view(row):         made = .aggregate(self.kept_row(storage, row));
+		case .variant(index, payload):
+			carried := self.kept_constant(storage, storage.at(payload)) if payload != evaluate.Cell(0) else program.Value_Id(0);
+			made = .variant({index, carried});
 		}
+		return self.program.add_value(move(made));
+	}
+
+	@(private)
+	kept_row :: proc(self: inout, storage: ^evaluate.Storage, row: evaluate.Row) -> program.Range {
+		kept: [dynamic]program.Value_Id = {};
+		foreach (at in 0 ..< row.len()) { kept.append(self.kept_constant(storage, storage.at(row.at(at)))); }
+		return program.listed(inout self.program.value_lists, kept[:]);
 	}
 
 	// ------------------------------------------- what `evaluate` asks for --

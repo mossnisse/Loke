@@ -1,0 +1,252 @@
+@(public)
+package evaluate;
+
+import "../program";
+import "../source";
+
+// Where a value is, for what writes it, lends it, or takes its address, and for what reads a part of it.
+
+impl Machine {
+	// Whether `id` is in storage that has an address. What an owner holds elsewhere always is.
+	is_addressable :: proc(self: ^, id: program.Node_Id) -> bool {
+		node := self.node(id);
+		switch (node.form) {
+		case .convert(of): return self.is_addressable(of);
+		case .weaken(of):  return self.is_addressable(of);
+		case .symbol(symbol):
+			switch (self.known().symbol(symbol).meaning) {
+			case .variable, .parameter: return true;
+			case:                       return false;
+			}
+		case .field(selected): return self.is_addressable(selected.of);
+		case .element(found):  
+			carrier := self.node(found.of).type;
+			return !self.holds_inline(carrier) || self.is_addressable(found.of);
+		case .entry, .dereference, .record, .entries: return true;
+		case .sequence, .literal: return self.holds_inline(node.type);
+		case: return false;
+		}
+	}
+
+	// The same, or whether it is a named constant or a part of one, which has storage for whatever asks for
+	// that (design.md "Materialization").
+	is_stored :: proc(self: ^, id: program.Node_Id) -> bool { return self.is_addressable(id) || self.is_of_constant(id); }
+
+	@(private)
+	is_of_constant :: proc(self: ^, id: program.Node_Id) -> bool {
+		node := self.bare(id);
+		switch (node.form) {
+		case .symbol(symbol):  return self.known().symbol(symbol).meaning.as(.constant) != .none;
+		case .field(selected): return self.is_of_constant(selected.of);
+		case .element(found):  return self.is_of_constant(found.of);
+		case:                  return false;
+		}
+	}
+
+	// Whether the parts of an `of` are where it is.
+	holds_inline :: proc(self: ^, of: program.Type_Id) -> bool {
+		switch (self.shape(of)) {
+		case .array, .simd, .struct: return true;
+		case:                        return false;
+		}
+	}
+
+	is_view :: proc(self: ^, of: program.Type_Id) -> bool { return self.shape(of).as(.slice) != .none; }
+
+	is_box :: proc(self: ^, of: program.Type_Id) -> bool { return self.shape(of).as(.box) != .none; }
+
+	// Where `id` is (design.md "Evaluation order").
+	place :: proc(self: inout, id: program.Node_Id) -> Run(Cell) {
+		node := self.bare(id);
+		if (case .dereference(reached) = node.form) { if (reached.by == .Selected) { return self.led_to(reached.of, self.node(reached.of).span); } }
+		self.step(node.span) or_return;
+		switch (node.form) {
+		case .symbol(symbol):
+			if (node.value == program.Value_Id(0)) { return self.place_of_name(node, symbol); }
+			// One without a type is stored as what it is used as.
+			return self.place_of_constant(self.node(id) if self.known().is_unfixed(node.type) else node, symbol);
+		case .field(selected):
+			of := self.carrier(selected.of) or_return;
+			return self.field_of(node, self.storage.at(of), selected.field);
+		case .entry(found):
+			of := self.carrier(found.of) or_return;
+			key := self.value(found.key) or_return;
+			return self.entry_of(node.span, self.storage.at(of), key);
+		case .element(found):
+			of := self.carrier(found.of) or_return;
+			index := self.value(found.index) or_return;
+			// It is read once the index is evaluated, which may have made it grow.
+			row := self.storage.at(of).row();
+			return .ok(row.at(self.index_within(found.index, index, row.len()) or_return));
+		case .dereference(reached): return self.led_to(reached.of, caret_of(node));
+		case .record, .sequence, .entries:
+			held := self.composed(node) or_return;
+			return self.held(held);
+		case .literal:
+			if (self.holds_inline(node.type)) {
+				held := self.constant(node) or_return;
+				return self.held(held);
+			}
+		case:
+		}
+		return .err(self.fail(node.span, "L0341", "this expression is not compile-time storage"));
+	}
+
+	@(private)
+	place_of_name :: proc(self: inout, node: program.Node, symbol: program.Symbol_Id) -> Run(Cell) {
+		if (case .some(cell) = self.local(symbol)) { return .ok(cell); }
+		name := self.name(symbol);
+		if (self.known().symbol(symbol).meaning.as(.variable) != .none) {
+			return .err(self.fail(node.span, "L0341", source.say("`", name, "` is a mutable variable and cannot be used at compile time")));
+		}
+		return .err(self.fail(node.span, "L0341", source.say("`", name, "` is not compile-time storage")));
+	}
+
+	// Every use of a named constant that needs storage shares one place.
+	@(private)
+	place_of_constant :: proc(self: inout, node: program.Node, symbol: program.Symbol_Id) -> Run(Cell) {
+		foreach (made in self.constants) { if (made.symbol == symbol && self.storage.at(made.cell).type == node.type) { return .ok(made.cell); } }
+		value := self.constant(node) or_return;
+		cell := self.held(value) or_return;
+		self.constants.append({symbol, cell});
+		return .ok(cell);
+	}
+
+	// Where the local `symbol` is, if the frame here has it.
+	local :: proc(self: ^, symbol: program.Symbol_Id) -> Option(Cell) {
+		first := self.frame().locals;
+		for (at := self.locals.len() - 1; at >= first; at -= 1) { if (self.locals[at].symbol == symbol) { return .some(self.locals[at].cell); } }
+		return .none;
+	}
+
+	// A place of its own for `value`.
+	held :: proc(self: inout, value: Held) -> Run(Cell) { return self.storage.hold(value); }
+
+	// What a part is reached in: where `id` is, or storage of its own for what is in none. A slice made on
+	// the spot still views what it was made of.
+	carrier :: proc(self: inout, id: program.Node_Id) -> Run(Cell) {
+		if (self.is_addressable(id) || !self.is_view(self.node(id).type) && self.is_of_constant(id)) { return self.place(id); }
+		value := self.owned(id) or_return;
+		return self.held(value);
+	}
+
+	// What the pointer or the box `id` leads to, which is wanted at `span`.
+	led_to :: proc(self: inout, id: program.Node_Id, span: source.Span) -> Run(Cell) {
+		if (self.is_box(self.node(id).type)) { return self.in_box(id, span); }
+		pointer := self.value(id) or_return;
+		return self.reached(pointer, span);
+	}
+
+	// Where the value is that the box `id` owns.
+	in_box :: proc(self: inout, id: program.Node_Id, span: source.Span) -> Run(Cell) {
+		if (self.is_addressable(id)) {
+			cell := self.place(id) or_return;
+			return self.boxed(self.storage.at(cell), span);
+		}
+		value := self.value(id) or_return;
+		return self.boxed(value, span);
+	}
+
+	@(private)
+	boxed :: proc(self: inout, box: Held, span: source.Span) -> Run(Cell) {
+		if (box.row().len() != 1) { return .err(self.fail(span, "L0341", "this box holds no value")); }
+		return .ok(box.row().first);
+	}
+
+	reached :: proc(self: inout, pointer: Held, span: source.Span) -> Run(Cell) {
+		cell := pointer.is.as(.pointer) or_else return .err(self.fail(span, "L0343", "this dereferences a nil pointer"));
+		wanted := program.Type_Id(0);
+		switch (self.shape(pointer.type)) {
+		case .pointer(_, to):  wanted = to;
+		case .c_pointer(to):   wanted = to;
+		case:                  return .err(self.fail(span, "L0341", "this pointer has no compile-time type"));
+		}
+		// One that was converted leads to storage of another type, whose bytes a run does not have.
+		there := self.storage.at(cell).type;
+		if (self.known().underlying(wanted) != self.known().underlying(there)) {
+			given, asked := self.known().type_name(there), self.known().type_name(wanted);
+			return .err(self.fail(span, "L0341", source.say("storage of a `", given, "` cannot be used as a `", asked, "` at compile time")));
+		}
+		return .ok(cell);
+	}
+
+	// ------------------------------------------------------------ parts --
+
+	// Where the `field` of `record` is, which `node` selects.
+	field_of :: proc(self: inout, node: program.Node, record: Held, field: program.Symbol_Id) -> Run(Cell) {
+		index := (self.known().symbol(field).meaning.as(.field) or_else return .err({})).index;
+		if (index < record.row().count) { return .ok(record.row().at(int(index))); }
+		name := self.name(field);
+		return .err(self.fail(node.span, "L0341", source.say("`", name, "` has no compile-time value here")));
+	}
+
+	// The `index` that the node `id` gave, as one of `count` elements.
+	index_within :: proc(self: inout, id: program.Node_Id, index: Held, count: int) -> Run(int) {
+		if (case .some(known) = self.storage.small(index)) { if (known >= 0 && known < i64(count)) { return .ok(int(known)); } }
+		written := self.storage.integer(index);
+		return .err(self.fail(self.node(id).span, "L0361", source.say("index ", written, " is out of range")));
+	}
+
+	// The element or the entry `index` of `of`, which `node` reads.
+	part_read :: proc(self: inout, id: program.Node_Id, of, index: program.Node_Id) -> Run(Held) {
+		whole := self.node(of);
+		shape := self.shape(whole.type);
+		grows := shape.as(.dynamic_array) != .none || shape.as(.map) != .none;
+		// Of a constant, only the part is made.
+		if (whole.value != program.Value_Id(0) && self.holds_inline(whole.type)) {
+			at := self.value(index) or_return;
+			place := self.index_within(index, at, self.known().count_of_parts(whole.type)) or_return;
+			return self.storage.constant_part(self.known(), whole.value, whole.type, place);
+		}
+		if (grows && self.is_addressable(of)) {
+			cell := self.place(id) or_return;
+			return .ok(self.storage.at(cell));
+		}
+		carried := self.operand(of, index, self.is_stored(of)) or_return;
+		at := self.value(index) or_return;
+		cell := Cell(0);
+		if (shape.as(.map) != .none) { cell = self.entry_of(self.node(id).span, carried, at) or_return; } else {
+			cell = carried.row().at(self.index_within(index, at, carried.row().len()) or_return);
+		}
+		return .ok(self.storage.at(cell));
+	}
+
+	// The part of the slice, the array, or the text `of` from `low` on up to `high`, which `node` is.
+	part_viewed :: proc(self: inout, node: program.Node, of, low, high: program.Node_Id) -> Run(Held) {
+		held := self.node(of).type;
+		shape := self.shape(held);
+		if (shape.as(.c_pointer) != .none) { return .err(self.meaningless(node.span)); }
+		// It is read once the ends are evaluated, which may have made it grow.
+		cell, carried := Cell(0), Held{};
+		views := shape.as(.slice) != .none || self.known().beneath(held) == .some(.String_View);
+		if (!views && self.is_stored(of)) { cell = self.place(of) or_return; } else { carried = self.value(of) or_return; }
+		first := self.end_of(low) or_return;
+		last := self.end_of(high) or_return;
+		if (cell != Cell(0)) { carried = self.storage.at(cell); }
+		is_text := carried.is.as(.text) != .none;
+		length := i64(self.storage.text(carried).len() if is_text else carried.row().len());
+		if (high == program.Node_Id(0)) { last = length; }
+		if (first < 0 || first > last || last > length) {
+			return .err(self.fail(node.span, "L0361", source.say("slice bounds ", first, ":", last, " are out of range for length ", length)));
+		}
+		if (!is_text) { return .ok({node.type, .view(carried.row().part(int(first), int(last)))}); }
+		self.steps_over(node.span, int(last - first)) or_return;
+		if (case .some(text) = self.storage.part_of_text(node.type, carried, int(first), int(last))) { return .ok(text); }
+		return .err(self.fail(node.span, "L0343", "string slice bounds split a code point"));
+	}
+
+	// An end of a part, where -1 is one that no length reaches, and 0 where none is written.
+	@(private)
+	end_of :: proc(self: inout, id: program.Node_Id) -> Run(i64) {
+		if (id == program.Node_Id(0)) { return .ok(0); }
+		end := self.value(id) or_return;
+		return .ok(self.storage.small(end) or_else -1);
+	}
+}
+
+// Where the `^` of `node` is, which ends it if it is written.
+@(private)
+caret_of :: proc(node: program.Node) -> source.Span {
+	reached := node.form.as(.dereference) or_else return node.span;
+	return {file = node.span.file, lo = node.span.hi - 1, hi = node.span.hi} if reached.by == .Written else node.span;
+}

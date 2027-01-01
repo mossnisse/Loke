@@ -40,7 +40,7 @@ impl Dump {
 		case .missing: return "1:?";
 		case .zero:    return self.zero_key(of);
 		case .variant(held):
-			payload := self.program.type_of(self.program.members(self.program.underlying(of))[int(held.index)]);
+			payload := self.program.payload_type(of, held.index);
 			return source.say("{", held.index, ",", self.value_key(held.payload, payload), "}");
 		case .aggregate(parts):
 			text: strings.String_Builder = {};

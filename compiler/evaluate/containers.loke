@@ -1,0 +1,68 @@
+@(public)
+package evaluate;
+
+import "../program";
+import "../source";
+import "core:math";
+
+// Dynamic arrays and maps, which are only what they hold: a map has each key and then its value, in the
+// order of insertion, which no program can see (design.md "Dynamic arrays", "Maps").
+
+/// As many elements as one step stands for where a container moves them.
+@(private)
+ELEMENTS_PER_STEP :: 64;
+
+impl Machine {
+	// Where the value is that `map` has for `key`, if it has one. Each comparison takes a step, so that
+	// the limit ends a large map before an index would be worth it.
+	found :: proc(self: inout, within: Held, key: Held) -> Run(Option(Cell)) {
+		row := within.row();
+		for (at := 0; at < row.len(); at += 2) {
+			self.step(self.origin) or_return;
+			same := (self.compared(.Eq_Eq, self.storage.at(row.at(at)), key) or_return) or_else return .err({});
+			if (same) { return .ok(.some(row.at(at + 1))); }
+		}
+		return .ok(.none);
+	}
+
+	// The same of one that has to be there.
+	entry_of :: proc(self: inout, span: source.Span, within, key: Held) -> Run(Cell) {
+		if (case .some(cell) = self.found(within, key) or_return) { return .ok(cell); }
+		return .err(self.fail(span, "L0343", "this key is not in the map"));
+	}
+
+	// Where the value is for `key` in the map at `cell`, which gets an entry if it has none.
+	entry_for :: proc(self: inout, cell: Cell, key: Held) -> Run(Cell) {
+		within := self.storage.at(cell);
+		if (case .some(there) = self.found(within, key) or_return) { return .ok(there); }
+		held := (self.shape(within.type).as(.map) or_else return .err({})).value;
+		zero := self.storage.zero(self.known(), held) or_return;
+		self.splice(cell, within.row().len(), 0, []Held{key, zero}) or_return;
+		row := self.storage.at(cell).row();
+		return .ok(row.at(row.len() - 1));
+	}
+
+	// Puts `inserted` in the place of `removed` elements from `at` on, in the container at `cell`. They stay where they
+	// are while there is room, and what moves has some to spare, so that growing by one costs what that does.
+	splice :: proc(self: inout, cell: Cell, at, removed: int, inserted: []Held) -> Status(Stopped) {
+		container := self.storage.at(cell);
+		row := container.row();
+		count := row.len() - removed + inserted.len();
+		self.steps_of(self.origin, 1 + (row.len() - at) / ELEMENTS_PER_STEP) or_return;
+		into := row;
+		if (count > int(row.room)) {
+			into = self.storage.reserve(math.max(count, math.max(2 * int(row.room), 8))) or_return;
+			foreach (index in 0 ..< at) { self.storage.put(into.at(index), self.storage.at(row.at(index))); }
+		}
+		moved := row.len() - at - removed;
+		foreach (step in 0 ..< moved) {
+			// From the end that is not written over.
+			index := step if inserted.len() <= removed else moved - 1 - step;
+			self.storage.put(into.at(at + inserted.len() + index), self.storage.at(row.at(at + removed + index)));
+		}
+		foreach (value, index in inserted.indexed()) { self.storage.put(into.at(at + index), value); }
+		into.count = u32(count);
+		self.storage.put(cell, {container.type, .contents(into)});
+		return;
+	}
+}

@@ -243,7 +243,7 @@ impl Program {
 		return self.is_address(own);
 	}
 
-	@(private)
+	/// Whether `id` is a pointer of any kind.
 	is_address :: proc(self: ^, id: Type_Id) -> bool {
 		switch (self.type(id)) {
 		case .pointer, .c_pointer: return true;

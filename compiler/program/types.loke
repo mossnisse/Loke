@@ -484,16 +484,31 @@ impl Program {
 		return self.symbol_lists[0:0];
 	}
 
-	/// What the field of a record, or the element of an array or a vector, at `index` is.
+	/// What the field of a record, or the element of an array, a vector, or a slice, at `index` is.
 	part_type :: proc(self: ^, id: Type_Id, index: int) -> Type_Id {
 		own := self.underlying(id);
 		switch (self.type(own)) {
 		case .array(of, _): return of;
 		case .simd(of, _):  return of;
+		case .slice(_, of): return of;
 		case:               return self.type_of(self.fields(own)[index]);
 		}
 	}
 
+	/// How many values one of the record, array, or vector type `id` is made of.
+	count_of_parts :: proc(self: ^, id: Type_Id) -> int {
+		own := self.underlying(id);
+		switch (self.type(own)) {
+		case .array(_, count): return int(count);
+		case .simd(_, count):  return int(count);
+		case:                  return self.fields(own).len();
+		}
+	}
+
+	/// What the variant of that index of the union `id` carries, which is `VOID` for nothing.
+	payload_type :: proc(self: ^, id: Type_Id, index: u32) -> Type_Id { return self.type_of(self.members(self.underlying(id))[int(index)]); }
+
+	/// The field of the record `id` that is called `name`, or zero.
 	field_named :: proc(self: ^, id: Type_Id, name: Name_Id) -> Symbol_Id {
 		foreach (field in self.fields(id)) { if (self.symbol(field).name == name) { return field; } }
 		return Symbol_Id(0);

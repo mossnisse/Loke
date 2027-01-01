@@ -6,7 +6,6 @@ import "../number";
 import "../program";
 import "../source";
 import "../syntax";
-import "core:math";
 
 // What constants are, and what comes of them at compile time.
 
@@ -93,7 +92,7 @@ impl Checker {
 		}
 		if (op == .Eq_Eq || op == .Not_Eq) { return .some((self.same_parts(left, right, of) or_return) == (op == .Eq_Eq)); }
 		// The first that differ decide.
-		foreach (at in 0 ..< self.count_of_parts(of)) {
+		foreach (at in 0 ..< self.program.count_of_parts(of)) {
 			held := self.program.part_type(of, at);
 			x, y := self.part_of(left, of, at), self.part_of(right, of, at);
 			if (self.compared(.Eq_Eq, x, y, held) or_return) { continue; }
@@ -146,7 +145,7 @@ impl Checker {
 		}
 		if (self.program.values[int(left)].as(.zero) != .none && self.program.values[int(right)].as(.zero) != .none) { return .some(true); }
 		known := true;
-		foreach (at in 0 ..< self.count_of_parts(of)) {
+		foreach (at in 0 ..< self.program.count_of_parts(of)) {
 			held := self.program.part_type(of, at);
 			x, y := self.part_of(left, of, at), self.part_of(right, of, at);
 			switch (self.compared(.Eq_Eq, x, y, held)) {
@@ -158,16 +157,6 @@ impl Checker {
 	}
 
 	// ----------------------------------------------------------- parts --
-
-	// How many constants one of the record, array, or vector type `of` is made of.
-	count_of_parts :: proc(self: ^, of: program.Type_Id) -> int {
-		own := self.program.underlying(of);
-		switch (self.program.type(own)) {
-		case .array(_, count): return int(count);
-		case .simd(_, count):  return int(count);
-		case:                  return self.program.fields(own).len();
-		}
-	}
 
 	// The one at `index` of the constant `id`, of type `of`.
 	part_of :: proc(self: inout, id: program.Value_Id, of: program.Type_Id, index: int) -> program.Value_Id {
@@ -245,42 +234,28 @@ impl Checker {
 			return .some(self.program.add_value(.variant({u32(index), held.payload})));
 		}
 		class := self.program.class_of(own) or_else return self.represented_in(id, own);
-		bits, signed := self.program.bits_of(own);
-		unfixed := self.program.is_unfixed(own);
-		made := program.Value.missing;
 		switch (self.program.values[int(id)]) {
 		case .integer(known):
-			switch (class) {
-			case .Integer, .Rune: return .some(id) if unfixed || known.fits(bits, signed) else .none;
-			case .Allocator_Error: return .some(id);
-			case .Float:
-				if (self.program.is_rune(from) && !written) { return .none; }
-				exact := number.Float.of_integer(known).as(.ok) or_return;
-				if (unfixed) { made = .float(move(exact)); } else if (case .some(rounded) = exact.rounded(bits)) {
-					made = .float(rounded.clone());
-				} else if (self.program.is_unfixed(from)) { return .none; } else {
-					// At run time it is an infinity.
-					made = .float(number.Float.of(math.F64_INFINITY if known.sign() > 0 else -math.F64_INFINITY, bits));
-				}
-			case: return .none;
-			}
+			if (class == .Allocator_Error || class == .Integer && self.program.is_unfixed(own)) { return .some(id); }
+			made := evaluate.number_as(&self.program, .integer(known.clone()), from, own, written) or_return;
+			return .some(self.number_value(made));
 		case .float(known):
-			switch (class) {
-			case .Integer, .Rune:
-				if (!written) { return .none; }
-				made = .integer(known.truncated(bits, signed) or_return);
-			case .Float:
-				if (unfixed) { return .some(id); }
-				made = .float(known.rounded(bits) or_return);
-			case: return .none;
-			}
+			made := evaluate.number_as(&self.program, .float(known.clone()), from, own, written) or_return;
+			return .some(self.number_value(made));
 		case .boolean: return .some(id) if class == .Bool else .none;
 		case .text:    return .some(id) if class == .String || class == .String_View || class == .Cstring_View else .none;
 		case .type:    return .some(id) if class == .Type || class == .Typeid else .none;
 		case .nil:     return .some(id) if class == .Raw_Pointer || class == .Nil || from != program.UNFIXED_NIL else .none;
 		case:          return .none;
 		}
-		return .some(self.program.add_value(move(made)));
+	}
+
+	@(private)
+	number_value :: proc(self: inout, value: evaluate.Number) -> program.Value_Id {
+		switch (value) {
+		case .integer(known): return self.program.add_value(.integer(known.clone()));
+		case .float(known):   return self.program.add_value(.float(known.clone()));
+		}
 	}
 
 	// The same for a type that is no basic one.

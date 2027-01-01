@@ -39,7 +39,7 @@ impl Checker {
 
 	/// What the variant of that index of the union `of` carries.
 	payload_of :: proc(self: ^, of: program.Type_Id, index: u32) -> program.Type_Id {
-		return self.program.type_of(self.program.members(self.program.underlying(of))[int(index)]);
+		return self.program.payload_type(of, index);
 	}
 
 	// What a value of the payload `of` is, which for none is the one that says nothing.

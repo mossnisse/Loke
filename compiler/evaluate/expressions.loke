@@ -1,0 +1,273 @@
+@(public)
+package evaluate;
+
+import "../program";
+import "../source";
+import "../syntax";
+
+// What an expression gives. Each that is written takes a step, and none that checking put around it.
+
+impl Machine {
+	value :: proc(self: inout, id: program.Node_Id) -> Run(Held) {
+		node := self.node(id);
+		switch (node.form) {
+		case .convert(of):
+			if (self.known().type(node.type).as(.dyn) != .none) { return .err(self.fail(node.span, "L0341", "a `dyn` view has no compile-time value")); }
+			if (node.value == program.Value_Id(0)) { return self.converted(of, node); }
+		case .weaken(of):  if (node.value == program.Value_Id(0)) { return self.converted(of, node); }
+		case .copy(copied): if (node.value == program.Value_Id(0)) { return self.owned(copied.of); }
+		case .borrow(lent): return self.value(lent.of);
+		// What no source moves is read.
+		case .move(moved): if (moved.by == .Last_Use || moved.by == .Return) { return self.owned(moved.of); }
+		case .dereference(reached):
+			if (reached.by == .Selected) {
+				cell := self.led_to(reached.of, self.node(reached.of).span) or_return;
+				return .ok(self.storage.at(cell));
+			}
+		case:
+		}
+		self.step(node.span) or_return;
+		if (node.value != program.Value_Id(0)) { return self.constant(node); }
+		switch (node.form) {
+		case .symbol(symbol): return self.named(node, symbol);
+		case .field(selected):
+			whole := self.node(selected.of);
+			index := int((self.known().symbol(selected.field).meaning.as(.field) or_else return .err({})).index);
+			if (whole.value != program.Value_Id(0)) { return self.storage.constant_part(self.known(), whole.value, whole.type, index); }
+			record := self.value(selected.of) or_return;
+			cell := self.field_of(node, record, selected.field) or_return;
+			return .ok(self.storage.at(cell));
+		case .element(found): return self.part_read(id, found.of, found.index);
+		case .entry(found):   return self.part_read(id, found.of, found.key);
+		case .slice(_, of, low, high): return self.part_viewed(node, of, low, high);
+		case .dereference(reached):
+			held := self.value(reached.of) or_return;
+			cell := (self.boxed(held, node.span) if self.is_box(held.type) else self.reached(held, caret_of(node))) or_return;
+			return .ok(self.storage.at(cell));
+		case .address(borrowed):
+			cell := self.place(borrowed.of) or_return;
+			return .ok({node.type, .pointer(cell)});
+		case .conditional(then, condition, otherwise):
+			test := self.value(condition) or_return;
+			return self.value(then if test.truth() else otherwise);
+		case .move(moved):
+			cell := self.place(moved.of) or_return;
+			taken := self.storage.taken(cell) or_return;
+			empty := self.storage.zero(self.known(), taken.type) or_return;
+			self.storage.store(cell, empty);
+			return .ok(taken);
+		case .unary(op, operand):
+			value := self.value(operand) or_return;
+			sign := source.Span{file = node.span.file, lo = node.span.lo, hi = node.span.lo + 1};
+			return self.applied(op, value, node.type, sign);
+		case .binary(op, at, left, right): return self.binary(node, op, at, left, right);
+		case .text_copy(of):
+			text := self.value(of) or_return;
+			return .ok({node.type, text.is});
+		case .conversion(of):   return self.conversion(node, of);
+		case .or_else(tested):  return self.success_or(node, tested.of, tested.fallback, tested.exit);
+		case .or_return(tested): return self.success_or_return(node, tested.of, tested.exit);
+		case .construct(made):
+			payload := self.owned(made.payload) or_return;
+			carried := Cell(0);
+			if (self.known().payload_type(made.owner, made.index) != program.VOID) { carried = self.held(payload) or_return; }
+			return .ok({node.type, .variant({made.index, carried})});
+		case .record, .sequence, .entries: return self.composed(node);
+		case .call(called): return self.call(node, called.procedure, called.arguments, called.order);
+		case: return .err(self.lacks(node.span, "this expression at compile time"));
+		}
+	}
+
+	// The constant that `node` is, which takes the step of that.
+	constant :: proc(self: inout, node: program.Node) -> Run(Held) {
+		// One with an error has had it reported.
+		if (self.known().value(node.value)^.as(.refused) != .none) { return .err(self.lacks(node.span, "")); }
+		return self.storage.constant(self.known(), node.value, node.type);
+	}
+
+	@(private)
+	named :: proc(self: inout, node: program.Node, symbol: program.Symbol_Id) -> Run(Held) {
+		if (case .some(cell) = self.local(symbol)) { return .ok(self.storage.at(cell)); }
+		name := self.name(symbol);
+		switch (self.known().symbol(symbol).meaning) {
+		case .procedure: return .ok({node.type, .procedure(symbol)});
+		case .variable:
+			return .err(self.fail(node.span, "L0341", source.say("`", name, "` is a mutable variable and cannot be read at compile time")));
+		case: return .err(self.fail(node.span, "L0341", source.say("`", name, "` has no compile-time value")));
+		}
+	}
+
+	// The value of `id` in storage that nothing else names.
+	owned :: proc(self: inout, id: program.Node_Id) -> Run(Held) {
+		value := self.value(id) or_return;
+		if (self.is_new(id)) { return .ok(value); }
+		return self.storage.copied(value);
+	}
+
+	// Whether the value of `id` is its own already, and not that of a place.
+	@(private)
+	is_new :: proc(self: ^, id: program.Node_Id) -> bool {
+		node := self.node(id);
+		if (node.value != program.Value_Id(0)) { return true; }
+		switch (node.form) {
+		case .copy, .move, .binary, .record, .sequence, .entries, .construct, .call: return true;
+		case .convert(of): return self.is_new(of);
+		case .weaken(of):  return self.is_new(of);
+		case:              return false;
+		}
+	}
+
+	// The value of `id`, which `later` is evaluated after and may not change, unless it is `read` where it is.
+	operand :: proc(self: inout, id, later: program.Node_Id, read := false) -> Run(Held) { return self.value(id) if read || self.is_calm(later) else self.owned(id); }
+
+	// Whether evaluating `id` writes nothing, as far as that is seen at once.
+	@(private)
+	is_calm :: proc(self: ^, id: program.Node_Id) -> bool {
+		node := self.bare(id);
+		if (node.value != program.Value_Id(0)) { return true; }
+		switch (node.form) {
+		case .symbol, .missing:  return true;
+		case .field(selected):   return self.is_calm(selected.of);
+		case .element(found):    return self.is_calm(found.of) && self.is_calm(found.index);
+		case .binary(_, _, left, right): return self.is_calm(left) && self.is_calm(right);
+		case .conversion(of):    return self.is_calm(of);
+		case:                    return false;
+		}
+	}
+
+	// ------------------------------------------------------- failures --
+
+	// Which variant of the union `of` is its failure.
+	@(private)
+	failure_of :: proc(self: ^, of: program.Type_Id) -> Option(u32) {
+		known := self.shape(of).as(.union) or_return;
+		return known.traits.failure;
+	}
+
+	// What the success `value` carries, which is the one value of its type where that says nothing.
+	@(private)
+	success_in :: proc(self: inout, value: Held) -> Run(Held) {
+		if (value.payload() != Cell(0)) { return .ok(self.storage.at(value.payload())); }
+		if (self.known().payload_type(value.type, value.variant()) != program.VOID) { return .ok(value); }
+		return self.storage.zero(self.known(), self.known().unit());
+	}
+
+	@(private)
+	success_or :: proc(self: inout, node: program.Node, of, fallback: program.Node_Id, exit: program.Statement_Id) -> Run(Held) {
+		value := self.value(of) or_return;
+		if (.some(value.variant()) != self.failure_of(self.node(of).type)) { return self.success_in(value); }
+		if (exit == program.Statement_Id(0)) { return self.value(fallback); }
+		flow := self.statement(exit) or_return;
+		return .err(self.leave(flow));
+	}
+
+	// Leaves the statement that the expression here is in, as `flow` says.
+	@(private)
+	leave :: proc(self: inout, flow: Flow) -> Stopped {
+		self.frames[self.frames.len() - 1].leaving = flow;
+		return {};
+	}
+
+	@(private)
+	success_or_return :: proc(self: inout, node: program.Node, of: program.Node_Id, exit: program.Statement_Id) -> Run(Held) {
+		value := self.value(of) or_return;
+		given := self.node(of).type;
+		failure := self.failure_of(given) or_else return .err(self.meaningless(node.span));
+		if (value.variant() != failure) { return self.success_in(value); }
+		if (exit != program.Statement_Id(0)) {
+			_ = self.statement(exit) or_return;
+			return .err(self.leave(.Return));
+		}
+		result := self.result_type();
+		target := self.failure_of(result) or_else return .err(self.meaningless(node.span));
+		carried := Cell(0);
+		into := self.known().payload_type(result, target);
+		if (into != program.VOID) {
+			from := self.known().payload_type(given, failure);
+			payload := self.as_type(self.storage.at(value.payload()), from, into, node.span) or_return;
+			payload = self.storage.copied(payload) or_return;
+			carried = self.held(payload) or_return;
+		}
+		self.frames[self.frames.len() - 1].result = {result, .variant({target, carried})};
+		return .err(self.leave(.Return));
+	}
+
+	// What the procedure here returns.
+	@(private)
+	result_type :: proc(self: ^) -> program.Type_Id {
+		known, called := self.known(), self.frame().symbol;
+		return (known.type(known.type_of(called)).as(.procedure) or_else return program.Type_Id(0)).result;
+	}
+
+	// ------------------------------------------------------- literals --
+
+	// The literal `node`, whose elements are evaluated in the order that they are written in.
+	composed :: proc(self: inout, node: program.Node) -> Run(Held) {
+		switch (node.form) {
+		case .record(elements):   return self.inline_literal(node, elements);
+		case .sequence(elements): return self.inline_literal(node, elements) if self.holds_inline(node.type) else self.list_literal(node, elements);
+		case .entries(elements):  return self.map_literal(node, elements);
+		case:                     return .err(self.meaningless(node.span));
+		}
+	}
+
+	@(private)
+	element :: proc(self: ^, elements: program.Range, at: int) -> program.Element { return syntax.part(self.body().elements[:], elements)[at]; }
+
+	// A record or an array, whose other parts are zero.
+	@(private)
+	inline_literal :: proc(self: inout, node: program.Node, elements: program.Range) -> Run(Held) {
+		if (elements.count == 0) { return self.storage.zero(self.known(), node.type); }
+		made := self.storage.reserve(self.known().count_of_parts(node.type)) or_return;
+		filled: [dynamic]bool = {};
+		filled.resize(made.len());
+		foreach (at in 0 ..< int(elements.count)) {
+			element := self.element(elements, at);
+			value := self.value(element.value) or_return;
+			foreach (index in int(element.field) ..< int(element.field + element.count)) {
+				copy := self.storage.copied(value) or_return;
+				self.storage.put(made.at(index), copy);
+				filled[index] = true;
+			}
+		}
+		foreach (is_filled, index in filled.indexed()) {
+			if (is_filled) { continue; }
+			zero := self.storage.zero(self.known(), self.known().part_type(node.type, index)) or_return;
+			self.storage.put(made.at(index), zero);
+		}
+		return .ok({node.type, .parts(made)});
+	}
+
+	@(private)
+	list_literal :: proc(self: inout, node: program.Node, elements: program.Range) -> Run(Held) {
+		made := self.storage.reserve(int(elements.count)) or_return;
+		foreach (at in 0 ..< made.len()) {
+			value := self.owned(self.element(elements, at).value) or_return;
+			self.storage.put(made.at(at), value);
+		}
+		return .ok({node.type, .view(made) if self.is_view(node.type) else .contents(made)});
+	}
+
+	// The last value that is given for a key stays.
+	@(private)
+	map_literal :: proc(self: inout, node: program.Node, elements: program.Range) -> Run(Held) {
+		given := self.storage.reserve(2 * int(elements.count)) or_return;
+		foreach (at in 0 ..< int(elements.count)) {
+			element := self.element(elements, at);
+			key := self.owned(element.at) or_return;
+			self.storage.put(given.at(2 * at), key);
+			value := self.owned(element.value) or_return;
+			self.storage.put(given.at(2 * at + 1), value);
+		}
+		made := Held{node.type, .contents({given.first, 0, given.count})};
+		foreach (at in 0 ..< int(elements.count)) {
+			key, value := self.storage.at(given.at(2 * at)), self.storage.at(given.at(2 * at + 1));
+			kept := made.row();
+			if (case .some(cell) = self.found(made, key) or_return) { self.storage.put(cell, value); continue; }
+			self.storage.put(given.at(kept.len()), key);
+			self.storage.put(given.at(kept.len() + 1), value);
+			made.is = .contents({kept.first, kept.count + 2, kept.room});
+		}
+		return .ok(made);
+	}
+}

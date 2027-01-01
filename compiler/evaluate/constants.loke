@@ -5,6 +5,7 @@ import "../number";
 import "../program";
 import "../source";
 import "../syntax";
+import "core:math";
 
 // What operators make of constants, for checking, which folds them, and for a running body
 // alike (design.md "Integer overflow", "Integer operators").
@@ -76,6 +77,32 @@ calculated_float :: proc(op: syntax.Kind, left, right: number.Float) -> Result(n
 	switch (number.Float.calculated(operation, left, right)) {
 	case .ok(value): return .ok(value.clone());
 	case .err:       return .err(.too_large(op));
+	}
+}
+
+/// A number, as an operator or a conversion takes it.
+Number :: union { integer: number.Integer, float: number.Float }
+
+/// `value`, of type `from`, as one of the basic type `to`, or none where that has no such value.
+/// `written` is whether the conversion is, which alone makes a float of a rune, and an integer of a
+/// float (design.md "Implicit type conversions", "Type conversion").
+number_as :: proc(known: ^program.Program, value: Number, from, to: program.Type_Id, written: bool) -> Option(Number) {
+	bits, signed := known.bits_of(to);
+	unfixed := known.is_unfixed(known.underlying(to));
+	whole := known.is_integral(to);
+	switch (value) {
+	case .integer(held):
+		if (whole) { return .some(value.clone()) if unfixed || held.fits(bits, signed) else .none; }
+		if (!known.is_float(to) || known.is_rune(from) && !written) { return .none; }
+		exact := number.Float.of_integer(held).as(.ok) or_return;
+		if (unfixed) { return .some(.float(move(exact))); }
+		if (case .some(rounded) = exact.rounded(bits)) { return .some(.float(rounded.clone())); }
+		// At run time it is an infinity.
+		return .none if known.is_unfixed(from) else .some(.float(number.Float.of(math.F64_INFINITY if held.sign() > 0 else -math.F64_INFINITY, bits)));
+	case .float(held):
+		if (whole) { return .some(.integer(held.truncated(bits, signed) or_return)) if written else .none; }
+		if (!known.is_float(to)) { return .none; }
+		return .some(value.clone()) if unfixed else .some(.float(held.rounded(bits) or_return));
 	}
 }
 
