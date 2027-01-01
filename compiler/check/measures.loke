@@ -104,11 +104,10 @@ impl Checker {
 			holds = self.program.type(held).as(.union) != .none;
 		} else {
 			held := self.stored_type(written[0].value, name) or_return;
-			// Whether one is only moved is a gap of its type until that is ported.
 			gap := self.program.gap_in(held);
 			if (gap != program.Name_Id(0)) { return .err(self.depends(gap)); }
 			if (self.program.waits(held)) { return .err(self.lacks(call.node.span, "a question about a type in its own definition")); }
-			holds = true;
+			holds = !self.program.is_only_moved(held);
 		}
 		value := self.program.add_value(.boolean(holds));
 		return self.supplied(call, {}, program.BOOL, value);

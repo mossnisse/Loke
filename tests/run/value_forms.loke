@@ -1,0 +1,96 @@
+package main;
+
+import "core:fmt";
+
+// Expressions as constants and as values of variables, which are to agree, and what asks for
+// the type of a literal from some way off.
+
+E :: enum { Red, Green, Blue = 7 }
+P :: struct { x, y: int }
+N :: struct { name: string, at: P, e: E }
+U :: union { none, num: int, text: string, pair: P }
+Half :: distinct f32;
+Fewer :: (none: | n: int);
+More :: (text: string | n: int | none:);
+
+SUM :: 1 << 70 >> 68;
+THIRD :: 1.0 / 3.0;
+ROUNDED: f32 : THIRD;
+HALF: Half : 0.5;
+CODE :: 'a' + 1;
+WRAPPED :: u8(250) +% 10;
+NEGATIVE: i8 : -128;
+LANES :: [?]int{1, 2, 3};
+FILLED :: [5]E{0..=1 = .Green, 3 = .Blue};
+NESTED :: [2]N{{name = "one", at = {y = 2}}, {"two", {3, 4}, .Blue}};
+PICKED :: NESTED[1].at.x + LANES[2];
+CHOSEN :: "yes" if PICKED == 6 else "no";
+HELD: U : .pair({1, 2});
+WIDENED: More : Fewer.n(4);
+LATER :: E.Green < E.Blue && !(HELD == U.none);
+
+shifted :: proc(one: int, by: u8) -> int { return one << by >> (by - 2); }
+wrapped :: proc(a: u8) -> u8 { return a +% 10; }
+third :: proc(a, b: f64) -> f64 { return a / b; }
+
+chosen :: proc(flag: bool) -> N {
+	return {name = "first", at = {x = 1}} if flag else {"second", {2, 3}, .Green};
+}
+
+found :: proc(o: Option(P)) -> P { return o or_else {x = 9}; }
+
+failed :: proc(o: Option(int)) -> Option(P) { return .some({o or_return, 1}); }
+
+widened :: proc(few: Fewer) -> More { return few; }
+
+constants :: proc() -> bool {
+	lanes := LANES;
+	filled := [5]E{0..=1 = .Green, 3 = .Blue};
+	nested := NESTED;
+	nested[0].at.x = 5;
+	held: U = .pair({1, 2});
+	widened: More = Fewer.n(4);
+	same := lanes == LANES && filled == FILLED && held == HELD && widened == WIDENED;
+	return same && nested != NESTED && nested[0].at == P{5, 2} && nested[1] == NESTED[1];
+}
+
+keyed :: proc() -> (string, int, int, bool) {
+	places: map[P]string = {{1, 2} = "a", {x = 3} = "b"};
+	kinds: map[E][2]int = {.Blue = {1, 2}};
+	pairs: map[[2]int]E = {{1, 2} = .Green};
+	return {places[{x = 3}], kinds[.Blue][1], int(pairs[{1, 2}]), {3, 0} in places && !({3, 1} in places)};
+}
+
+pointed :: proc() -> (P, bool) {
+	p := P{1, 2};
+	at := &mut p;
+	at.x = 4;
+	at^.y += 1;
+	whole: ^P = at;
+	any: rawptr = whole;
+	same := whole^ == P{4, 3} && any == rawptr(at);
+	return {p, same};
+}
+
+sliced :: proc() -> [2]int {
+	rows := [dynamic][2]int{{1, 2}, {3, 4}};
+	row := rows[1][mut :];
+	row[0] = [][2]int{{5, 6}}[0][1];
+	return rows[:][1];
+}
+
+labelled :: proc() -> bool {
+	record: (a: int, b: string) = {1, "one"};
+	plain: (int, string) = record;
+	return plain == record && record.b == "one";
+}
+
+main :: proc() {
+	fmt.println(SUM, shifted(1, 7), CODE, 'a' + 1, WRAPPED, wrapped(250), NEGATIVE);
+	fmt.println(THIRD == third(1.0, 3.0), f64(ROUNDED) == THIRD, f32(THIRD) == ROUNDED, f32(HALF) * 2.0);
+	fmt.println(PICKED, CHOSEN, LATER, WIDENED, NESTED[0], FILLED);
+	fmt.println(chosen(true), chosen(false));
+	fmt.println(found(.some({1, 2})), found(.none), failed(.some(3)), failed(.none), widened(.none));
+	fmt.println(constants(), keyed(), pointed(), sliced(), labelled());
+	fmt.println(E.from_int(7), int(E.Blue), rune(u8(65)), int(-2.7), u8(E.Green));
+}

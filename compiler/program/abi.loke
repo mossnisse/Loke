@@ -111,14 +111,4 @@ impl Program {
 		case: return false;
 		}
 	}
-
-	@(private)
-	without_contract :: proc(self: inout, id: Type_Id) -> Type_Id {
-		signature := self.type(id).as(.procedure) or_else return id;
-		if (signature.contract == Symbol_Id(0)) { return id; }
-		taken: [dynamic]Parameter_Type = {};
-		foreach (parameter in syntax.part(self.parameter_types[:], signature.parameters)) { taken.append(parameter); }
-		signature.contract = Symbol_Id(0);
-		return self.procedure_type(taken[:], signature);
-	}
 }

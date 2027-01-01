@@ -154,7 +154,7 @@ impl Dump {
 		case .unsettled, .refused, .unported, .package, .parameter, .binding, .field, .builtin: return "";
 		case .template:        return source.say("generic ", key, "\n");
 		case .type(known):     return self.nominal(known);
-		case .constant(known): return source.say("const ", key, ": ", self.type(known.type), " = ", self.declared_constant(known.value), "\n");
+		case .constant(known): return source.say("const ", key, ": ", self.type(known.type), " = ", self.declared_constant(known.value, known.type), "\n");
 		case .variable(known): return source.say("var ", key, ": ", self.type(known), "\n");
 		case .procedure(known): return source.say("proc ", key, ": ", self.type(known.type), " -> !\n" if known.diverges else "\n");
 		case .group(members):
@@ -228,40 +228,6 @@ impl Dump {
 		}
 	}
 
-	constant :: proc(self: inout, id: Value_Id) -> string {
-		switch (self.program.values[int(id)]) {
-		case .missing, .refused, .computed, .computed_apart, .located, .unknown: return "_";
-		case .boolean(known):  return source.say(known);
-		case .integer(known):  return known.to_text();
-		case .text(known):     return syntax.quoted(bounded_key(known));
-		case .type(known):     return self.type(known);
-		case .zero, .aggregate: return "aggregate";
-		}
-	}
-
-	// A constant as its declaration shows it: of a record, each field with its length, and before
-	// them which variant of a union it is.
-	declared_constant :: proc(self: inout, id: Value_Id) -> string {
-		switch (self.program.values[int(id)]) {
-		case .aggregate: return bounded_key(self.value_key(id));
-		case:            return self.constant(id);
-		}
-	}
-
-	value_key :: proc(self: inout, id: Value_Id) -> string {
-		switch (self.program.values[int(id)]) {
-		case .aggregate(parts):
-			text := "{0";
-			foreach (at in 0 ..< int(parts.count)) { text = source.say(text, ",", self.value_key(syntax.part(self.program.value_lists[:], parts)[at])); }
-			return source.say(text, "}");
-		case .type(known): return source.say("t{", self.keys.type(known), "}");
-		case .text(known): return source.say(known.len(), ":", known);
-		case:
-			text := self.constant(id);
-			return source.say(text.len(), ":", text);
-		}
-	}
-
 	// ----------------------------------------------------------- bodies --
 
 	// What the bodies in `parts` have together, which is the first one's.
@@ -301,7 +267,11 @@ impl Dump {
 		self.node(body, body.value);
 	}
 
-	line :: proc(self: inout, span: source.Span, text: string) { self.lines.append({span.lo, span.hi, self.lines.len(), text}); }
+	// What the checker made where nothing is written, as the success at the end
+	// of a body, has no line of its own.
+	line :: proc(self: inout, span: source.Span, text: string) {
+		if (span.hi > span.lo) { self.lines.append({span.lo, span.hi, self.lines.len(), text}); }
+	}
 
 	mention :: proc(self: inout, mention: Mention) {
 		text := self.type(mention.type) if mention.type != Type_Id(0) else "_";
@@ -340,6 +310,16 @@ impl Dump {
 		}
 	}
 
+	// The provider `via` of what `value` is put in, if it has one, where that is a literal: it has the
+	// provider it is built with as well, and the names in that.
+	@(private)
+	provider :: proc(self: inout, body: ^Body, via, value: Node_Id) {
+		if (via == Node_Id(0) || !self.program.is_built_literal(body.node(value))) { return; }
+		span := body.node(via).span;
+		foreach (mention in body.mentions) { if (mention.span.lo >= span.lo && mention.span.hi <= span.hi) { self.mention(mention); } }
+		self.node(body, via);
+	}
+
 	statement :: proc(self: inout, body: ^Body, id: Statement_Id) {
 		switch (body.statements[int(id)]) {
 		case .missing, .break, .continue:
@@ -348,6 +328,13 @@ impl Dump {
 				self.local(body, local);
 			}
 			foreach (value in body.nodes_in(values)) { self.stored(body, value); }
+		case .declare_via(symbols, values, via):
+			foreach (local in syntax.part(body.locals[:], symbols)) { self.local(body, local); }
+			self.node(body, via);
+			foreach (value in body.nodes_in(values)) {
+				self.provider(body, via, value);
+				self.stored(body, value);
+			}
 		case .define(symbols, values):
 			foreach (known in syntax.part(body.locals[:], symbols)) { self.local(body, known); }
 			foreach (value in body.nodes_in(values)) { self.node(body, value); }
@@ -359,7 +346,13 @@ impl Dump {
 			self.node(body, value);
 		case .assign(_, _, targets, values):
 			foreach (target in body.nodes_in(targets)) { self.target(body, target); }
-			foreach (value in body.nodes_in(values)) { self.stored(body, value); }
+			foreach (value, at in body.nodes_in(values).indexed()) {
+				if (at < int(targets.count)) {
+					via := body.provider_of(body.root_symbol(body.nodes_in(targets)[at]));
+					self.provider(body, via, value);
+				}
+				self.stored(body, value);
+			}
 		case .evaluate(value): self.node(body, value);
 		case .block(statements):
 			foreach (statement in syntax.part(body.statement_lists[:], statements)) { self.statement(body, statement); }
@@ -408,9 +401,20 @@ impl Dump {
 		self.cloned(body, id);
 	}
 
+	// The same of one that is the value of what it is part of, where the clone comes first.
+	chosen :: proc(self: inout, body: ^Body, id: Node_Id) {
+		self.cloned(body, id);
+		self.node(body, id);
+	}
+
 	cloned :: proc(self: inout, body: ^Body, id: Node_Id) {
 		node := body.node(id);
-		if (case .copy(copied) = node.form) { if (copied.clones) { self.line(node.span, "clone"); } }
+		switch (node.form) {
+		case .copy(copied): if (copied.clones) { self.line(node.span, "clone"); }
+		// A union is copied before it is made another.
+		case .convert(of):  self.cloned(body, of);
+		case:
+		}
 	}
 
 	node :: proc(self: inout, body: ^Body, id: Node_Id, around: Around = {}) {
@@ -422,11 +426,20 @@ impl Dump {
 			self.node(body, inner, {to = node.type, copied = around.copied});
 			return;
 		case .copy(copied):
-			self.node(body, copied.of, {to = around.to, copied = true});
+			// That of bits into a weaker type is not said, as it is of no other type's.
+			self.node(body, copied.of, {to = around.to, copied = copied.clones || body.node(copied.of).form.as(.weaken) == .none});
 			return;
 		case .borrow(borrowed):
 			self.node(body, borrowed.of, around);
 			return;
+		case .weaken(of):
+			self.node(body, of, around);
+			return;
+		case .dereference(reached):
+			if (reached.by == .Selected) {
+				self.node(body, reached.of);
+				return;
+			}
 		case .pack(values):
 			foreach (value in body.nodes_in(values)) { self.node(body, value); }
 			return;
@@ -444,6 +457,11 @@ impl Dump {
 		case .symbol(symbol):  text = source.say(text, " is ", self.keys.symbol(symbol));
 		case .field(selected): text = source.say(text, " is ", self.keys.symbol(selected.field));
 		case .text(op, _):     text = source.say(text, " text ", op);
+		case .construct(held): if (held.payload != Node_Id(0)) { text = source.say(text, " construct ", held.index, " clone" if self.is_clone(body, held.payload) else ""); }
+		case .unbox:           text = source.say(text, " unbox");
+		case .from_int(owner, _): text = source.say(text, " enum_from_int ", self.type(owner));
+		case .as(_, index, _): text = source.say(text, " as ", index);
+		case .conversion(of):  text = source.say(text, " convert", " clone" if self.is_clone(body, of) else "");
 		case .slot(called):    text = source.say(text, " slot ", called.index);
 		case .builtin(called): text = source.say(text, " is ", self.keys.symbol(called.procedure), self.supplied(called.which, node.type));
 		case .call(procedure, arguments, order):
@@ -453,7 +471,15 @@ impl Dump {
 		case:
 		}
 		self.line(node.span, text);
-		self.operands(body, node.form);
+		self.operands(body, id);
+	}
+
+	is_clone :: proc(self: ^, body: ^Body, id: Node_Id) -> bool {
+		switch (body.node(id).form) {
+		case .copy(copied): return copied.clones;
+		case .convert(of):  return self.is_clone(body, of);
+		case:               return false;
+		}
 	}
 
 	// What a call of what the compiler supplies does.
@@ -490,36 +516,42 @@ impl Dump {
 		}
 	}
 
-	operands :: proc(self: inout, body: ^Body, form: Form) {
-		switch (form) {
-		case .unary(_, operand): self.node(body, operand);
-		case .move(of, by):      self.node(body, of, {copied = by == .Last_Use});
-		case .binary(_, _, left, right):
-			self.node(body, left);
-			self.node(body, right);
-		case .range(_, low, high):
-			self.node(body, low);
-			self.node(body, high);
-		case .field(of): self.node(body, of.of);
-		case .entry(entry):
-			self.node(body, entry.of);
-			self.node(body, entry.key);
-		case .text(_, of): self.node(body, of);
-		case .record(elements):
-			foreach (element in syntax.part(body.elements[:], elements)) {
-				if (element.key.is_some()) { self.line(element.key, source.say("field ", element.field)); }
-				self.cloned(body, element.value);
-				self.node(body, element.value);
-			}
-		case .call(called): foreach (argument in body.nodes_in(called.arguments)) { self.node(body, argument); }
-		case .invoke(called):
-			self.node(body, called.callee);
-			foreach (argument in body.nodes_in(called.arguments)) { self.node(body, argument); }
-		case .slot(called):
-			self.node(body, called.view);
-			foreach (argument in body.nodes_in(called.arguments)) { self.node(body, argument); }
-		case .builtin(called): foreach (argument in body.nodes_in(called.arguments)) { self.node(body, argument); }
-		case:
+	operands :: proc(self: inout, body: ^Body, id: Node_Id) {
+		switch (body.node(id).form) {
+		case .move(of, by): self.node(body, of, {copied = by == .Last_Use});
+		case .record(elements):   self.elements(body, elements);
+		case .sequence(elements): self.elements(body, elements);
+		case .entries(elements):  self.elements(body, elements);
+		case .construct(owner, _, named, payload):
+			made := self.type(owner);
+			if (named.is_some()) { self.line(named, made); }
+			self.node(body, payload);
+		case .as(of, index, named):
+			self.node(body, of);
+			whole := self.type(body.node(of).type);
+			carried := self.program.type_of(self.program.members(self.program.underlying(body.node(of).type))[int(index)]);
+			self.line(named, source.say(whole, " = aggregate") if carried == VOID else whole);
+		case .or_else(of, copied, fallback, exit):
+			self.node(body, of, {copied = copied != .No});
+			self.chosen(body, fallback);
+			self.node(body, body.returned_by(exit));
+		case .or_return(of, copied, exit):
+			self.node(body, of, {copied = copied != .No});
+			self.node(body, body.failure_of(exit));
+		case .conditional(then, condition, otherwise):
+			self.chosen(body, then);
+			self.node(body, condition);
+			self.chosen(body, otherwise);
+		case: foreach (operand in body.operands(id)) { self.node(body, operand); }
+		}
+	}
+
+	elements :: proc(self: inout, body: ^Body, elements: Range) {
+		foreach (element in syntax.part(body.elements[:], elements)) {
+			if (element.key.is_some()) { self.line(element.key, source.say("field ", element.field)); }
+			self.cloned(body, element.value);
+			self.node(body, element.at);
+			self.node(body, element.value);
 		}
 	}
 }

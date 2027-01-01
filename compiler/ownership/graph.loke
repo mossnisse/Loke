@@ -40,12 +40,16 @@ Event_Kind :: enum {
 
 /// `written` is whether a `move` says that it ends the local, and `returned` that a `return`
 /// does which takes it into its result. `target` is the place of an `.Assign`.
+/// What the program writes that does it.
+@(private)
+Verb :: enum { Used, Moved, Dropped, Exchanged }
+
 @(private)
 Event :: struct {
 	kind:      Event_Kind,
 	slot:      Slot,
 	span:      source.Span,
-	written:   bool,
+	verb:      Verb,
 	returned:  bool,
 	/// Of a `.Cleanup` that a panic runs, and no exit.
 	unwinding: bool,
@@ -72,6 +76,8 @@ Tracked :: struct {
 	conditional_assign:  bool,
 	/// It was declared with `---`, so that a use before it got a value is no mistake.
 	unchecked:           bool,
+	/// Its declaration says which allocator its values are made with.
+	selects:             bool,
 	/// A use before any value was given is reported once for all.
 	unwritten_reported:  bool,
 }
@@ -107,6 +113,9 @@ Graph :: struct {
 	/// Whether something that may hold a borrow was made of the local.
 	lent:         [dynamic]bool,
 	last_uses:    [dynamic]Last_Use,
+	/// The names whose copies a returned value is made of, and their reads.
+	copied_out:   []program.Node_Id,
+	finals:       [dynamic]Last_Use,
 	/// The calls whose results have to be used, and where a local gets one.
 	owed:         []Owed,
 	obligations:  [dynamic]Obligation,
@@ -139,8 +148,8 @@ Graph :: struct {
 }
 
 impl Graph {
-	of_body :: proc(known: ^program.Program, body: ^program.Body, owed: []Owed) -> Graph {
-		graph := Graph{program = known, body = body, owed = owed, blocks = {{}}};
+	of_body :: proc(known: ^program.Program, body: ^program.Body, owed: []Owed, returned: []program.Node_Id) -> Graph {
+		graph := Graph{program = known, body = body, owed = owed, copied_out = returned, blocks = {{}}};
 		graph.current = graph.block();
 		// Parameters are in a scope around the body's.
 		graph.enter();
@@ -174,6 +183,14 @@ impl Graph {
 		from := self.current;
 		self.current = self.block();
 		self.link(from, self.current);
+	}
+
+	// The same for one way of two. Answers the block where they meet, which the other leads to.
+	fork :: proc(self: inout) -> Block_Id {
+		before, after := self.current, self.block();
+		self.link(before, after);
+		self.next_block();
+		return after;
 	}
 
 	emit :: proc(self: inout, event: Event) {
@@ -308,6 +325,7 @@ impl Graph {
 		switch (self.body.statements[int(id)]) {
 		case .missing, .define:
 		case .declare(symbols, values): self.declare(symbols, values);
+		case .declare_via(symbols, values, via): self.declare_via(symbols, values, via);
 		case .declare_parts(symbols, value):
 			self.stored(value);
 			foreach (symbol in syntax.part(self.body.locals[:], symbols)) { self.declared(symbol, .Init, value); }
@@ -348,11 +366,22 @@ impl Graph {
 		case .defer(on_failure, statement): self.in_scope.append(.errdeferred(statement) if on_failure else .deferred(statement));
 		case .return(value):
 			if (value != program.Node_Id(0)) { self.returned(value); }
-			self.clean_up(0, .Returns);
+			self.clean_up(0, self.exit_with(value));
 			self.current = Block_Id(0);
 		case .break:    self.jump(self.leaves);
 		case .continue: self.jump(self.repeats);
 		}
+	}
+
+	// A `return` of a success that is written as one runs no `errdefer`, and one of a failure does
+	// (design.md "defer statement").
+	@(private)
+	exit_with :: proc(self: ^, value: program.Node_Id) -> Exit {
+		made := self.body.node(value).form.as(.construct) or_else return .Returns;
+		result := (self.program.type(self.program.type_of(self.body.owner)).as(.procedure) or_else return .Returns).result;
+		if (made.owner != result) { return .Returns; }
+		failure := (self.program.type(self.program.underlying(result)).as(.union) or_else return .Returns).traits.failure or_else return .Returns;
+		return .Fails if made.index == failure else .Ends;
 	}
 
 	jump :: proc(self: inout, to: Block_Id) {
@@ -476,13 +505,14 @@ impl Graph {
 	@(private)
 	relink_after :: proc(self: inout, kills, unwind_kills: int) { if (self.kills != kills) { self.unwind_kills = unwind_kills; } }
 
-	// A `return` of a managed local hands that over.
+	// A `return` of a managed local hands that over, but for a view of it.
 	returned :: proc(self: inout, value: program.Node_Id) {
-		node := self.body.node(value);
-		if (case .symbol(symbol) = node.form) {
-			if (self.program.is_managed(node.type)) {
+		local := self.body.node(self.body.bare(value));
+		if (!self.program.is_managed(self.body.node(value).type)) { self.expression(value); return; }
+		if (case .symbol(symbol) = local.form) {
+			if (self.program.is_owned(symbol) && self.program.is_managed(local.type)) {
 				if (case .some(slot) = self.slot_of(symbol)) {
-					self.emit({kind = .Kill, slot = slot, span = node.span});
+					self.emit({kind = .Kill, slot = slot, span = local.span});
 					return;
 				}
 			}
@@ -493,6 +523,30 @@ impl Graph {
 	declare :: proc(self: inout, symbols, values: program.Range) {
 		written := self.body.nodes_in(values);
 		foreach (value in written) { self.bound(value, []program.Node_Id{}, written, program.Symbol_Id(0)); }
+		self.declare_each(symbols, written);
+	}
+
+	// The same of locals whose values are made with the allocator `via`. A copy that is made with it is no
+	// move, whatever becomes of its source.
+	declare_via :: proc(self: inout, symbols, values: program.Range, via: program.Node_Id) {
+		written := self.body.nodes_in(values);
+		foreach (value in written) {
+			if (self.program.is_built_literal(self.body.node(value)) && self.body.node(value).value == program.Value_Id(0)) { self.expression(via); }
+			self.stored(value);
+		}
+		foreach (value, at in written.indexed()) {
+			symbol := syntax.part(self.body.locals[:], symbols)[at];
+			if (symbol == program.Symbol_Id(0)) { continue; }
+			copies := (self.body.node(value).form.as(.copy) or_else {of = value, clones = false}).clones;
+			empty := value == program.Node_Id(0) || self.program.is_built_literal(self.body.node(value)) && self.body.node(value).value != program.Value_Id(0);
+			if (copies || empty && self.program.is_container(self.program.type_of(symbol))) { self.expression(via); }
+		}
+		self.declare_each(symbols, written);
+		foreach (symbol in syntax.part(self.body.locals[:], symbols)) { if (symbol != program.Symbol_Id(0)) { self.tracked[int(self.slots[symbol])].selects = true; } }
+	}
+
+	@(private)
+	declare_each :: proc(self: inout, symbols: program.Range, written: []program.Node_Id) {
 		foreach (symbol, at in syntax.part(self.body.locals[:], symbols).indexed()) {
 			unset := self.body.node(written[at]).form == .unset;
 			self.declared(symbol, .Declare if unset || written[at] == program.Node_Id(0) else .Init, written[at]);
@@ -525,9 +579,15 @@ impl Graph {
 			self.root_again(places[0]);
 			return;
 		}
-		foreach (value, at in written.indexed()) { self.bound(value, places, written, self.body.root_symbol(places[at])); }
+		foreach (value, at in written.indexed()) {
+			root := self.body.root_symbol(places[at]);
+			if (self.selects(root)) { self.stored(value); } else { self.bound(value, places, written, root); }
+		}
 		self.write(targets, written);
 	}
+
+	@(private)
+	selects :: proc(self: ^, symbol: program.Symbol_Id) -> bool { return self.tracked[int(self.slot_of(symbol) or_else return false)].selects; }
 
 	// Writes the places `targets`, each of which is found before any is written.
 	write :: proc(self: inout, targets: program.Range, written: []program.Node_Id) {
@@ -559,11 +619,17 @@ impl Graph {
 		self.note_operands(value, places, written);
 		self.stored(value);
 		self.operands.clear();
-		copied := self.body.node(value).form.as(.copy) or_else return;
-		symbol := self.body.node(copied.of).form.as(.symbol) or_else return;
+		copy := self.body.unconverted(value);
+		symbol := self.copied(copy);
 		// `x = x` stores into what it would move from.
-		if (symbol == into || self.slot_of(symbol) == .none) { return; }
-		self.note_last_use(value);
+		if (symbol == program.Symbol_Id(0) || symbol == into || self.slot_of(symbol) == .none) { return; }
+		self.note_last_use(copy);
+	}
+
+	// The local that `copy` is a copy of, or zero.
+	copied :: proc(self: ^, copy: program.Node_Id) -> program.Symbol_Id {
+		made := self.body.node(copy).form.as(.copy) or_else return program.Symbol_Id(0);
+		return self.body.node(made.of).form.as(.symbol) or_else program.Symbol_Id(0);
 	}
 
 	// The local just used is read by the copy node `id`, where that may be its last use.
@@ -579,49 +645,37 @@ impl Graph {
 	// The copies that the construction `value` takes as operands, of locals that the statement
 	// names once.
 	note_operands :: proc(self: inout, value: program.Node_Id, places, written: []program.Node_Id) {
-		elements := self.body.node(value).form.as(.record) or_else return;
-		foreach (element in syntax.part(self.body.elements[:], elements)) {
-			self.note_operands(element.value, places, written);
-			copied := self.body.node(element.value).form.as(.copy) or_else continue;
-			symbol := self.body.node(copied.of).form.as(.symbol) or_else continue;
-			named := 0;
-			foreach (place in places) { named += self.uses(place, symbol); }
-			foreach (other in written) { named += self.uses(other, symbol); }
-			if (named == 1 && self.slot_of(symbol) != .none) { self.operands.append(element.value); }
+		switch (self.body.node(self.body.bare(value)).form) {
+		case .record(elements):  foreach (element in syntax.part(self.body.elements[:], elements)) { self.note_operand(element.value, places, written); }
+		case .entries(elements): foreach (element in syntax.part(self.body.elements[:], elements)) { self.note_operand(element.value, places, written); }
+		// One with a key, which may be for several elements, stays what they are copied from.
+		case .sequence(elements): foreach (element in syntax.part(self.body.elements[:], elements)) { if (element.at == program.Node_Id(0)) { self.note_operand(element.value, places, written); } }
+		case .conditional(then, _, otherwise):
+			self.note_operand(then, places, written);
+			self.note_operand(otherwise, places, written);
+		case .construct(held): self.note_operand(held.payload, places, written);
+		case:
 		}
+	}
+
+	note_operand :: proc(self: inout, value: program.Node_Id, places, written: []program.Node_Id) {
+		copy := self.body.unconverted(value);
+		symbol := self.copied(copy);
+		if (symbol == program.Symbol_Id(0)) {
+			self.note_operands(value, places, written);
+			return;
+		}
+		named := 0;
+		foreach (place in places) { named += self.uses(place, symbol); }
+		foreach (other in written) { named += self.uses(other, symbol); }
+		if (named == 1 && self.slot_of(symbol) != .none) { self.operands.append(copy); }
 	}
 
 	// How often `id` names `symbol`.
 	uses :: proc(self: ^, id: program.Node_Id, symbol: program.Symbol_Id) -> int {
-		switch (self.body.node(id).form) {
-		case .symbol(named):          return 1 if named == symbol else 0;
-		case .unary(_, operand):      return self.uses(operand, symbol);
-		case .binary(_, _, left, right): return self.uses(left, symbol) + self.uses(right, symbol);
-		case .range(_, low, high):    return self.uses(low, symbol) + self.uses(high, symbol);
-		case .field(selected):        return self.uses(selected.of, symbol);
-		case .entry(found):           return self.uses(found.of, symbol) + self.uses(found.key, symbol);
-		case .text(_, of):            return self.uses(of, symbol);
-		case .move(moved):            return self.uses(moved.of, symbol);
-		case .convert(of):            return self.uses(of, symbol);
-		case .copy(copied):           return self.uses(copied.of, symbol);
-		case .borrow(lent):           return self.uses(lent.of, symbol);
-		case .record(elements):
-			count := 0;
-			foreach (element in syntax.part(self.body.elements[:], elements)) { count += self.uses(element.value, symbol); }
-			return count;
-		case .call(called): return self.uses_in(called.arguments, symbol);
-		case .invoke(called): return self.uses(called.callee, symbol) + self.uses_in(called.arguments, symbol);
-		case .spread(of):     return self.uses(of, symbol);
-		case .slot(called): return self.uses(called.view, symbol) + self.uses_in(called.arguments, symbol);
-		case .builtin(called): return self.uses_in(called.arguments, symbol);
-		case .pack(values): return self.uses_in(values, symbol);
-		case .missing, .literal, .variant, .omitted, .discard, .denoted, .unset, .procedure: return 0;
-		}
-	}
-
-	uses_in :: proc(self: ^, range: program.Range, symbol: program.Symbol_Id) -> int {
+		if (case .symbol(named) = self.body.node(id).form) { return 1 if named == symbol else 0; }
 		count := 0;
-		foreach (id in self.body.nodes_in(range)) { count += self.uses(id, symbol); }
+		foreach (operand in self.body.operands(id)) { count += self.uses(operand, symbol); }
 		return count;
 	}
 
@@ -661,6 +715,9 @@ impl Graph {
 			self.link_unwind_after_moves(id);
 			slot := self.slot_of(symbol) or_else return;
 			self.emit({kind = .Use, slot = slot, span = node.span});
+			if (self.current != Block_Id(0) && slice.contains(self.copied_out, bare) && !slice.contains(self.held[:], slot)) {
+				self.finals.append({self.current, self.blocks[int(self.current)].events.len() - 1, bare});
+			}
 			foreach (operand in self.operands) {
 				if (self.body.bare(operand) == bare) {
 					self.note_last_use(operand);
@@ -670,47 +727,86 @@ impl Graph {
 			return;
 		}
 		switch (node.form) {
-		case .unary(_, operand): self.expression(operand);
+		case .conditional(then, condition, otherwise): self.conditional(then, condition, otherwise);
+		case .or_else(of, _, fallback, exit):
+			self.expression(of);
+			after := self.fork();
+			if (fallback != program.Node_Id(0)) { self.expression(fallback); } else { self.in_turn([]program.Statement_Id{exit}); }
+			self.link(self.current, after);
+			self.current = after;
+		case .or_return(of, _, exit):
+			self.expression(of);
+			after := self.fork();
+			if (exit != program.Statement_Id(0)) { self.in_turn([]program.Statement_Id{exit}); } else { self.clean_up(0, .Fails); }
+			self.current = after;
 		case .binary(op, _, left, right):
 			self.expression(left);
 			if (op == .And_And || op == .Or_Or) {
-				before := self.current;
-				after := self.block();
-				self.link(before, after);
-				self.next_block();
+				after := self.fork();
 				self.expression(right);
 				self.link(self.current, after);
 				self.current = after;
 			} else {
 				self.expression(right);
 			}
-		case .range(_, low, high):
-			self.expression(low);
-			self.expression(high);
-		case .field(selected): self.expression(selected.of);
 		case .entry(found):
 			self.expression(found.of);
 			since := self.kills;
 			self.expression(found.key);
-			self.storage_again(found.of, since);
-		case .text(_, of): self.expression(of);
+			self.storage_again(bare, since);
+		case .element(found):
+			self.expression(found.of);
+			since := self.kills;
+			self.expression(found.index);
+			self.storage_again(bare, since);
+		case .slice(_, of, low, high):
+			self.expression(of);
+			since := self.kills;
+			if (low != program.Node_Id(0)) { self.expression(low); }
+			if (high != program.Node_Id(0)) { self.expression(high); }
+			if (!self.is_view(of)) { self.storage_again(of, since); }
+		// Where an element goes is settled while checking, but for a map's key.
+		case .sequence(elements): foreach (element in syntax.part(self.body.elements[:], elements)) { self.expression(element.value); }
+		case .entries(elements):
+			foreach (element in syntax.part(self.body.elements[:], elements)) {
+				self.expression(element.at);
+				self.expression(element.value);
+			}
 		case .move(moved):
 			slot := self.slot_of(self.body.named(moved.of)) or_else return;
-			self.emit({kind = .Kill, slot = slot, span = node.span, written = true, returned = moved.by == .Return || moved.by == .Written_Return});
+			self.emit({kind = .Kill, slot = slot, span = node.span, verb = .Moved, returned = moved.by == .Return || moved.by == .Written_Return});
 		case .record(elements): foreach (element in syntax.part(self.body.elements[:], elements)) { self.expression(element.value); }
 		case .call(called): self.passed(self.program.type_of(called.procedure), called.arguments, called.order);
 		case .invoke(called):
 			self.expression(called.callee);
 			self.passed(self.program.underlying(self.body.node(called.callee).type), called.arguments, called.order);
 		case .spread(of): self.expression(of);
+		case .builtin(called): self.supplied(called.which, self.body.nodes_in(called.arguments), node.span);
 		case .slot(called):
 			self.expression(called.view);
 			foreach (argument in self.body.nodes_in(called.arguments)) { self.expression(argument); }
-		case .builtin(called): foreach (argument in self.body.nodes_in(called.arguments)) { self.expression(argument); }
-		case .missing, .literal, .variant, .symbol, .convert, .copy, .borrow, .omitted, .pack, .discard, .denoted, .unset, .procedure:
+		case .unary, .field, .range, .dereference, .address, .construct, .conversion, .text, .unbox, .from_int, .as:
+			foreach (operand in self.body.operands(bare)) { if (operand != program.Node_Id(0)) { self.expression(operand); } }
+		case .missing, .literal, .variant, .symbol, .convert, .weaken, .copy, .borrow, .omitted, .pack, .discard, .denoted, .unset, .procedure:
 		}
 		self.link_unwind_after_moves(id);
 		if (self.body.never_ends(self.program, node)) { self.current = Block_Id(0); }
+	}
+
+	// A call of what the compiler supplies, which for some ends or replaces a local.
+	@(private)
+	supplied :: proc(self: inout, which: program.Builtin, arguments: []program.Node_Id, span: source.Span) {
+		slot := self.whole(self.body.bare(arguments[0])) if arguments.len() > 0 else Option(Slot).none;
+		switch (which) {
+		case .Drop: if (case .some(ended) = slot) { self.emit({kind = .Kill, slot = ended, span = span, verb = .Dropped}); }
+		// What is replaced has to be there, and something is afterwards.
+		case .Exchange:
+			if (case .some(replaced) = slot) { self.emit({kind = .Use, slot = replaced, span = span, verb = .Exchanged}); } else { self.expression(arguments[0]); }
+			since := self.kills;
+			self.expression(arguments[1]);
+			self.storage_again(arguments[0], since);
+		case: foreach (argument in arguments) { self.expression(argument); }
+		}
 	}
 
 	// The arguments of a call of a procedure of the type `of`.
@@ -737,8 +833,45 @@ impl Graph {
 	// that moved something.
 	storage_again :: proc(self: inout, place: program.Node_Id, since: int) { if (self.kills != since) { self.root_again(place); } }
 
+	// A pointer or a view on the way there was read before.
 	root_again :: proc(self: inout, place: program.Node_Id) {
-		root := self.body.root_of(place);
-		if (self.body.node(root).form.as(.symbol) != .none) { self.expression(root); }
+		for (at := self.body.bare(place);;) {
+			next := program.Node_Id(0);
+			switch (self.body.node(at).form) {
+			case .symbol:
+				self.expression(at);
+				return;
+			case .field(selected): next = selected.of;
+			case .entry(found):    next = found.of;
+			case .element(found):  next = found.of;
+			case .dereference(reached):
+				if (reached.by != .Selected && !is_box(self.program, self.body.node(reached.of).type)) { return; }
+				next = reached.of;
+			case: return;
+			}
+			at = self.body.bare(next);
+			if (self.is_view(at)) { return; }
+		}
+	}
+
+	is_view :: proc(self: ^, id: program.Node_Id) -> bool {
+		own := self.program.underlying(self.body.node(id).type);
+		return own == program.STRING_VIEW || self.program.type(own).as(.slice) != .none;
+	}
+
+	// What either arm moved counts after both.
+	conditional :: proc(self: inout, then, condition, otherwise: program.Node_Id) {
+		self.expression(condition);
+		kills, unwind_kills := self.kills, self.unwind_kills;
+		before := self.current;
+		after := self.block();
+		foreach (arm in [2]program.Node_Id{then, otherwise}) {
+			self.current = before;
+			self.next_block();
+			self.expression(arm);
+			self.link(self.current, after);
+		}
+		self.current = after;
+		if (self.kills != kills) { self.unwind_kills = unwind_kills; }
 	}
 }

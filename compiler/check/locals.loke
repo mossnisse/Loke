@@ -20,7 +20,6 @@ Demanding :: struct { call: program.Node_Id, group: program.Symbol_Id }
 
 impl Checker {
 	local_declaration :: proc(self: inout, id: syntax.Stmt_Id, span: source.Span, declaration: syntax.Declaration) -> Checked(program.Statement) {
-		if (declaration.via != syntax.Expr_Id(0)) { return .err(self.lacks(span, "a declaration with `via`")); }
 		// The names are declared whatever is wrong with what they are.
 		if (declaration.constant && self.is_local_definition(declaration)) { return .ok(self.local_definition(id, span, declaration) or_else .missing); }
 		// Each is in reach of its own value, and has none yet there.
@@ -46,6 +45,38 @@ impl Checker {
 		return symbols;
 	}
 
+	// The allocator that a declaration of something of type `held` says its values are made with (design.md
+	// "Allocators").
+	@(private)
+	selected :: proc(self: inout, declaration: syntax.Declaration, held: program.Type_Id) -> Checked(program.Node_Id) {
+		span := self.tree().expr_span(declaration.via);
+		if (declaration.storage != .Automatic) { return .err(self.refuse_lasting_via(span, "`static` storage" if declaration.storage == .Static else "`thread_local` storage")); }
+		if (held == program.Type_Id(0)) { return .err({}); }
+		gap := self.program.gap_in(held);
+		if (gap != program.Name_Id(0)) { return .err(self.depends(gap)); }
+		if (self.program.is_shared_handle(held)) {
+			_ = self.refuse(span, "L0671", source.say("`", self.program.type_name(held), "` stores its allocator in the control block, so a declaration cannot select one with `via`"));
+			self.reports.note({}, "select it where the value is made: `shared(value, allocator=...)` or `try_shared(value, allocator)`");
+			return .err({});
+		}
+		keeps := self.program.is_managed(held) && !self.program.is_only_moved(held) && self.program.underlying(held) != program.STRING;
+		if (!keeps && !self.program.is_container(held)) {
+			_ = self.refuse(span, "L0577", source.say("`via` selects the provider a value is built with, and `", self.program.type_name(held), "` has no destination allocation to select"));
+			self.reports.note({}, "`via` applies to a managed owner whose storage is allocated as it grows, such as `[dynamic]T`, `map[K]V`, or a record with a `try_clone`");
+			return .err({});
+		}
+		node := self.expression(declaration.via, program.ALLOCATOR) or_return;
+		given := self.here.body.node(node).type;
+		if (given != program.ALLOCATOR) { return .err(self.refuse(span, "L0578", source.say("a `via` policy names an `Allocator`, found `", self.program.type_name(given), "`"))); }
+		self.copies(held);
+		return node;
+	}
+
+	// An allocator at `span` for what lasts in `storage`.
+	refuse_lasting_via :: proc(self: inout, span: source.Span, storage: string) -> Refused {
+		return self.refuse(span, "L0576", source.say("`via` selects a provider by running an expression, which ", storage, " cannot do; it starts allocator-unbound and binds on first use"));
+	}
+
 	// Gives the `symbols` of a variable or a constant their types and values.
 	@(private)
 	local_values :: proc(self: inout, span: source.Span, declaration: syntax.Declaration, symbols: []program.Symbol_Id) -> Checked(program.Statement) {
@@ -53,11 +84,13 @@ impl Checker {
 		if (declaration.type != syntax.Expr_Id(0)) {
 			wanted = (self.named_type(declaration.type) if declaration.constant else self.type_of_declaration(declaration.type)) or_return;
 		}
+		via := program.Node_Id(0);
+		if (declaration.via != syntax.Expr_Id(0)) { via = self.selected(declaration, wanted) or_return; }
 		count, given := int(declaration.names.count), int(declaration.values.count);
 		if (given == 0) {
 			if (declaration.constant) { return .err(self.refuse(span, "L0307", "a constant needs an initialiser")); }
 			if (wanted == program.Type_Id(0)) { return .err(self.refuse(span, "L0306", "this declaration needs a type or an initialiser")); }
-			return self.local_without_values(span, declaration.storage, wanted, symbols);
+			return self.local_without_values(span, declaration.storage, wanted, symbols, via);
 		}
 		if (given == 1 && count > 1) { return self.taken_apart(span, declaration, wanted, symbols); }
 		if (given != count) { self.refuse_count(span, declaration); }
@@ -78,7 +111,7 @@ impl Checker {
 		foreach (value, at in values.indexed()) { if (symbols[at] != program.Symbol_Id(0)) { self.note_owed(symbols[at], value); } }
 		locals := program.listed(inout self.here.body.locals, symbols);
 		listed := program.listed(inout self.here.body.node_lists, values[:]);
-		return .ok(.declare({locals, listed}));
+		return .ok(.declare({locals, listed}) if via == program.Node_Id(0) else .declare_via({locals, listed, via}));
 	}
 
 	@(private)
@@ -91,7 +124,7 @@ impl Checker {
 	// Variables of type `held` without a value, which one that lasts has as its zero. Another has none
 	// until an assignment.
 	@(private)
-	local_without_values :: proc(self: inout, span: source.Span, storage: syntax.Storage, held: program.Type_Id, symbols: []program.Symbol_Id) -> Checked(program.Statement) {
+	local_without_values :: proc(self: inout, span: source.Span, storage: syntax.Storage, held: program.Type_Id, symbols: []program.Symbol_Id, via: program.Node_Id) -> Checked(program.Statement) {
 		foreach (symbol in symbols) { if (symbol != program.Symbol_Id(0)) { self.program.settle(symbol, .variable(held)); } }
 		if (storage != .Automatic) {
 			if (!self.program.has_zero(held)) { return .err(self.lacks(span, "a variable of a type without a zero")); }
@@ -102,7 +135,7 @@ impl Checker {
 		values.resize(symbols.len());
 		locals := program.listed(inout self.here.body.locals, symbols);
 		listed := program.listed(inout self.here.body.node_lists, values[:]);
-		return .ok(.declare({locals, listed}));
+		return .ok(.declare({locals, listed}) if via == program.Node_Id(0) else .declare_via({locals, listed, via}));
 	}
 
 	// The value that was `made` for a variable whose declaration is at `span`.
@@ -174,13 +207,6 @@ impl Checker {
 		return self.add({span = span}, wanted, .unset);
 	}
 
-	// Refuses `what` in a file that does not import `core:unsafe` (design.md "The `unsafe` package").
-	requires_unsafe :: proc(self: inout, span: source.Span, what: string_view) -> Status(Refused) {
-		known := self.program.package(self.here.package);
-		if (strings.starts_with(known.key, "base:")) { return; }
-		foreach (edge in known.imports) { if (edge.span.file == span.file && self.program.package(edge.target).key == "core:unsafe") { return; } }
-		return .err(self.refuse(span, "L0706", source.say(what, " is unchecked, so this file must import `core:unsafe`")));
-	}
 
 	/// The value of `id` at compile time, of type `wanted` where that is written, which `what` has to
 	/// be. A constant `keeps` a type that is not fixed.

@@ -40,7 +40,7 @@ impl Checker {
 		if (self.refuse_header_binding(subject)) { return .err({}); }
 		of := self.expression(subject) or_return;
 		past := self.past();
-		of = self.materialized(of, self.program.default_type(self.here.body.node(of).type)) or_return;
+		of = self.fixed(of) or_return;
 		held := self.here.body.node(of).type;
 		gap := self.program.gap_in(held);
 		if (gap != program.Name_Id(0)) { return .err(self.depends(gap)); }
@@ -167,13 +167,7 @@ impl Checker {
 			return node;
 		}
 		if (self.program.is_enum(held)) {
-			foreach (member in self.program.members(self.program.underlying(held)).clone()) {
-				known := self.program.symbol(member).meaning.as(.constant) or_else continue;
-				if (self.same_integer(known.value, value)) {
-					seen.members[member] = true;
-					break;
-				}
-			}
+			if (case .some(member) = self.program.member_with(self.program.underlying(held), value)) { seen.members[member] = true; }
 		}
 		return node;
 	}
@@ -184,9 +178,6 @@ impl Checker {
 		return self.value_into(node, held, .Compare);
 	}
 
-	@(private)
-	same_integer :: proc(self: ^, one, other: program.Value_Id) -> bool { return self.program.value(one)^ == self.program.value(other)^; }
-
 	// Where an earlier case has named `value`, if one has. Otherwise this one has now.
 	@(private)
 	repeated :: proc(self: inout, value: program.Value_Id, held: program.Type_Id, span: source.Span, seen: inout Coverage) -> Option(source.Span) {
@@ -196,7 +187,7 @@ impl Checker {
 			seen.integers[digits] = span;
 			return .none;
 		}
-		foreach (one in seen.others) { if (self.compared(.Eq_Eq, one.value, value)) { return .some(one.span); } }
+		foreach (one in seen.others) { if (self.compared(.Eq_Eq, one.value, value, held) or_else false) { return .some(one.span); } }
 		seen.others.append({value, span});
 		return .none;
 	}
@@ -241,7 +232,7 @@ impl Checker {
 		}
 		lent := self.is_place(of);
 		if (writes && !self.is_assignable(of)) { return .err(self.refuse_write(of, "switched with a mutable payload binding")); }
-		if (binds && lent && self.reaches_packed(of)) { return .err(self.lacks(self.here.body.node(of).span, "a binding of what a packed record holds")); }
+		if (binds && lent && self.packed_field(of) != "") { return .err(self.lacks(self.here.body.node(of).span, "a binding of what a packed record holds")); }
 		defaults := self.check_defaults(cases);
 		seen := Coverage{};
 		foreach (one, at in cases.indexed()) {
@@ -418,7 +409,7 @@ impl Checker {
 		locals: [dynamic]program.Symbol_Id = {};
 		foreach (name, at in pattern.names.indexed()) {
 			meaning := program.Meaning.refused;
-			if (at < types.len()) { meaning = .variable(types[at]) if !lent else .binding({types[at], .Place if name.mutable else .Payload}); }
+			if (at < types.len()) { meaning = .variable(types[at]) if !lent else .binding({types[at], .Payload_Place if name.mutable else .Payload}); }
 			symbol := self.bind_local(name.span, meaning);
 			locals.append(symbol);
 			if (at < types.len() && !lent) { self.copies(types[at]); }

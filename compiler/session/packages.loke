@@ -44,6 +44,7 @@ impl Session {
 		// What a syntax error leaves of a source is checked as well.
 		check.check_program(&self.sources, self.trees[:], inout self.program, inout self.reports, runs, {root = self.collection("core") or_else "", read = .some(libraries)});
 		foreach (tree in self.trees) { syntax.check_doc_comments(self.sources.get(tree.file), &tree, inout self.reports); }
+		if (runs) { if (case .some(found) = self.program.unbuilt()) { self.reports.not_ported(found.span, found.message.clone()); } }
 		if (runs && self.reports.missing == .none) { borrow.check_borrows(&self.program, inout self.reports); }
 		if (runs && !self.reports.failed()) { check.check_links(inout self.program, inout self.reports); }
 		self.outcome = .Checked;

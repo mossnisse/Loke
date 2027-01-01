@@ -27,7 +27,8 @@ impl Checker {
 			span = known.span;
 			switch (known.meaning) {
 			case .procedure, .group: within = self.program.names.text(known.name).copy();
-			case:                    if (known.place == .file) { within = ""; }
+			case .variable:          if (known.place == .file) { within = ""; }
+			case:
 			}
 		}
 		value := self.location_of_source(held, span, within);
@@ -58,6 +59,9 @@ impl Checker {
 	named_entity :: proc(self: inout, id: syntax.Expr_Id) -> Checked(program.Symbol_Id) {
 		span := self.tree().expr_span(id);
 		symbol := self.named(id) or_else program.Symbol_Id(0);
+		if (case .selector(operand, _) = self.tree().expr(id)) {
+			if (case .some(alias) = self.package_at(operand)) { self.mention(self.tree().expr_span(operand), program.VOID, alias); }
+		}
 		if (symbol != program.Symbol_Id(0)) {
 			switch (self.known(symbol, span) or_return) {
 			case .procedure, .group, .template, .variable, .parameter, .binding:
@@ -115,12 +119,8 @@ impl Checker {
 				}
 			}
 			if (own != element) {
-				is_member := false;
-				foreach (member in self.program.members(own)) {
-					one := self.program.symbol(member).meaning.as(.constant) or_else continue;
-					is_member = is_member || self.integer(one.value) == known;
-				}
-				if (!is_member) { return .err(self.refuse(span, "L0388", source.say(written, "names no variant of `", self.program.type_name(held), "`"))); }
+				value := self.program.add_value(.integer(known.clone()));
+				if (self.program.member_with(own, value) == .none) { return .err(self.refuse(span, "L0388", source.say(written, "names no variant of `", self.program.type_name(held), "`"))); }
 			}
 			return self.program.add_value(.integer(known.clone()));
 		}

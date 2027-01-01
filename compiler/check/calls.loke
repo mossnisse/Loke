@@ -30,15 +30,16 @@ Written :: struct {
 @(private)
 Called :: struct { symbol: program.Symbol_Id, callee: program.Node_Id, type: program.Type_Id, parameters: syntax.Range, member: source.Span, inserted: int }
 
-/// Where a call names what it calls, and after which `.` that is written, if any.
+/// Where a call names what it calls, and after which `.` that is written, if any. What
+/// it calls answers is for something of type `expected`, if that is not zero.
 @(private)
-Naming :: struct { callee: syntax.Expr_Id, span, member: source.Span }
+Naming :: struct { callee: syntax.Expr_Id, span, member: source.Span, expected: program.Type_Id }
 
 impl Checker {
-	call :: proc(self: inout, node: program.Node, callee: syntax.Expr_Id, arguments: syntax.Range) -> Checked(program.Node_Id) {
+	call :: proc(self: inout, node: program.Node, callee: syntax.Expr_Id, arguments: syntax.Range, expected: program.Type_Id) -> Checked(program.Node_Id) {
 		written := self.written_arguments(arguments);
 		self.check_spread(inout written) or_return;
-		at := Naming{callee = callee, span = self.tree().expr_span(callee)};
+		at := Naming{callee = callee, span = self.tree().expr_span(callee), expected = expected};
 		switch (self.tree().expr(callee)) {
 		case .name:
 			called := self.lookup(at.span) or_return;
@@ -80,7 +81,7 @@ impl Checker {
 			value, span := written[at].value, written[at].span;
 			if (written[at].mode != .Spread) { continue; }
 			if (self.waits_for_type(value)) { return; }
-			switch (self.expression(value)) {
+			switch (self.effect(value, program.Type_Id(0), .Value)) {
 			case .ok(node):
 				if (self.program.type(self.here.body.node(node).type).as(.union) != .none) { return .err(self.lacks(span, "a call for each variant of a union")); }
 				written[at].node = node;
@@ -95,7 +96,7 @@ impl Checker {
 	@(private)
 	call_of :: proc(self: inout, node: program.Node, at: Naming, symbol: program.Symbol_Id, written: inout [dynamic]Written) -> Checked(program.Node_Id) {
 		switch (self.callable(symbol, at.span) or_return) {
-		case .builtin(known): return self.builtin_call(node, at.span, symbol, known.which, written[:]);
+		case .builtin(known): return self.builtin_call(node, at, symbol, known.which, written[:]);
 		case .procedure:
 			self.refuse_hook(symbol, node.span) or_return;
 			return self.named_call(node, at, symbol, written[:]);
@@ -158,10 +159,12 @@ impl Checker {
 	@(private)
 	associated_call :: proc(self: inout, node: program.Node, at: Naming, operand: syntax.Expr_Id, written: inout [dynamic]Written) -> Checked(program.Node_Id) {
 		owner := self.named_type(operand) or_return;
-		if (case .some(made) = self.made_text(node, self.text(at.member).copy(), owner, written[:])) { return made; }
+		called := self.text(at.member).copy();
+		if (case .some(made) = self.of_enum(node, called, owner, written[:])) { return made; }
+		if (case .some(made) = self.made_text(node, called, owner, written[:])) { return made; }
 		name := self.name(at.member);
 		members := self.members_called(owner, name, false) or_return;
-		if (members.count == 0) { return .err(self.lacks(at.member, "this member of a type")); }
+		if (members.count == 0) { return .err(self.missing_associated(at.span, owner, at.member)); }
 		first := self.member_of(owner, name);
 		if (first == program.Symbol_Id(0)) { first = syntax.part(self.program.symbol_lists[:], members)[0]; }
 		if (members.count == 1) { return self.call_of(node, at, first, inout written); }
@@ -182,12 +185,8 @@ impl Checker {
 		}
 		// design.md "Calling a value".
 		name := self.program.names.intern("call");
-		methods := self.members_called(held, name, true) or_return;
-		if (methods.count > 0) { return self.called_on(node, at, "call", of, methods, name, inout written); }
-		switch (self.program.type(own)) {
-		case .pointer, .box: return .err(self.lacks(at.span, "a call of what this leads to"));
-		case:
-		}
+		found := self.methods_reached(of, name) or_return;
+		if (found.methods.count > 0) { return self.called_on(node, at, "call", found.of, found.methods, name, inout written); }
 		return .err(self.refuse_called(at, of, written.len()));
 	}
 
@@ -212,15 +211,14 @@ impl Checker {
 		of := self.expression(operand) or_return;
 		if (self.is_typeless(of)) { return .err({}); }
 		if (case .some(made) = self.supplied_method(node, at, of, written[:])) { return made; }
-		held := self.here.body.node(of).type;
 		name := self.name(at.member);
-		if (self.program.field_named(self.program.underlying(held), name) != program.Symbol_Id(0)) {
+		if (self.has_field(of, name)) {
 			field := self.field_of({span = at.span, syntax = at.callee}, of, at.member) or_return;
 			return self.value_call(node, at, field, inout written);
 		}
-		members := self.members_called(held, name, true) or_return;
-		if (members.count == 0) { return .err(self.lacks(at.span, "this method")); }
-		return self.called_on(node, at, self.text(at.member).copy(), of, members, name, inout written);
+		found := self.methods_reached(of, name) or_return;
+		if (found.methods.count == 0) { return .err(self.missing_member(at.span, of, at.member, operand, true)); }
+		return self.called_on(node, at, self.text(at.member).copy(), found.of, found.methods, name, inout written);
 	}
 
 	// The call of one of the methods `members`, which are all called `name`, on the node `of`.
@@ -229,11 +227,10 @@ impl Checker {
 		self: inout, node: program.Node, at: Naming, called: string, of: program.Node_Id, members: syntax.Range, name: program.Name_Id, written: inout [dynamic]Written,
 	) -> Checked(program.Node_Id) {
 		held := self.here.body.node(of);
-		if (self.program.is_unfixed(held.type)) { return .err(self.lacks(held.span, "a method of a constant without a type")); }
 		all: [dynamic]Written = {{span = held.span, name = program.Name_Id(0), mode = .Value, value = syntax.Expr_Id(0), node = of, receives = true}};
 		foreach (argument in written) { all.append(argument); }
 		self.collect(members, inout all) or_return;
-		if (self.is_place(of) && self.all_receive(members, .Move)) { return .err(self.lacks(held.span, "a place as what a method consumes")); }
+		if (self.is_place(of) && self.all_receive(members, .Move)) { return .err(self.refuse_consuming(of, called)); }
 		if (held.form.as(.move) == .none && self.all_receive(members, .Inout)) { self.check_written(of, at.member if at.member.is_some() else at.span, "the receiver of a mutating method") or_return; }
 		chosen := self.choose(node.span, source.say("method `", called, "`"), members, all[:]) or_return;
 		self.refuse_hook(chosen, node.span) or_return;
@@ -241,6 +238,17 @@ impl Checker {
 		group := self.member_of(held.type, name);
 		if (group != program.Symbol_Id(0)) { self.demand_use(group, chosen, made); }
 		return made;
+	}
+
+	// Refuses to end the place `of`, which the method `called` takes.
+	@(private)
+	refuse_consuming :: proc(self: inout, of: program.Node_Id, called: string) -> Refused {
+		taking := self.how_to_take(of);
+		refused := self.refuse(self.here.body.node(of).span, "L0501", source.say(
+			"`", called, "` consumes its receiver, ", source.say("so the call is written `", taking.form, ".", called, "(...)`") if taking.form != "" else "which this procedure does not own",
+		));
+		if (taking.why != "") { self.reports.note(taking.at, taking.why); }
+		return refused;
 	}
 
 	// Whether each of `members` takes what it is called on so.
@@ -260,6 +268,8 @@ impl Checker {
 		held := self.here.body.node(of).type;
 		called := self.text(at.member).copy();
 		if (case .some(op) = text_operation(called)) { if (self.is_text(held)) { return .some(self.of_text(node, at, op, of, written)); } }
+		if (called == "unbox" && self.program.type(self.program.underlying(held)).as(.box) != .none) { return .some(self.unboxed(node, of, written.len())); }
+		if (called == "as" && self.program.is_union(held)) { return .some(self.inspected(node, of, written)); }
 		if (case .dyn(_, viewed) = self.program.type(held)) {
 			if (called == "format" && self.is_formattable(viewed) && written.len() == 2) { return .some(self.formatting(node, at, of, written)); }
 		}

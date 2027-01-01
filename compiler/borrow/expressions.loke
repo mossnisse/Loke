@@ -66,6 +66,9 @@ impl Graph {
 		case .slot, .builtin, .pack:
 			self.lacks(node.span, "borrow analysis of this call");
 			return {};
+		case:
+			self.lacks(node.span, "borrow analysis of this expression");
+			return {};
 		}
 	}
 
@@ -161,7 +164,7 @@ impl Graph {
 		case .call(called):
 			if (!self.program.is_length(called.procedure)) { return true; }
 			return self.any_may_write(self.body.nodes_in(called.arguments));
-		case .entry, .record, .invoke, .slot, .builtin, .text, .move, .pack, .spread: return true;
+		case: return true;
 		}
 	}
 

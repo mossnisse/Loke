@@ -56,7 +56,6 @@ impl Checker {
 		if (held == program.CSTRING_VIEW || held == program.STRING_VIEW && op == .To_C_View) {
 			return .err(self.refuse(at.span, "L0561", source.say("`", name, "` is not available on `", self.program.type_name(held), "`")));
 		}
-		if (self.here.body.node(text).value != program.Value_Id(0)) { return .err(self.lacks(node.span, "what is done with constant text")); }
 		made := self.type_of_text(op, node.span) or_return;
 		return self.add(node, made, .text({op, text}));
 	}
@@ -101,20 +100,12 @@ impl Checker {
 		held := self.here.body.node(of).type;
 		if (op == .String_From_Bytes && held == program.CSTRING_VIEW) {
 			op = .String_From_C_View;
-		} else if (self.program.type(held).as(.array) != .none || self.program.type(held).as(.dynamic_array) != .none) {
-			return .err(self.lacks(node.span, "an array as a slice"));
-		} else if (held != wanted && self.slice_of(held) != self.slice_of(wanted)) {
+		} else if (held != wanted) {
 			return .err(self.refuse(self.tree().expr_span(argument.value), "L0561", source.say(
 				"`", name, "` takes a `", self.program.type_name(wanted), "`", " or `cstring_view`" if op == .String_From_Bytes else "", ", found `", self.program.type_name(held), "`",
 			)));
 		}
 		made := maker.target if op == .Prefix_From_Bytes else self.option_of(maker.target, node.span) or_return;
 		return self.add(node, made, .text({op, of}));
-	}
-
-	// What a slice is of, or zero for another type.
-	@(private)
-	slice_of :: proc(self: ^, held: program.Type_Id) -> program.Type_Id {
-		return (self.program.type(held).as(.slice) or_else {mutable = false, of = program.Type_Id(0)}).of;
 	}
 }

@@ -54,13 +54,13 @@ impl Graph {
 			self.current = after;
 			self.end_header(initial);
 		case .for(initial, condition, post, body): self.loop(initial, condition, post, body);
+		case .declare_via: self.lacks(self.body.statement_spans[int(id)], "borrow analysis of a declaration with `via`");
 		case .declare_parts, .assign_parts: self.lacks(self.body.statement_spans[int(id)], "borrow analysis of a record taken apart");
 		case .foreach, .switch, .when: self.lacks(self.body.statement_spans[int(id)], "borrow analysis of this kind of statement");
 		case .defer(on_failure, statement):
 			if (on_failure) { self.lacks(self.body.statement_spans[int(id)], "borrow analysis of `errdefer`"); }
 			self.clean_later(.deferred(statement));
 		case .return(value):
-			if (value == program.Node_Id(0) && self.body.returns_bare(self.program)) { self.lacks(self.body.statement_spans[int(id)], "borrow analysis of a bare success"); }
 			self.returned(value);
 		case .break:    self.jump(self.leaves);
 		case .continue: self.jump(self.repeats);

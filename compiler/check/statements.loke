@@ -82,10 +82,11 @@ impl Checker {
 
 	// The body of a loop, and whether an `or_else break` in it ends that.
 	looped :: proc(self: inout, id: syntax.Stmt_Id, flow: inout Flow) -> program.Statement_Id {
-		broken := exchange(inout self.here.broken, false);
+		broken, in_header := exchange(inout self.here.broken, false), exchange(inout self.here.in_header, false);
 		self.here.loops += 1;
 		done := self.block(id, inout flow);
 		self.here.loops -= 1;
+		self.here.in_header = in_header;
 		flow.breaks = flow.breaks || self.here.broken;
 		self.here.broken = broken;
 		return done;
@@ -110,14 +111,14 @@ impl Checker {
 
 	statement :: proc(self: inout, id: syntax.Stmt_Id, flow: inout Flow) -> Checked(program.Statement_Id) {
 		if (id == syntax.Stmt_Id(0)) { return program.Statement_Id(0); }
-		outer, count, loops, defers := self.here.outer, self.here.locals.len(), self.here.loops, self.here.defers;
+		outer, count, loops, defers, in_header := self.here.outer, self.here.locals.len(), self.here.loops, self.here.defers, self.here.in_header;
 		diverges := exchange(inout self.here.diverges, false);
 		done := self.statement_form(id, self.tree().stmt_span(id), inout flow);
 		self.here.diverges = diverges;
 		if (case .err = done) {
 			// It may have stopped in a scope or a loop of its own.
 			self.here.locals.resize(count);
-			self.here.outer, self.here.loops, self.here.defers = outer, loops, defers;
+			self.here.outer, self.here.loops, self.here.defers, self.here.in_header = outer, loops, defers, in_header;
 			return .err({});
 		}
 		return self.here.body.add_statement(done or_return, self.tree().stmt_span(id));
@@ -164,6 +165,7 @@ impl Checker {
 			self.end_header(begun);
 			return .ok(.if({begun.initial, test, body, rest}));
 		case .for(_, initial, condition, post, body):
+			in_header := exchange(inout self.here.in_header, true);
 			begun := self.header(initial, inout flow);
 			endless := condition == syntax.Expr_Id(0);
 			test := program.Node_Id(0) if endless else self.condition(condition) or_else program.Node_Id(0);
@@ -175,6 +177,7 @@ impl Checker {
 			self.here.loops -= 1;
 			flow.passes = flow.passes && (!endless || inside.breaks);
 			flow.breaks = false;
+			self.here.in_header = in_header;
 			self.end_header(begun);
 			return .ok(.for({begun.initial, test, update, repeated}));
 		case .foreach(bindings, iterable, body): return self.traversal(span, bindings, iterable, body, inout flow);
@@ -230,12 +233,12 @@ impl Checker {
 	@(private)
 	has_effect :: proc(self: ^, id: syntax.Expr_Id, made: program.Node_Id) -> bool {
 		switch (self.tree().expr(id)) {
-		case .call:
-			switch (self.here.body.node(self.here.body.bare(made)).form) {
-			case .call, .invoke, .slot, .builtin, .text: return true;
-			case:                                    return false;
-			}
+		// `Option(int)` applies a type and calls nothing.
+		case .call: return self.here.body.node(made).form.as(.denoted) == .none;
 		case .or_return, .or_else_exit: return true;
+		case .or_else:
+			chosen := self.here.body.node(made).form.as(.or_else) or_else return false;
+			return self.here.body.never_ends(&self.program, self.here.body.node(chosen.fallback));
 		case:                           return false;
 		}
 	}

@@ -164,6 +164,7 @@ impl Checker {
 			name := self.name(member);
 			if (self.possible.find({target, name}) != .none) { return .err(self.lacks(member, UNDECIDED)); }
 			if (self.is_supplied(target, member)) { return .err(self.lacks(member, SUPPLIED)); }
+			if (name in self.unplaced) { return .err(self.lacks(member, "a name from an `impl` block that is not ported")); }
 			_ = self.refuse(span, "L0335", source.say("package `", named, "` has no declaration `", self.text(member), "`"));
 			self.note_near_export(alias, member);
 			return .err({});
@@ -178,19 +179,22 @@ impl Checker {
 	// have it yet.
 	@(private)
 	is_supplied :: proc(self: ^, target: program.Package_Id, member: source.Span) -> bool {
-		if (!self.program.is_bundled(target)) { return false; }
+		return self.text(member) in self.supplied_names(target);
+	}
+
+	// What the compiler gives to the package `target`, which only describes it.
+	supplied_names :: proc(self: ^, target: program.Package_Id) -> map[string]bool {
+		names: map[string]bool = {};
+		if (!self.program.is_bundled(target)) { return move(names); }
 		foreach (file in self.program.package(target).files) {
 			tree := &self.trees[int(file.tree)];
 			under: [dynamic]syntax.Stmt_Id = {};
 			foreach (item in tree.stmt_list(tree.items)) { tree.items_under(item, inout under); }
 			foreach (item in under) {
-				if (!tree.has_attribute(self.sources, tree.stmt_attributes[int(item)], "intrinsic")) { continue; }
-				names: map[string]bool = {};
-				tree.names_declared(self.sources, item, inout names);
-				if (self.text(member) in names) { return true; }
+				if (tree.has_attribute(self.sources, tree.stmt_attributes[int(item)], "intrinsic")) { tree.names_declared(self.sources, item, inout names); }
 			}
 		}
-		return false;
+		return move(names);
 	}
 
 	// What the `member` of the package that `alias` stands for is, or zero.

@@ -45,13 +45,16 @@ States :: struct {
 
 /**
 	Checks the finished `body` and makes each copy that is a last use a move. What is dropped,
-	and where, goes into the body as well. `owed` are the calls there whose results have to be used.
+	and where, goes into the body as well. `owed` are the calls there whose results have to be used,
+	and `returned` the names that a returned value copies. Gives those of them that nothing reads after
+	that, so that a `move` could stand there.
 */
-settle :: proc(known: ^program.Program, body: inout program.Body, owed: []Owed, reports: inout source.Diagnostics) {
-	graph := Graph.of_body(known, &body, owed);
-	if (graph.tracked.len() == 0) { return; }
+settle :: proc(known: ^program.Program, body: inout program.Body, owed: []Owed, returned: []program.Node_Id, reports: inout source.Diagnostics) -> [dynamic]program.Node_Id {
+	graph := Graph.of_body(known, &body, owed, returned);
+	if (graph.tracked.len() == 0) { return {}; }
 	unread := graph.unread();
 	moved := graph.transferred();
+	last := graph.last_returned();
 	graph.solve(inout reports);
 	graph.report_unread(unread[:], inout reports);
 	drops := graph.drops();
@@ -63,6 +66,7 @@ settle :: proc(known: ^program.Program, body: inout program.Body, owed: []Owed, 
 	}
 	body.drops = move(drops);
 	body.replaced = move(replaced);
+	return last;
 }
 
 impl Graph {
@@ -83,6 +87,24 @@ impl Graph {
 			if (!slice.contains(moved[:], use.copy)) { moved.append(use.copy); }
 		}
 		return moved;
+	}
+
+	// The names in `copied_out` whose locals nothing reads afterwards. What is copied did not move, so what
+	// a panic runs may read it on any way there.
+	last_returned :: proc(self: inout) -> [dynamic]program.Node_Id {
+		found: [dynamic]program.Node_Id = {};
+		if (self.finals.len() == 0) { return found; }
+		// What is copied may be in an arena that ends here.
+		foreach (local in self.tracked) { if (self.program.holds_arena(self.program.type_of(local.symbol))) { return found; } }
+		width := self.tracked.len();
+		read, unwound := self.read_later(through_unwind = false), self.read_later(through_unwind = true);
+		foreach (one in self.finals) {
+			slot := int(self.blocks[int(one.block)].events[one.event].slot);
+			is_read := self.reads_after(read[:], one.block, one.event);
+			foreach (block, at in self.blocks.indexed()) { is_read = is_read || block.unwind && unwound[at * width + slot]; }
+			if (!is_read) { found.append(one.copy); }
+		}
+		return found;
 	}
 
 	// The results that have to be used and that nothing reads before they are gone. What a panic runs
@@ -282,13 +304,15 @@ impl Graph {
 		if (repeats) { return; }
 		foreach (end in ends) { states.reported.append(end); }
 
-		ended := "moved" if ends.len() > 0 else "moved, dropped, or released";
+		moved, dropped := false, false;
+		foreach (end in ends) { if (self.blocks[int(end.block)].events[end.event].verb == .Dropped) { dropped = true; } else { moved = true; } }
+		ended := "moved or dropped" if moved && dropped else "moved" if moved else "dropped" if dropped else "moved, dropped, or released";
 		reason := source.say("it has no value yet on some of the paths that reach this point, and has been ", ended, " on others");
 		if (paths == ENDED) { reason = source.say("it has already been ", ended); }
 		else if (paths == LIVE | ENDED) { reason = source.say("it has already been ", ended, " on some of the paths that reach this point"); }
 		else if (paths == LIVE | UNWRITTEN) { reason = "it has no value yet on some of the paths that reach this point"; }
 		else if (paths == UNWRITTEN) { reason = "it has no value yet"; }
-		reports.error(event.span, "L0500", source.say("`", name, "` cannot be ", "moved" if event.written else "used", " here: ", reason));
+		reports.error(event.span, "L0500", source.say("`", name, "` cannot be ", said(event.verb), " here: ", reason));
 		if (paths & UNWRITTEN != 0 && self.program.has_zero(held)) {
 			reports.note(symbol.span, source.say("`", name, "` is declared here without one; `= {}` starts it as the zero value"));
 		}
@@ -306,7 +330,11 @@ impl Graph {
 			}
 			again := ending.span.lo >= event.span.lo && (at.block == end.block && at.event <= end.event || self.leads_to(at.block, end.block));
 			step := ", on an earlier step of the loop" if again else "";
-			keep := source.say("; write `", name, ".clone()` instead to keep it") if self.program.is_managed(held) else "";
+			if (ending.verb == .Dropped) {
+				reports.note(ending.span, source.say("`", name, "` is dropped here", step));
+				continue;
+			}
+			keep := source.say("; write `", name, ".clone()` instead to keep it") if self.program.is_managed(held) && !self.program.is_only_moved(held) else "";
 			reports.note(ending.span, source.say("`", name, "` is moved here", step, keep));
 		}
 		if (unwind) { reports.note(unwind_at, "a panic in this statement runs the deferred statement"); }
@@ -360,6 +388,16 @@ impl Graph {
 			}
 		}
 		return false;
+	}
+}
+
+@(private)
+said :: proc(verb: Verb) -> string {
+	switch (verb) {
+	case .Used:      return "used";
+	case .Moved:     return "moved";
+	case .Dropped:   return "dropped";
+	case .Exchanged: return "exchanged";
 	}
 }
 

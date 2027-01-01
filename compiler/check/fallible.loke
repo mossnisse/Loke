@@ -7,7 +7,11 @@ import "../syntax";
 import "core:strings";
 
 // Unions with a failure, and what returns the value of one (design.md "The failure protocol and
-// `@(failure=)`", "Success returns").
+// `@(failure=)`").
+
+/// Such a union in the words of a report.
+@(private)
+FALLIBLE :: "an `Option`, a `Result`, or another union with a failure variant";
 
 /// The two variants of such a union.
 @(private)
@@ -26,150 +30,254 @@ impl Checker {
 		return self.program.type_of(self.program.members(self.program.underlying(of))[int(index)]);
 	}
 
-	variant_name :: proc(self: ^, of: program.Type_Id, index: u32) -> string_view {
-		return self.program.name_of(self.program.members(self.program.underlying(of))[int(index)]);
+	// What a value of the payload `of` is, which for none is the one that says nothing.
+	@(private)
+	value_of_payload :: proc(self: ^, of: program.Type_Id) -> program.Type_Id { return of if of != program.VOID else self.program.unit(); }
+
+	// ------------------------------------------------- failures here --
+
+	/// `value or_else fallback`.
+	success_or :: proc(self: inout, node: program.Node, value, fallback: syntax.Expr_Id) -> Checked(program.Node_Id) {
+		of, held, copied := self.success_at(value) or_return;
+		other := self.expression_apart(fallback, held) or_return;
+		other = self.value_into(other, held, .Supply) or_return;
+		other = self.taken(other, .Or_Else_Fallback) or_return;
+		if (copied != .No) { self.note_cost(program.Node_Id(0), of, held, .Or_Else); }
+		return self.add(node, held, .or_else({of, copied, other, program.Statement_Id(0)}));
 	}
 
-	// Whether the procedure here returns a place.
-	returns_place :: proc(self: ^) -> bool {
-		signature := self.program.type(self.program.type_of(self.here.body.owner)).as(.procedure) or_else return false;
-		return signature.inout;
-	}
-
-	// Whether the body here returns its success by reaching its end, or by `return;`: one that carries
-	// nothing, or `Unit` where the result says that as it is written (design.md "Success returns").
-	returns_success :: proc(self: inout) -> Checked(bool) {
-		if (self.returns_place()) { return false; }
-		shape := self.fallible(self.here.result) or_else return false;
-		carried := self.payload_of(self.here.result, shape.success);
-		if (carried == program.VOID) { return true; }
-		if (!self.program.is_unit(carried)) { return false; }
-		if (self.here.within != program.Symbol_Id(0)) { return .err(self.lacks(self.here.body.span, "a success that only an instance carries nothing in")); }
-		return true;
-	}
-
-	// What `return value;` returns, or zero where it is a `return;` that may be.
-	returning :: proc(self: inout, span: source.Span, is_inout: bool, value: syntax.Expr_Id) -> Checked(program.Node_Id) {
-		if (self.here.defers != .none) { return .err(self.refuse(span, "L0369", "a deferred statement cannot `return`")); }
-		if (self.never_returns()) { return .err(self.refuse(span, "L0710", "this procedure is declared `-> !`, so it cannot `return`")); }
-		result := self.here.result;
-		if (value == syntax.Expr_Id(0)) {
-			if (result == program.Type_Id(0) || self.returns_success() or_return) { return program.Node_Id(0); }
-			return .err(self.refuse_empty(span));
+	/// `value or_else return`, or with another statement that leaves.
+	success_or_exit :: proc(self: inout, node: program.Node, value: syntax.Expr_Id, exit: syntax.Stmt_Id) -> Checked(program.Node_Id) {
+		of, held, copied := self.success_at(value) or_return;
+		span := self.tree().stmt_span(exit);
+		returns := self.tree().stmt(exit).as(.return) != .none;
+		keyword := "return" if returns else "break" if self.tree().stmt(exit).as(.break) != .none else "continue";
+		if (self.here.body.span == source.Span{} || self.program.symbol(self.here.body.owner).meaning.as(.procedure) == .none) {
+			return .err(self.refuse(span, "L0718", source.say("`or_else ", keyword, "` is only valid inside a procedure")));
 		}
-		if (result == program.Type_Id(0)) {
-			if (self.tree().is_mistaken(value)) { return .err({}); }
-			return .err(self.refuse(span, "L0326", "this procedure returns nothing"));
+		if (self.leaves_deferred(returns)) { return .err(self.refuse(span, "L0369", "a deferred statement cannot leave the construct it is registered in")); }
+		if (!returns && self.here.in_header) {
+			return .err(self.refuse(span, "L0718", source.say("`or_else ", keyword, "` cannot appear in a loop's header; test the value in the body")));
 		}
-		if (is_inout != self.returns_place()) {
-			at := self.returned_at(span, is_inout, value);
-			_ = self.refuse(at, "L0418", "this procedure returns a value, so `return` takes no `inout`" if is_inout
-				else source.say("this procedure returns `inout ", self.program.type_name(result), "`, so it returns a place: `return inout place`"));
-			_ = self.expression(value);
-			return .err({});
-		}
-		return self.returned_place(value) if is_inout else self.returned(value);
+		reported := self.reports.entries.len();
+		returned, constructs := self.here.returned, self.here.constructs;
+		flow := Flow{passes = true};
+		left := self.statement(exit, inout flow);
+		self.here.returned, self.here.constructs = returned, constructs;
+		self.here.broken = self.here.broken || flow.breaks;
+		if (self.has_reported(reported)) { return .err({}); }
+		if (copied != .No) { self.note_cost(program.Node_Id(0), of, held, .Or_Else); }
+		return self.add(node, held, .or_else({of, copied, program.Node_Id(0), left or_return}));
 	}
 
-	returned :: proc(self: inout, id: syntax.Expr_Id) -> Checked(program.Node_Id) {
-		if (id == syntax.Expr_Id(0)) { return program.Node_Id(0); }
-		self.here.returned, self.here.constructs = id, id;
-		value := self.expression(id, self.here.result);
-		self.here.returned = syntax.Expr_Id(0);
-		node := self.value_into(value or_return, self.here.result, .Return) or_return;
-		known := self.here.body.node(node);
-		// A local moves out, and a scalar is no copy worth the name.
-		if (case .symbol(symbol) = known.form) {
-			if (self.program.is_owned(symbol)) {
-				self.here.hands_over = true;
-				return node;
+	// Whether a `return` or a branch here leaves the deferred statement it is in.
+	@(private)
+	leaves_deferred :: proc(self: ^, returns: bool) -> bool {
+		around := self.here.defers or_else return false;
+		return returns || self.here.loops <= around;
+	}
+
+	// The union before an `or_else`, what a success carries, and how that is taken from it.
+	@(private)
+	success_at :: proc(self: inout, value: syntax.Expr_Id) -> Checked((of: program.Node_Id, held: program.Type_Id, copied: program.Copied)) {
+		of := self.expression(value) or_return;
+		if (self.is_typeless(of)) { return .err({}); }
+		node := self.here.body.node(of);
+		gap := self.program.gap_in(node.type);
+		if (gap != program.Name_Id(0)) { return .err(self.depends(gap)); }
+		if (self.fallible(node.type) == .none) {
+			refused := self.refuse(node.span, "L0428", source.say("`or_else` needs ", FALLIBLE, " on its left, found `", self.program.type_name(node.type), "`"));
+			if (case .entry(found) = node.form) {
+				if (!found.inserts) { self.reports.note(node.span, "`m[key]` reads one value; `m.lookup_value(key)` yields `Option(V)`"); }
 			}
+			self.note_plain_union(node.type, node.span);
+			return .err(refused);
 		}
-		if (!self.program.is_managed(known.type) && !self.program.is_aggregate(known.type)) { return node; }
-		return self.taken(node, .Return);
+		shape := self.fallible(node.type) or_else {success = 0, failure = 0};
+		held := self.value_of_payload(self.payload_of(node.type, shape.success));
+		if (!self.is_place(of)) { return .ok({of, held, .No}); }
+		if (self.program.is_only_moved(held)) { return .err(self.refuse_copy(of, node.span, held, "`or_else` cannot copy it out of a place")); }
+		self.copies(held);
+		return .ok({of, held, .Clone if self.program.is_managed(held) else .Bits});
 	}
 
-	// The place `value`, which is that of the caller too.
+	// An anonymous union carries no attributes, so no alternative is its failure (design.md "Anonymous
+	// unions").
 	@(private)
-	returned_place :: proc(self: inout, value: syntax.Expr_Id) -> Checked(program.Node_Id) {
-		node := self.expression(value, self.here.result, .Place) or_return;
-		held, span := self.here.body.node(node).type, self.tree().expr_span(value);
-		if (!self.is_place(node)) { return .err(self.refuse(span, "L0418", "an `inout` result must return a place")); }
-		if (!self.is_assignable(node)) { return .err(self.refuse_write(node, "returned as `inout`")); }
-		if (held != self.here.result) {
-			return .err(self.refuse(span, "L0418", source.say(
-				"an `inout` result must return a place of exactly `", self.program.type_name(self.here.result), "`, found `", self.program.type_name(held), "`",
-			)));
+	note_plain_union :: proc(self: inout, held: program.Type_Id, span: source.Span) {
+		if (!self.program.is_union(held) || !self.program.is_anonymous(self.program.underlying(held))) { return; }
+		self.reports.note(span, "an anonymous union is plain data; a failure is a `Result`, an `Option`, or a named union with `@(failure=name)`");
+	}
+
+	// ---------------------------------------------- failures returned --
+
+	/// `value or_return failure`, whose operator is at `at`.
+	success_or_return :: proc(self: inout, node: program.Node, value: syntax.Expr_Id, at: u32, failure: syntax.Expr_Id) -> Checked(program.Node_Id) {
+		sign := source.Span{file = node.span.file, lo = at, hi = at + u32("or_return".len())};
+		if (self.program.symbol(self.here.body.owner).meaning.as(.procedure) == .none) { return .err(self.refuse(sign, "L0429", "`or_return` is only valid inside a procedure")); }
+		if (self.here.defers != .none) { return .err(self.refuse(sign, "L0429", "`or_return` cannot appear inside a deferred statement")); }
+		of := self.expression(value) or_return;
+		if (self.is_typeless(of)) { return .err({}); }
+		given := self.here.body.node(of).type;
+		gap := self.program.gap_in(given);
+		if (gap != program.Name_Id(0)) { return .err(self.depends(gap)); }
+		if (self.fallible(given) == .none) {
+			refused := self.refuse(sign, "L0429", source.say("`or_return` needs ", FALLIBLE, " on its left, found `", self.program.type_name(given), "`"));
+			self.note_plain_union(given, sign);
+			return .err(refused);
 		}
-		return self.here.body.wrap(node, held, .borrow({true, node}));
+		shape := self.fallible(given) or_else {success = 0, failure = 0};
+		target := self.failure_returned(sign, self.payload_of(given, shape.failure)) or_return;
+		from, into := self.payload_of(given, shape.failure), self.payload_of(self.here.result, target);
+		exit := program.Statement_Id(0);
+		if (failure != syntax.Expr_Id(0)) {
+			diverges := self.here.diverges;
+			exit = self.other_failure(node, sign, value, failure, given, target) or_return;
+			self.here.diverges = diverges;
+		} else {
+			self.propagates(node, sign, value, given, shape.failure, target) or_return;
+			// The elements of a slice are aligned.
+			if (self.program.views_as(from, into) && self.program.type(from).as(.array) != .none && self.refuse_packed(of, sign, "slice")) { return .err({}); }
+		}
+		held := self.payload_of(given, shape.success);
+		copied := program.Copied.No;
+		if (self.is_place(of)) {
+			// What is put in its place leaves the failure there, and a view reads it there.
+			stays := exit != program.Statement_Id(0) || self.program.views_as(from, into);
+			foreach (taken, which in [2]program.Type_Id{held, from}.indexed()) {
+				if (taken == program.VOID || which == 1 && stays) { continue; }
+				if (self.program.is_only_moved(taken)) { return .err(self.refuse_copy(of, sign, taken, "`or_return` cannot copy it out of a place")); }
+				self.copies(taken);
+			}
+			all := self.value_of_payload(held) if stays else given;
+			copied = .Clone if self.program.is_managed(all) else .Bits;
+			self.note_cost(program.Node_Id(0), of, all, .Or_Return);
+		}
+		return self.add(node, self.value_of_payload(held), .or_return({of, copied, exit}));
 	}
 
-	// Where what a `return` returns is, with the `inout` before it.
+	// Which variant of the result here a failure that carries `from` is returned as.
 	@(private)
-	returned_at :: proc(self: ^, span: source.Span, is_inout: bool, value: syntax.Expr_Id) -> source.Span {
-		of := self.tree().expr_span(value);
-		if (!is_inout) { return of; }
-		// It is the first word after `return`.
-		at := strings.index(self.text(span), "inout") or_else return of;
-		return {file = of.file, lo = span.lo + u32(at), hi = of.hi};
+	failure_returned :: proc(self: inout, sign: source.Span, from: program.Type_Id) -> Checked(u32) {
+		if (self.here.result == program.Type_Id(0)) {
+			refused := self.refuse(sign, "L0429", "`or_return` returns the failure to the caller, and this procedure returns nothing");
+			fitting := "`Option(T)`" if from == program.VOID else source.say("`Status(", self.program.type_name(from), ")`");
+			self.reports.note({}, source.say("handle the failure here with `or_else` or a `switch`, or give the procedure a result that can hold it, such as ", fitting));
+			return .err(refused);
+		}
+		gap := self.program.gap_in(self.here.result);
+		if (gap != program.Name_Id(0)) { return .err(self.depends(gap)); }
+		shape := self.fallible(self.here.result) or_else
+			return .err(self.refuse(sign, "L0429", source.say("`or_return` needs this procedure to return ", FALLIBLE, ", found `", self.program.type_name(self.here.result), "`")));
+		if (self.returns_place()) {
+			return .err(self.refuse(sign, "L0429", "`or_return` returns the failure as a value, and this procedure's result is `inout`, a place"));
+		}
+		return shape.failure;
 	}
 
-	never_returns :: proc(self: ^) -> bool { return (self.program.symbol(self.here.body.owner).meaning.as(.procedure) or_else return false).diverges; }
-
+	// Whether the failure of a `given` is one of the result as it is.
 	@(private)
-	refuse_empty :: proc(self: inout, span: source.Span) -> Refused {
-		result := self.here.result;
-		refused := self.refuse(span, "L0326", source.say(
-			"this procedure returns `", self.program.type_name(result), "`, so `return` needs a value; a result is anonymous and has no local to fill",
-		));
-		if (self.returns_place()) { return refused; }
-		shape := self.fallible(result) or_else return refused;
-		name := self.variant_name(result, shape.success);
-		self.reports.note(span, source.say(
-			"`.", name, "` carries `Unit` here only through a generic argument, so `return;` cannot build it; write `return .", name, ";`",
-		) if self.program.is_unit(self.payload_of(result, shape.success)) else source.say(
-			"only a success that carries nothing or `Unit`, as `Status(E)`'s does, returns with `return;`; write `return .", name, "(value);`",
-		));
+	propagates :: proc(self: inout, node: program.Node, sign: source.Span, value: syntax.Expr_Id, given: program.Type_Id, failure, target: u32) -> Status(Refused) {
+		from, into := self.payload_of(given, failure), self.payload_of(self.here.result, target);
+		returned := source.say("`", self.program.type_name(self.here.result), ".", self.variant_name(self.here.result, target), "`");
+		if (from != program.VOID && into == program.VOID) {
+			refused := self.refuse(sign, "L0429", source.say("this failure carries `", self.program.type_name(from), "`, and ", returned, " carries nothing"));
+			self.note_discarded(node, sign, value, target);
+			return .err(refused);
+		}
+		if (from == program.VOID && into != program.VOID) {
+			refused := self.refuse(sign, "L0429", source.say(
+				"this failure, `.", self.variant_name(given, failure), "`, carries nothing, and ", returned, " needs `", self.program.type_name(into), "`",
+			));
+			self.reports.note(sign, source.say("write the `", self.program.type_name(into), "` to return after `or_return`"));
+			return .err(refused);
+		}
+		if (from != into && self.program.type(self.program.underlying(into)).as(.simd) != .none) { return .err(self.lacks(sign, "a scalar for each lane of a vector")); }
+		if (from != into && !self.program.takes(into, from)) {
+			refused := self.refuse(sign, "L0429", source.say("the failure payload `", self.program.type_name(from), "` cannot be returned as `", self.program.type_name(into), "`"));
+			self.note_widening(sign, from, into);
+			return .err(refused);
+		}
+		if (from != into && self.program.type(into).as(.dyn) != .none) { return .err(self.lacks(sign, "a failure that is returned as a view of it")); }
+		return;
+	}
+
+	// Says how the failure is dropped on the way into a result whose own carries nothing.
+	@(private)
+	note_discarded :: proc(self: inout, node: program.Node, sign: source.Span, value: syntax.Expr_Id, target: u32) {
+		// `return` takes the rest of a larger expression as its value.
+		rest := strings.trim_left_space(self.sources.get(node.span.file).text[int(node.span.hi):]);
+		ends := rest == "" || strings.contains(";,)]}", rest[:1]);
+		open, close := "" if ends else "(", "" if ends else ")";
+		self.reports.note(sign, source.say("to discard the error, write `", open, self.excerpt(value), " or_else return .", self.variant_name(self.here.result, target), close, "`"));
+	}
+
+	// The `return` of what is written after an `or_return`, as the failure `target` of the result.
+	@(private)
+	other_failure :: proc(
+		self: inout, node: program.Node, sign: source.Span, value, failure: syntax.Expr_Id, given: program.Type_Id, target: u32,
+	) -> Checked(program.Statement_Id) {
+		shape := self.fallible(given) or_else {success = 0, failure = 0};
+		from, into := self.payload_of(given, shape.failure), self.payload_of(self.here.result, target);
+		span := self.tree().expr_span(failure);
+		if (into == program.VOID) {
+			refused := self.refuse(span, "L0429", source.say(
+				"`", self.program.type_name(self.here.result), ".", self.variant_name(self.here.result, target), "` carries nothing, so this `or_return` takes no failure operand",
+			));
+			if (from == program.VOID) {
+				self.reports.note(sign, source.say("this failure carries nothing either: write `", self.excerpt(value), " or_return`"));
+			} else { self.note_discarded(node, sign, value, target); }
+			return .err(refused);
+		}
+		if (case .selector(operand, member) = self.tree().expr(failure)) {
+			made := self.variant_at(into, member) if operand == syntax.Expr_Id(0) else Option(int).none;
+			if (case .some(index) = made) { if (!self.is_bare(into, index)) { return .err(self.wrapped_failure(sign, member, from, self.payload_of(into, u32(index)), span)); } }
+		}
+		replaces := self.is_replacement(failure, into) or_return;
+		if (!replaces && from != program.VOID) { return .err(self.lacks(span, "a failure that a procedure maps")); }
+		returned, constructs := exchange(inout self.here.returned, failure), exchange(inout self.here.constructs, failure);
+		carried := self.kept(failure, into, .Supply, .Variant, returned = true);
+		self.here.returned, self.here.constructs = returned, constructs;
+		if (case .err(refused) = carried) {
+			if (!replaces) { _ = self.lacks(span, "the notes on a failure that is no value of what the result carries"); }
+			return .err(refused);
+		}
+		whole := self.constructed({span = span, syntax = failure}, self.here.result, target, {}, carried or_return);
+		return self.here.body.add_statement(.return(whole), span);
+	}
+
+	// `.name` of a variant that wraps the failure, which its procedure makes.
+	@(private)
+	wrapped_failure :: proc(self: inout, sign, member: source.Span, from, payload: program.Type_Id, span: source.Span) -> Refused {
+		if (from != program.VOID && self.program.takes(payload, from)) { return self.lacks(span, "a failure that a variant wraps"); }
+		carried := "nothing" if from == program.VOID else source.say("`", self.program.type_name(from), "`");
+		refused := self.refuse(span, "L0429", source.say("`.", self.text(member), "` wraps `", self.program.type_name(payload), "`, but this failure carries ", carried));
+		if (from != program.VOID) { self.note_widening(span, from, payload); }
 		return refused;
 	}
 
-	// Whether the end of the body here, which control gets to, returns a success. Then a `return;` is
-	// put there.
-	ends_in_success :: proc(self: inout) -> bool {
-		if (self.here.result == program.Type_Id(0) || !(self.returns_success() or_else false)) { return false; }
-		body := &mut self.here.body;
-		statements := body.statements[int(body.root)].as(.block) or_else return false;
-		end := body.statement_spans[int(body.root)].hi;
-		kept: [dynamic]program.Statement_Id = {};
-		foreach (statement in syntax.part(body.statement_lists[:], statements)) { kept.append(statement); }
-		kept.append(body.add_statement(.return(program.Node_Id(0)), {file = body.span.file, lo = end, hi = end}));
-		listed := program.listed(inout body.statement_lists, kept[:]);
-		body.statements[int(body.root)] = .block(listed);
-		return true;
-	}
-
-	// Says that control gets to the end of the body here, where that is wrong.
-	refuse_end :: proc(self: inout) {
-		// What is not ported may be what never ends.
-		if (self.lacking != program.Name_Id(0)) { return; }
-		span := self.here.body.span;
-		if (self.never_returns()) {
-			_ = self.refuse(span, "L0710", "this procedure is declared `-> !` but can reach its end");
-			return;
-		}
-		if (self.here.result == program.Type_Id(0)) { return; }
-		_ = self.refuse(span, "L0365", "this procedure can end without returning a value");
-		if (case .some(condition) = self.always_loops()) { self.reports.note(condition, "a loop with a condition may end; one that never does is written `for (;;)`"); }
-	}
-
-	// Where the condition is of the loop that the body ends in, if that is always true.
+	// Whether `failure` is a value of `into`, and no procedure that makes one of the failure there is.
 	@(private)
-	always_loops :: proc(self: ^) -> Option(source.Span) {
-		statements := self.here.body.statements[int(self.here.body.root)].as(.block) or_return;
-		if (statements.count == 0) { return .none; }
-		last := syntax.part(self.here.body.statement_lists[:], statements)[int(statements.count) - 1];
-		loop := self.here.body.statements[int(last)].as(.for) or_return;
-		condition := self.here.body.node(loop.condition);
-		return .some(condition.span) if self.program.value(condition.value)^ == .boolean(true) else .none;
+	is_replacement :: proc(self: inout, failure: syntax.Expr_Id, into: program.Type_Id) -> Checked(bool) {
+		switch (self.tree().expr(failure)) {
+		case .literal, .composite: return true;
+		case .selector(operand, _): if (operand == syntax.Expr_Id(0)) { return true; }
+		case:
+		}
+		for (;;) {
+			trial := self.begin();
+			made := self.expression(failure, into);
+			fits := made.as(.err) == .none && self.reports.entries.len() == trial.reports;
+			if (fits) {
+				node := made or_else program.Node_Id(0);
+				fits = self.program.takes(into, self.here.body.node(node).type) || self.is_constant_procedure_for(node, into);
+			}
+			if (self.end(&trial)) { continue; }
+			return fits;
+		}
+	}
+
+	variant_name :: proc(self: ^, of: program.Type_Id, index: u32) -> string {
+		return self.program.name_of(self.program.members(self.program.underlying(of))[int(index)]).copy();
 	}
 }

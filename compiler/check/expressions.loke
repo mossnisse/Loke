@@ -16,6 +16,11 @@ impl Checker {
 	/// type (design.md "Diverging procedures").
 	expression :: proc(self: inout, id: syntax.Expr_Id, expected := program.Type_Id(0), use: Use = .Value) -> Checked(program.Node_Id) {
 		made := self.effect(id, expected, use) or_return;
+		return self.valued(made, id, expected);
+	}
+
+	/// The node `made` of `id`, where a value is wanted.
+	valued :: proc(self: inout, made: program.Node_Id, id: syntax.Expr_Id, expected: program.Type_Id) -> Checked(program.Node_Id) {
 		node := self.here.body.node(made);
 		if (node.type != program.VOID) { return made; }
 		diverges := self.here.body.never_ends(&self.program, node);
@@ -26,6 +31,14 @@ impl Checker {
 		refused := self.refuse(self.tree().expr_span(id), "L0309", "this expression produces no value");
 		if (diverges) { self.reports.note(self.tree().expr_span(id), "a call that never returns stands in for a value only where a type is expected"); }
 		return .err(refused);
+	}
+
+	/// The same for one that may not run, so that what follows runs even if it never returns.
+	expression_apart :: proc(self: inout, id: syntax.Expr_Id, expected: program.Type_Id) -> Checked(program.Node_Id) {
+		diverges := self.here.diverges;
+		made := self.expression(id, expected);
+		self.here.diverges = diverges;
+		return made;
 	}
 
 	/// The same for an expression that may have no value, as a call has none that is a statement.
@@ -43,34 +56,44 @@ impl Checker {
 				symbol := self.member_of_package(span, alias, member) or_return;
 				return self.named_value(node, symbol, member, expected);
 			}
-			if (operand == syntax.Expr_Id(0)) { return .err(self.lacks(span, "a `.name` without what it is of")); }
+			if (operand == syntax.Expr_Id(0)) { return self.contextual(node, member, expected); }
 			if (self.names_type(operand)) {
-				symbol := self.member_of_type(operand, member) or_return;
-				known := (self.settled(symbol, span) or_return).as(.constant) or_else return .err(self.lacks(span, "a member of a type that is no constant"));
-				if (known.type == program.TYPE) { return .err(self.lacks(span, "an associated type")); }
-				return self.add(node, known.type, .symbol(symbol), known.value);
+				owner := self.named_type(operand) or_return;
+				if (case .some(made) = self.own_member(node, owner, member)) { return made; }
+				symbol := self.member_of_type(span, owner, member) or_return;
+				return self.named_value(node, symbol, member, expected);
 			}
 			return self.field(node, operand, member, use);
 		case .index(operand, indices):
-			key := self.tree().expr_list(indices)[0];
-			if (indices.count != 1) { return .err(self.lacks(span, "several indices")); }
-			return self.entry(node, operand, key, use);
+			return self.index(node, operand, indices, use);
+		case .slice(mutable, operand, low, high): return self.part(node, mutable, operand, low, high);
+		case .dereference(operand, at): return self.dereference(node, operand, at, use);
 		case .call(callee, arguments):
 			if (self.names_type(id)) { return self.type_value(node); }
-			return self.call(node, callee, arguments);
+			if (case .some(made) = self.variant_called(node, callee, arguments, expected)) { return made; }
+			if (self.package_at(callee) == .none && self.names_type(callee)) { return self.written_conversion(node, callee, arguments); }
+			return self.call(node, callee, arguments, expected);
 		case .map, .dyn, .pointer, .c_pointer, .slice_type, .dynamic_array, .array, .signature, .record, .anonymous_union, .distinct, .type, .generic:
 			return self.type_value(node);
-		case .unary(op, _, operand):   return self.unary(node, op, operand, expected);
+		case .unary(op, mutable, operand):
+			if (op == .Amp) { return self.address(node, mutable, operand, expected); }
+			return self.unary(node, op, operand, expected);
+		case .conditional(then, condition, otherwise): return self.conditional(node, then, condition, otherwise, expected);
 		case .binary(binary):
 			switch (binary.op) {
 			case .And_And, .Or_Or: return self.logical(node, binary.op, binary.at, binary.left, binary.right);
 			case .In:              return self.contained(node, binary.at, binary.left, binary.right);
-			case:                  return self.binary(node, binary.op, binary.at, binary.left, binary.right);
+			case:                  return self.binary(node, binary.op, binary.at, binary.left, binary.right, expected);
 			}
 		case .composite(written, elements): return self.composite(node, written, elements, expected);
 		case .move(operand): return self.moved(node, operand);
 		case .procedure(literal): return self.written_procedure(node, literal);
 		case .range(op, at, low, high): return self.written_range(node, op, at, low, high, expected);
+		case .or_else(value, fallback):   return self.success_or(node, value, fallback);
+		case .or_else_exit(value, exit):  return self.success_or_exit(node, value, exit);
+		case .or_return(value, at, failure): return self.success_or_return(node, value, at, failure);
+		// The parser said what is wrong.
+		case .error: return .err({});
 		case: return .err(self.lacks(span, "this kind of expression"));
 		}
 	}
@@ -89,23 +112,29 @@ impl Checker {
 	// Whether this compiler knows what can be done with a value of the type `id`.
 	has_operations :: proc(self: ^, id: program.Type_Id) -> bool {
 		switch (self.program.type(id)) {
-		case .missing, .basic, .map, .pointer, .dyn, .procedure, .range, .slice, .dynamic_array, .array, .union, .enum: return true;
-		case .struct: return true;
-		case:                    return false;
+		case .simd, .interface: return false;
+		case:                   return true;
 		}
 	}
-
-	// Whether a record is of the package here, where each of its fields is in reach by its name and
-	// by its place.
-	is_own :: proc(self: ^, known: program.Nominal) -> bool { return self.program.symbol(known.symbol).package == self.here.package; }
 
 	literal :: proc(self: inout, node: program.Node, kind: syntax.Kind) -> Checked(program.Node_Id) {
 		text := self.text(node.span);
 		switch (kind) {
 		case .Int:
-			value := number.Integer.literal(text) or_else return .err(self.lacks(node.span, "a number that is not valid"));
+			value := number.Integer.literal(text) or_else return .err(self.refuse(node.span, "L0351", source.say("`", text, "` is not a valid integer literal")));
 			constant := self.program.add_value(.integer(move(value)));
 			return self.add(node, program.UNFIXED_INT, .literal, constant);
+		case .Float:
+			exact := number.Float.literal(text) or_else return .err(self.refuse(node.span, "L0351", source.say("`", text, "` is not a valid floating-point literal")));
+			if (case .ok(value) = exact) {
+				constant := self.program.add_value(.float(value.clone()));
+				return self.add(node, program.UNFIXED_FLOAT, .literal, constant);
+			}
+			return .err(self.refuse(node.span, "L0390", source.say("`", text, "` is too large to fold exactly")));
+		case .Rune:
+			value := number.Integer.from_u64(u64(syntax.decode_rune(text)));
+			constant := self.program.add_value(.integer(move(value)));
+			return self.add(node, program.UNFIXED_RUNE, .literal, constant);
 		case .String, .Raw_String:
 			decoded := syntax.decode_string(text);
 			value := string.from_utf8(decoded[:]) or_else return .err(self.lacks(node.span, "a string that is not UTF-8"));

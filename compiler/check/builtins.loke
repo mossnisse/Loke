@@ -10,12 +10,12 @@ import "core:strings";
 // procedures").
 
 impl Checker {
-	// The call of the built-in procedure `called`, which `callee` names.
+	// The call of the built-in procedure `called`, which is named `at`.
 	builtin_call :: proc(
-		self: inout, node: program.Node, callee: source.Span, called: program.Symbol_Id, which: program.Builtin, written: []Written,
+		self: inout, node: program.Node, at: Naming, called: program.Symbol_Id, which: program.Builtin, written: []Written,
 	) -> Checked(program.Node_Id) {
-		self.mention(callee, self.program.type_of(called), called);
-		call := Supplied_Call{node, called, which};
+		self.mention(at.span, self.program.type_of(called), called);
+		call := Supplied_Call{node, at.callee, called, which, at.expected};
 		switch (which) {
 		case .Assert, .Panic:                              return self.assertion(call, written);
 		case .Static_Assert:                               return self.static_assertion(call, written);
@@ -37,6 +37,24 @@ impl Checker {
 		case .View_Of_Valid:
 			bytes := self.program.shaped(.slice({false, program.U8}));
 			return self.typed_call(call, written, "L0637", "a `[]u8`", [1]program.Type_Id{bytes}[:], program.STRING_VIEW);
+		case .Allocate_String:
+			made := self.result_of(program.STRING, node.span) or_return;
+			return self.typed_call(call, written, "L0637", "a `string_view` and an `Allocator`", [2]program.Type_Id{program.STRING_VIEW, program.ALLOCATOR}[:], made);
+		case .Drop:                                        return self.dropped(call, written);
+		case .Forget:                                      return self.forgotten(call, written);
+		case .Exchange:                                    return self.exchanged(call, written);
+		case .Take, .Write:                                return self.raw_transfer(call, written);
+		case .Storage:                                     return self.storage(call, written);
+		case .Raw_Data, .String_View, .Cstring_View:       return self.raw_view(call, written);
+		case .Transmute:                                   return self.transmuted(call, written);
+		case .Wrap:                                        return self.low_bits(call, written);
+		case .Count_Ones, .Leading_Zeros, .Trailing_Zeros, .Bit_Width, .Reverse_Bits, .Rotate_Left, .Rotate_Right: return self.bits_read(call, written);
+		case .Is_Power_Of_Two, .Next_Power_Of_Two, .Checked_Next_Power_Of_Two: return self.power_of_two(call, written);
+		case .Fma_Available:
+			self.takes_count(node.span, self.program.name_of(called).copy(), "L0738", written.len(), 0) or_return;
+			return self.supplied(call, {}, program.BOOL);
+		case .Fma_Instruction, .Sqrt_Instruction, .Floor_Instruction, .Ceil_Instruction, .Trunc_Instruction, .Round_Instruction, .Mod_Instruction:
+			return self.float_instruction(call, written);
 		case .Stdout_Writer, .Stderr_Writer, .Write_Bytes: return self.write_call(call, written);
 		case: return .err(self.lacks(node.span, source.say("the built-in procedure `", self.program.name_of(called), "`")));
 		}
@@ -252,6 +270,7 @@ impl Checker {
 	}
 }
 
-/// A call of what the compiler supplies, which has its node once its arguments are checked.
+/// A call of what the compiler supplies, which has its node once its arguments are checked. Its value is
+/// for something of type `expected`, if that is not zero.
 @(private)
-Supplied_Call :: struct { node: program.Node, called: program.Symbol_Id, which: program.Builtin }
+Supplied_Call :: struct { node: program.Node, callee: syntax.Expr_Id, called: program.Symbol_Id, which: program.Builtin, expected: program.Type_Id }

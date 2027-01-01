@@ -83,6 +83,11 @@ impl Keys {
 	@(private)
 	nominal :: proc(self: inout, id: Type_Id, known: ^Nominal, called, mark: string_view) -> string {
 		if (known.template != Symbol_Id(0)) { return source.say("instance:", self.application(known.template, known.arguments)); }
+		// One of the compiler's is in no package.
+		if (known.symbol != Symbol_Id(0) && self.program.symbol(known.symbol).package == Package_Id(0)) {
+			held := source.say(":e{", self.type(known.element), "}") if known.element != Type_Id(0) else "";
+			return source.say("named:", self.program.form(id), ":", self.program.name_of(known.symbol), ":mfalse", held);
+		}
 		if (known.symbol != Symbol_Id(0)) { return source.say("nominal:", self.declared(known.symbol)); }
 		key := called.copy();
 		foreach (member in syntax.part(self.program.symbol_lists[:], known.members)) {

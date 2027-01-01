@@ -169,6 +169,9 @@ impl Checker {
 			if (to.mutable || mode != .Value) { return 0; }
 			if ((self.written_type(to.to) or_return) != owner) { return 0; }
 			mode = .Borrow;
+			if (parameter.default != syntax.Expr_Id(0)) {
+				_ = self.refuse(self.tree().expr_span(parameter.default), "L0408", "a `self: ^` receiver borrows the caller's value, so it takes no default; only a value or `$` parameter has one");
+			}
 		} else if (mode == .Variadic || names.len() > 1) { return 0; }
 		lent := self.program.shaped(.pointer({false, owner}));
 		of := self.parameter_type(parameter, owner, false) or_return;
@@ -321,7 +324,9 @@ impl Checker {
 		// What the parameters before have there is no part of anything.
 		self.here.body = program.new_body(id, parameter.span);
 		unit := self.begin_unit();
+		if (wanted != program.Type_Id(0)) { self.defaulting.append(id); }
 		found := self.default_node(parameter.default, wanted);
+		if (wanted != program.Type_Id(0)) { _ = self.defaulting.pop(); }
 		known := program.Node{};
 		if (case .ok(node) = found) {
 			known = self.here.body.node(node);

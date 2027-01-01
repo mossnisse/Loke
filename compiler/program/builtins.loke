@@ -1,9 +1,6 @@
 @(public)
 package program;
 
-import "../number";
-import "core:strings";
-
 // What no source declares: the procedures and the constants that the compiler supplies to every
 // package, and what it gives to some of its own packages.
 
@@ -157,18 +154,8 @@ impl Program {
 	supply_build :: proc(self: inout) {
 		chosen := self.build.members();
 		foreach (one, at in ENUMERATED[:].indexed()) {
-			name := self.names.intern(one.type);
-			symbol := self.add_symbol({name = name});
-			made := self.declared_type(.Enum, symbol);
-			self.settle(symbol, .type(made));
-			members: [dynamic]Symbol_Id = {};
-			foreach (member in strings.fields(one.members)) {
-				value := self.add_value(.integer(number.Integer.from_i64(i64(members.len()))));
-				called := self.names.intern(member);
-				members.append(self.add_symbol({name = called, meaning = .constant({made, value})}));
-			}
-			self.settle_members(made, members[:], INT);
-			known := self.symbol(members[chosen[at]]).meaning;
+			made := self.supplied_enum(one.type, one.members);
+			known := self.symbol(self.members(made)[chosen[at]]).meaning;
 			self.predeclare(one.constant, known);
 		}
 		debug := self.add_value(.boolean(self.build.debug));

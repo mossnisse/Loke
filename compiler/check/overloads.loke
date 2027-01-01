@@ -61,6 +61,7 @@ impl Checker {
 			argument := written[at].clone();
 			refused = refused || argument.refused;
 			spread = spread || argument.mode == .Spread;
+			if (argument.node != program.Node_Id(0)) { _ = self.valued(argument.node, argument.value, program.Type_Id(0)) or_return; }
 			if (argument.node != program.Node_Id(0) || argument.refused) { continue; }
 			expected := program.Type_Id(0);
 			if (self.waits_for_type(argument.value)) {
@@ -242,7 +243,7 @@ impl Checker {
 		node := self.here.body.node(argument.node);
 		owned := !self.is_place(argument.node);
 		if (argument.receives) {
-			if (parameter.mode == .Move && !owned || parameter.mode == .Inout && !self.may_be_lent(argument.node)) { return .ok(.none); }
+			if (parameter.mode == .Move && !owned || parameter.mode == .Inout && !self.is_lendable(argument.node)) { return .ok(.none); }
 		} else if ((parameter.mode == .Inout) != (argument.mode == .Inout) || parameter.mode == .Move && !owned) { return .ok(.none); }
 		if (node.type == parameter.type) { return .ok(.some(ADJUST if parameter.mode == .Borrow || argument.receives && parameter.mode == .Inout else EXACT)); }
 		if (parameter.mode == .Inout && !argument.receives) { return .ok(.none); }
@@ -252,7 +253,7 @@ impl Checker {
 		if (!self.program.takes(parameter.type, node.type)) { return .ok(.some(BUILT_IN) if self.is_constant_procedure_for(argument.node, parameter.type) else .none); }
 		if (self.program.is_unfixed(node.type)) {
 			if (node.value == program.Value_Id(0)) { return .err(self.lacks(node.span, "an argument without a type that is no constant")); }
-			if (!self.represents(parameter.type, node)) { return .ok(.none); }
+			if (self.represented(node.value, node.type, parameter.type, false) == .none) { return .ok(.none); }
 			return .ok(.some(OF_ITS_KIND if self.keeps_kind(node.type, parameter.type) else BUILT_IN));
 		}
 		return .ok(.some(ADJUST if self.program.weakens(node.type, parameter.type) else BUILT_IN));
@@ -265,9 +266,6 @@ impl Checker {
 		return self.program.is_class(self.program.underlying(target), class);
 	}
 
-	@(private)
-	may_be_lent :: proc(self: ^, id: program.Node_Id) -> bool { return self.is_assignable(id) && !self.reaches_packed(id); }
-
 	// --------------------------------------------------- what fits none --
 
 	@(private)
@@ -277,7 +275,7 @@ impl Checker {
 			if (case .some(misfit) = all[0].misfit) {
 				if (case .argument(index, wanted, mode) = misfit) {
 					argument := written[index].clone();
-					if (mode == .Inout && (argument.mode == .Inout || argument.receives && !self.may_be_lent(argument.node))) {
+					if (mode == .Inout && (argument.mode == .Inout || argument.receives && !self.is_lendable(argument.node))) {
 						return (self.check_lent(argument.node, wanted).as(.err) or_else return {});
 					}
 				}
@@ -315,7 +313,7 @@ impl Checker {
 		if (!argument.receives && (mode == .Inout) != (argument.mode == .Inout)) {
 			return source.say("it takes argument ", number, " by `inout`; write `inout` at the call site") if mode == .Inout else source.say("it does not take argument ", number, " by `inout`");
 		}
-		if (argument.receives && mode == .Inout && !self.may_be_lent(argument.node)) { return "it takes its receiver by `inout`, and this receiver is not a place the call may write"; }
+		if (argument.receives && mode == .Inout && !self.is_lendable(argument.node)) { return "it takes its receiver by `inout`, and this receiver is not a place the call may write"; }
 		if (mode == .Move && self.is_place(argument.node) && (self.rank(argument, {type = wanted}) or_else .none) != .none) {
 			if (argument.receives) { return "it consumes its receiver, which is written `move(...)`"; }
 			copyable := self.program.gap_in(self.here.body.node(argument.node).type) == program.Name_Id(0);

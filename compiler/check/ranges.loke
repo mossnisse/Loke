@@ -21,7 +21,7 @@ impl Checker {
 		if (self.program.is_unfixed(x)) {
 			met = y;
 			if (self.program.is_unfixed(y)) {
-				met = self.program.type(expected).as(.range) or_else self.default_of_ends(x, y);
+				met = self.program.type(expected).as(.range) or_else self.program.default_type(wider(x, y) or_else program.Type_Id(0));
 			}
 		}
 		if (met == program.Type_Id(0) || !self.program.is_unfixed(x) && !self.program.is_unfixed(y) && x != y) {
@@ -30,25 +30,8 @@ impl Checker {
 		from = self.materialized(from, met) or_return;
 		to = self.materialized(to, met) or_return;
 		if (!self.is_countable(met)) { return .err(self.refuse_endpoint(met, sign)); }
-		held := self.program.shaped(.range(met));
+		held := self.program.range_of(met);
 		return self.add(node, held, .range({op, from, to}));
-	}
-
-	// The type of two constants without one, or zero where there is none that both are of.
-	@(private)
-	default_of_ends :: proc(self: ^, x, y: program.Type_Id) -> program.Type_Id {
-		rank :: proc(class: program.Class) -> int {
-			switch (class) {
-			case .Integer: return 1;
-			case .Rune:    return 2;
-			case .Float:   return 3;
-			case:          return 0;
-			}
-		}
-		one, other := rank(self.program.class_of(x) or_else .Void), rank(self.program.class_of(y) or_else .Void);
-		if (x == y) { return self.program.default_type(x); }
-		if (one == 0 || other == 0) { return program.Type_Id(0); }
-		return self.program.default_type(x if one > other else y);
 	}
 
 	@(private)
@@ -87,6 +70,7 @@ impl Checker {
 		}
 		of := self.written_type(arguments[0].value) or_return;
 		if (!self.is_countable(of)) { return .err(self.refuse_endpoint(of, self.tree().expr_span(arguments[0].value))); }
-		return self.program.shaped(.range(of));
+		held := self.program.range_of(of);
+		return self.composed(span, held);
 	}
 }

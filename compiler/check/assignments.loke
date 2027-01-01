@@ -18,7 +18,7 @@ impl Checker {
 		foreach (at in 0 ..< int(left.count)) {
 			target, value := self.tree().expr_list(left)[at], self.tree().expr_list(right)[at];
 			// Where one is refused, the others may have errors of their own.
-			switch (self.assigned(op, target, value, span)) {
+			switch (self.assigned(op, operator_at, target, value, span)) {
 			case .ok(made):
 				targets.append(made.target);
 				values.append(made.value);
@@ -34,7 +34,7 @@ impl Checker {
 
 	// One destination of an assignment and what it is given.
 	@(private)
-	assigned :: proc(self: inout, op: syntax.Kind, target, value: syntax.Expr_Id, span: source.Span) -> Checked((target, value: program.Node_Id)) {
+	assigned :: proc(self: inout, op: syntax.Kind, at: u32, target, value: syntax.Expr_Id, span: source.Span) -> Checked((target, value: program.Node_Id)) {
 		if (op == .Assign && self.is_discard(target)) {
 			given := self.expression(value) or_return;
 			given = self.fixed(given) or_return;
@@ -42,6 +42,7 @@ impl Checker {
 			discarded := self.add({span = self.tree().expr_span(target), syntax = target}, held, .discard);
 			return .ok({discarded, given});
 		}
+		if (self.is_discard(target)) { return .err(self.joined_operand(op, program.VOID, value, sign_at(span, at, op)).as(.err) or_else {}); }
 		found := self.destination(target, .Insert if op == .Assign else .Place);
 		// The value may have errors of its own.
 		if (case .err = found) { _ = self.expression(value); }
@@ -52,7 +53,7 @@ impl Checker {
 			self.note_owed(program.Symbol_Id(0), given);
 			return .ok({place, given});
 		}
-		operand := self.compound_operand(op, held, value, span) or_return;
+		operand := self.compound_operand(op, held, value, sign_at(span, at, op)) or_return;
 		return .ok({place, operand});
 	}
 
@@ -84,7 +85,7 @@ impl Checker {
 
 	// Whether writing `outer` may end the storage that `inner` is in, which is that of a map on
 	// the way there. An entry that is to be made ends what its map holds, and is in none yet.
-	replaces :: proc(self: ^, outer, inner: program.Node_Id) -> bool {
+	replaces :: proc(self: inout, outer, inner: program.Node_Id) -> bool {
 		replaced := self.here.body.bare(outer);
 		if (case .entry(made) = self.here.body.node(replaced).form) { if (made.inserts) { replaced = self.here.body.bare(made.of); } }
 		at := self.here.body.bare(inner);
@@ -103,7 +104,7 @@ impl Checker {
 
 	// Whether `a` and `b` may name one place: the same fields of one variable, and entries but of
 	// two different constant keys.
-	may_be_one :: proc(self: ^, a, b: program.Node_Id) -> bool {
+	may_be_one :: proc(self: inout, a, b: program.Node_Id) -> bool {
 		x, y := self.here.body.bare(a), self.here.body.bare(b);
 		second := self.here.body.node(y).form;
 		switch (self.here.body.node(x).form) {
@@ -115,21 +116,44 @@ impl Checker {
 			other := second.as(.entry) or_else return false;
 			first_key, second_key := self.here.body.node(one.key).value, self.here.body.node(other.key).value;
 			constant := first_key != program.Value_Id(0) && second_key != program.Value_Id(0);
-			return (!constant || self.compared(.Eq_Eq, first_key, second_key)) && self.may_be_one(one.of, other.of);
+			return (!constant || (self.compared(.Eq_Eq, first_key, second_key, self.here.body.node(one.key).type) or_else true)) && self.may_be_one(one.of, other.of);
 		case: return false;
 		}
 	}
 
-	// What `op`, such as `+=`, takes on its right for a place of type `held`.
-	compound_operand :: proc(self: inout, op: syntax.Kind, held: program.Type_Id, value: syntax.Expr_Id, span: source.Span) -> Checked(program.Node_Id) {
-		if (!self.program.is_class(held, .Integer)) { return .err(self.lacks(span, "a compound assignment of what is no integer")); }
-		switch (op) {
-		case .Plus_Eq, .Minus_Eq, .Star_Eq, .Plus_Wrap_Eq, .Minus_Wrap_Eq, .Star_Wrap_Eq, .Pipe_Eq, .Tilde_Eq, .Amp_Eq, .Amp_Tilde_Eq, .Slash_Eq, .Percent_Eq:
-		case: return .err(self.lacks(span, "this compound assignment"));
+	// What `op`, such as `+=` at `sign`, takes on its right for a place of type `held`.
+	compound_operand :: proc(self: inout, op: syntax.Kind, held: program.Type_Id, value: syntax.Expr_Id, sign: source.Span) -> Checked(program.Node_Id) {
+		plain := syntax.plain_operator(op);
+		if (self.program.type(self.program.underlying(held)).as(.simd) != .none) { return .err(self.lacks(sign, "an operator of vectors")); }
+		if (self.program.is_text(held) || !self.program.is_builtin(held) || !self.program.operates(plain, held)) { return self.joined_operand(op, held, value, sign); }
+		if (plain == .Shl || plain == .Shr) {
+			count := self.expression(value) or_return;
+			return .err({}) if self.is_typeless(count) else self.shift_count(count);
 		}
 		node := self.expression(value, held) or_return;
 		node = self.value_into(node, held, .Assign) or_return;
-		if ((op == .Slash_Eq || op == .Percent_Eq) && self.is_zero(node)) { return .err(self.lacks(span, "a division by zero")); }
+		if ((plain == .Slash || plain == .Percent) && self.is_zero(node)) { return .err(self.refuse(sign, "L0319", "division by zero")); }
 		return node;
+	}
+
+	// The same where the language does not calculate in the place. Text and more of it is new text, which
+	// replaces what is there.
+	@(private)
+	joined_operand :: proc(self: inout, op: syntax.Kind, held: program.Type_Id, value: syntax.Expr_Id, sign: source.Span) -> Checked(program.Node_Id) {
+		node := self.expression(value) or_return;
+		if (self.is_typeless(node)) { return .err({}); }
+		given, plain := self.here.body.node(node).type, syntax.plain_operator(op);
+		is_text := plain == .Plus && self.program.is_text(held) && self.program.underlying(held) != program.CSTRING_VIEW;
+		if (is_text && self.is_defined(plain, held, given)) {
+			if (held != program.STRING_VIEW) { return self.materialized(node, program.STRING_VIEW) if self.program.is_unfixed(given) else .ok(node); }
+			_ = self.refuse(sign, "L0417", source.say("`+` produces `string`, which a compound assignment cannot borrow as `", self.program.type_name(held), "`"));
+			self.reports.note({}, "only a whole local variable keeps the result it views alive");
+			return .err({});
+		}
+		if (self.may_be_declared(op, held, given) || self.may_be_declared(plain, held, given)) { return .err(self.lacks(sign, DECLARED_OPERATOR)); }
+		if (is_text && !self.program.is_distinct(held)) { return .err(self.refuse(sign, "L0318", source.say("`+` does not apply to `", self.program.type_name(held), "` and `", self.program.type_name(given), "`"))); }
+		_ = self.refuse(sign, "L0318", source.say("`", syntax.spelling(plain), "` does not apply to `", self.program.type_name(held), "`"));
+		if (plain == .Percent) { self.note_float_remainder(held); }
+		return .err({});
 	}
 }

@@ -245,10 +245,12 @@ impl Checker {
 			return;
 		}
 		near := source.near_name(name);
-		related: [dynamic]string = {};
+		exports := self.supplied_names(target);
 		foreach (called, symbol in self.program.package(target).scope) {
-			if (!self.is_exported(symbol) || self.program.symbol(symbol).marked && self.is_test(symbol)) { continue; }
-			exported := self.program.names.text(called);
+			if (self.is_exported(symbol) && !(self.program.symbol(symbol).marked && self.is_test(symbol))) { exports[self.program.names.text(called).copy()] = true; }
+		}
+		related: [dynamic]string = {};
+		foreach (exported in exports.keys()) {
 			near.consider(exported);
 			if (share_a_word(name, exported)) { related.append(exported.copy()); }
 		}

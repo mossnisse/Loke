@@ -115,17 +115,27 @@ impl Checker {
 	// What the compiler gives to `owner` by that name.
 	@(private)
 	supplied_as :: proc(self: ^, owner: program.Type_Id, name: string_view) -> Option(Supplied_Member) {
-		members, measured := SLICE_MEMBERS[0:0], true;
-		switch (self.program.type(owner)) {
-		case .dynamic_array:     members = ARRAY_MEMBERS[:];
-		case .map:               members = MAP_MEMBERS[:];
-		case .slice(mutable, _): if (mutable) { members = SLICE_MEMBERS[:]; }
-		case .array, .simd:
-		case: measured = owner == program.STRING || owner == program.STRING_VIEW;
-		}
-		if (measured && name == "len") { return .some(LENGTH); }
-		foreach (member in members) { if (member.name == name) { return .some(member); } }
+		if (name == "len" && self.is_measured(owner)) { return .some(LENGTH); }
+		foreach (member in self.supplied_to(owner)) { if (member.name == name) { return .some(member); } }
 		return .none;
+	}
+
+	// Whether the compiler gives `owner` a `len`.
+	is_measured :: proc(self: ^, owner: program.Type_Id) -> bool {
+		switch (self.program.type(owner)) {
+		case .dynamic_array, .map, .slice, .array, .simd: return true;
+		case: return owner == program.STRING || owner == program.STRING_VIEW;
+		}
+	}
+
+	// What it gives beside that.
+	supplied_to :: proc(self: ^, owner: program.Type_Id) -> []Supplied_Member {
+		switch (self.program.type(owner)) {
+		case .dynamic_array:     return ARRAY_MEMBERS[:];
+		case .map:               return MAP_MEMBERS[:];
+		case .slice(mutable, _): return SLICE_MEMBERS[:] if mutable else SLICE_MEMBERS[0:0];
+		case:                    return SLICE_MEMBERS[0:0];
+		}
 	}
 
 	// What a container holds.

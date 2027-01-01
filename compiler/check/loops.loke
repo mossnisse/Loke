@@ -45,7 +45,9 @@ impl Checker {
 		if (bindings.count == 0) { return .err(self.refuse(span, "L0456", "a `foreach` binds at least one name")); }
 		outer := self.enter();
 		by_reference := self.any_binding(bindings, .Mutable);
+		in_header := exchange(inout self.here.in_header, true);
 		header := self.header_of(iterable) or_return;
+		self.here.in_header = in_header;
 		flow = self.past();
 		if (by_reference != .none && self.tree().expr(iterable).as(.move) != .none) {
 			return .err(self.refuse(by_reference or_else span, "L0457", "a by-reference `foreach` cannot traverse `move(...)`; iterate the source itself to mutate its elements"));
@@ -193,7 +195,7 @@ impl Checker {
 	traversed :: proc(self: inout, subject: program.Type_Id, over: program.Node_Id) -> Checked(program.Type_Id) {
 		switch (self.program.type(subject)) {
 		case .array(of, _):
-			if (self.reaches_packed(over)) { return .err(self.lacks(self.here.body.node(over).span, "a traversal of what a packed record holds")); }
+			if (self.packed_field(over) != "") { return .err(self.lacks(self.here.body.node(over).span, "a traversal of what a packed record holds")); }
 			return of;
 		case .slice(_, of):      return of;
 		case .dynamic_array(of): return of;
@@ -203,16 +205,6 @@ impl Checker {
 		}
 	}
 
-	@(private)
-	reaches_packed :: proc(self: ^, of: program.Node_Id) -> bool {
-		at := self.here.body.bare(of);
-		for (case .field(selected) = self.here.body.node(at).form) {
-			at = self.here.body.bare(selected.of);
-			record := self.program.underlying(self.here.body.node(at).type);
-			if ((self.program.nominal(record) or_else {}).traits.packed) { return true; }
-		}
-		return false;
-	}
 
 	@(private)
 	pair :: proc(self: inout, first: string_view, one: program.Type_Id, second: string_view, other: program.Type_Id) -> program.Type_Id {
@@ -286,7 +278,7 @@ impl Checker {
 		}
 		lends := projects && yield.is_record() && !yield.is_owned();
 		bound := self.lent_as(held, yield) if lends else held;
-		how: program.Bound = .Place if binding.mutable else .Owned if lends || yield.is_owned() else .Element;
+		how: program.Bound = .Element_Place if binding.mutable else .Owned if lends || yield.is_owned() else .Element;
 		symbol := self.bind_local(binding.span, .binding({bound, how}));
 		leaves.append({symbol = symbol, path = program.listed(inout self.here.body.orders, path)});
 		return;

@@ -1,0 +1,210 @@
+@(public)
+package check;
+
+import "../program";
+import "../source";
+import "../syntax";
+import "core:slice";
+
+// What is said of a member that a type does not have, or that is not reached so (design.md "Methods
+// and implementation blocks").
+
+// The members that the language gives to types which ask for them, and which are not ported.
+@(private)
+GIVEN_MEMBERS :: [?]string_view{
+	"Element", "Item", "Iterator", "Mut_Iterator", "Result", "as_item", "call", "clone", "copied", "format", "hash", "indexed", "iter", "iter_mut",
+	"iter_mut_reverse", "iter_reverse", "next", "next_mut", "reversed", "try_clone",
+};
+
+impl Checker {
+	/// Says why the value `of`, which is written as `operand`, has no `member`, which is selected at `span`
+	/// and `is_called` there.
+	missing_member :: proc(self: inout, span: source.Span, of: program.Node_Id, member: source.Span, operand: syntax.Expr_Id, is_called: bool) -> Refused {
+		held := self.here.body.node(of).type;
+		if (case .box(content) = self.program.type(self.program.underlying(held))) { held = content; }
+		if (self.program.is_unfixed(held) && self.receiver_type(held) != program.Type_Id(0)) { _ = self.materialized(of, self.receiver_type(held)) or_else return {}; }
+		if (self.may_be_given(held, member) || self.program.type(held).as(.dyn) != .none) { return self.lacks(span, "this member"); }
+		owner := (self.program.type(self.program.underlying(held)).as(.pointer) or_else {mutable = false, to = held}).to;
+		if ((self.program.nominal(self.program.underlying(owner)) or_else {}).rejected) { return {}; }
+		if (case .some(refused) = self.unreachable_member(span, owner, member)) { return refused; }
+		refused := self.refuse(span, "L0363", source.say("`", self.program.type_name(held), "` has no field or member `", self.text(member), "`"));
+		self.note_near_own(held, member, false);
+		if (is_called) { self.note_free_procedure(held, member, operand); }
+		return refused;
+	}
+
+	/// The same of the type `owner` itself.
+	missing_associated :: proc(self: inout, span: source.Span, owner: program.Type_Id, member: source.Span) -> Refused {
+		if (self.may_be_given(owner, member) || self.supplied_as(owner, self.text(member)) != .none) { return self.lacks(span, "this member of a type"); }
+		if ((self.program.nominal(self.program.underlying(owner)) or_else {}).rejected) { return {}; }
+		if (case .some(refused) = self.private_member(span, "L0408", owner, member)) { return refused; }
+		name, text := self.name(member), self.text(member).copy();
+		if (self.program.field_named(self.program.underlying(owner), name) != program.Symbol_Id(0)) {
+			return self.refuse(span, "L0408", source.say("`", text, "` is a field, which a value of type `", self.program.type_name(owner), "` has and the type itself does not"));
+		}
+		refused := self.refuse(span, "L0408", source.say("`", self.program.type_name(owner), "` has no member `", text, "`"));
+		self.note_near_own(owner, member, true);
+		return refused;
+	}
+
+	// Whether `held` may have the `member` from what is not ported: an instance has the members of generic
+	// blocks, and the language gives some to what asks for them.
+	@(private)
+	may_be_given :: proc(self: inout, held: program.Type_Id, member: source.Span) -> bool {
+		at := self.program.underlying(held);
+		if (case .pointer(_, to) = self.program.type(at)) { at = to; }
+		if (self.name(member) in self.unplaced || (self.program.nominal(at) or_else {}).template != program.Symbol_Id(0) || self.program.gap_in(at) != program.Name_Id(0)) { return true; }
+		return slice.contains(GIVEN_MEMBERS[:], self.text(member));
+	}
+
+	// Refuses a member of `owner` that another package keeps to itself.
+	@(private)
+	private_member :: proc(self: inout, span: source.Span, code: string, owner: program.Type_Id, member: source.Span) -> Option(Refused) {
+		name := self.name(member);
+		found := (self.program.given.find({owner, program.Package_Id(0), name}) or_return)^;
+		if ((self.site(found) or_return).public || self.program.symbol(found).package == self.here.package) { return .none; }
+		refused := self.refuse(span, code, source.say("`", self.text(member), "` of `", self.program.type_name(owner), "` is not public, so it cannot be used here"));
+		self.reports.note(self.program.symbol(found).span, "declared here; add `@(public)` to export it");
+		return .some(refused);
+	}
+
+	// Refuses a member of `owner` that is there, but for no value of it here.
+	@(private)
+	unreachable_member :: proc(self: inout, span: source.Span, owner: program.Type_Id, member: source.Span) -> Option(Refused) {
+		if (case .some(refused) = self.private_member(span, "L0363", owner, member)) { return .some(refused); }
+		name := self.name(member);
+		found := self.member_of(owner, name);
+		if (found == program.Symbol_Id(0)) { return .none; }
+		meaning := self.known(found, span) or_else return .some({});
+		first := program.Type_Id(0);
+		switch (meaning) {
+		case .procedure(procedure): if (self.program.parameters_of(procedure.type).len() > 0) { first = self.program.parameters_of(procedure.type)[0].type; }
+		case .constant, .type:
+		case .group, .template: return .some(self.lacks(span, "a generic member or a group that belongs to a type"));
+		case: return .none;
+		}
+		named, text := self.program.type_name(owner), self.text(member).copy();
+		refused := self.refuse(span, "L0363", source.say("`", text, "` belongs to the type `", named, "`, not to a value of it"));
+		declared := self.program.symbol(found).span;
+		pointer := self.program.type(first).as(.pointer) or_else {mutable = false, to = program.Type_Id(0)};
+		if (pointer.to == owner && pointer.mutable) {
+			self.reports.note(declared, "a method that changes its value declares `self: inout`; a `^mut` parameter is an ordinary one");
+		} else if (first == owner || pointer.to == owner) {
+			self.reports.note(declared, source.say("a method's first parameter is `self`; this one is called as `", named, ".", text, "(...)`"));
+		// A type without a name of its own is selected from nowhere.
+		} else if (self.program.nominal(owner) != .none) { self.reports.note({}, source.say("it is written `", named, ".", text, "`")); }
+		return .some(refused);
+	}
+
+	// ----------------------------------------------------------- notes --
+
+	// What may be meant by a member that the type `held` has not, where a value, or the type itself `on_type`,
+	// was asked for it.
+	@(private)
+	note_near_own :: proc(self: inout, held: program.Type_Id, member: source.Span, on_type: bool) {
+		near := source.near_name(self.text(member));
+		foreach (key, found in self.program.given) {
+			if (key.of != held || key.home != program.Package_Id(0) && key.home != self.here.package) { continue; }
+			if (self.member_at(held, key.home, key.name) != .none) { near.consider(self.program.names.text(key.name)); }
+		}
+		own := self.program.underlying(held);
+		if (self.is_measured(held)) { near.consider("len"); }
+		foreach (given in self.supplied_to(held)) { near.consider(given.name); }
+		fields := (self.program.type(own).as(.pointer) or_else {mutable = false, to = own}).to;
+		foreach (field in self.program.members(self.program.underlying(fields))) { if (self.is_visible(field)) { near.consider(self.program.name_of(field)); } }
+		best := near.best.copy();
+		foreach (given in GIVEN_MEMBERS[:]) { near.consider(given); }
+		foreach (given in self.unplaced.keys()) { near.consider(self.program.names.text(given)); }
+		if (near.best != best) {
+			_ = self.lacks(member, "the note on a member that the language gives");
+			return;
+		}
+		if (best != "") {
+			self.note_near(&near, member);
+			return;
+		}
+		if (on_type && (self.program.is_enum(held) || self.program.is_union(held))) {
+			self.note_near_member(held, member);
+			return;
+		}
+		self.note_library_member(held, own, self.text(member).copy());
+	}
+
+	// How a container spells what other languages call `name`, or the procedure of a bundled package.
+	@(private)
+	note_library_member :: proc(self: inout, held, own: program.Type_Id, name: string) {
+		hint, path := "", "";
+		switch (self.program.type(own)) {
+		case .array, .slice: hint, path = measured_spelling(name), "core:slice";
+		case .dynamic_array:
+			hint, path = measured_spelling(name), "core:slice";
+			if (hint == "") { hint = array_spelling(name); }
+		case .map:
+			hint = measured_spelling(name);
+			if (hint == "") { hint = map_spelling(name); }
+		case .union(known): if (known.traits.failure != .none) { self.note_held_value(held); }
+		case .basic:
+			if (self.program.is_text(held) && held != program.CSTRING_VIEW) {
+				hint, path = measured_spelling(name), "core:strings";
+				if (name == "as_bytes" || name == "to_bytes" || name == "data") { hint = "a text's bytes are borrowed, read-only, by `bytes()`"; }
+			} else if (self.program.is_integer(held) || self.program.is_float(held)) { path = "core:math"; }
+		case:
+		}
+		if (hint != "") {
+			self.reports.note({}, hint);
+			return;
+		}
+		foreach (library in self.library()) {
+			if (library.path != path || !library.declares(name, "proc")) { continue; }
+			self.reports.note({}, source.say("`", path, "` has it as a procedure: `", syntax.last_name(path), ".", name, "(...)`"));
+			return;
+		}
+	}
+
+	// A procedure in reach with the name of the member, whose first parameter takes the value.
+	@(private)
+	note_free_procedure :: proc(self: inout, held: program.Type_Id, member: source.Span, operand: syntax.Expr_Id) {
+		found := self.found(member);
+		if (found == program.Symbol_Id(0)) { return; }
+		procedure := (self.known(found, member) or_else return).as(.procedure) or_else return;
+		parameters := self.program.parameters_of(procedure.type);
+		if (parameters.len() == 0) { return; }
+		first, more := parameters[0], ", ..." if parameters.len() > 1 else "";
+		lends := first.mode == .Inout;
+		if (first.type != held if lends else !self.may_be(held, first.type)) { return; }
+		text := self.text(member).copy();
+		self.reports.note(self.program.symbol(found).span, source.say(
+			"`", text, "` is a procedure, not a method: it is called as `", text, "(", "inout " if lends else "", self.excerpt(operand), more, ")`",
+		));
+	}
+}
+
+@(private)
+measured_spelling :: proc(name: string_view) -> string {
+	switch (name) {
+	case "length", "size", "count": return "the element count, or a text's length in bytes, is `len()`";
+	case "empty", "is_empty":       return "a container is empty when `len() == 0`";
+	case "enumerate":               return "a loop numbers its elements by `foreach (index, value in source.indexed())`";
+	case:                           return "";
+	}
+}
+
+@(private)
+array_spelling :: proc(name: string_view) -> string {
+	switch (name) {
+	case "push", "push_back", "add":     return "an element is added by `append(value)`";
+	case "erase", "delete", "remove_at": return "an element is removed by `remove(index)`";
+	case:                                return "";
+	}
+}
+
+@(private)
+map_spelling :: proc(name: string_view) -> string {
+	switch (name) {
+	case "put", "insert", "set", "add": return "an entry is written by `table[key] = value`";
+	case "get", "lookup":               return "a value is looked up by `find(key)`, or read by `table[key]` where the key is present";
+	case "has", "has_key", "contains", "contains_key": return "a key is tested by `key in table`";
+	case "delete", "erase":             return "an entry is removed by `remove(key)`";
+	case:                               return "";
+	}
+}

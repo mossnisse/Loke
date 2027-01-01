@@ -82,7 +82,95 @@ impl Checker {
 
 	// `box` and `unsafe.new`, and those that may fail.
 	allocated :: proc(self: inout, call: Supplied_Call, written: []Written) -> Checked(program.Node_Id) {
-		return .err(self.lacks(call.node.span, source.say("the built-in procedure `", self.program.name_of(call.called), "`")));
+		name, span := self.program.name_of(call.called).copy(), call.node.span;
+		if (call.which == .Box && written.len() == 1 && self.tree().expr(call.callee).as(.name) != .none && self.names_type(written[0].value)) {
+			return .err(self.refuse(self.tree().expr_span(call.callee), "L0713", "the handle type is spelled `Box(...)`, not `box(...)`"));
+		}
+		if (written.len() < 1 || written.len() > 2) { return .err(self.refuse(span, "L0714", source.say("`", name, "` takes a value and an optional allocator"))); }
+		self.takes_plain(written) or_return;
+		boxes, fails := call.which == .Box || call.which == .Try_Box, call.which == .Try_Box || call.which == .Try_New;
+		value := self.defaulted(written[0].value, self.payload_asked(call.expected, boxes, fails)) or_return;
+		held, at := self.here.body.node(value).type, self.tree().expr_span(written[0].value);
+		if (held == program.TYPE) { return .err(self.refuse(at, "L0713", source.say("`", name, "` takes a runtime value, found `", self.program.type_name(held), "`"))); }
+		self.is_stored_type(held, at) or_return;
+		value = self.taken(value, .Box if boxes else .Unsafe_Allocation) or_return;
+		passed := [dynamic]program.Node_Id{value};
+		if (written.len() == 2) { passed.append(self.allocator(written[1].value) or_return); }
+		made := self.program.shaped(.box(held) if boxes else .c_pointer(held));
+		self.copies(made if boxes else held);
+		whole := self.or_allocation_error(made, fails, span) or_return;
+		return self.supplied(call, passed[:], whole);
+	}
+
+	// The type of value that something of type `expected` is made of, or zero where that says nothing.
+	@(private)
+	payload_asked :: proc(self: ^, expected: program.Type_Id, boxes, fails: bool) -> program.Type_Id {
+		made := expected;
+		if (fails) { made = self.payload_of(expected, (self.fallible(expected) or_else return program.Type_Id(0)).success); }
+		switch (self.program.type(self.program.underlying(made))) {
+		case .box(held):       return held if boxes else program.Type_Id(0);
+		case .c_pointer(held): return held if !boxes else program.Type_Id(0);
+		case:                  return program.Type_Id(0);
+		}
+	}
+
+	// `box.unbox()`, which ends the box and answers what it held (design.md "Owned values").
+	unboxed :: proc(self: inout, node: program.Node, of: program.Node_Id, count: int) -> Checked(program.Node_Id) {
+		known := self.here.body.node(of);
+		if (count > 0) { return .err(self.refuse(node.span, "L0715", "`unbox` takes no arguments")); }
+		if (self.is_place(of)) { return .err(self.refuse(known.span, "L0715", "`unbox` consumes its box; write `move(...).unbox()` to give the box up")); }
+		held := self.program.type(self.program.underlying(known.type)).as(.box) or_else return .err({});
+		return self.add(node, held, .unbox(of));
+	}
+
+	// ----------------------------------------------------- raw storage --
+
+	// `unsafe.raw_data`, `unsafe.string_view`, and `unsafe.cstring_view`.
+	raw_view :: proc(self: inout, call: Supplied_Call, written: []Written) -> Checked(program.Node_Id) {
+		name := self.program.name_of(call.called).copy();
+		self.takes_plain(written) or_return;
+		self.takes_count(call.node.span, source.say("unsafe.", name), "L0569", written.len(), 2 if call.which == .String_View else 1) or_return;
+		of := self.expression(written[0].value) or_return;
+		if (self.is_typeless(of)) { return .err({}); }
+		if (self.here.body.node(of).type == program.UNFIXED_STRING) { of = self.materialized(of, program.STRING_VIEW) or_return; }
+		held, span := self.here.body.node(of).type, self.tree().expr_span(written[0].value);
+		if (call.which == .Raw_Data) {
+			element := self.element_stored(held);
+			if (element == program.Type_Id(0)) {
+				return .err(self.refuse(span, "L0569", source.say("`unsafe.raw_data` takes a slice, a pointer to a fixed array, or text, found `", self.program.type_name(held), "`")));
+			}
+			made := self.program.shaped(.c_pointer(element));
+			return self.supplied(call, [1]program.Node_Id{of}[:], made);
+		}
+		if ((self.program.type(self.program.underlying(held)).as(.c_pointer) or_else program.Type_Id(0)) != program.U8) {
+			return .err(self.refuse(span, "L0569", source.say(
+				"`unsafe.", name, "` takes ", "a `[^]u8` and a length" if call.which == .String_View else "a `[^]u8`", ", found `", self.program.type_name(held), "`",
+			)));
+		}
+		if (call.which == .Cstring_View) { return self.supplied(call, [1]program.Node_Id{of}[:], program.CSTRING_VIEW); }
+		length := self.expression(written[1].value, program.INT) or_return;
+		if (self.is_typeless(length)) { return .err({}); }
+		length = self.materialized(length, program.INT) or_return;
+		counted := self.here.body.node(length);
+		if (!self.program.is_integer(counted.type)) { return .err(self.refuse(counted.span, "L0569", source.say("a length must be an integer, found `", self.program.type_name(counted.type), "`"))); }
+		made := self.option_of(program.STRING_VIEW, call.node.span) or_return;
+		return self.supplied(call, [2]program.Node_Id{of, length}[:], made);
+	}
+
+	// What lies one after another where a `held` leads, or zero.
+	@(private)
+	element_stored :: proc(self: ^, held: program.Type_Id) -> program.Type_Id {
+		switch (self.program.type(self.program.underlying(held))) {
+		case .slice(_, of):      return of;
+		case .dynamic_array(of): return of;
+		case .pointer(_, to):    return (self.program.type(self.program.underlying(to)).as(.array) or_else {of = program.Type_Id(0), count = 0}).of;
+		case .basic(basic):
+			switch (basic.class) {
+			case .String, .String_View, .Cstring_View: return program.U8;
+			case:                                      return program.Type_Id(0);
+			}
+		case: return program.Type_Id(0);
+		}
 	}
 
 	// `free_all` and `unsafe.free`.

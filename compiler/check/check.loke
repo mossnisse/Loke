@@ -130,13 +130,17 @@ Location :: struct {
 	/// The loops around, and those around the deferred statement it is in.
 	loops:   int,
 	defers:  Option(int),
-	/// An `or_else break` that something reaches is in the loop here.
-	broken:  bool,
 	/// What was evaluated last certainly calls what never returns.
 	diverges: bool,
 	/// What a `return` returns while that is checked, and the construction in it whose
 	/// operands it takes (design.md "Returned constructions").
 	returned, constructs: syntax.Expr_Id,
+	/// The result is written in terms of what the instance here is of.
+	is_generic_result: bool,
+	/// An `or_else break` that something reaches is in the loop here.
+	broken:  bool,
+	/// What is checked is the header of a loop, which no branch in it leaves.
+	in_header: bool,
 	/// The instance of a generic procedure whose body it is, if it is one.
 	within:  program.Symbol_Id,
 	/// A type that is written there is being read.
@@ -157,15 +161,6 @@ Location :: struct {
 	copies:  [dynamic]Costly_Copy,
 }
 
-/// What a place is copied for, as the warning about that names it.
-@(private)
-Copy_Site :: enum { Binding, Assignment, Argument, Insertion, Variadic, Literal, Return }
-
-/// The copy node `copy`, which may allocate and is warned of, unless `ownership` finds that it
-/// is a move. `once` is of a local that a returned value names once.
-@(private)
-Costly_Copy :: struct { copy: program.Node_Id, site: Copy_Site, in_loop, once: bool }
-
 @(private)
 Checker :: struct {
 	sources:  ^source.Sources,
@@ -175,12 +170,16 @@ Checker :: struct {
 	/// Of each symbol at file scope, or in a block there.
 	sites:    map[program.Symbol_Id]Site,
 	possible: map[Possible]bool,
+	/// What `impl` blocks give to types that are not ported.
+	unplaced: map[program.Name_Id]bool,
 	/// What an `impl` block holds that is no member, which is an error where the block is of a type.
 	misplaced: [dynamic](package: program.Package_Id, tree: u32, block: syntax.Stmt_Id, span: source.Span),
 	/// The records that an `impl` block gives a lifecycle hook.
 	hooked:   map[program.Symbol_Id]bool,
 	/// The types whose `==` or `hash` an `impl` block may give.
 	operated: map[program.Symbol_Id]bool,
+	/// The operators that a package declares but for those of its own types, one comparison standing for all.
+	declares: map[(package: program.Package_Id, op: syntax.Kind)]bool,
 	/// What is asked once every record has its fields.
 	later:    [dynamic]Later,
 	/// Where the procedure types are written that were looked at, which are settled at each use.
@@ -191,6 +190,8 @@ Checker :: struct {
 	forming:  int,
 	/// Those being settled now, from the outermost, or whose signature is tried.
 	settling: [dynamic]program.Symbol_Id,
+	/// The procedures of which a default is being settled whose type is written.
+	defaulting: [dynamic]program.Symbol_Id,
 	/// Of each procedure whose body was asked for, and of what else has one.
 	bodies:   map[program.Symbol_Id]Body_State,
 	/// How many instances were made.
@@ -303,11 +304,14 @@ impl Checker {
 		self.check_attributes(id);
 		self.check_foreign(id);
 		declared := self.program.package(id).declared.clone();
-		// Those that other packages asked for are settled.
+		// Types and signatures come before values, so that a cycle through both is found in the latter. Those
+		// that other packages asked for are settled.
+		foreach (symbol in declared) { if (self.defines(symbol)) { _ = self.known(symbol, self.program.symbol(symbol).span); } }
 		foreach (symbol in declared) {
 			if (symbol == program.Symbol_Id(0)) { continue; }
 			_ = self.known(symbol, self.program.symbol(symbol).span);
 			self.check_test(symbol);
+			self.check_reserved(symbol);
 			self.check_body(symbol);
 		}
 		foreach (symbol in declared) {
@@ -316,6 +320,20 @@ impl Checker {
 		self.here.package = id;
 		foreach (symbol in declared) { self.note_unmet_defaults(symbol); }
 		self.answer_later();
+	}
+
+	// Whether the declaration `id` is of a type, a procedure, or what else has more to it than a value.
+	@(private)
+	defines :: proc(self: ^, id: program.Symbol_Id) -> bool {
+		site := self.site(id) or_else return false;
+		if (site.literal != syntax.Expr_Id(0)) { return true; }
+		tree := &self.trees[int(site.tree)];
+		declaration := tree.stmt(site.statement).as(.declaration) or_else return false;
+		if (!declaration.constant || declaration.names.count != 1 || declaration.values.count != 1) { return false; }
+		switch (tree.expr(tree.expr_list(declaration.values)[0])) {
+		case .procedure, .struct, .union, .enum, .distinct, .interface, .procedure_group, .operator, .hook: return true;
+		case: return false;
+		}
 	}
 
 	// Asks `asked` of what is written at `span` here once every record has its fields.
@@ -484,7 +502,7 @@ impl Checker {
 		site := self.site(id) or_else return .err(self.refuse(span, "L0500", source.say(
 			"`", self.program.name_of(id), "` cannot be used in the declaration that introduces it: it has no value yet",
 		)));
-		foreach (outer in self.settling) { if (outer == id) { return .err(self.lacks(span, "a declaration in terms of itself")); } }
+		if (slice.contains(self.settling[:], id) || self.program.is_local(id) && !self.defines(id)) { return .err(self.refuse_cycle(id, &site, span)); }
 		if (self.trials > 0) {
 			self.demands.append(.declaration({id, span}));
 			return .err({});
@@ -504,6 +522,17 @@ impl Checker {
 		}
 		if (outcome != .ok({}) && self.program.symbol(id).meaning == .unsettled) { self.program.settle(id, .refused); }
 		return self.known(id, span);
+	}
+
+	// Refuses what is asked at `span` of the declaration `id`, which is being settled and is at `site`.
+	@(private)
+	refuse_cycle :: proc(self: inout, id: program.Symbol_Id, site: ^Site, span: source.Span) -> Refused {
+		name := self.program.name_of(id);
+		// Its type is known where a default is of a written one.
+		if (slice.contains(self.defaulting[:], id)) { return self.lacks(span, "a default in terms of its procedure"); }
+		if (self.procedure_literal(id) != .none) { return self.refuse(span, "L0324", source.say("the signature of `", name, "` depends on itself")); }
+		declaration := self.trees[int(site.tree)].stmt(site.statement).as(.declaration) or_else return self.lacks(span, "a declaration in terms of itself");
+		return self.refuse(span, "L0324", source.say("constant" if declaration.constant else "global", " initialisation cycle involving `", name, "`"));
 	}
 
 	// Marks the declaration `id`. That a name is of a type is so whatever that has, as is the type
@@ -538,13 +567,14 @@ impl Checker {
 		if (self.program.symbol(id).meaning != .unsettled) { return; }
 		if (case .static_assert(call) = self.tree().stmt(site.statement)) { return self.settle_assertion(id, span, call); }
 		declaration := self.tree().stmt(site.statement).as(.declaration) or_else return .err(self.lacks(span, "an item that is no declaration"));
-		if (declaration.via != syntax.Expr_Id(0)) { return .err(self.lacks(span, "a declaration with `via`")); }
+		if (declaration.via != syntax.Expr_Id(0)) { return .err(self.refuse_lasting_via(self.tree().expr_span(declaration.via), "file-scope storage")); }
 		if (declaration.values.count == 0 && !declaration.constant && declaration.type != syntax.Expr_Id(0)) { return self.settle_zero(id, &declaration, span); }
 		if (declaration.values.count != declaration.names.count) { return .err(self.lacks(span, "a declaration without a value for each name")); }
 		value := self.tree().expr_list(declaration.values)[int(site.name)];
 		if (self.program.symbol(id).place == .discarded && self.is_definition(&site)) { return .err(self.lacks(span, "a definition that is called `_`")); }
 		if (declaration.constant) {
 			written := self.tree().expr_span(value);
+			if (self.program.symbol(id).place.as(.member) != .none && self.refuse_in_place(written, value)) { return .err({}); }
 			switch (self.tree().expr(value)) {
 			case .procedure(literal):     return self.settle_procedure(id, literal);
 			case .procedure_group(names): return self.settle_group(id, names);
@@ -622,7 +652,6 @@ impl Checker {
 			case .refused:
 				self.refused_as(id, known.type, constant);
 				return .err({});
-			case .aggregate, .zero: if (constant) { self.only_in_fmt(known.span, "a constant record or map") or_return; }
 			case:
 			}
 			self.here.body.value = node;
@@ -693,13 +722,27 @@ impl Checker {
 		flow := Flow{};
 		self.here.body.root = self.statement_list(literal.body, inout flow);
 		errors := self.here.failed;
-		if (flow.passes && self.ends_in_success()) { flow.passes = false; }
+		if (flow.passes && !literal.cut && (self.returns_bare() or_else false)) {
+			self.here.body.root = self.ending_in_success(self.here.body.root, self.tree().stmt_span(literal.body));
+			flow.passes = false;
+		}
 		self.here.failed = self.here.failed || literal.cut;
 		self.settle_ownership();
 		self.here.body.failed = self.here.body.failed || errors || self.here.failed && !literal.cut;
 		// What is missing from a body that is cut may be the `return`.
 		if (flow.passes && !literal.cut) { self.refuse_end(); }
 		return true;
+	}
+
+	// Whether the result of `literal` names what an instance is made for.
+	@(private)
+	names_arguments :: proc(self: ^, literal: ^syntax.Procedure) -> bool {
+		if (self.here.within == program.Symbol_Id(0)) { return false; }
+		signature := self.tree().expr(literal.signature).as(.signature) or_else return false;
+		if (signature.result == 0) { return false; }
+		written := self.tree().results[int(signature.result)].type;
+		foreach (local in self.here.locals) { if (names_any(self.tree(), self.sources, written, self.program.names.text(local.name))) { return true; } }
+		return false;
 	}
 
 	// Makes `here` the inside of the procedure `id`, if it has one.
@@ -719,6 +762,7 @@ impl Checker {
 		self.here.body = program.new_body(id, span);
 		if (case .procedure(signature) = self.program.type(procedure.type)) {
 			self.here.result = signature.result;
+			self.here.is_generic_result = self.names_arguments(&literal);
 		}
 		unknown := program.Name_Id(0);
 		foreach (parameter in syntax.part(self.program.symbol_lists[:], procedure.parameters)) {
@@ -728,50 +772,6 @@ impl Checker {
 		}
 		if (unknown != program.Name_Id(0)) { _ = self.depends(unknown); }
 		return .some(literal);
-	}
-
-	// Settles what the finished body does with what its locals own. One with an error is not
-	// asked, as what it lacks may be the use that decides.
-	settle_ownership :: proc(self: inout) {
-		if (self.here.failed || self.here.names_refused) {
-			deferred := false;
-			foreach (statement in self.here.body.statements) { deferred = deferred || statement.as(.defer) != .none; }
-			if (self.here.owns || self.here.hands_over && deferred) { _ = self.lacks(self.here.body.span, "what a body with an error owns"); }
-			return;
-		}
-		reported := self.reports.entries.len();
-		owed: [dynamic]ownership.Owed = {};
-		foreach (one in self.here.owed) { if (one.local == program.Symbol_Id(0) || one.named) { owed.append({value = one.value, by = one.by}); } }
-		ownership.settle(&self.program, inout self.here.body, owed[:], inout self.reports);
-		self.here.failed = self.reports.entries.len() > reported;
-		foreach (copy in exchange(inout self.here.copies, {})) { self.report_copy(copy); }
-	}
-
-	// Warns of a copy that may allocate, where it is one (compiler-guide.md "Copy-cost
-	// diagnostics").
-	report_copy :: proc(self: inout, costly: Costly_Copy) {
-		node := self.here.body.node(costly.copy);
-		copied := node.form.as(.copy) or_else return;
-		whole := self.here.body.node(copied.of).form.as(.symbol) != .none;
-		root := self.here.body.root_symbol(copied.of);
-		if (root == program.Symbol_Id(0) || costly.once) {
-			_ = self.lacks(node.span, "the notes on this copy");
-			return;
-		}
-		name := self.program.name_of(root);
-		site := "";
-		switch (costly.site) {
-		case .Binding:    site = "binding";
-		case .Assignment: site = "assignment";
-		case .Argument:   site = "argument";
-		case .Insertion:  site = "insertion";
-		case .Variadic:   site = "variadic argument";
-		case .Literal:    site = "aggregate literal";
-		case .Return:     site = "return";
-		}
-		self.reports.warning(node.span, "L0507", source.say("this ", site, " clones ", "" if whole else "part of ", "`", name, "`, which may allocate"));
-		if (costly.in_loop) { self.reports.note({}, "this runs on every iteration of the enclosing loop"); }
-		self.reports.note({}, source.say("write `", name, ".clone()` if the copy is intended") if whole else "write `.clone()` on it if the copy is intended");
 	}
 
 	// Notes what the syntax at `span` stands for, where that is no node.

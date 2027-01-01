@@ -6,6 +6,7 @@ import "../number";
 import "../program";
 import "../source";
 import "../syntax";
+import "core:math";
 
 // What constants are, and what comes of them at compile time.
 
@@ -17,16 +18,14 @@ impl Checker {
 		}
 	}
 
+	string_of :: proc(self: ^, id: program.Value_Id) -> string {
+		if (case .text(known) = self.program.values[int(id)]) { return known.clone(); }
+		return "";
+	}
+
 	boolean :: proc(self: ^, id: program.Value_Id) -> bool {
 		if (case .boolean(known) = self.program.values[int(id)]) { return known; }
 		return false;
-	}
-
-	string_of :: proc(self: ^, id: program.Value_Id) -> string {
-		switch (self.program.values[int(id)]) {
-		case .text(known): return known;
-		case:              return "";
-		}
 	}
 
 	is_refused :: proc(self: ^, id: program.Value_Id) -> bool { return self.program.values[int(id)].as(.refused) != .none; }
@@ -36,36 +35,278 @@ impl Checker {
 		return false;
 	}
 
-	compared :: proc(self: ^, op: syntax.Kind, x, y: program.Value_Id) -> bool {
-		order := 0;
-		switch (self.program.values[int(x)]) {
-		case .integer(left): order = number.compare(left, self.integer(y));
-		case .text(left):    order = evaluate.order_of_text(left, self.string_of(y));
-		case .type(left):    order = 0 if self.program.value(y)^ == .type(left) else 1;
-		case: order = 0 if self.boolean(x) == self.boolean(y) else 1;
-		}
-		return evaluate.holds(op, order);
-	}
+	// ------------------------------------------------------- operators --
 
-	// The constant that an operator gives, of type `of`, or its error at `span`.
-	folded :: proc(self: inout, outcome: Result(number.Integer, evaluate.Fault), of: program.Type_Id, span: source.Span) -> Checked(program.Value_Id) {
-		switch (outcome) {
-		case .ok(value): return self.program.add_value(.integer(value.clone()));
-		case .err(fault):
-			said := fault.said(&self.program, of);
-			return .err(self.refuse(span, said.code, said.message));
-		}
-	}
-
-	zero_of :: proc(self: inout, id: program.Type_Id) -> program.Value_Id {
-		if (case .some(class) = self.program.class_of(id)) {
-			switch (class) {
-			case .Integer:              return self.program.add_value(.integer({}));
-			case .Bool:                 return self.program.add_value(.boolean(false));
-			case .String, .String_View: return self.program.add_value(.text(""));
-			case:
+	// `left op right` of two constants of the type `of`, or its error at `span`.
+	calculated :: proc(self: inout, op: syntax.Kind, left, right: program.Value_Id, of: program.Type_Id, span: source.Span) -> Checked(program.Value_Id) {
+		made := program.Value.refused;
+		if (!self.is_refused(left) && !self.is_refused(right)) {
+			switch (self.combined(op, left, right, of)) {
+			case .ok(value):  made = value.clone();
+			case .err(fault): return .err(self.refuse_fault(fault, of, span));
 			}
 		}
-		return self.program.add_value(.zero);
+		return self.program.add_value(move(made));
+	}
+
+	@(private)
+	combined :: proc(self: ^, op: syntax.Kind, left, right: program.Value_Id, of: program.Type_Id) -> Result(program.Value, evaluate.Fault) {
+		second := self.program.value(right);
+		switch (self.program.values[int(left)]) {
+		case .text(before): if (case .text(after) = second^) { return .ok(.text(source.say(before, after))); }
+		case .float(x):     if (case .float(y) = second^) { return .ok(.float(evaluate.calculated_float(op, x, y) or_return)); }
+		case .integer(x):   if (case .integer(y) = second^) { return .ok(.integer(evaluate.calculated(&self.program, op, x, y, of) or_return)); }
+		case:
+		}
+		return .ok(.refused);
+	}
+
+	// The same of `op value`.
+	applied_alone :: proc(self: inout, op: syntax.Kind, value: program.Value_Id, of: program.Type_Id, span: source.Span) -> Checked(program.Value_Id) {
+		made := program.Value.refused;
+		switch (self.program.values[int(value)]) {
+		case .boolean(known): made = .boolean(!known);
+		case .float(known):   made = .float(-known if op == .Minus else known.clone());
+		case .integer(known):
+			switch (evaluate.applied(&self.program, op, known, of)) {
+			case .ok(result): made = .integer(result.clone());
+			case .err(fault): return .err(self.refuse_fault(fault, of, span));
+			}
+		case:
+		}
+		return self.program.add_value(move(made));
+	}
+
+	@(private)
+	refuse_fault :: proc(self: inout, fault: evaluate.Fault, of: program.Type_Id, span: source.Span) -> Refused {
+		said := fault.said(&self.program, of);
+		return self.refuse(span, said.code, said.message);
+	}
+
+	// ------------------------------------------------------ comparisons --
+
+	// Whether `left op right` holds of two constants that meet at the type `of`, or none where that
+	// is not known while checking.
+	compared :: proc(self: inout, op: syntax.Kind, left, right: program.Value_Id, of: program.Type_Id) -> Option(bool) {
+		switch (self.order_of(left, right)) {
+		case .order(order): return .some(evaluate.holds(op, order));
+		// What is no number is unequal to all, itself among them.
+		case .unordered:    return .some(op == .Not_Eq);
+		case .unequal:      return .some(op == .Not_Eq) if op == .Not_Eq || op == .Eq_Eq else .none;
+		case .unknown:      return .none;
+		case .parts:
+		}
+		if (op == .Eq_Eq || op == .Not_Eq) { return .some((self.same_parts(left, right, of) or_return) == (op == .Eq_Eq)); }
+		// The first that differ decide.
+		foreach (at in 0 ..< self.count_of_parts(of)) {
+			held := self.program.part_type(of, at);
+			x, y := self.part_of(left, of, at), self.part_of(right, of, at);
+			if (self.compared(.Eq_Eq, x, y, held) or_return) { continue; }
+			return self.compared(.Lt, x, y, held) if op == .Lt || op == .Lt_Eq else self.compared(.Lt, y, x, held);
+		}
+		return .some(op == .Lt_Eq || op == .Gt_Eq);
+	}
+
+	@(private)
+	order_of :: proc(self: ^, left, right: program.Value_Id) -> Order {
+		second := self.program.value(right);
+		switch (self.program.values[int(left)]) {
+		case .integer(x):
+			switch (second^) {
+			case .integer(y): return .order(number.compare(x, y));
+			case .float(y):   return .order(-(y.compared_to(x) or_else return .unordered));
+			case .nil:        return .order(1);
+			case:             return .unknown;
+			}
+		case .float(x):
+			switch (second^) {
+			case .float(y):   return .order(x.compared(y) or_else return .unordered);
+			case .integer(y): return .order(x.compared_to(y) or_else return .unordered);
+			case:             return .unknown;
+			}
+		case .text(x):
+			return .order(evaluate.order_of_text(x, second^.as(.text) or_else return .unknown));
+		case .boolean(x):   return .order(0) if x == (second^.as(.boolean) or_else return .unknown) else .unequal;
+		case .type(x):      return .order(0) if x == (second^.as(.type) or_else return .unknown) else .unequal;
+		case .procedure(x): return .order(0) if x == (second^.as(.procedure) or_else return .unknown) else .unequal;
+		// The null address is before any other, and no failure before each.
+		case .nil:
+			if (second^.as(.integer) != .none) { return .order(-1); }
+			return .order(0) if second^.as(.nil) != .none else .unknown;
+		case .variant, .aggregate, .zero: return .parts;
+		case .missing, .refused, .computed, .computed_apart, .located, .unknown: return .unknown;
+		}
+	}
+
+	// A part that cannot be told from its counterpart leaves that open, unless others differ.
+	@(private)
+	same_parts :: proc(self: inout, left, right: program.Value_Id, of: program.Type_Id) -> Option(bool) {
+		if (left == right) { return .some(true); }
+		if (case .variant(x) = self.program.values[int(left)]) {
+			y := self.program.values[int(right)].as(.variant) or_return;
+			if (x.index != y.index) { return .some(false); }
+			if (x.payload == program.Value_Id(0)) { return .some(true); }
+			held := self.program.type_of(self.program.members(self.program.underlying(of))[int(x.index)]);
+			return self.compared(.Eq_Eq, x.payload, y.payload, held);
+		}
+		if (self.program.values[int(left)].as(.zero) != .none && self.program.values[int(right)].as(.zero) != .none) { return .some(true); }
+		known := true;
+		foreach (at in 0 ..< self.count_of_parts(of)) {
+			held := self.program.part_type(of, at);
+			x, y := self.part_of(left, of, at), self.part_of(right, of, at);
+			switch (self.compared(.Eq_Eq, x, y, held)) {
+			case .some(same): if (!same) { return .some(false); }
+			case .none:       known = false;
+			}
+		}
+		return .some(true) if known else .none;
+	}
+
+	// ----------------------------------------------------------- parts --
+
+	// How many constants one of the record, array, or vector type `of` is made of.
+	count_of_parts :: proc(self: ^, of: program.Type_Id) -> int {
+		own := self.program.underlying(of);
+		switch (self.program.type(own)) {
+		case .array(_, count): return int(count);
+		case .simd(_, count):  return int(count);
+		case:                  return self.program.fields(own).len();
+		}
+	}
+
+	// The one at `index` of the constant `id`, of type `of`.
+	part_of :: proc(self: inout, id: program.Value_Id, of: program.Type_Id, index: int) -> program.Value_Id {
+		switch (self.program.values[int(id)]) {
+		case .aggregate(parts): return syntax.part(self.program.value_lists[:], parts)[index];
+		case .refused:          return id;
+		case:                   return self.zero_of(self.program.part_type(of, index));
+		}
+	}
+
+	/// The constant that all zero bits are of the type `id`, whether or not it has a zero (design.md
+	/// "Zero values").
+	zero_of :: proc(self: inout, id: program.Type_Id) -> program.Value_Id {
+		own := self.program.underlying(id);
+		switch (self.program.type(own)) {
+		case .basic(basic):
+			switch (basic.class) {
+			case .Integer, .Rune:       return self.program.add_value(.integer({}));
+			case .Float:                return self.program.add_value(.float(number.Float.of(0.0, int(basic.bits))));
+			case .Bool:                 return self.program.add_value(.boolean(false));
+			case .String, .String_View: return self.program.add_value(.text(""));
+			case .Type, .Typeid:        return self.program.add_value(.type(program.Type_Id(0)));
+			case:                       return self.program.add_value(.nil);
+			}
+		case .enum: return self.program.add_value(.integer({}));
+		case .union(known):
+			if (!known.traits.zero) { return self.program.add_value(.nil); }
+			held := self.program.type_of(self.program.members(own)[0]);
+			payload := self.zero_of(held) if held != program.VOID else program.Value_Id(0);
+			return self.program.add_value(.variant({0, payload}));
+		case .struct, .range, .array, .simd, .map, .dynamic_array: return self.program.add_value(.zero);
+		case: return self.program.add_value(.nil);
+		}
+	}
+
+	/// Whether a constant of the type `id` is made of no more parts than one may be.
+	is_foldable :: proc(self: ^, id: program.Type_Id) -> bool { return self.parts_of(id, MOST_PARTS) <= MOST_PARTS; }
+
+	// How many constants one of the type `id` is made of, through arrays and records, or more than
+	// `limit`. A record in several fields is counted for each, so no more is counted than that.
+	@(private)
+	parts_of :: proc(self: ^, id: program.Type_Id, limit: u64) -> u64 {
+		own := self.program.underlying(id);
+		if (limit == 0) { return 1; }
+		switch (self.program.type(own)) {
+		case .array(of, count): return self.repeated_parts(of, count, limit);
+		case .simd(of, count):  return self.repeated_parts(of, u64(count), limit);
+		case .union(known):     return 1 + self.parts_of(self.program.type_of(self.program.members(own)[0]), limit - 1) if known.traits.zero else 1;
+		case .struct, .range:
+			total := u64(1);
+			foreach (field in self.program.fields(own)) { if (total <= limit) { total += self.parts_of(self.program.type_of(field), limit - total); } }
+			return total;
+		case: return 1;
+		}
+	}
+
+	@(private)
+	repeated_parts :: proc(self: ^, of: program.Type_Id, count, limit: u64) -> u64 {
+		if (count == 0) { return 1; }
+		each := self.parts_of(of, limit);
+		return limit + 1 if count > limit / each else count * each;
+	}
+
+	// ----------------------------------------------------- conversions --
+
+	// The constant `id`, of type `from`, as one of `to`, or none where that has no such value.
+	// `written` is whether the conversion is, which alone makes a float of a rune, and an integer
+	// of a float (design.md "Implicit type conversions", "Type conversion").
+	represented :: proc(self: inout, id: program.Value_Id, from, to: program.Type_Id, written: bool) -> Option(program.Value_Id) {
+		if (self.is_refused(id)) { return .some(id) if self.program.takes(to, from) || written else .none; }
+		own := self.program.underlying(to);
+		if (case .variant(held) = self.program.values[int(id)]) {
+			if (self.program.underlying(from) == own) { return .some(id); }
+			index := self.program.widened(self.program.underlying(from), own, int(held.index)) or_else return .some(id);
+			return .some(self.program.add_value(.variant({u32(index), held.payload})));
+		}
+		class := self.program.class_of(own) or_else return self.represented_in(id, own);
+		bits, signed := self.program.bits_of(own);
+		unfixed := self.program.is_unfixed(own);
+		made := program.Value.missing;
+		switch (self.program.values[int(id)]) {
+		case .integer(known):
+			switch (class) {
+			case .Integer, .Rune: return .some(id) if unfixed || known.fits(bits, signed) else .none;
+			case .Allocator_Error: return .some(id);
+			case .Float:
+				if (self.program.is_rune(from) && !written) { return .none; }
+				exact := number.Float.of_integer(known).as(.ok) or_return;
+				if (unfixed) { made = .float(move(exact)); } else if (case .some(rounded) = exact.rounded(bits)) {
+					made = .float(rounded.clone());
+				} else if (self.program.is_unfixed(from)) { return .none; } else {
+					// At run time it is an infinity.
+					made = .float(number.Float.of(math.F64_INFINITY if known.sign() > 0 else -math.F64_INFINITY, bits));
+				}
+			case: return .none;
+			}
+		case .float(known):
+			switch (class) {
+			case .Integer, .Rune:
+				if (!written) { return .none; }
+				made = .integer(known.truncated(bits, signed) or_return);
+			case .Float:
+				if (unfixed) { return .some(id); }
+				made = .float(known.rounded(bits) or_return);
+			case: return .none;
+			}
+		case .boolean: return .some(id) if class == .Bool else .none;
+		case .text:    return .some(id) if class == .String || class == .String_View || class == .Cstring_View else .none;
+		case .type:    return .some(id) if class == .Type || class == .Typeid else .none;
+		case .nil:     return .some(id) if class == .Raw_Pointer || class == .Nil || from != program.UNFIXED_NIL else .none;
+		case:          return .none;
+		}
+		return .some(self.program.add_value(move(made)));
+	}
+
+	// The same for a type that is no basic one.
+	@(private)
+	represented_in :: proc(self: ^, id: program.Value_Id, own: program.Type_Id) -> Option(program.Value_Id) {
+		switch (self.program.values[int(id)]) {
+		case .integer(known):
+			foreach (member in self.program.members(own)) {
+				value := self.program.symbol(member).meaning.as(.constant) or_else continue;
+				if (case .integer(other) = self.program.values[int(value.value)]) { if (other == known) { return .some(id); } }
+			}
+			return .none;
+		case .nil:       return .some(id) if self.program.takes_nil(own) else .none;
+		case .procedure: return .some(id);
+		case .zero, .aggregate, .variant: return .some(id);
+		case:            return .none;
+		}
 	}
 }
+
+/// How two constants compare. Two that are `unequal` have no order, and two of `parts` have that
+/// of those.
+@(private)
+Order :: union { order: int, unordered, unequal, parts, unknown }

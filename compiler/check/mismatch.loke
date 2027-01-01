@@ -1,0 +1,410 @@
+@(public)
+package check;
+
+import "../program";
+import "../source";
+import "../syntax";
+import "core:strings";
+
+// What a value of the wrong type is told, and the notes that say what to write instead.
+
+@(private)
+LONGEST_EXCERPT :: 60;
+
+impl Checker {
+	/// The value `id` is no `target`, which it is given to for `purpose`.
+	mismatch :: proc(self: inout, id: program.Node_Id, target: program.Type_Id, purpose: Purpose) -> Refused {
+		node := self.here.body.node(id);
+		if (self.tree().expr(node.syntax).as(.call) != .none) { return self.lacks(node.span, "the note on an overload that was selected"); }
+		if (self.program.type(target).as(.dyn) != .none) { return self.lacks(node.span, "the notes on what is no borrowed interface value"); }
+		given := node.type;
+		found, wanted := self.program.type_name(given), self.program.type_name(target);
+		message := "";
+		switch (purpose) {
+		case .Initialise: message = source.say("cannot initialise `", wanted, "` with `", found, "`");
+		case .Assign:     message = source.say("cannot assign `", found, "` to `", wanted, "`");
+		case .Pass:       message = source.say("cannot pass `", found, "` as `", wanted, "`");
+		case .Supply:     message = source.say("cannot supply `", found, "` as `", wanted, "`");
+		case .Return:     message = source.say("cannot return `", found, "` as `", wanted, "`");
+		case .Convert:    message = source.say("cannot convert `", found, "` to `", wanted, "`");
+		case .Compare:    message = source.say("cannot compare `", wanted, "` with `", found, "`");
+		case .Range:      message = source.say("cannot test `", found, "` against a range of `", wanted, "`");
+		case .Look_Up:    message = source.say("cannot look up `", found, "` among keys of type `", wanted, "`");
+		case .Key:        message = source.say("cannot use `", found, "` as a key of type `", wanted, "`");
+		case .Exchange:   message = source.say("cannot exchange `", found, "` into `", wanted, "`");
+		case .Splat:      message = source.say("cannot splat `", found, "` to `", wanted, "`");
+		case .Write:      message = source.say("cannot write `", found, "` into `", wanted, "`");
+		}
+		refused := self.refuse(node.span, "L0310", message);
+		self.note_wrapped_value(given, target, id);
+		self.note_named_alike(given, target);
+		self.note_widening(node.span, given, target);
+		self.note_read_only_slice(node, target);
+		self.note_uncalled(id, target);
+		self.note_written_procedure(node.span, given, target);
+		self.note_written_conversion(given, target);
+		self.note_borrowing(id, target);
+		return refused;
+	}
+
+	// ----------------------------------------------- operators without a meaning --
+
+	inapplicable_alone :: proc(self: inout, sign: source.Span, op: syntax.Kind, of: program.Type_Id) -> Refused {
+		refused := self.refuse(sign, "L0317", source.say("`", syntax.spelling(op), "` does not apply to `", self.program.type_name(of), "`"));
+		if (op == .Not) { self.note_number_tested(of); }
+		return refused;
+	}
+
+	inapplicable :: proc(self: inout, sign: source.Span, op: syntax.Kind, x, y: program.Type_Id) -> Refused {
+		refused := self.refuse(sign, "L0318", source.say("`", syntax.spelling(op), "` does not apply to `", self.program.type_name(x), "` and `", self.program.type_name(y), "`"));
+		switch (op) {
+		case .Percent:         self.note_float_remainder(y if self.program.is_unfixed(x) else x);
+		case .And_And, .Or_Or: self.note_number_tested(y if self.program.is_boolean(x) else x);
+		case:
+		}
+		if (x == y) { self.note_own_operator(op, x); }
+		return refused;
+	}
+
+	/// Two operands that meet at no type.
+	mismatched :: proc(self: inout, operands: Two, span: source.Span, op: syntax.Kind) -> Refused {
+		x, y := self.here.body.node(operands.a).type, self.here.body.node(operands.b).type;
+		refused := self.refuse(span, "L0354", source.say("mismatched operand types `", self.program.type_name(x), "` and `", self.program.type_name(y), "`"));
+		self.note_named_alike(x, y);
+		self.note_operand_kinds(operands.a, y, op);
+		self.note_operand_kinds(operands.b, x, op);
+		self.note_mixed_numbers(operands, op);
+		return refused;
+	}
+
+	// ----------------------------------------------------------- notes --
+
+	// How a union holds the value `id` of type `given`, or how what a failable result holds is taken
+	// out of it for `target`. The value is zero where none is written.
+	note_wrapped_value :: proc(self: inout, given, target: program.Type_Id, id: program.Node_Id) {
+		if (self.program.is_union(target)) {
+			own := self.program.underlying(target);
+			holds: Option(int) = .none;
+			foreach (at in 0 ..< self.program.members(own).len()) {
+				payload := self.program.type_of(self.program.members(own)[at]);
+				if (payload == program.VOID || !self.may_be(given, payload)) { continue; }
+				if (holds != .none) { return; }
+				holds = .some(at);
+			}
+			at := holds or_else return;
+			self.reports.note({}, source.say("`", self.program.type_name(target), "` holds it as `.", self.program.name_of(self.program.members(own)[at]), "(value)`"));
+			return;
+		}
+		own := self.program.underlying(given);
+		failure := (self.program.type(own).as(.union) or_else return).traits.failure or_else return;
+		foreach (at in 0 ..< self.program.members(own).len()) {
+			payload := self.program.type_of(self.program.members(own)[at]);
+			if (at == int(failure) || payload == program.VOID || !self.may_be(payload, target)) { continue; }
+			self.note_held_value(given);
+			return;
+		}
+	}
+
+	note_held_value :: proc(self: inout, held: program.Type_Id) {
+		self.reports.note({}, source.say("`or_else` or `or_return` takes out what the `", self.program.type_name(held), "` holds, and a `switch` tells its cases apart"));
+	}
+
+	// Two types with one name, or that hold such.
+	@(private)
+	note_named_alike :: proc(self: inout, x, y: program.Type_Id) {
+		if (x == y || self.program.type_name(x) != self.program.type_name(y)) { return; }
+		first, second := self.program.nominal(x) or_else program.Nominal{}, self.program.nominal(y) or_else program.Nominal{};
+		if (first.symbol != program.Symbol_Id(0) && second.symbol != program.Symbol_Id(0)) {
+			if (first.symbol == second.symbol) { return; }
+			name := self.program.type_name(x);
+			self.reports.note(self.program.symbol(first.symbol).span, source.say("one `", name, "` is declared here"));
+			self.reports.note(self.program.symbol(second.symbol).span, source.say("the other `", name, "` is declared here"));
+			return;
+		}
+		parts, others := self.program.named_in(x), self.program.named_in(y);
+		foreach (part, at in parts.indexed()) {
+			if (at < others.len() && part != others[at]) {
+				self.note_named_alike(part, others[at]);
+				return;
+			}
+		}
+	}
+
+	// Which alternative keeps an anonymous union from widening to another.
+	@(private)
+	note_widening :: proc(self: inout, span: source.Span, from, to: program.Type_Id) {
+		if (from == to || self.program.type(from).as(.union) == .none || self.program.type(to).as(.union) == .none) { return; }
+		if (!self.program.is_anonymous(from) || !self.program.is_anonymous(to)) {
+			if (self.program.has_alternatives(to, from)) { self.reports.note(span, "only an anonymous union widens, and only into another anonymous union"); }
+			return;
+		}
+		foreach (at in 0 ..< self.program.members(from).len()) {
+			if (self.program.widened(from, to, at) != .none) { continue; }
+			variant := self.program.symbol(self.program.members(from)[at]);
+			name := self.program.names.text(variant.name);
+			other := self.program.variant_named(to, variant.name);
+			if (case .some(index) = other) {
+				held, wanted := self.payload_text(self.program.type_of(self.program.members(from)[at])), self.payload_text(self.program.type_of(self.program.members(to)[index]));
+				self.reports.note(span, source.say("`", name, "` here carries ", held, ", but in `", self.program.type_name(to), "` it carries ", wanted));
+			} else { self.reports.note(span, source.say("`", self.program.type_name(to), "` has no alternative `", name, "`")); }
+			return;
+		}
+	}
+
+	@(private)
+	payload_text :: proc(self: ^, payload: program.Type_Id) -> string { return "nothing" if payload == program.VOID else source.say("`", self.program.type_name(payload), "`"); }
+
+	// A slice whose elements may be written is asked for where it is made.
+	@(private)
+	note_read_only_slice :: proc(self: inout, node: program.Node, target: program.Type_Id) {
+		written := self.tree().expr(node.syntax).as(.slice) or_else return;
+		given, wanted := self.program.type(node.type).as(.slice) or_else return, self.program.type(self.program.underlying(target)).as(.slice) or_else return;
+		if (!written.mutable && wanted.mutable && !given.mutable) { self.reports.note(node.span, "`a[lo:hi]` is read-only; write `a[mut lo:hi]` for a mutable slice"); }
+	}
+
+	// A procedure where the value that a call of it gives belongs.
+	@(private)
+	note_uncalled :: proc(self: inout, id: program.Node_Id, target: program.Type_Id) {
+		node := self.here.body.node(id);
+		signature := self.program.type(self.program.underlying(node.type)).as(.procedure) or_else return;
+		if (signature.result == program.Type_Id(0) || !self.is_written_as_place(node.syntax) || !self.may_be(signature.result, target)) { return; }
+		self.reports.note({}, source.say("this is the procedure itself; its result is `", self.excerpt(node.syntax), "(", "..." if signature.parameters.count > 0 else "", ")`"));
+	}
+
+	// A procedure value that has a type crosses to or from a distinct one where that is written.
+	@(private)
+	note_written_procedure :: proc(self: inout, span: source.Span, given, target: program.Type_Id) {
+		wraps := self.program.is_distinct(target);
+		if (wraps == self.program.is_distinct(given) || !self.program.converts(given, target)) { return; }
+		if (self.program.type(self.program.underlying(given)).as(.procedure) == .none || self.program.type(self.program.underlying(target)).as(.procedure) == .none) { return; }
+		self.reports.note(span,
+			source.say("only a named procedure or a procedure literal takes a distinct procedure type; a procedure value converts where it is written: `", self.program.type_name(target), "(value)`") if wraps
+			else source.say("`", self.program.type_name(given), "` converts to the procedure type it wraps only where the conversion is written"));
+	}
+
+	@(private)
+	note_written_conversion :: proc(self: inout, given, target: program.Type_Id) {
+		if (!self.program.is_number(target) && self.program.beneath(target) != .some(.String)) { return; }
+		if (target == program.STRING && self.program.underlying(given) == program.STRING_VIEW) {
+			self.reports.note({}, "`copy()` makes a `string` of a view's text");
+		} else if (self.program.converts(given, target)) {
+			self.reports.note({}, source.say("a conversion is written: `", self.program.type_name(target), "(value)`"));
+		} else { self.note_text_conversion(given, target); }
+	}
+
+	// Number to text and back, which no conversion does.
+	@(private)
+	note_text_conversion :: proc(self: inout, given, target: program.Type_Id) {
+		if (self.program.is_unfixed(target)) { return; }
+		if (self.program.is_boolean(target) || self.program.is_integer(target) || self.program.is_float(target)) {
+			if (self.program.is_text(given)) { self.reports.note({}, "`core:strconv` reads a number from text, as in `strconv.parse_int(text)`"); }
+		} else if (self.program.is_text(target) && (self.program.is_number(given) || self.program.is_boolean(given))) {
+			self.reports.note({}, "`core:fmt` writes a value as text: `fmt.to_string(allocator, value)`");
+		}
+	}
+
+	// design.md "Pointers": a borrow is written, and so is reading what a pointer leads to.
+	@(private)
+	note_borrowing :: proc(self: inout, id: program.Node_Id, target: program.Type_Id) {
+		node := self.here.body.node(id);
+		own := self.program.underlying(target);
+		borrowed := self.tree().expr(node.syntax).as(.unary) or_else {op = .Plus, mutable = false, operand = syntax.Expr_Id(0)};
+		borrows := borrowed.op == .Amp;
+		switch (self.program.type(own)) {
+		case .pointer(mutable, to):
+			if (to == node.type) {
+				if (self.is_addressable(id) && (!mutable || self.is_assignable(id))) {
+					self.reports.note({}, source.say("a pointer to it is written `", "&mut " if mutable else "&", self.excerpt(node.syntax), "`"));
+				}
+				return;
+			}
+		case .box(of):
+			if (of == node.type) {
+				self.reports.note({}, "a value is put in a box by `box(value)`");
+				return;
+			}
+		case:
+		}
+		switch (self.program.type(node.type)) {
+		case .box(of): if (of == target) { self.reports.note({}, "what the box holds is read by `^`, as in `b^`"); }
+		case .pointer(_, to):
+			if (to == target) {
+				self.reports.note({}, source.say("`&` makes a pointer to the value, `", self.excerpt(borrowed.operand), "`") if borrows else "what the pointer leads to is read by `^`, as in `p^`");
+			} else if (case .pointer(mutable, wanted) = self.program.type(own)) {
+				if (mutable && wanted == to && borrows && self.may_borrow_to_write(id)) { self.reports.note({}, "`&` borrows read-only, and `&mut` borrows for writing"); }
+			}
+		case .array(of, _):      self.note_writable_slice(node.syntax, of, own);
+		case .dynamic_array(of): self.note_writable_slice(node.syntax, of, own);
+		case:
+		}
+	}
+
+	@(private)
+	note_writable_slice :: proc(self: inout, written: syntax.Expr_Id, of, target: program.Type_Id) {
+		wanted := self.program.type(target).as(.slice) or_else return;
+		if (wanted.mutable && wanted.of == of) { self.reports.note({}, source.say("a slice whose elements may be written is asked for: `", self.excerpt(written), "[mut :]`")); }
+	}
+
+	// What the operand `id` needs beside one of type `other` of another kind.
+	@(private)
+	note_operand_kinds :: proc(self: inout, id: program.Node_Id, other: program.Type_Id, op: syntax.Kind) {
+		held, beside := self.here.body.node(id).type, self.program.default_type(other);
+		if (beside != program.Type_Id(0)) { self.note_uncalled(id, beside); }
+		if (self.program.is_union(held)) {
+			if (is_comparison(op) || op == .Question) { self.note_wrapped_value(other, held, program.Node_Id(0)); } else if (beside != program.Type_Id(0)) { self.note_wrapped_value(held, beside, program.Node_Id(0)); }
+		} else if (self.program.is_text(held)) {
+			if (is_comparison(op)) { self.note_text_conversion(held, other); } else if (op == .Plus && (self.program.is_number(other) || self.program.is_boolean(other))) {
+				self.reports.note({}, "`core:fmt` joins text and other values: `fmt.concat(allocator, text, value)`");
+			}
+		}
+	}
+
+	// Two operands of different number types meet where one is converted, to the type that holds every
+	// value of the other, or else to either.
+	@(private)
+	note_mixed_numbers :: proc(self: inout, operands: Two, op: syntax.Kind) {
+		first, second := self.here.body.node(operands.a), self.here.body.node(operands.b);
+		x, y := first.type, second.type;
+		if (self.program.is_unfixed(x) || self.program.is_unfixed(y) || !self.program.is_number(x) || !self.program.is_number(y)) { return; }
+		to_right, to_left := self.meets_as(x, y, op), self.meets_as(y, x, op);
+		if (to_right && to_left) {
+			if (self.holds_numbers_of(y, x)) { to_left = false; } else if (self.holds_numbers_of(x, y)) { to_right = false; }
+		}
+		left := source.say("`", self.program.type_name(y), "(", self.excerpt(first.syntax), ")`");
+		right := source.say("`", self.program.type_name(x), "(", self.excerpt(second.syntax), ")`");
+		if (to_right && to_left) { self.reports.note({}, source.say("a conversion is written: ", left, " or ", right)); }
+		else if (to_right || to_left) { self.reports.note({}, source.say("a conversion is written: ", left if to_right else right)); }
+	}
+
+	// Whether `op` is for two values of the number type `to` of which one was a `from`. A distinct type
+	// has none of the operators of what it wraps, and an integer loses what a float has.
+	@(private)
+	meets_as :: proc(self: ^, from, to: program.Type_Id, op: syntax.Kind) -> bool {
+		if (self.program.is_distinct(to) || !self.program.converts(from, to) || !self.program.is_float(to) && self.program.is_float(from)) { return false; }
+		return op == .Question || is_comparison(op) || self.program.operates(op, to);
+	}
+
+	// Whether the number type `id` has every value of `given`, or is a float of as many bits.
+	@(private)
+	holds_numbers_of :: proc(self: ^, id, given: program.Type_Id) -> bool {
+		own, other := self.program.bits_of(id), self.program.bits_of(given);
+		if (self.program.is_float(id)) { return !self.program.is_float(given) || own.bits >= other.bits; }
+		if (!self.program.is_integer(id)) { return false; }
+		return own.bits >= (other.bits + 1 if own.signed && !other.signed else other.bits) && (own.signed || !other.signed);
+	}
+
+	// A number where only a `bool` can stand.
+	@(private)
+	note_number_tested :: proc(self: inout, of: program.Type_Id) { if (self.program.is_integer(of) || self.program.is_float(of)) { self.reports.note({}, "a number is compared, as in `value != 0`"); } }
+
+	@(private)
+	note_float_remainder :: proc(self: inout, of: program.Type_Id) {
+		if (of != program.F64 && of != program.F32) { return; }
+		alias := "math";
+		foreach (edge in self.program.package(self.here.package).imports) {
+			name := self.program.names.text(edge.alias);
+			if (edge.span.file == self.tree().file && name != "" && self.program.package(edge.target).key == "core:math") {
+				alias = name.copy();
+				break;
+			}
+		}
+		self.reports.note({}, source.say("`core:math` has the remainder of an `", self.program.type_name(of), "` division: `", alias, "." , "mod" if of == program.F64 else "mod_f32", "(a, b)`"));
+	}
+
+	// How a type that is declared here gets an operator that it lacks.
+	@(private)
+	note_own_operator :: proc(self: inout, op: syntax.Kind, of: program.Type_Id) {
+		known := self.program.nominal(of) or_else return;
+		if (known.template != program.Symbol_Id(0) || known.symbol == program.Symbol_Id(0) || self.program.symbol(known.symbol).package != self.here.package || !self.is_named_here(known.symbol)) { return; }
+		switch (op) {
+		case .Eq_Eq, .Lt, .Plus, .Minus, .Star, .Slash, .Percent:
+		case: return;
+		}
+		name, sign := self.program.type_name(of), syntax.spelling(op);
+		switch (self.program.type(of)) {
+		case .distinct(wrapping):
+			if (!self.program.operates(op, wrapping.element)) { return; }
+			self.reports.note({}, source.say("`delegate(", sign, ");` in an `impl ", name, "` block gives it the `", sign, "` of `", self.program.type_name(wrapping.element), "`"));
+		case .struct, .union:
+			self.reports.note({}, source.say(
+				"an `impl ", name, "` block can declare it: `name :: operator(", sign, ") proc(left, right: ", name, ") -> ", "bool" if is_comparison(op) else name, " { ... }`",
+			));
+		case:
+		}
+	}
+
+	// Whether the name of `id` means that here.
+	is_named_here :: proc(self: ^, id: program.Symbol_Id) -> bool {
+		name := self.program.symbol(id).name;
+		for (at := self.here.locals.len() - 1; at >= 0; at -= 1) { if (self.here.locals[at].name == name) { return self.here.locals[at].symbol == id; } }
+		return self.program.declared(self.here.package, name) == id;
+	}
+
+	// Which field keeps a record from being compared field by field.
+	@(private)
+	note_incomparable_field :: proc(self: inout, of: program.Type_Id) {
+		own := self.program.underlying(of);
+		foreach (at in 0 ..< self.program.fields(own).len()) {
+			field := self.program.fields(own)[at];
+			held := self.program.type_of(field);
+			if (self.program.is_comparable(held)) { continue; }
+			self.reports.note({}, source.say("it is compared field by field, and `", self.program.name_of(field), ": ", self.program.type_name(held), "` is not comparable"));
+			return;
+		}
+	}
+
+	// Which field keeps an anonymous record from having an order.
+	@(private)
+	note_unordered_field :: proc(self: inout, span: source.Span, of: program.Type_Id) {
+		own := self.program.underlying(of);
+		if (self.program.type(own).as(.struct) == .none || !self.program.is_anonymous(own)) { return; }
+		foreach (at in 0 ..< self.program.fields(own).len()) {
+			field := self.program.fields(own)[at];
+			held, name := self.program.type_of(field), self.program.name_of(field);
+			if (self.program.is_ordered(held)) { continue; }
+			which := source.say(at + 1, ordinal_suffix(at + 1), " field") if program.is_positional(name) else source.say("field `", name, "`");
+			self.reports.note(span, source.say("an anonymous record is ordered when every field is; its ", which, " is `", self.program.type_name(held), "`, which is not ordered"));
+			return;
+		}
+	}
+
+	// Which variant a union holds is asked of the union, comparable or not (design.md "Inspecting a
+	// union").
+	@(private)
+	note_variant_test :: proc(self: inout, op: syntax.Kind, operands: Two, compared: program.Type_Id) {
+		if (!self.program.is_union(compared)) { return; }
+		pairs := [2]Two{operands, {operands.b, operands.a}};
+		foreach (pair in pairs) {
+			tested, variant := self.here.body.node(pair.a), self.here.body.node(pair.b);
+			selector := self.tree().expr(variant.syntax).as(.selector) or_else continue;
+			called := self.name(selector.member);
+			if (self.program.variant_named(compared, called) == .none || variant.form.as(.construct) == .none) { continue; }
+			written, name := self.excerpt(tested.syntax), self.text(selector.member);
+			self.reports.note({}, source.say(
+				"ask which variant it holds by `if (case .", name, " = ", written, ")`, or where a `bool` is needed by `", written, ".as(.", name, ") ", "!=" if op == .Eq_Eq else "==", " .none`",
+			));
+			return;
+		}
+	}
+
+	// The source of `id` for a message that shows a correction made with it, or `...` where that is
+	// long.
+	excerpt :: proc(self: ^, id: syntax.Expr_Id) -> string {
+		text := self.text(self.tree().expr_span(id));
+		return "..." if text.len() > LONGEST_EXCERPT || strings.contains(text, "\n") else text.copy();
+	}
+
+	// Whether `id` is written as a place is.
+	is_written_as_place :: proc(self: ^, id: syntax.Expr_Id) -> bool {
+		switch (self.tree().expr(id)) {
+		case .name, .selector, .index, .dereference: return true;
+		case:                                        return false;
+		}
+	}
+}
+
+@(private)
+ordinal_suffix :: proc(number: int) -> string {
+	if (number % 100 >= 11 && number % 100 <= 13) { return "th"; }
+	return "st" if number % 10 == 1 else "nd" if number % 10 == 2 else "rd" if number % 10 == 3 else "th";
+}

@@ -1,0 +1,120 @@
+package number;
+
+import "core:math";
+
+@(private)
+INF :: 0xffff_ffff_ffff_ffff;
+
+// What Python's exact fractions round each literal to at 16, 32, and 64 bits, `INF` where that is
+// no number, and how the last is written.
+@(private)
+LITERALS :: [?](text: string_view, half, single, double: u64, spelled: string_view){
+	{"0.0", 0x0, 0x0, 0x0, "0"},
+	{"1.0", 0x3c00, 0x3f800000, 0x3ff0000000000000, "1"},
+	{"0.1", 0x2e66, 0x3dcccccd, 0x3fb999999999999a, "0.1"},
+	{"1e6", INF, 0x49742400, 0x412e848000000000, "1e+06"},
+	{"123456.0", INF, 0x47f12000, 0x40fe240000000000, "123456"},
+	{"1234567.0", INF, 0x4996b438, 0x4132d68700000000, "1.234567e+06"},
+	{"0.0001", 0x68e, 0x38d1b717, 0x3f1a36e2eb1c432d, "0.0001"},
+	{"0.00001", 0xa8, 0x3727c5ac, 0x3ee4f8b588e368f1, "1e-05"},
+	{"1e-5", 0xa8, 0x3727c5ac, 0x3ee4f8b588e368f1, "1e-05"},
+	{"1.5e300", INF, INF, 0x7e41eb2d66005835, "1.5e+300"},
+	{"1e400", INF, INF, INF, "+Inf"},
+	{"1e-400", 0x0, 0x0, 0x0, "0"},
+	{"4.9e-324", 0x0, 0x0, 0x1, "5e-324"},
+	{"2.5e-324", 0x0, 0x0, 0x1, "5e-324"},
+	{"2.4e-324", 0x0, 0x0, 0x0, "0"},
+	{"65504.0", 0x7bff, 0x477fe000, 0x40effc0000000000, "65504"},
+	{"65519.9", 0x7bff, 0x477fefe6, 0x40effdfccccccccd, "65519.9"},
+	{"65520.0", INF, 0x477ff000, 0x40effe0000000000, "65520"},
+	{"5.9604645e-8", 0x1, 0x33800000, 0x3e7000000102f4fd, "5.9604645e-08"},
+	{"2049.0", 0x6800, 0x45001000, 0x40a0020000000000, "2049"},
+	{"2051.0", 0x6802, 0x45003000, 0x40a0060000000000, "2051"},
+	{"16777217.0", INF, 0x4b800000, 0x4170000010000000, "1.6777217e+07"},
+	{"16777219.0", INF, 0x4b800002, 0x4170000030000000, "1.6777219e+07"},
+	{"3.4028235677973366e38", INF, 0x7f7fffff, 0x47effffff0000000, "3.4028235677973366e+38"},
+	{"1.17549435e-38", 0x0, 0x800000, 0x380fffffff9fdba8, "1.17549435e-38"},
+	{"1_000.000_1", 0x63d0, 0x447a0002, 0x408f4000346dc5d6, "1000.0001"},
+	{"9007199254740993.0", INF, 0x5a000000, 0x4340000000000000, "9.007199254740992e+15"},
+	{"0.30000000000000004", 0x34cd, 0x3e99999a, 0x3fd3333333333334, "0.30000000000000004"},
+	{"123e-2", 0x3cec, 0x3f9d70a4, 0x3ff3ae147ae147ae, "1.23"},
+	{"1e23", INF, 0x65a96816, 0x44b52d02c7e14af6, "1e+23"},
+	{"8.5e-45", 0x0, 0x6, 0x36c84361c80ae165, "8.5e-45"},
+	{"7.0e-46", 0x0, 0x0, 0x368ff868bf4d956a, "7e-46"},
+	{"796487718.384974575e38", INF, INF, 0x49abe7261ebafdcf, "7.964877183849746e+46"},
+	{"35892272650244980.696831125e-44", 0x0, 0x11e37e8b, 0x3a3c6fd15863f864, "3.5892272650244983e-28"},
+	{"118705.399210079e10", INF, 0x5886f3d1, 0x4310de7a2e1d0ed8, "1.18705399210079e+15"},
+	{"51104462.583858778e-37", 0x0, 0xecf4de8, 0x39d9e9bd0f34d9ea, "5.110446258385878e-30"},
+	{"1760156.785102536e-23", 0x0, 0x23a25887, 0x3c744b10dd73ee34, "1.760156785102536e-17"},
+	{"25624975255581.983918344e-1", INF, 0x54152830, 0x4282a50609b9b196, "2.562497525558198e+12"},
+	{"798936.855930069e-41", 0x0, 0x529ea43, 0x38a53d48511383fe, "7.98936855930069e-36"},
+	{"80992.662984594e6", INF, 0x5196dc50, 0x4232db89f5c89810, "8.0992662984594e+10"},
+	{"17333.1905740e-50", 0x0, 0x0, 0x366faa654945cde8, "1.7333190574e-46"},
+	{"3615174.178086998e-29", 0x0, 0x1a2ed1b0, 0x3b45da360957afce, "3.615174178086998e-23"},
+};
+
+@(private)
+float :: proc(text: string_view) -> Float {
+	found := Float.literal(text) or_else return {};
+	return found or_else {};
+}
+
+@(test)
+literals_are_rounded_once :: proc() {
+	foreach (row in LITERALS) {
+		literal := float(row.text);
+		foreach (bits, at in [3]int{16, 32, 64}[:].indexed()) {
+			wanted := row.half if at == 0 else row.single if at == 1 else row.double;
+			assert((literal.rounded(bits) or_else Float{pattern = INF}).pattern == wanted, "rounded to another:", row.text);
+		}
+		assert(literal.to_text() == row.spelled, "spelled otherwise:", row.text);
+	}
+	foreach (text in [3]string_view{"1e", "x", "1.0e+"}) { if (case .some = Float.literal(text)) { assert(false, "no literal"); } }
+	assert((Float.literal("1e400000") or_else .ok({})).as(.err) != .none);
+}
+
+@(private)
+result :: proc(operation: Arithmetic, left, right: string_view) -> Float {
+	x := -float(left[1:]) if left.bytes()[0] == '-' else float(left);
+	y := -float(right[1:]) if right.bytes()[0] == '-' else float(right);
+	return Float.calculated(operation, x, y) or_else {};
+}
+
+@(private)
+exactly :: proc(value: Float) -> string { return value.key(proc(whole: Integer) -> string { return whole.to_text(); }); }
+
+@(test)
+arithmetic_without_a_type_is_exact :: proc() {
+	assert(exactly(result(.Add, "0.1", "0.2")) == "3/10");
+	assert(exactly(result(.Subtract, "0.1", "0.3")) == "-1/5");
+	assert(exactly(result(.Multiply, "0.5", "-4.0")) == "-2/1");
+	assert(exactly(result(.Divide, "1.0", "-3.0")) == "-1/3");
+	assert(result(.Divide, "1.0", "0.0").value() == math.F64_INFINITY);
+	assert(result(.Divide, "-1.0", "0.0").value() == -math.F64_INFINITY);
+	assert(math.is_nan(result(.Divide, "0.0", "0.0").value()));
+	assert(math.sign_bit(result(.Multiply, "-1.0", "0.0").value()));
+	assert(!math.sign_bit(result(.Subtract, "1.0", "1.0").value()));
+	infinite := result(.Divide, "1.0", "0.0");
+	assert(math.sign_bit((Float.calculated(.Divide, -float("1.0"), infinite) or_else {}).value()));
+}
+
+@(test)
+floats_are_compared_by_what_they_are :: proc() {
+	assert(float("0.1").compared(float("0.1000000000000000000001")) == .some(-1));
+	infinite := result(.Divide, "1.0", "0.0");
+	assert(infinite.compared(float("1e300")) == .some(1));
+	assert(float("1e300").compared(infinite) == .some(-1));
+	assert(result(.Divide, "0.0", "0.0").compared(infinite) == .none);
+	assert(float("2.0").compared_to(Integer.from_i64(2)) == .some(0));
+	assert(infinite.compared_to(Integer.from_i64(2)) == .some(1));
+}
+
+@(test)
+what_is_before_the_point_has_to_fit :: proc() {
+	truncated :: proc(value: Float, bits: int, signed: bool) -> string { return (value.truncated(bits, signed) or_else return "none").to_text(); }
+	assert(truncated(float("255.9"), 8, false) == "255" && truncated(float("256.0"), 8, false) == "none");
+	assert(truncated(-float("0.5"), 8, false) == "none" && truncated(-float("128.0"), 8, true) == "-128");
+	assert(truncated(-float("128.5"), 8, true) == "none" && truncated(-float("127.5"), 8, true) == "-127");
+	assert(truncated(Float.of(-128.5, 64), 8, true) == "none" && truncated(Float.of(-127.5, 64), 8, true) == "-127");
+	assert(truncated(Float.of(1e30, 64), 128, true) == "1000000000000000019884624838656" && truncated(Float.of(math.F64_NAN, 64), 128, true) == "none");
+}

@@ -50,10 +50,29 @@ impl Checker {
 			}
 		}
 		if (given.refused) { return .err({}); }
+		foreach (slot, at in given.slots.indexed()) { if (self.parameter(&called, at).mode == .Move) { self.require_transfer(&called, slot, at); } }
 		sorted := true;
 		foreach (slot, at in given.order.indexed()) { sorted = sorted && int(slot) == at; }
 		if (sorted) { given.order.clear(); }
 		return self.finished(node, &called, given.slots[:], given.order[:]);
+	}
+
+	// Refuses the place `id` as the argument for the `move` parameter at `at`, which ends with the call.
+	// What the call gives is known all the same.
+	@(private)
+	require_transfer :: proc(self: inout, called: ^Called, id: program.Node_Id, at: int) {
+		if (!self.is_place(id)) { return; }
+		named := "this parameter";
+		if (at < int(called.parameters.count)) {
+			symbol := syntax.part(self.program.symbol_lists[:], called.parameters)[at];
+			if (symbol != program.Symbol_Id(0)) { named = source.say("`", self.program.name_of(symbol), "`"); }
+		}
+		taking, node := self.how_to_take(id), self.here.body.node(id);
+		_ = self.refuse(node.span, "L0501", source.say(
+			named, " is a `move` parameter, so this argument is ", source.say("written `", taking.form, "`") if taking.form != "" else "a value this procedure owns",
+			self.clone_advice(node.type),
+		));
+		if (taking.why != "") { self.reports.note(taking.at, taking.why); }
 	}
 
 	// The node of the call with one argument for each parameter, which `order` has where they do not run
@@ -218,16 +237,14 @@ impl Checker {
 			self.check_lent(node, parameter.type) or_return;
 			return self.here.body.wrap(node, parameter.type, .borrow({true, node}));
 		case .Borrow:
-			if (self.here.body.node(node).type != parameter.type) { return .err(self.lacks(argument.span, "a pointer, or another value, for a `self` that is borrowed")); }
-			if (self.reaches_packed(node)) { return .err(self.lacks(argument.span, "a borrow of what a packed record holds")); }
+			if (case .pointer(_, to) = self.program.type(self.here.body.node(node).type)) { if (!argument.receives && to == parameter.type) { node = self.reached(node, to, .Selected); } }
+			node = self.value_into(node, parameter.type, .Pass) or_return;
+			if (self.refuse_packed(node, self.here.body.node(node).span, "borrow")) { return .err({}); }
 			return self.here.body.wrap(node, parameter.type, .borrow({false, node}));
 		case .Value, .Move, .Variadic:
 		}
 		value := self.value_into(node, parameter.type, .Pass) or_return;
-		if (parameter.mode == .Move) {
-			if (self.is_place(value)) { return .err(self.lacks(argument.span, "a place for a `move` parameter")); }
-			return value;
-		}
+		if (parameter.mode == .Move) { return value; }
 		// What owns something is lent for the call, and a scalar is no copy worth the name.
 		if (site == .Argument && (!self.program.is_aggregate(parameter.type) || self.program.is_managed(parameter.type))) { return value; }
 		return self.taken(value, site);
@@ -256,7 +273,7 @@ impl Checker {
 	// Refuses what may not be written where it stands, as `what` is to be (design.md "Parameter semantics
 	// and ABI lowering").
 	check_written :: proc(self: inout, id: program.Node_Id, span: source.Span, what: string) -> Status(Refused) {
-		if (self.reaches_packed(id)) { return .err(self.lacks(span, "the address of what a packed record holds")); }
+		if (self.refuse_packed(id, span, "take the address of")) { return .err({}); }
 		if (!self.is_assignable(id)) { return .err(self.refuse_write(id, what)); }
 		return;
 	}
@@ -328,7 +345,7 @@ impl Checker {
 	spread :: proc(self: inout, argument: Written, held: program.Type_Id) -> Checked(program.Node_Id) {
 		if (argument.refused) { return .err({}); }
 		node := argument.node;
-		if (node == program.Node_Id(0)) { node = self.expression(argument.value, held) or_return; }
+		node = (self.expression(argument.value, held) if node == program.Node_Id(0) else self.valued(node, argument.value, held)) or_return;
 		given := self.here.body.node(node).type;
 		if (self.program.takes(held, given)) { return self.materialized(node, held); }
 		element := self.program.type(held).as(.slice) or_else return .err({});

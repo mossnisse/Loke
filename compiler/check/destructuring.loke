@@ -14,7 +14,7 @@ impl Checker {
 		written := self.tree().expr_list(declaration.values)[0];
 		if (written == syntax.Expr_Id(0)) { return .err(self.lacks(span, "several names of what is left unset")); }
 		value := self.expression(written) or_return;
-		if (!self.is_record(value)) {
+		if (!self.program.is_record(self.here.body.node(value).type)) {
 			_ = self.refuse(span, "L0308", source.say(source.counted(u64(symbols.len()), "name"), " but 1 initialiser"));
 			return .err(self.note_replacement(value));
 		}
@@ -22,10 +22,12 @@ impl Checker {
 			return .err(self.refuse(span, "L0308", "a destructuring declaration takes each binding's type from its field; write `a, b := record`"));
 		}
 		fields := self.fields_taken(value, symbols.len(), "L0308", "bound by a destructuring declaration") or_return;
+		refused := false;
 		foreach (symbol, at in symbols.indexed()) {
 			if (symbol != program.Symbol_Id(0)) { self.program.settle(symbol, .variable(self.program.type_of(fields[at]))); }
-			self.copied_field(value, fields[at], symbol != program.Symbol_Id(0), .Binding) or_return;
+			refused = self.copied_field(value, fields[at], symbol != program.Symbol_Id(0), .Binding).as(.err) != .none || refused;
 		}
+		if (refused) { return .err({}); }
 		locals := program.listed(inout self.here.body.locals, symbols);
 		return .ok(.declare_parts({locals, value}));
 	}
@@ -34,7 +36,7 @@ impl Checker {
 	parts_assigned :: proc(self: inout, left: syntax.Range, right: syntax.Expr_Id, span: source.Span) -> Checked(program.Statement) {
 		count := int(left.count);
 		value := self.expression(right) or_return;
-		if (!self.is_record(value)) {
+		if (!self.program.is_record(self.here.body.node(value).type)) {
 			_ = self.refuse(span, "L0360", source.say(count, " destinations but 1 value"));
 			return .err(self.note_replacement(value));
 		}
@@ -47,7 +49,7 @@ impl Checker {
 			discards := self.is_discard(target);
 			made := self.part_target(target, held, discards);
 			targets.append(or_no_node(made, inout refused));
-			self.copied_field(value, fields[at], !discards, .Assignment) or_return;
+			refused = self.copied_field(value, fields[at], !discards, .Assignment).as(.err) != .none || refused;
 		}
 		if (refused) { return .err({}); }
 		self.check_replaced(targets[:]);
@@ -62,28 +64,27 @@ impl Checker {
 		if (discards) { return self.add({span = span, syntax = target}, held, .discard); }
 		place := self.destination(target, .Insert) or_return;
 		into := self.here.body.node(place).type;
-		if (into == held) { return place; }
-		if (!self.is_plain_mismatch(held, into)) { return .err(self.lacks(span, "a field put in a place of another type")); }
-		return .err(self.refuse(span, "L0310", source.say("cannot assign `", self.program.type_name(held), "` to `", self.program.type_name(into), "`")));
-	}
-
-	@(private)
-	is_plain_mismatch :: proc(self: ^, one, other: program.Type_Id) -> bool {
-		left, right := self.program.type(one).as(.basic) or_else return false, self.program.type(other).as(.basic) or_else return false;
-		return left.class != .String && left.class != .String_View && right.class != .String && right.class != .String_View;
-	}
-
-	@(private)
-	is_record :: proc(self: ^, value: program.Node_Id) -> bool {
-		return self.program.type(self.program.underlying(self.here.body.node(value).type)).as(.struct) != .none;
+		if (!self.program.takes(into, held)) {
+			return .err(self.refuse(span, "L0310", source.say("cannot assign `", self.program.type_name(held), "` to `", self.program.type_name(into), "`")));
+		}
+		// A whole field goes there, so that no view of one is made.
+		own := self.program.type(self.program.underlying(into));
+		spreads := own.as(.simd) != .none && self.program.type(self.program.underlying(held)).as(.simd) == .none;
+		if (spreads || self.program.views_as(held, into)) {
+			_ = self.refuse(span, "L0310", source.say("a destructured field of type `", self.program.type_name(held), "` cannot be assigned to `", self.program.type_name(into), "`"));
+			self.reports.note(span, "assign the field by name to view or splat it");
+			return .err({});
+		}
+		if (into != held && (own.as(.dyn) != .none || own.as(.procedure) != .none)) { return .err(self.lacks(span, "a field put in a place of another type")); }
+		return place;
 	}
 
 	// What takes the place of a second result that says whether there is a first.
 	@(private)
 	note_replacement :: proc(self: inout, value: program.Node_Id) -> Refused {
 		node := self.here.body.node(value);
-		if (self.program.type(self.program.underlying(node.type)).as(.union) != .none || node.form.as(.entry) != .none) {
-			return self.lacks(node.span, "the note on what takes the place of a second result");
+		if (self.traits_of(self.program.underlying(node.type)).failure != .none) { self.note_held_value(node.type); } else if (case .entry(found) = node.form) {
+			if (!found.inserts) { self.reports.note(node.span, "`m[key]` reads one value; `m.lookup_value(key)` yields `Option(V)`"); }
 		}
 		return {};
 	}
@@ -97,8 +98,7 @@ impl Checker {
 	// The fields of the type `of` that `count` names or places at `span` take.
 	fields_of :: proc(self: inout, of: program.Type_Id, span: source.Span, count: int, code, action: string) -> Checked([dynamic]program.Symbol_Id) {
 		own := self.program.underlying(of);
-		if (self.program.type(own).as(.struct) == .none) {
-			if (self.program.type(own).as(.range) != .none) { return .err(self.lacks(span, "a range taken apart")); }
+		if (!self.program.is_record(of)) {
 			return .err(self.refuse(span, code, source.say("`", self.program.type_name(of), "` is not a record, so it cannot fill ", count, " bindings")));
 		}
 		known := self.program.nominal(own) or_else {};
@@ -110,7 +110,12 @@ impl Checker {
 				"`", self.program.type_name(of), "` has ", source.counted(u64(named.len()), "field"), ", so it fills ", source.counted(u64(named.len()), "binding"), ", not ", count,
 			)));
 		}
-		if (known.symbol != program.Symbol_Id(0) && !self.is_own(known)) { return .err(self.lacks(span, source.say("a record of another package that is ", action))); }
+		foreach (field in named) { self.require_visible(span, of, field, code, action) or_return; }
+		if (count > 0 && !self.may_be_positional(own)) {
+			_ = self.refuse(span, "L0708", source.say("the fields of `", self.program.type_name(of), "` are declared in another package, so they cannot be ", action));
+			self.reports.note(span, "bind the whole value and select its fields by name; that package may reorder them");
+			return .err({});
+		}
 		return .ok(named);
 	}
 
@@ -122,10 +127,14 @@ impl Checker {
 		span := self.here.body.node(value).span;
 		gap := self.program.gap_in(held);
 		if (gap != program.Name_Id(0)) { return .err(self.depends(gap)); }
-		self.copies(held);
-		if (self.program.build.copy_cost != .none && (self.program.clone_may_allocate(held) || self.costs(held))) {
-			return .err(self.lacks(span, "the warning of a field that is copied"));
+		if (self.program.is_only_moved(held)) {
+			return .err(self.refuse(span, "L0503", source.say(
+				"field `", self.program.name_of(field), "` is `", self.program.type_name(held), "`, which is move-only, so this destructure cannot copy it; write `move(...)` to transfer ownership instead",
+			)));
 		}
+		self.copies(held);
+		// A scalar's size is never the point.
+		if (self.program.is_managed(held) || self.program.is_aggregate(held)) { self.note_cost(program.Node_Id(0), value, held, site, self.program.symbol(field).name); }
 		return;
 	}
 }

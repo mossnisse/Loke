@@ -84,7 +84,7 @@ impl Checker {
 			symbol := self.lookup(span, .Type) or_return;
 			return self.type_called(span, symbol);
 		case .selector(operand, member):
-			alias := self.package_at(operand) or_else return .err(self.lacks(span, "an associated type"));
+			alias := self.package_at(operand) or_else return self.associated_type(span, operand, member);
 			symbol := self.member_of_package(span, alias, member) or_return;
 			name := self.text(member);
 			switch (self.settled(symbol, span) or_return) {
@@ -124,10 +124,8 @@ impl Checker {
 				if (self.has_reported(reported)) { _ = self.lacks(span, UNORDERED); }
 			}
 			keys, values := found or_return, self.written_type(value) or_return;
-			if (!self.program.is_key(keys)) { return .err(self.lacks(span, "a map with such a key")); }
-			made := self.shaped(span, .map({keys, values})) or_return;
-			if (!self.is_plain_key(keys)) { self.program.leave_map(made, "a value with a map of such keys"); }
-			return made;
+			if (!self.program.is_key(keys) || self.program.is_only_moved(keys)) { return .err(self.lacks(span, "a map with such a key")); }
+			return self.shaped(span, .map({keys, values}));
 		case .distinct(of):
 			// Each that is written in place is another type.
 			held := self.wrapped(span, of) or_return;
@@ -235,20 +233,6 @@ impl Checker {
 		case:
 		}
 		return .err(self.refuse(span, code, source.say(what, " must be a constant integer")));
-	}
-
-	// Whether it is known here too how such keys are compared and copied.
-	is_plain_key :: proc(self: ^, id: program.Type_Id) -> bool {
-		switch (self.program.type(id)) {
-		case .basic(basic):
-			switch (basic.class) {
-			case .Bool, .Integer, .Rune, .Raw_Pointer, .String, .String_View: return true;
-			case:                                                             return false;
-			}
-		case .enum(known):     return !known.traits.operated;
-		case .distinct(known): return !known.traits.operated && self.is_plain_key(known.element);
-		case:                  return false;
-		}
 	}
 
 	// A borrowed interface value. That the interface may have one is only known of those that the
@@ -441,11 +425,10 @@ impl Checker {
 	denoted :: proc(self: ^, meaning: program.Meaning) -> program.Type_Id {
 		switch (meaning) {
 		case .type(known): return known;
+		// One of a `typeid` is a value.
 		case .constant(known):
-			switch (self.program.values[int(known.value)]) {
-			case .type(alias): return alias;
-			case:              return program.Type_Id(0);
-			}
+			if (known.type != program.TYPE) { return program.Type_Id(0); }
+			return self.program.values[int(known.value)].as(.type) or_else program.Type_Id(0);
 		case: return program.Type_Id(0);
 		}
 	}
@@ -474,8 +457,8 @@ impl Checker {
 		return program.Symbol_Id(0);
 	}
 
-	// What the name `id`, or the name of another package, stands for, or none for other syntax and
-	// for a package.
+	// What the name `id`, or that of another package or of what a type is given, stands for, or none for
+	// other syntax and for a package.
 	named :: proc(self: inout, id: syntax.Expr_Id) -> Option(program.Symbol_Id) {
 		switch (self.tree().expr(id)) {
 		case .name:
@@ -483,9 +466,14 @@ impl Checker {
 			found := self.found(self.tree().expr_span(id));
 			return .some(found) if found != program.Symbol_Id(0) else .none;
 		case .selector(operand, member):
-			alias := self.package_at(operand) or_return;
-			found := self.in_package(alias, member);
-			return .some(found) if self.is_exported(found) else .none;
+			found := program.Symbol_Id(0);
+			if (case .some(alias) = self.package_at(operand)) {
+				found = self.in_package(alias, member);
+				return .some(found) if self.is_exported(found) else .none;
+			}
+			owner, name := self.type_behind(operand), self.name(member);
+			if (owner != program.Type_Id(0)) { found = self.member_of(owner, name); }
+			return .some(found) if found != program.Symbol_Id(0) else .none;
 		case: return .none;
 		}
 	}
@@ -539,7 +527,7 @@ impl Checker {
 		foreach (variant, at in variants.indexed()) {
 			waits = !(self.can_hold(variant.type) or_return) || waits;
 			span := syntax.part(self.tree().variants[:], definition.members)[at].name;
-			members.append(self.program.add_symbol({name = variant.name, span = span, package = self.here.package, meaning = .field({variant.type, u32(at), false})}));
+			members.append(self.program.add_symbol({name = variant.name, span = span, package = self.here.package, meaning = .field({variant.type, u32(at), false, true})}));
 		}
 		self.note_designated(owner, variants[:]) or_return;
 		self.program.list_members(owner, members[:]);
@@ -551,11 +539,14 @@ impl Checker {
 		fields: [dynamic]program.Symbol_Id = {};
 		seen: map[program.Name_Id]bool = {};
 		waits, refused := false, false;
+		// Nothing imports a `package main`.
+		by_default := self.text(self.tree().package_name) == "main" || visibility(self.tree(), self.sources, self.tree().attributes, false).public;
 		foreach (at in 0 ..< int(written.count)) {
 			group := syntax.part(self.tree().fields[:], written)[at];
 			held := or_refused(self.written_type(group.type), inout refused);
 			if (!refused) { waits = !(self.can_hold(held) or_return) || waits; }
 			required := self.tree().has_attribute(self.sources, group.attributes, "required");
+			public := visibility(self.tree(), self.sources, group.attributes, by_default).public;
 			foreach (index in 0 ..< int(group.names.count)) {
 				span := self.tree().names(group.names)[index];
 				name := program.Name_Id(0);
@@ -569,7 +560,8 @@ impl Checker {
 					seen[name] = true;
 				}
 				fields.append(self.program.add_symbol({
-					name = name, span = span, package = self.here.package, meaning = .field({held, u32(fields.len()), required}),
+					name = name, span = span, package = self.here.package,
+					meaning = .field({held, u32(fields.len()), required, public && name != program.Name_Id(0)}),
 				}));
 			}
 		}
@@ -682,7 +674,8 @@ impl Checker {
 		traits := self.traits_of(owner);
 		traits.packed = tree.has_attribute(self.sources, attributes, "packed");
 		traits.required = tree.has_attribute(self.sources, attributes, "require_results");
-		if (tree.has_attribute(self.sources, attributes, "move_only")) { self.program.leave_lifecycle(owner, "a type that is only moved"); }
+		traits.only_moved = tree.has_attribute(self.sources, attributes, "move_only");
+		traits.positional = tree.has_attribute(self.sources, attributes, "positional");
 		if (tree.has_attribute(self.sources, attributes, "fieldwise_copy")) { self.leave_unchecked("whether a record may be copied field by field"); }
 		if (tree.has_attribute(self.sources, attributes, "thread_affine") || tree.has_attribute(self.sources, attributes, "wakes_on_drop")) {
 			self.program.leave_lifecycle(owner, "a type that threads matter to");
@@ -773,6 +766,7 @@ impl Checker {
 	settle_enum :: proc(self: inout, id: program.Symbol_Id, span: source.Span, backing: syntax.Expr_Id, written: syntax.Range) -> Status(Refused) {
 		made := self.declared_type(.Enum, id);
 		self.here.body = program.new_body(id, self.tree().stmt_span(self.sites[id].statement));
+		self.note_traits(made) or_return;
 		holds := program.INT;
 		if (backing != syntax.Expr_Id(0)) {
 			traits := self.traits_of(made);
@@ -841,6 +835,7 @@ impl Checker {
 			if (written.fits(int(bits), signed)) { return written.clone(); }
 			return .err(self.refuse(span, "L0352", source.say(written.to_text(), " is not representable by `", self.program.type_name(holds), "`")));
 		}
+		if (self.is_refused(value)) { return .err({}); }
 		return .err(self.refuse(span, "L0380", "an enum member's value must be a constant integer"));
 	}
 

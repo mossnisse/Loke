@@ -1,0 +1,83 @@
+@(public)
+package check;
+
+import "../program";
+import "../source";
+import "../syntax";
+
+// What the language gives to every enum and every union by a name (design.md "Integer conversion",
+// "Iterating an enumeration", "Inspecting a union").
+
+impl Checker {
+	/// The call of `E.from_int` or `E.values` for the enum `owner`, or none where `called` is another name.
+	@(private)
+	of_enum :: proc(self: inout, node: program.Node, called: string, owner: program.Type_Id, written: []Written) -> Option(Checked(program.Node_Id)) {
+		if (!self.program.is_enum(owner)) { return .none; }
+		if (called != "from_int" && called != "values") { return .none; }
+		// Those of one in its own definition are not known yet.
+		if (!(self.program.nominal(self.program.underlying(owner)) or_else {}).settled) {
+			return .some(.err(self.refuse(node.span, "L0324", source.say("constant initialisation cycle involving `", self.program.type_name(owner), "`"))));
+		}
+		switch (called) {
+		case "from_int": return .some(self.member_from(node, owner, written));
+		case "values":   return .some(self.all_members(node, owner, written.len()));
+		case:            return .none;
+		}
+	}
+
+	@(private)
+	member_from :: proc(self: inout, node: program.Node, owner: program.Type_Id, written: []Written) -> Checked(program.Node_Id) {
+		name := source.say("`", self.program.type_name(owner), ".from_int` takes ");
+		if (written.len() != 1 || written[0].name != program.Name_Id(0) || written[0].mode != .Value) {
+			return .err(self.refuse(node.span, "L0410", source.say(name, "exactly one plain integer argument")));
+		}
+		own := self.program.underlying(owner);
+		backing := (self.program.type(own).as(.enum) or_else {}).element;
+		of := self.expression(written[0].value, backing) or_return;
+		given := self.here.body.node(of).type;
+		if (self.program.is_unfixed(given)) { of = self.materialized(of, backing) or_return; }
+		known := self.here.body.node(of);
+		if (!self.program.is_integer(known.type)) {
+			return .err(self.refuse(self.tree().expr_span(written[0].value), "L0410", source.say(name, "an integer, found `", self.program.type_name(given), "`")));
+		}
+		made := self.option_of(owner, node.span) or_return;
+		value := program.Value_Id(0);
+		if (known.value != program.Value_Id(0) && !self.is_refused(known.value)) {
+			shape := self.fallible(made) or_else {success = 0, failure = 0};
+			value = self.program.add_value(.variant({shape.success, known.value}) if self.program.member_with(own, known.value) != .none
+				else .variant({shape.failure, program.Value_Id(0)}));
+		}
+		return self.add(node, made, .from_int({owner, of}), value);
+	}
+
+	@(private)
+	all_members :: proc(self: inout, node: program.Node, owner: program.Type_Id, count: int) -> Checked(program.Node_Id) {
+		if (count != 0) { return .err(self.refuse(node.span, "L0460", source.say("`", self.program.type_name(owner), ".values` takes no arguments"))); }
+		values: [dynamic]program.Value_Id = {};
+		foreach (member in self.program.members(self.program.underlying(owner))) {
+			if (case .constant(known) = self.program.symbol(member).meaning) { values.append(known.value); }
+		}
+		made := self.program.shaped(.array({owner, u64(values.len())}));
+		listed := program.listed(inout self.program.value_lists, values[:]);
+		value := self.program.add_value(.aggregate(listed));
+		return self.add(node, made, .literal, value);
+	}
+
+	/// `of.as(.name)`, a copy of what the union has where it is that variant.
+	@(private)
+	inspected :: proc(self: inout, node: program.Node, of: program.Node_Id, written: []Written) -> Checked(program.Node_Id) {
+		held := self.here.body.node(of).type;
+		plain := written.len() == 1 && written[0].name == program.Name_Id(0) && written[0].mode == .Value;
+		operand, member := self.tree().expr(written[0].value if plain else syntax.Expr_Id(0)).as(.selector) or_else {operand = syntax.Expr_Id(0), member = {}};
+		if (operand != syntax.Expr_Id(0) || !member.is_some()) { return .err(self.refuse(node.span, "L0425", "`as` on a union names one variant as `.name`")); }
+		named := self.tree().expr_span(written[0].value);
+		index := self.variant_at(held, member) or_else return .err(self.refuse_variant(named, held, member));
+		carried := self.value_of_payload(self.payload_of(held, u32(index)));
+		if (self.program.is_only_moved(carried)) {
+			return .err(self.refuse(node.span, "L0503", source.say("`", self.program.type_name(carried), "` is move-only, so `as` cannot copy it out of the union; use a `switch`")));
+		}
+		self.copies(carried);
+		made := self.option_of(carried, node.span) or_return;
+		return self.add(node, made, .as({of, u32(index), named}));
+	}
+}

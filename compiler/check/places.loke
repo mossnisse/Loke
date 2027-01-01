@@ -1,0 +1,243 @@
+@(public)
+package check;
+
+import "../program";
+import "../source";
+import "../syntax";
+import "core:strings";
+
+// What may be done with a place, and why one may not be written (design.md "Variable
+// declarations", "Assignment statements").
+
+/// Why a place may not be written, which its error says.
+@(private)
+Bar :: enum { None, Value, Constant, Parameter, Read_Only, Element, Payload, Pointer, Slice, Temporary }
+
+/// Whether something is in storage that a pointer may lead to, and whether that may be written.
+@(private)
+Access :: struct { addressable, assignable: bool, bar: Bar }
+
+@(private)
+WRITABLE :: Access{true, true, .None};
+
+@(private)
+LITERAL :: Access{true, false, .Temporary};
+
+impl Checker {
+	/// Whether `id` is somewhere, so that using it as a value copies it.
+	is_place :: proc(self: ^, id: program.Node_Id) -> bool {
+		switch (self.here.body.node(id).form) {
+		case .field, .entry, .element, .dereference: return true;
+		case .weaken(of): return self.is_place(of);
+		case .symbol(symbol):
+			switch (self.program.symbol(symbol).meaning) {
+			case .variable, .parameter, .binding: return true;
+			case:                                 return false;
+			}
+		case: return self.here.body.gives_place(&self.program, self.here.body.node(id));
+		}
+	}
+
+	is_addressable :: proc(self: ^, id: program.Node_Id) -> bool { return self.access(id).addressable; }
+	is_assignable :: proc(self: ^, id: program.Node_Id) -> bool { return self.access(id).assignable; }
+
+	access :: proc(self: ^, id: program.Node_Id) -> Access {
+		node := self.here.body.node(id);
+		switch (node.form) {
+		case .weaken(of):       return self.access(of);
+		case .convert(of):      return self.access(of);
+		case .symbol(symbol):   return self.access_of_name(symbol);
+		case .field(selected):  return self.part_access(selected.of, node);
+		// What an owner holds elsewhere may be written where the owner may.
+		case .entry(found):     return self.owned_access(found.of);
+		case .element(found):
+			switch (self.program.type(self.program.underlying(self.here.body.node(found.of).type))) {
+			case .slice(mutable, _): return WRITABLE if mutable else {true, false, .Slice};
+			case .dynamic_array:     return self.owned_access(found.of);
+			case .c_pointer:         return WRITABLE;
+			case:                    return self.part_access(found.of, node);
+			}
+		case .dereference(reached):
+			if (case .pointer(mutable, _) = self.program.type(self.program.underlying(self.here.body.node(reached.of).type))) { return WRITABLE if mutable else {true, false, .Pointer}; }
+			return self.owned_access(reached.of);
+		// A literal lasts as long as the statement, but for a slice, which views one that does.
+		case .record, .entries: return LITERAL;
+		case .sequence:         return LITERAL if self.program.type(self.program.underlying(node.type)).as(.slice) == .none else {false, false, .Temporary};
+		case .literal:          return LITERAL if self.tree().expr(node.syntax).as(.composite) != .none else {false, false, .Value};
+		case .slice:            return {false, false, .Temporary};
+		case .construct: return {false, false, .Constant if node.value != program.Value_Id(0) else .Value};
+		case:            return WRITABLE if self.here.body.gives_place(&self.program, node) else {false, false, .Value};
+		}
+	}
+
+	@(private)
+	access_of_name :: proc(self: ^, symbol: program.Symbol_Id) -> Access {
+		switch (self.program.symbol(symbol).meaning) {
+		case .variable:         return WRITABLE;
+		case .parameter(known):
+			if (known.mode == .Inout || known.mode == .Move) { return WRITABLE; }
+			return {true, false, .Parameter};
+		case .binding(known):
+			switch (known.how) {
+			case .Element_Place, .Payload_Place, .Owned: return WRITABLE;
+			case .Element:       return {true, false, .Element};
+			case .Payload:       return {true, false, .Payload};
+			}
+		case .constant: return {false, false, .Constant};
+		case:           return {false, false, .Value};
+		}
+	}
+
+	// A part of the value `of`, which a constant one has as a constant where it is known which.
+	@(private)
+	part_access :: proc(self: ^, of: program.Node_Id, part: program.Node) -> Access {
+		access := self.access(of);
+		if (part.value != program.Value_Id(0)) { access.bar = .Constant; } else if (access.bar == .Constant) { access.bar = .Read_Only; }
+		return access;
+	}
+
+	@(private)
+	owned_access :: proc(self: ^, owner: program.Node_Id) -> Access {
+		access := self.access(owner);
+		access.addressable = true;
+		return access;
+	}
+
+	// Whether `id`, which is `&place`, might have been `&mut place`.
+	@(private)
+	may_borrow_to_write :: proc(self: ^, id: program.Node_Id) -> bool {
+		if (case .address(borrowed) = self.here.body.node(id).form) { return self.is_assignable(borrowed.of); }
+		return false;
+	}
+
+	/// Says why `id` may not be written, which it was to be as `what` says.
+	refuse_write :: proc(self: inout, id: program.Node_Id, what: string_view) -> Refused { return self.refuse_write_of(self.here.body.node(id), self.access(id).bar, what); }
+
+	/// The same of what `node` is to be, for the reason `bar`.
+	refuse_write_of :: proc(self: inout, node: program.Node, bar: Bar, what: string_view) -> Refused {
+		text := self.text(node.span).copy();
+		switch (bar) {
+		case .Constant:
+			refused := self.refuse(node.span, "L0358", source.say("a constant cannot be ", what));
+			if (case .symbol(named) = node.form) {
+				symbol := self.program.symbol(named);
+				if (symbol.meaning.as(.constant) != .none && symbol.package == self.here.package) {
+					name := self.program.names.text(symbol.name);
+					self.reports.note(symbol.span, source.say("`::` declares `", name, "` a constant here; a variable is declared by `", name, " := value;`"));
+				}
+			}
+			return refused;
+		case .Parameter:
+			refused := self.refuse(node.span, "L0358", source.say("a value parameter is immutable and cannot be ", what));
+			self.reports.note({}, "a method that changes the value it is called on declares `self: inout`" if text == "self" || strings.starts_with(text, "self.")
+				else "copy it into a variable to change the copy, or declare it `inout` to change the caller's");
+			return refused;
+		case .Element: return self.refuse(node.span, "L0358", source.say(
+			"a `foreach` binding names the element read-only and cannot be ", what, "; bind it with `&mut` for mutable traversal",
+		));
+		case .Payload: return self.refuse(node.span, "L0358", source.say(
+			"a case binding names storage the subject still owns and cannot be ", what, "; bind it with `&mut` for a mutable payload",
+		));
+		case .Read_Only: return self.refuse(node.span, "L0478", source.say("this is read-only storage and cannot be ", what));
+		case .Pointer: return self.refuse(node.span, "L0640", source.say(
+			"this place is reached through a read-only `^T` and cannot be ", what, "; borrow it with `&mut` for a `^mut T`",
+		));
+		case .Slice: return self.refuse(node.span, "L0478", source.say(
+			"this is an element of a read-only `[]T` and cannot be ", what, "; writing through a slice takes a `[]mut T`, which `a[mut lo:hi]` makes",
+		));
+		case .Temporary: return self.refuse(node.span, "L0359", source.say("a temporary value cannot be ", what));
+		case .Value, .None:
+			named := "this expression";
+			if (case .type(denoted) = self.program.values[int(node.value)]) { named = source.say("the type `", self.program.type_name(denoted), "`"); }
+			if (case .symbol(symbol) = node.form) {
+				if (self.program.symbol(symbol).meaning.as(.procedure) != .none) { named = source.say("the procedure `", self.program.name_of(symbol), "`"); }
+			}
+			return self.refuse(node.span, "L0359", source.say(named, " cannot be ", what));
+		}
+	}
+
+	// Refuses `what` in a file that does not import `core:unsafe` (design.md "The `unsafe` package").
+	@(private)
+	requires_unsafe :: proc(self: inout, span: source.Span, what: string_view) -> Status(Refused) {
+		known := self.program.package(self.here.package);
+		if (strings.starts_with(known.key, "base:")) { return; }
+		foreach (edge in known.imports) { if (edge.span.file == span.file && self.program.package(edge.target).key == "core:unsafe") { return; } }
+		return .err(self.refuse(span, "L0706", source.say(what, " is unchecked, so this file must import `core:unsafe`")));
+	}
+
+	// ------------------------------------------------------- addresses --
+
+	address :: proc(self: inout, node: program.Node, mutable: bool, operand: syntax.Expr_Id, expected: program.Type_Id) -> Checked(program.Node_Id) {
+		wanted := (self.program.type(self.program.underlying(expected)).as(.pointer) or_else {mutable = false, to = program.Type_Id(0)}).to;
+		of := self.expression(operand, wanted, .Place) or_return;
+		if (self.is_typeless(of)) { return .err({}); }
+		sign := sign_at(node.span, node.span.lo, .Amp);
+		known := self.here.body.node(of);
+		if (!self.is_addressable(of) && known.value != program.Value_Id(0) && self.program.is_unfixed(known.type)) {
+			held := wanted if wanted != program.Type_Id(0) else self.program.default_type(known.type);
+			if (held != program.Type_Id(0)) { of = self.materialized(of, held) or_return; }
+		}
+		// A named constant has storage that is only read (design.md "Materialization").
+		if (!self.is_addressable(of) && !self.is_of_named_constant(of)) {
+			return .err(self.refuse(sign, "L0357", source.say("`", "&mut" if mutable else "&", "` needs an addressable operand")));
+		}
+		if (mutable && !self.is_assignable(of)) { return .err(self.refuse_write(of, "borrowed with `&mut`")); }
+		if (self.refuse_packed(of, sign, "take the address of")) { return .err({}); }
+		made := self.program.shaped(.pointer({mutable, self.here.body.node(of).type}));
+		return self.add(node, made, .address({mutable, of}));
+	}
+
+	/// Whether `id` is a constant with a name, or a part of one, which has storage where something
+	/// leads to it.
+	is_of_named_constant :: proc(self: inout, id: program.Node_Id) -> bool {
+		at := id;
+		for (;;) {
+			node := self.here.body.node(at);
+			switch (node.form) {
+			case .symbol(symbol):
+				if (self.program.symbol(symbol).meaning.as(.constant) == .none) { return false; }
+				// What holds a type is there only while this compiler runs.
+				return node.type != program.UNFIXED_NIL && !self.program.holds_type(node.type);
+			case .field(selected): at = selected.of;
+			case .element(found):  at = found.of;
+			case .convert(of):     at = of;
+			case .weaken(of):      at = of;
+			case:                  return false;
+			}
+		}
+	}
+
+	// Whether `id` may be lent to be written to.
+	@(private)
+	is_lendable :: proc(self: ^, id: program.Node_Id) -> bool { return self.packed_field(id) == "" && self.is_assignable(id); }
+
+	/// Refuses what `done` says of `id` at `span` where that is reached through a packed record, whose
+	/// fields may be misaligned (design.md "`@(packed)`").
+	refuse_packed :: proc(self: inout, id: program.Node_Id, span: source.Span, done: string_view) -> bool {
+		field := self.packed_field(id);
+		if (field != "") { _ = self.refuse(span, "L0614", source.say("cannot ", done, " `", field, "`: it is reached through a packed struct")); }
+		return field != "";
+	}
+
+	@(private)
+	packed_field :: proc(self: ^, id: program.Node_Id) -> string {
+		at := id;
+		for (;;) {
+			node := self.here.body.node(self.here.body.bare(at));
+			switch (node.form) {
+			case .element(found):
+				switch (self.program.type(self.program.underlying(self.here.body.node(found.of).type))) {
+				case .array, .simd: at = found.of;
+				case:               return "";
+				}
+			case .field(selected):
+				of := self.here.body.node(selected.of);
+				if ((self.program.nominal(self.program.underlying(of.type)) or_else {}).traits.packed) { return self.program.name_of(selected.field).copy(); }
+				// What a pointer leads to is storage of its own.
+				if (of.form.as(.dereference) != .none) { return ""; }
+				at = selected.of;
+			case: return "";
+			}
+		}
+	}
+}
