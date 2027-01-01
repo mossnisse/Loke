@@ -326,15 +326,9 @@ impl Checker {
 		// Types and signatures come before values, so that a cycle through both is found in the latter. Those
 		// that other packages asked for are settled.
 		foreach (symbol in declared) { if (self.defines(symbol)) { _ = self.known(symbol, self.program.symbol(symbol).span); } }
-		foreach (symbol in declared) {
-			if (symbol == program.Symbol_Id(0)) { continue; }
-			_ = self.known(symbol, self.program.symbol(symbol).span);
-			self.check_test(symbol);
-			self.check_reserved(symbol);
-			self.check_keys_of(symbol);
-			self.check_written_type(symbol);
-			self.check_body(symbol);
-		}
+		// The assertions come last, which says who asks first for an evaluation that fails.
+		foreach (symbol in declared) { if (!self.asserts(symbol)) { self.check_declared(symbol); } }
+		foreach (symbol in declared) { if (self.asserts(symbol)) { self.check_declared(symbol); } }
 		foreach (symbol in declared) {
 			self.mark_missing_body(symbol, self.program.gap_of(symbol));
 		}
@@ -343,6 +337,20 @@ impl Checker {
 		self.answer_later();
 		self.leave_odd_keys();
 		self.expose(id);
+	}
+
+	@(private)
+	asserts :: proc(self: ^, id: program.Symbol_Id) -> bool { return self.program.symbol(id).place == .assertion; }
+
+	@(private)
+	check_declared :: proc(self: inout, id: program.Symbol_Id) {
+		if (id == program.Symbol_Id(0)) { return; }
+		_ = self.known(id, self.program.symbol(id).span);
+		self.check_test(id);
+		self.check_reserved(id);
+		self.check_keys_of(id);
+		self.check_written_type(id);
+		self.check_body(id);
 	}
 
 	// Whether the declaration `id` is of a type, a procedure, or what else has more to it than a value.

@@ -1440,6 +1440,8 @@ checklist.
   `+5`, or `_`, which no document mentioned.
 - A constant that was refused is not reported again (`L0341`) wherever its value is read, where the condition
   of a `when` at file scope asked for it, or where a `foreach` that runs at compile time goes over it.
+- `foreach (, b in pairs)`, which lacks its first name, is no longer also reported at the first line of
+  `base/runtime/runtime.loke`, as a value that cannot be taken apart (`L0459`).
 - A foreign file that is named both by a relative and by an absolute path is linked once, as
   [Foreign system](docs/design.md#foreign-system) says. An assembly source named so was assembled twice, and the
   link failed with its names defined twice.

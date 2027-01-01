@@ -1,0 +1,8 @@
+L0397
+@8:46
+signed overflow: the result 9223372036854775816 does not fit `int`
+a constant initialiser is required at compile time
+in `overflows`, called here
+in `twice`, called here
+a `static_assert` condition is required at compile time
+in `overflows`, called here

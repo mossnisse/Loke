@@ -100,7 +100,10 @@ impl Machine {
 	// The constant that `node` is, which takes the step of that.
 	constant :: proc(self: inout, node: program.Node) -> Run(Held) {
 		// One with an error has had it reported.
-		if (self.known().value(node.value)^.as(.refused) != .none) { return .err(self.lacks(node.span, "")); }
+		if (self.known().value(node.value)^.as(.refused) != .none) {
+			// A statement with an error may fail before the run reaches it.
+			return .err(self.lacks(node.span, "a call at compile time that runs what has an error" if node.type == program.VOID else ""));
+		}
 		return self.storage.constant(self.known(), node.value, node.type);
 	}
 

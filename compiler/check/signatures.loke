@@ -395,7 +395,6 @@ impl Checker {
 		return self.fixed(node) if wanted == program.Type_Id(0) else self.value_into(node, wanted, .Pass);
 	}
 
-
 	// design.md "Procedure result contracts".
 	needs_contract :: proc(self: ^, id: program.Type_Id, lent: bool) -> bool {
 		if (id == program.Type_Id(0)) { return false; }

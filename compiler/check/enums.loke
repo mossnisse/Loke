@@ -17,7 +17,8 @@ impl Checker {
 			traits := self.traits_of(made);
 			traits.backed = true;
 			self.program.note_traits(made, traits);
-			holds = self.type_of_declaration(backing) or_return;
+			if (case .ok(named) = self.type_of_declaration(backing)) { holds = named; }
+			if (self.lacking != program.Name_Id(0)) { return .err({}); }
 			if (!self.program.is_class(self.program.underlying(holds), .Integer)) {
 				_ = self.refuse(self.tree().expr_span(backing), "L0380", "an enum's backing type must be an integer type");
 				holds = program.INT;

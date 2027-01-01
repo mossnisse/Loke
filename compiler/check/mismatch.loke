@@ -348,7 +348,7 @@ impl Checker {
 				break;
 			}
 		}
-		self.reports.note({}, source.say("`core:math` has the remainder of an `", self.program.type_name(of), "` division: `", alias, "." , "mod" if of == program.F64 else "mod_f32", "(a, b)`"));
+		self.reports.note({}, source.say("`core:math` has the remainder of an `", self.program.type_name(of), "` division: `", alias, ".", "mod" if of == program.F64 else "mod_f32", "(a, b)`"));
 	}
 
 	// How a type that is declared here gets an operator that it lacks.

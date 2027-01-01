@@ -391,6 +391,10 @@ check_foreach_pattern :: proc(
 		}
 		return bind_pattern_leaf(k, s, binding, logical, item, desc, packed)
 	}
+	// The parser reported a name that is missing, which has no place to report at.
+	if bindings[0].name.text == "" && len(bindings[0].group) == 0 {
+		return false
+	}
 	fields, eligible := destructure_fields(
 		k, logical, len(bindings), bindings[0].name.span, "L0459", "bound by a `foreach`",
 	)

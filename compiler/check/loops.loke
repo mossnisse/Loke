@@ -205,7 +205,6 @@ impl Checker {
 		}
 	}
 
-
 	@(private)
 	pair :: proc(self: inout, first: string_view, one: program.Type_Id, second: string_view, other: program.Type_Id) -> program.Type_Id {
 		members: [2]program.Member = {{name = self.program.names.intern(first), type = one}, {name = self.program.names.intern(second), type = other}};
@@ -248,6 +247,8 @@ impl Checker {
 			if (first.group.count > 0) { return self.bind_names(first.group, held, yield, projects, inout leaves, path, false); }
 			return self.bind_leaf(first, held, yield, projects, inout leaves, path);
 		}
+		// A syntax error, which has no place to report at.
+		if (!first.span.is_some()) { return .err({}); }
 		record := self.program.type(self.program.underlying(held)).as(.struct) != .none;
 		fields := self.fields_of(held, first.span, int(bindings.count), "L0459", "bound by a `foreach`");
 		if (fields.as(.err) != .none && outermost && bindings.count == 2 && !record && self.lacking == program.Name_Id(0)) {

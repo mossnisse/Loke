@@ -80,6 +80,7 @@ impl Checker {
 			// `lokec` says these as of a value.
 			case .template: return .err(self.refuse(span, "L0431", source.say("`", name, "` is generic and needs its arguments; an uninstantiated generic is not a value")));
 			case .group:    return .err(self.refuse(span, "L0396", source.say("`", name, "` is a procedure group and can only be called")));
+			case .builtin:  return .err(self.refuse(span, "L0316", source.say("`", name, "` is a built-in procedure and must be called")));
 			case:
 			}
 			made := self.type_called(span, symbol) or_return;
@@ -184,7 +185,6 @@ impl Checker {
 	refuse_as_type :: proc(self: inout, span: source.Span, what: string) -> Refused {
 		return self.refuse(span, "L0306", source.say("`", self.text(span), "` is ", what, ", not a type"));
 	}
-
 
 	composed :: proc(self: inout, span: source.Span, made: program.Type_Id) -> program.Type_Id {
 		self.mention(span, made, program.Symbol_Id(0));

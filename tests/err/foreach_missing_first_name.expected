@@ -1,0 +1,7 @@
+L0247
+@5:11
+expected a binding name
+L0459
+@6:11
+`int` is not a record, so it cannot fill 2 bindings
+a loop never invents an index; iterate `source.indexed()` to receive one
