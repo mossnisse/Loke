@@ -1,0 +1,128 @@
+@(public)
+package check;
+
+import "../number";
+import "../program";
+import "../source";
+import "../syntax";
+
+// What a program asks of its own source and of its build: `source_location`, `caller_location`, and
+// `build_config` (design.md "Built-in procedures").
+
+impl Checker {
+	// `source_location` and `caller_location`, of which the second is that of a call where it is a
+	// default.
+	location :: proc(self: inout, call: Supplied_Call, written: []Written) -> Checked(program.Node_Id) {
+		self.takes_plain(written) or_return;
+		symbol := self.program.of_runtime("Source_Code_Location");
+		if (symbol == program.Symbol_Id(0)) { return .err(self.lacks(call.node.span, "a location without its type")); }
+		meaning := self.settled(symbol, call.node.span) or_return;
+		held := self.denoted(meaning);
+		span, within := call.node.span, self.procedure_here();
+		if (written.len() > 0) {
+			if (call.which == .Caller_Location) { return .err(self.refuse(span, "L0573", source.say("`caller_location` takes no arguments, found ", written.len()))); }
+			if (written.len() > 1) { return .err(self.refuse(span, "L0573", source.say("`source_location` takes at most one name, found ", written.len()))); }
+			declared := self.named_entity(written[0].value) or_return;
+			known := self.program.symbol(declared);
+			span = known.span;
+			switch (known.meaning) {
+			case .procedure, .group: within = self.program.names.text(known.name).copy();
+			case .variable:          if (known.place == .file) { within = ""; }
+			case:
+			}
+		}
+		value := self.location_of_source(held, span, within);
+		return self.supplied(call, {}, held, value);
+	}
+
+	// What the procedure is called whose body is the one here, or "".
+	procedure_here :: proc(self: ^) -> string {
+		procedure := self.program.symbol(self.here.body.owner);
+		return self.program.names.text(procedure.name).copy() if procedure.meaning.as(.procedure) != .none else "";
+	}
+
+	// The constant of type `held` that says where `span` is, in the procedure called `within`.
+	location_of_source :: proc(self: inout, held: program.Type_Id, span: source.Span, within: string) -> program.Value_Id {
+		file := self.sources.get(span.file);
+		line := file.line_of(span.lo);
+		column := int(span.lo) - file.line_start(line);
+		parts: [dynamic]program.Value_Id = {};
+		parts.append(self.program.add_value(.text(file.path.copy())));
+		parts.append(self.program.add_value(.text(within.copy())));
+		foreach (count in [2]int{line + 1, column + 1}) { parts.append(self.program.add_value(.integer(number.Integer.from_i64(i64(count))))); }
+		listed := program.listed(inout self.program.value_lists, parts[:]);
+		return self.program.add_value(.aggregate(listed));
+	}
+
+	// The variable or the procedure that `id` names.
+	@(private)
+	named_entity :: proc(self: inout, id: syntax.Expr_Id) -> Checked(program.Symbol_Id) {
+		span := self.tree().expr_span(id);
+		symbol := self.named(id) or_else program.Symbol_Id(0);
+		if (case .selector(operand, _) = self.tree().expr(id)) {
+			if (case .some(alias) = self.package_at(operand)) { self.mention(self.tree().expr_span(operand), program.VOID, alias); }
+		}
+		if (symbol != program.Symbol_Id(0)) {
+			switch (self.known(symbol, span) or_return) {
+			case .procedure, .group, .template, .variable, .parameter, .binding:
+				if (self.program.symbol(symbol).marked && self.is_test(symbol)) { return .err(self.refuse_test(symbol, span)); }
+				return symbol;
+			case .refused: return .err(self.lacks(span, "where a name with an error is declared"));
+			case:
+			}
+		}
+		return .err(self.refuse(span, "L0573", "`source_location` takes the name of a variable or a procedure"));
+	}
+
+	// `build_config(NAME, default)`, whose name is no value (design.md "Build constants").
+	configured :: proc(self: inout, call: Supplied_Call, written: []Written) -> Checked(program.Node_Id) {
+		span := call.node.span;
+		if (written.len() != 2) { return .err(self.refuse(span, "L0388", "`build_config` takes a name and a default value")); }
+		self.takes_plain(written) or_return;
+		named, given := self.tree().expr_span(written[0].value), self.tree().expr_span(written[1].value);
+		if (self.tree().expr(written[0].value).as(.name) == .none) { return .err(self.refuse(named, "L0388", "`build_config` needs a name")); }
+		node := self.expression(written[1].value) or_return;
+		value := self.constant_of(node, "a `build_config` default") or_return;
+		self.here.body.keep_aside(node);
+		held := self.here.body.node(node).type;
+		kind := "";
+		switch (self.program.value(value)^) {
+		case .boolean: kind = "a boolean";
+		case .integer: if (!self.program.is_class(self.program.underlying(held), .Rune)) { kind = "an integer"; }
+		case .text:    kind = "a string";
+		case:
+		}
+		if (kind == "") { return .err(self.refuse(given, "L0388", "a `build_config` default must be a boolean, an integer, or a string")); }
+		name := self.text(named).copy();
+		if (case .some(defined) = self.program.build.defined(name)) {
+			found := "a boolean" if defined.as(.boolean) != .none else "an integer" if defined.as(.integer) != .none else "a string";
+			if (found != kind) { return .err(self.refuse(span, "L0388", source.say("`-define:", name, "` gives ", found, ", but this `build_config` defaults to ", kind))); }
+			value = self.defined_as(move(defined), held, name, span) or_return;
+		}
+		return self.supplied(call, {}, held, value);
+	}
+
+	// What `-define:` gave `name` as a value of type `held`.
+	@(private)
+	defined_as :: proc(self: inout, @(escape=stored) given: move program.Given, held: program.Type_Id, name: string, span: source.Span) -> Checked(program.Value_Id) {
+		switch (move(given)) {
+		case .boolean(known): return self.program.add_value(.boolean(known));
+		case .text(known):    return self.program.add_value(.text(known));
+		case .integer(known):
+			written := source.say("`-define:", name, "=", known.to_text(), "` ");
+			own := self.program.underlying(held);
+			element := own;
+			if (self.program.is_enum(held)) { element = (self.program.nominal(own) or_else {}).element; }
+			if (case .basic(basic) = self.program.type(element)) {
+				if (!basic.unfixed && !known.fits(int(basic.bits), basic.signed)) {
+					return .err(self.refuse(span, "L0388", source.say(written, "is not representable by `", self.program.type_name(held), "`")));
+				}
+			}
+			if (own != element) {
+				value := self.program.add_value(.integer(known.clone()));
+				if (self.program.member_with(own, value) == .none) { return .err(self.refuse(span, "L0388", source.say(written, "names no variant of `", self.program.type_name(held), "`"))); }
+			}
+			return self.program.add_value(.integer(known.clone()));
+		}
+	}
+}

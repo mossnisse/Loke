@@ -1,0 +1,237 @@
+@(public)
+package check;
+
+import "../number";
+import "../program";
+import "../source";
+import "../syntax";
+
+// The members that the compiler gives to `[dynamic]T`, `map[K]V`, and `[]mut T` (design.md "Dynamic
+// arrays", "Maps"; standard-library.md "Sorting slices").
+
+/// What a parameter of such a member is, or its result.
+@(private)
+Part :: enum {
+	Nothing, Count, Element, Elements, Key, Looked_Up, Maybe_Element, Maybe_Pointer, Maybe_Place, Place, Tried_Place, Status, Allocator, Halves,
+	/// What only traversals are ported of.
+	View,
+}
+
+@(private)
+Part_Called :: struct { name: string_view, part: Part }
+
+/// What is `optional` is 0 where it is left out.
+@(private)
+Supplied_Member :: struct { name: string_view, receiver: syntax.Parameter_Mode, first, second: Part_Called, result: Part, optional: bool }
+
+@(private)
+INDEX :: Part_Called{"index", .Count};
+@(private)
+NONE :: Part_Called{"", .Nothing};
+
+@(private)
+ARRAY_MEMBERS :: [?]Supplied_Member{
+	{"append",           .Inout,  {"elems", .Elements},     NONE,               .Nothing,       false},
+	{"try_append",       .Inout,  {"elems", .Elements},     NONE,               .Status,        false},
+	{"insert",           .Inout,  INDEX,                    {"elem", .Element}, .Nothing,       false},
+	{"try_insert",       .Inout,  INDEX,                    {"elem", .Element}, .Status,        false},
+	{"pop",              .Inout,  NONE,                     NONE,               .Maybe_Element, false},
+	{"remove",           .Inout,  INDEX,                    NONE,               .Element,       false},
+	{"remove_unordered", .Inout,  INDEX,                    NONE,               .Element,       false},
+	{"clear",            .Inout,  NONE,                     NONE,               .Nothing,       false},
+	{"resize",           .Inout,  {"count", .Count},        NONE,               .Nothing,       false},
+	{"try_resize",       .Inout,  {"count", .Count},        NONE,               .Status,        false},
+	{"reserve",          .Inout,  {"capacity", .Count},     NONE,               .Nothing,       false},
+	{"try_reserve",      .Inout,  {"capacity", .Count},     NONE,               .Status,        false},
+	{"shrink",           .Inout,  {"min_capacity", .Count}, NONE,               .Nothing,       true},
+	{"try_shrink",       .Inout,  {"min_capacity", .Count}, NONE,               .Status,        true},
+	{"sort",             .Inout,  NONE,                     NONE,               .Nothing,       false},
+	{"reverse_sort",     .Inout,  NONE,                     NONE,               .Nothing,       false},
+	{"swap",             .Inout,  {"left", .Count},         {"right", .Count},  .Nothing,       false},
+	{"allocator",        .Borrow, NONE,                     NONE,               .Allocator,     false},
+	{"cap",              .Borrow, NONE,                     NONE,               .Count,         false},
+};
+
+@(private)
+MAP_MEMBERS :: [?]Supplied_Member{
+	{"find",               .Borrow, {"key", .Looked_Up},      NONE,               .Maybe_Pointer, false},
+	{"find_mut",           .Inout,  {"key", .Looked_Up},      NONE,               .Maybe_Place,   false},
+	{"lookup_value",       .Borrow, {"key", .Looked_Up},      NONE,               .Maybe_Element, false},
+	{"find_or_insert",     .Inout,  {"key", .Key},            {"elem", .Element}, .Place,         false},
+	{"try_find_or_insert", .Inout,  {"key", .Key},            {"elem", .Element}, .Tried_Place,   false},
+	{"try_insert",         .Inout,  {"key", .Key},            {"elem", .Element}, .Status,        false},
+	{"remove",             .Inout,  {"key", .Looked_Up},      NONE,               .Maybe_Element, false},
+	{"clear",              .Inout,  NONE,                     NONE,               .Nothing,       false},
+	{"reserve",            .Inout,  {"capacity", .Count},     NONE,               .Nothing,       false},
+	{"try_reserve",        .Inout,  {"capacity", .Count},     NONE,               .Status,        false},
+	{"shrink",             .Inout,  {"min_capacity", .Count}, NONE,               .Nothing,       true},
+	{"try_shrink",         .Inout,  {"min_capacity", .Count}, NONE,               .Status,        true},
+	{"entries",            .Borrow, NONE,                     NONE,               .View,          false},
+	{"keys",               .Borrow, NONE,                     NONE,               .View,          false},
+	{"values",             .Borrow, NONE,                     NONE,               .View,          false},
+	{"allocator",          .Borrow, NONE,                     NONE,               .Allocator,     false},
+	{"cap",                .Borrow, NONE,                     NONE,               .Count,         false},
+};
+
+@(private)
+SLICE_MEMBERS :: [?]Supplied_Member{
+	{"sort",         .Borrow, NONE,             NONE,              .Nothing, false},
+	{"reverse_sort", .Borrow, NONE,             NONE,              .Nothing, false},
+	{"swap",         .Borrow, {"left", .Count}, {"right", .Count}, .Nothing, false},
+	{"split_at_mut", .Borrow, {"mid", .Count},  NONE,              .Halves,  false},
+	{"chunks_mut",   .Borrow, {"size", .Count}, NONE,              .View,    false},
+};
+
+/// What has a length says so of itself (design.md "Standard customization procedures").
+@(private)
+LENGTH :: Supplied_Member{"len", .Borrow, NONE, NONE, .Count, false};
+
+impl Checker {
+	/// The member `name` that the compiler gives to values of type `owner`, or zero.
+	supplied_member :: proc(self: inout, owner: program.Type_Id, name: program.Name_Id, span: source.Span) -> Checked(program.Symbol_Id) {
+		if (case .some(known) = self.program.provided_as(owner, name)) { return known; }
+		member := self.supplied_as(owner, self.program.names.text(name)) or_else return program.Symbol_Id(0);
+		types: [dynamic]program.Parameter_Type = {{mode = member.receiver, type = owner}};
+		named: [dynamic]program.Symbol_Id = {program.Symbol_Id(0)};
+		foreach (one in [2]Part_Called{member.first, member.second}) {
+			if (one.part == .Nothing) { continue; }
+			parameter := self.parameter_supplied(owner, one.part, span) or_return;
+			types.append(parameter);
+			called := self.program.names.intern(one.name);
+			fallback := self.zero_of(parameter.type) if member.optional else program.Value_Id(0);
+			named.append(self.program.add_symbol({name = called, place = .provided(owner), meaning = .parameter({parameter.mode, parameter.type, fallback})}));
+		}
+		result := self.part_type(owner, member.result, span) or_return;
+		made := self.program.provide(owner, name, types[:], result, named[:]);
+		// What is put in is copied there.
+		if (member.receiver == .Inout) { foreach (of in self.contents(owner)) { self.copies(of); } }
+		if (member.name == "len" && self.program.type(owner).as(.map) != .none && self.trials == 0) {
+			self.copies(owner);
+			_ = self.program.contribute(owner, .Length);
+		}
+		return made;
+	}
+
+	// What the compiler gives to `owner` by that name.
+	@(private)
+	supplied_as :: proc(self: ^, owner: program.Type_Id, name: string_view) -> Option(Supplied_Member) {
+		if (name == "len" && self.is_measured(owner)) { return .some(LENGTH); }
+		foreach (member in self.supplied_to(owner)) { if (member.name == name) { return .some(member); } }
+		return .none;
+	}
+
+	// Whether the compiler gives `owner` a `len`.
+	is_measured :: proc(self: ^, owner: program.Type_Id) -> bool {
+		switch (self.program.type(owner)) {
+		case .dynamic_array, .map, .slice, .array, .simd: return true;
+		case: return owner == program.STRING || owner == program.STRING_VIEW;
+		}
+	}
+
+	// What it gives beside that.
+	supplied_to :: proc(self: ^, owner: program.Type_Id) -> []Supplied_Member {
+		switch (self.program.type(owner)) {
+		case .dynamic_array:     return ARRAY_MEMBERS[:];
+		case .map:               return MAP_MEMBERS[:];
+		case .slice(mutable, _): return SLICE_MEMBERS[:] if mutable else SLICE_MEMBERS[0:0];
+		case:                    return SLICE_MEMBERS[0:0];
+		}
+	}
+
+	// What a container holds.
+	@(private)
+	contents :: proc(self: ^, owner: program.Type_Id) -> [dynamic]program.Type_Id {
+		switch (self.program.type(owner)) {
+		case .dynamic_array(element): return {element};
+		case .map(key, element):      return {key, element};
+		case:                         return {};
+		}
+	}
+
+	@(private)
+	parameter_supplied :: proc(self: inout, owner: program.Type_Id, part: Part, span: source.Span) -> Checked(program.Parameter_Type) {
+		of := self.part_type(owner, part, span) or_return;
+		mode: syntax.Parameter_Mode = .Variadic if part == .Elements else .Value;
+		// What is put in stays there, as its type says where that may borrow.
+		stored := part == .Elements || (part == .Element || part == .Key) && self.program.carries_borrow(of);
+		return program.Parameter_Type{mode = mode, type = of, escape = .Stored if stored else .Result};
+	}
+
+	@(private)
+	part_type :: proc(self: inout, owner: program.Type_Id, part: Part, span: source.Span) -> Checked(program.Type_Id) {
+		key, element := program.Type_Id(0), program.Type_Id(0);
+		switch (self.program.type(owner)) {
+		case .dynamic_array(of): element = of;
+		case .map(of, value):    key, element = of, value;
+		case:
+		}
+		switch (part) {
+		case .Nothing:           return program.Type_Id(0);
+		case .Count:             return program.INT;
+		case .Element, .Elements: return element;
+		case .Key:               return key;
+		// What is only looked up is not kept (design.md "Maps").
+		case .Looked_Up:         return program.STRING_VIEW if key == program.STRING else key;
+		case .Maybe_Element:     return self.option_of(element, span);
+		case .Maybe_Pointer:
+			pointer := self.program.shaped(.pointer({false, element}));
+			return self.option_of(pointer, span);
+		case .Maybe_Place:
+			pointer := self.program.shaped(.pointer({true, element}));
+			return self.option_of(pointer, span);
+		case .Place:             return self.program.shaped(.pointer({true, element}));
+		case .Tried_Place:
+			pointer := self.program.shaped(.pointer({true, element}));
+			return self.result_of(pointer, span);
+		case .Status:
+			unit := self.program.symbol(self.program.of_runtime("Unit")).meaning.as(.type) or_else return .err(self.lacks(span, "a program without `Unit`"));
+			return self.result_of(unit, span);
+		case .Allocator:         return program.ALLOCATOR;
+		case .Halves:            return self.pair("left", owner, "right", owner);
+		case .View:              return .err(self.lacks(span, "a view that is traversed"));
+		}
+	}
+
+	/// `Option(of)`.
+	option_of :: proc(self: inout, of: program.Type_Id, span: source.Span) -> Checked(program.Type_Id) {
+		name := self.program.names.intern("Option");
+		return self.instance(self.program.declared(program.Package_Id(0), name), []program.Type_Id{of}, span);
+	}
+
+	/// What gives `of` where it can allocate: `Result(of, Allocator_Error)`.
+	result_of :: proc(self: inout, of: program.Type_Id, span: source.Span) -> Checked(program.Type_Id) {
+		name := self.program.names.intern("Result");
+		return self.instance(self.program.declared(program.Package_Id(0), name), []program.Type_Id{of, program.ALLOCATOR_ERROR}, span);
+	}
+
+	/// Which argument a call of `id` puts in a container as it is, or zero (design.md "Container
+	/// insertion").
+	inserted_by :: proc(self: ^, id: program.Symbol_Id) -> int {
+		symbol := self.program.symbol(id);
+		owner := symbol.place.as(.provided) or_else return 0;
+		member := self.supplied_as(owner, self.program.names.text(symbol.name)) or_else return 0;
+		return 2 if member.second.part == .Element else 0;
+	}
+
+	/// What the call `made` of the supplied member `id` asks of what the container holds.
+	check_supplied :: proc(self: inout, id: program.Symbol_Id, made: program.Node_Id) -> Status(Refused) {
+		owner := self.program.symbol(id).place.as(.provided) or_else return;
+		node := self.here.body.node(made);
+		called := node.form.as(.call) or_else return;
+		arguments := self.here.body.nodes_in(called.arguments).clone();
+		switch (self.program.name_of(id)) {
+		case "len":
+			// The length of an array or a vector is known, and only what has an effect is asked for it.
+			if (self.program.type(owner).as(.array) == .none && self.program.type(owner).as(.simd) == .none) { return; }
+			receiver := self.here.body.node(self.here.body.bare(arguments[0]));
+			if (receiver.form.as(.symbol) == .none && receiver.value == program.Value_Id(0)) { return; }
+			self.here.body.nodes[int(made)].value = self.program.add_value(.integer(number.Integer.from_i64(i64(self.program.count_of_parts(owner)))));
+		case "resize", "try_resize":
+			if (self.is_zero(arguments[1])) { return; }
+			_ = self.has_zero_value(self.contents(owner)[0], node.span, "growing a container");
+		case "sort", "reverse_sort": return .err(self.lacks(node.span, "the order of a sort"));
+		case:
+		}
+		return;
+	}
+}

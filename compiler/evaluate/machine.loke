@@ -68,14 +68,22 @@ Flow :: enum { On, Break, Continue, Return }
 Frame :: struct {
 	/// Zero is that of the expression that the run is for.
 	body:     int,
+	/// Whether the body is one of the program's defaults.
+	defaults: bool,
 	symbol:   program.Symbol_Id,
 	/// The call.
 	site:     source.Span,
 	locals:   int,
 	result:   Held,
+	/// Where that is, for a call that gives a place.
+	place:    Cell,
 	/// How an expression in it leaves the statement that it is in, and the block.
 	leaving:  Flow,
 }
+
+// What is called, and as what: a value that is a method takes its receiver as a pointer.
+@(private)
+Called :: struct { procedure: program.Symbol_Id, type: program.Type_Id, arguments, order: program.Range }
 
 @(private)
 Local :: struct { symbol: program.Symbol_Id, cell: Cell }
@@ -88,7 +96,7 @@ Machine :: struct {
 	storage:  Storage,
 	frames:   [dynamic]Frame,
 	locals:   [dynamic]Local,
-	deferred: [dynamic]program.Statement_Id,
+	deferred: [dynamic](statement: program.Statement_Id, on_failure: bool),
 	steps:    int,
 	/// The named constants that something asked for the address of.
 	constants: [dynamic]Local,
@@ -107,6 +115,9 @@ value_of :: proc(bodies: dyn mut Bodies, id: program.Node_Id, purpose: Purpose) 
 	return .err(exchange(inout machine.failure, .none) or_else Failure{});
 }
 
+@(private)
+body_in :: proc(known: ^program.Program, frame: ^Frame) -> ^program.Body { return &known.defaults[frame.body] if frame.defaults else &known.bodies[frame.body]; }
+
 impl Machine {
 	known :: proc(self: ^) -> ^program.Program { return self.bodies.current(); }
 
@@ -118,7 +129,7 @@ impl Machine {
 		return known.type(known.underlying(of));
 	}
 
-	body :: proc(self: ^) -> ^program.Body { return &self.bodies.current().bodies[self.frame().body]; }
+	body :: proc(self: ^) -> ^program.Body { return body_in(self.known(), self.frame()); }
 
 	node :: proc(self: ^, id: program.Node_Id) -> program.Node { return self.body().node(id); }
 
@@ -194,29 +205,103 @@ impl Machine {
 
 	// ---------------------------------------------------------- calls --
 
-	call :: proc(self: inout, node: program.Node, procedure: program.Symbol_Id, arguments, order: program.Range) -> Run(Held) {
-		if (self.known().symbol(procedure).place.as(.provided) != .none) {
-			subject := self.value(self.body().nodes_in(arguments)[0]) or_return;
-			return .ok({program.INT, .integer(i64(subject.row().len() / 2))});
+	call :: proc(self: inout, node: program.Node) -> Run(Held) {
+		called := self.called(node) or_return;
+		if (self.known().symbol(called.procedure).place.as(.provided) != .none) { return self.member(node, called); }
+		made := self.entered(node, called) or_return;
+		return .ok(made.result);
+	}
+
+	// Where a call gives its place (design.md "`inout` results").
+	place_called :: proc(self: inout, node: program.Node) -> Run(Cell) {
+		if (!self.gives_place(node)) { return .err(self.fail(node.span, "L0341", "this expression is not compile-time storage")); }
+		called := self.called(node) or_return;
+		made := self.entered(node, called) or_return;
+		if (made.place == Cell(0)) { return .err(self.fail(node.span, "L0341", "this call returned no storage")); }
+		return .ok(made.place);
+	}
+
+	// What `node` calls, by its name or by a value.
+	@(private)
+	called :: proc(self: inout, node: program.Node) -> Run(Called) {
+		switch (node.form) {
+		case .call(direct): return .ok({direct.procedure, self.known().type_of(direct.procedure), direct.arguments, direct.order});
+		case .invoke(held):
+			target := self.value(held.callee) or_return;
+			callee := self.node(held.callee);
+			if (case .procedure(named) = target.is) { return .ok({named, callee.type, held.arguments, held.order}); }
+			return .err(self.fail(callee.span, "L0343", "this calls a procedure value that was moved or never written"));
+		case: return .err(self.meaningless(node.span));
 		}
-		index := self.callable(node.span, procedure) or_return;
-		frame := Frame{body = index, symbol = procedure, site = node.span, locals = self.locals.len(), result = {type = node.type}};
+	}
+
+	// What the call of a procedure with a body leaves.
+	@(private)
+	entered :: proc(self: inout, node: program.Node, called: Called) -> Run(Frame) {
+		index := self.callable(node.span, called.procedure) or_return;
+		frame := Frame{body = index, symbol = called.procedure, site = node.span, locals = self.locals.len(), result = {type = node.type}};
 		bound: [dynamic]Local = {};
-		parameters := (self.known().symbol(procedure).meaning.as(.procedure) or_else return .err({})).parameters;
-		foreach (step in 0 ..< int(arguments.count)) {
+		parameters := (self.known().symbol(called.procedure).meaning.as(.procedure) or_else return .err({})).parameters;
+		foreach (step in 0 ..< int(called.arguments.count)) {
 			at := step;
-			if (order.count > 0) { at = int(syntax.part(self.body().orders[:], order)[step]); }
-			argument := self.body().nodes_in(arguments)[at];
-			cell := self.argument(argument, frame) or_return;
-			bound.append({syntax.part(self.known().symbol_lists[:], parameters)[at], cell});
+			if (called.order.count > 0) { at = int(syntax.part(self.body().orders[:], called.order)[step]); }
+			argument := self.body().nodes_in(called.arguments)[at];
+			mode := self.mode_of(called.type, at);
+			cell := (self.pack(argument) if mode == .Variadic else self.argument(argument, frame, bound[:])) or_return;
+			symbol := syntax.part(self.known().symbol_lists[:], parameters)[at];
+			if (mode == .Borrow) {
+				// The body has `self: ^` as a pointer to what the call lends.
+				lent := self.known().type_of(symbol);
+				cell = self.held({lent, .pointer(cell)}) or_return;
+			}
+			bound.append({symbol, cell});
 		}
 		self.frames.append(frame);
-		foreach (local in bound) { self.locals.append(local); }
+		self.locals.append(..bound[:]);
 		_ = self.block(self.body().root) or_return;
-		result := self.frame().result;
-		_ = self.frames.pop();
+		left := self.frames.pop() or_else return .err({});
 		program.cut(inout self.locals, frame.locals);
-		return result;
+		return .ok(left);
+	}
+
+	// How a procedure of the type `of` is passed the parameter `at`.
+	@(private)
+	mode_of :: proc(self: ^, of: program.Type_Id, at: int) -> syntax.Parameter_Mode {
+		known := self.known();
+		return known.parameters_of(known.underlying(of))[at].mode;
+	}
+
+	// The slice that a call makes of what it passes for a variadic parameter.
+	@(private)
+	pack :: proc(self: inout, id: program.Node_Id) -> Run(Cell) {
+		made := self.packed(id) or_return;
+		return self.held({self.node(id).type, .view(made)});
+	}
+
+	// The elements that the argument `id` for a variadic parameter is of, each a copy.
+	packed :: proc(self: inout, id: program.Node_Id) -> Run(Row) {
+		all: [dynamic]Held = {};
+		node := self.node(id);
+		if (case .pack(values) = node.form) {
+			foreach (value in self.nodes(values)) {
+				if (case .spread(of) = self.node(value).form) { self.spread(of, inout all) or_return; continue; }
+				element := self.owned(value) or_return;
+				all.append(element);
+			}
+		} else { self.spread(id, inout all) or_return; }
+		made := self.storage.reserve(all.len()) or_return;
+		foreach (element, at in all.indexed()) { self.storage.put(made.at(at), element); }
+		return .ok(made);
+	}
+
+	@(private)
+	spread :: proc(self: inout, id: program.Node_Id, all: inout [dynamic]Held) -> Status(Stopped) {
+		row := (self.value(id) or_return).row();
+		foreach (at in 0 ..< row.len()) {
+			element := self.storage.copied(self.storage.at(row.at(at))) or_return;
+			all.append(element);
+		}
+		return;
 	}
 
 	// Where the body of `procedure` is among the program's, which the call at `span` is to run.
@@ -234,29 +319,44 @@ impl Machine {
 
 	// Where a parameter is that `id` is passed for: where that is if it is lent and in storage, and
 	// else in storage of its own.
-	argument :: proc(self: inout, id: program.Node_Id, called: Frame) -> Run(Cell) {
+	argument :: proc(self: inout, id: program.Node_Id, called: Frame, before: []Local) -> Run(Cell) {
 		node := self.node(id);
 		switch (node.form) {
-		// A default is the callee's to evaluate.
-		case .omitted:
-			if (node.value == program.Value_Id(0)) { return .err(self.lacks(node.span, "a default that is not constant, at compile time")); }
-			self.frames.append(called);
-			self.step(node.span) or_return;
-			value := self.constant(node) or_return;
-			_ = self.frames.pop();
+		case .omitted(parameter):
+			value := self.default(node, parameter, called, before) or_return;
 			return self.held(value);
 		case .borrow(lent): if (lent.mutable || self.is_stored(lent.of)) { return self.place(lent.of); }
-		case .pack(values):
-			made := self.storage.reserve(int(values.count)) or_return;
-			foreach (at in 0 ..< int(values.count)) {
-				element := self.owned(self.body().nodes_in(values)[at]) or_return;
-				self.storage.put(made.at(at), element);
-			}
-			return self.held({node.type, .view(made)});
 		case:
 		}
 		value := self.owned(id) or_return;
 		return self.held(value);
+	}
+
+	// The default that `node` stands for, which is the callee's to evaluate and may read the parameters
+	// `before`.
+	@(private)
+	default :: proc(self: inout, node: program.Node, parameter: program.Symbol_Id, called: Frame, before: []Local) -> Run(Held) {
+		frame := called;
+		if (node.value == program.Value_Id(0)) {
+			known := self.known();
+			written := (known.symbol(parameter).meaning.as(.parameter) or_else return .err({})).default;
+			switch (known.value(written)^) {
+			case .computed(index):       frame.body = int(index);
+			case .computed_apart(index): frame.body = int(index);
+			case: return .err(self.lacks(node.span, "a default that is not known"));
+			}
+			frame.defaults = true;
+		}
+		self.frames.append(frame);
+		self.locals.append(..before);
+		value := Held{};
+		if (node.value != program.Value_Id(0)) {
+			self.step(node.span) or_return;
+			value = self.constant(node) or_return;
+		} else { value = self.owned(self.body().value) or_return; }
+		_ = self.frames.pop();
+		program.cut(inout self.locals, called.locals);
+		return .ok(value);
 	}
 
 	// ---------------------------------------------------------- results --

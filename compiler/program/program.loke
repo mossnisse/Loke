@@ -32,6 +32,8 @@ Value :: union {
 	/// Text that is not UTF-8, as an escape can spell it, with the rune of its number for each byte.
 	bytes: string,
 	type: Type_Id,
+	/// A `typeid` that was made of this number, which no type has yet.
+	forged: u64,
 	/// The zero of a type that is made of others, each part of which is zero too.
 	zero,
 	/// The null address, and the zero of each other type without parts that has no spelling.
@@ -44,8 +46,15 @@ Value :: union {
 	/// That of a declaration which was refused, and of what is made of one. Only what is
 	/// reported may hold one.
 	refused,
+	/// What each call makes that leaves an argument out, where its default is none of these. That is the
+	/// value of the one of `Program.defaults` that is at the index.
+	computed: u32,
+	/// The same, which reads what that call passes to the parameters before.
+	computed_apart: u32,
+	/// Where that call is (design.md "`caller_location()`").
+	located,
 	/// That of a default which this compiler cannot tell.
-	computed,
+	unknown,
 }
 
 impl Value {
@@ -100,6 +109,12 @@ Symbol :: struct {
 	meaning: Meaning,
 	/// An attribute changes what a use of it means.
 	marked:  bool,
+	/// A loop or a `case` binds it. What is written of it is then told apart by where it is used, as of a
+	/// parameter.
+	bound:   bool,
+	/// Of a variable of a body, which lasts as long as the program runs, or its thread, unless that is
+	/// `.Automatic` (design.md "Storage modifiers").
+	storage: syntax.Storage,
 }
 
 @(zero=unsettled)
@@ -113,6 +128,8 @@ Meaning :: union {
 	type: Type_Id,
 	constant: (type: Type_Id, value: Value_Id),
 	variable: Type_Id,
+	/// What a loop or a `case` binds, where that is no variable.
+	binding: (type: Type_Id, how: Bound),
 	/// `default` is what an argument left out is.
 	parameter: (mode: syntax.Parameter_Mode, type: Type_Id, default: Value_Id),
 	/// One that is `required` has no zero, whatever its type has. One that is not `public` is named only
@@ -122,6 +139,9 @@ Meaning :: union {
 	procedure: (type: Type_Id, parameters: Range, diverges: bool),
 	/// A procedure group's members.
 	group: Range,
+	/// What the compiler supplies, which a package that imports the one it is given to may name where
+	/// it is `public`.
+	builtin: (type: Type_Id, which: Builtin, public: bool),
 	/// A generic declaration, which only its instances give a meaning.
 	template,
 	/// This compiler lacks what it takes to settle it, which `why` says (self-hosting.md "How a
@@ -130,12 +150,22 @@ Meaning :: union {
 	unported: (why: Name_Id, perhaps: bool),
 }
 
+/// What a name that is bound stands for: an element of what a loop traverses, or a part of one, or the
+/// payload of a union, or a part of that, each of which is read where it is; or such a place, which
+/// `&mut` lets the body write; or a value that a loop hands over, which the body owns and may not write.
+Bound :: enum { Element, Payload, Element_Place, Payload_Place, Owned }
+
 /// `tree` is the index of its syntax among the session's.
 File :: struct { source: source.Source_Id, tree: u32 }
 
 /// `span` is the whole of it, or the use of what an `implied` one is for, and `named` the alias
 /// where one is written. `round` is that of its item.
 Import :: struct { alias: Name_Id, span, named: source.Span, target: Package_Id, implied: bool, round: u32 }
+
+/// An import that binds no name in its `file`: one that failed, or whose path ends in no identifier.
+/// `name` is what a use would write, and `path` is as written. Where it is `reported` the uses need
+/// no error of their own.
+Unbound :: struct { file: source.Source_Id, name, path: string, span: source.Span, reported: bool }
 
 /// A statement at file scope that is part of the program, in the tree of that index. One that is
 /// `undecided` is a `when` whose condition this compiler cannot answer, with both its branches. In a
@@ -169,6 +199,8 @@ Program :: struct {
 	packages:        [dynamic]Package,
 	values:          [dynamic]Value,
 	bodies:          [dynamic]Body,
+	/// The defaults of parameters that no constant is, each as the value of a body of its procedure's.
+	defaults:        [dynamic]Body,
 
 	// What ranges are of.
 	symbol_lists:    [dynamic]Symbol_Id,
@@ -185,6 +217,9 @@ Program :: struct {
 	instances:       map[string]Type_Id,
 	@(private)
 	applications:    map[string]Symbol_Id,
+	/// The contracts of what is one of several procedures, by what these are.
+	@(private)
+	joined:          map[string]Symbol_Id,
 	@(private)
 	provided:        map[(of: Type_Id, name: Name_Id)]Symbol_Id,
 	/// What `impl` blocks give to types. The package is zero where that declares the type, and the one
@@ -195,12 +230,17 @@ Program :: struct {
 	/// The records that borrow nothing by what was known when their fields were settled, but hold
 	/// one whose own were not (see `settle_fields`).
 	waiting:         [dynamic]Type_Id,
+	/// The fields of each type of ranges.
+	@(private)
+	range_fields:    map[Type_Id]Range,
 	@(private)
 	contributed:     map[Contribution]bool,
 	/// Where the program begins, once that was asked for.
 	main:            Symbol_Id,
 	/// The `Writer` and the `Options` of `core:fmt`, once something prints.
 	printing:        (writer, options: Type_Id),
+	/// The type of `core:mem.Arena`, or zero where nothing imports that.
+	arena:           Type_Id,
 	build:           Build,
 	/// The foreign and exported names, in the order of their packages and then of the source.
 	links:           [dynamic]Link,
@@ -209,6 +249,7 @@ Program :: struct {
 	root:            Package_Id,
 	/// `base:runtime`, once it is there.
 	runtime:         Package_Id,
+	unbound:         [dynamic]Unbound,
 	/// Why it may have more packages than there are, or zero.
 	unloaded:        Name_Id,
 }
@@ -224,11 +265,11 @@ Own_Member :: enum { Length, Format, Copy }
 Gaps :: enum { All, Own, Run }
 
 /// How long each table was, which `restore` goes back to.
-Mark :: struct { types, symbols, values, bodies, symbol_lists, type_lists, value_lists, parameter_types, contributions, waiting: int }
+Mark :: struct { types, symbols, values, bodies, defaults, symbol_lists, type_lists, value_lists, parameter_types, contributions, waiting: int }
 
 /// A program without packages.
 empty :: proc() -> Program {
-	made := Program{types = {.missing}, symbols = {{}}, packages = {{}}, values = {.missing}, bodies = {{}}, names = {texts = {""}}, build = default_build()};
+	made := Program{types = {.missing}, symbols = {{}}, packages = {{}}, values = {.missing}, bodies = {{}}, defaults = {{}}, names = {texts = {""}}, build = default_build()};
 	foreach (basic, at in BASICS[:].indexed()) {
 		made.types.append(.basic({basic.class, basic.unfixed, basic.signed, basic.bits}));
 		if (!basic.hidden) { made.predeclare(basic.name, .type(Type_Id(at + 1))); }
@@ -239,6 +280,7 @@ empty :: proc() -> Program {
 	made.predeclare("false", .constant({UNFIXED_BOOL, no}));
 	null := made.add_value(.nil);
 	made.predeclare("nil", .constant({UNFIXED_NIL, null}));
+	made.supply(Package_Id(0), "");
 	return made;
 }
 
@@ -298,7 +340,7 @@ impl Program {
 
 	mark :: proc(self: ^) -> Mark {
 		return {
-			types = self.types.len(), symbols = self.symbols.len(), values = self.values.len(), bodies = self.bodies.len(),
+			types = self.types.len(), symbols = self.symbols.len(), values = self.values.len(), bodies = self.bodies.len(), defaults = self.defaults.len(),
 			symbol_lists = self.symbol_lists.len(), type_lists = self.type_lists.len(), value_lists = self.value_lists.len(),
 			parameter_types = self.parameter_types.len(), contributions = self.contributions.len(),
 			waiting = self.waiting.len(),
@@ -335,6 +377,7 @@ impl Program {
 		cut(inout self.symbols, mark.symbols);
 		cut(inout self.values, mark.values);
 		cut(inout self.bodies, mark.bodies);
+		cut(inout self.defaults, mark.defaults);
 		cut(inout self.symbol_lists, mark.symbol_lists);
 		cut(inout self.type_lists, mark.type_lists);
 		cut(inout self.value_lists, mark.value_lists);
@@ -358,14 +401,50 @@ impl Program {
 
 	/**
 		The procedure of that name that the compiler gives the type `of`, or the packages that come
-		with it where that is zero, and that no source declares.
+		with it where that is zero, and that no source declares. `named` are its parameters, if a call
+		may name them.
 	*/
-	provide :: proc(self: inout, of: Type_Id, name: Name_Id, parameters: []Parameter_Type, result: Type_Id) -> Symbol_Id {
-		if (case .some(known) = self.provided.find({of, name})) { return known^; }
+	provide :: proc(self: inout, of: Type_Id, name: Name_Id, parameters: []Parameter_Type, result: Type_Id, named := []Symbol_Id{}) -> Symbol_Id {
+		if (case .some(known) = self.provided_as(of, name)) { return known; }
 		signature := self.procedure_type(parameters, {result = result});
-		made := self.add_symbol({name = name, place = .provided(of) if of != Type_Id(0) else .file, meaning = .procedure({type = signature})});
+		range := listed(inout self.symbol_lists, named);
+		made := self.add_symbol({name = name, place = .provided(of) if of != Type_Id(0) else .file, meaning = .procedure({type = signature, parameters = range})});
 		self.provided[{of, name}] = made;
 		return made;
+	}
+
+	/// The same, if it was provided.
+	provided_as :: proc(self: ^, of: Type_Id, name: Name_Id) -> Option(Symbol_Id) { return .some((self.provided.find({of, name}) or_return)^); }
+
+	/// The default of the parameter `id` that a call gets a copy of its own of.
+	is_apart :: proc(self: ^, id: Symbol_Id) -> bool {
+		known := self.symbol(id).meaning.as(.parameter) or_else return false;
+		return self.value(known.default)^.as(.computed_apart) != .none || self.value(known.default)^ == .located;
+	}
+
+	/// Whether `id` is the `len` that a map has from the compiler.
+	is_length :: proc(self: ^, id: Symbol_Id) -> bool {
+		owner := self.symbol(id).place.as(.provided) or_else return false;
+		return self.type(owner).as(.map) != .none && self.name_of(id) == "len";
+	}
+
+	/// Whether a call of the procedure `id` is no more than one that gives a value, by the usual
+	/// convention, for an argument for each parameter, and that runs what a program declares or such
+	/// a `len`.
+	is_called_simply :: proc(self: ^, id: Symbol_Id) -> bool {
+		symbol := self.symbol(id);
+		known := symbol.meaning.as(.procedure) or_else return false;
+		signature := self.type(known.type).as(.procedure) or_else return false;
+		if (signature.inout || signature.convention != Name_Id(0) || signature.c_variadic || known.diverges) { return false; }
+		return symbol.place.as(.provided) == .none || self.is_length(id);
+	}
+
+	/// Whether a body declares `id`.
+	is_local :: proc(self: ^, id: Symbol_Id) -> bool {
+		switch (self.symbols[int(id)].place) {
+		case .body, .within: return true;
+		case:                return false;
+		}
 	}
 
 	/// The type of what `id` names, or zero where it has none.
@@ -373,9 +452,11 @@ impl Program {
 		switch (self.symbols[int(id)].meaning) {
 		case .constant(known):  return known.type;
 		case .variable(known):  return known;
+		case .binding(known):   return known.type;
 		case .parameter(known): return known.type;
 		case .field(known):     return known.type;
 		case .procedure(known): return known.type;
+		case .builtin(known):   return known.type;
 		case:                   return Type_Id(0);
 		}
 	}

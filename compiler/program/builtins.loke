@@ -1,0 +1,166 @@
+@(public)
+package program;
+
+// What no source declares: the procedures and the constants that the compiler supplies to every
+// package, and what it gives to some of its own packages.
+
+/// A procedure whose calls have rules of their own (design.md "Built-in procedures").
+Builtin :: enum {
+	Assert, Panic, Static_Assert, Build_Config, Source_Location, Caller_Location, Size_Of, Align_Of, Offset_Of, Is_Copyable, Is_Union,
+	Type_Of, Typeid_Of, Fields_Of, Enum_Values_Of, Variants_Of, Type_Info_Of, Free_All, Box, Try_Box, Make, Try_Make, Drop, Exchange,
+	Default_Allocator, Allocation_Failed, Stdout_Writer, Stderr_Writer, Write_Bytes, Allocate_String, View_Of_Valid,
+	Raw_Data, String_View, Cstring_View, Forget, Free, New, Try_New, Take, Write, Storage, Transmute,
+	Wrap, Fma_Available, Fma_Instruction, Sqrt_Instruction, Floor_Instruction, Ceil_Instruction, Trunc_Instruction, Round_Instruction, Mod_Instruction,
+	Count_Ones, Leading_Zeros, Trailing_Zeros, Rotate_Left, Rotate_Right, Bit_Width, Reverse_Bits, Is_Power_Of_Two, Next_Power_Of_Two,
+	Checked_Next_Power_Of_Two, Atomic_Load, Atomic_Store, Atomic_Exchange, Atomic_Compare_Exchange, Atomic_Add, Atomic_Sub, Atomic_And, Atomic_Or,
+	Atomic_Xor, Atomic_Fence, Simd_Select, Simd_Reduce,
+}
+
+@(private)
+Supplied :: struct { package, name: string_view, which: Builtin, public: bool }
+
+@(private)
+SUPPLIED :: [?]Supplied{
+	{"", "assert", .Assert, true},
+	{"", "panic", .Panic, true},
+	{"", "static_assert", .Static_Assert, true},
+	{"", "build_config", .Build_Config, true},
+	{"", "source_location", .Source_Location, true},
+	{"", "caller_location", .Caller_Location, true},
+	{"", "size_of", .Size_Of, true},
+	{"", "align_of", .Align_Of, true},
+	{"", "offset_of", .Offset_Of, true},
+	{"", "is_copyable", .Is_Copyable, true},
+	{"", "is_union", .Is_Union, true},
+	{"", "type_of", .Type_Of, true},
+	{"", "typeid_of", .Typeid_Of, true},
+	{"", "fields_of", .Fields_Of, true},
+	{"", "enum_values_of", .Enum_Values_Of, true},
+	{"", "variants_of", .Variants_Of, true},
+	{"", "type_info_of", .Type_Info_Of, true},
+	{"", "free_all", .Free_All, true},
+	{"", "box", .Box, true},
+	{"", "try_box", .Try_Box, true},
+	{"", "make", .Make, true},
+	{"", "try_make", .Try_Make, true},
+	{"", "drop", .Drop, true},
+	{"", "exchange", .Exchange, true},
+	{"base:runtime", "default_allocator", .Default_Allocator, false},
+	{"base:runtime", "allocation_failed", .Allocation_Failed, false},
+	{"base:runtime", "unsafe_free", .Free, false},
+	{"base:runtime", "unsafe_try_new", .Try_New, false},
+	{"base:runtime", "unsafe_write", .Write, false},
+	{"base:runtime", "unsafe_take", .Take, false},
+	{"base:runtime", "unsafe_storage", .Storage, false},
+	{"core:mem", "default_allocator", .Default_Allocator, true},
+	{"core:mem", "allocation_failed", .Allocation_Failed, true},
+	{"core:fmt", "stdout_writer", .Stdout_Writer, false},
+	{"core:fmt", "stderr_writer", .Stderr_Writer, false},
+	{"core:fmt", "write_bytes", .Write_Bytes, false},
+	{"core:fmt", "allocate_string", .Allocate_String, false},
+	{"core:fmt", "allocation_failed", .Allocation_Failed, false},
+	{"core:strings", "allocate_string", .Allocate_String, false},
+	{"core:strings", "view_of_valid", .View_Of_Valid, false},
+	{"core:strconv/decimal", "transmute", .Transmute, false},
+	{"core:unsafe", "raw_data", .Raw_Data, true},
+	{"core:unsafe", "string_view", .String_View, true},
+	{"core:unsafe", "cstring_view", .Cstring_View, true},
+	{"core:unsafe", "forget", .Forget, true},
+	{"core:unsafe", "free", .Free, true},
+	{"core:unsafe", "new", .New, true},
+	{"core:unsafe", "try_new", .Try_New, true},
+	{"core:unsafe", "take", .Take, true},
+	{"core:unsafe", "write", .Write, true},
+	{"core:unsafe", "storage", .Storage, true},
+	{"core:unsafe", "transmute", .Transmute, true},
+	{"core:math", "wrap", .Wrap, true},
+	{"core:math", "fma_is_instruction", .Fma_Available, true},
+	{"core:math", "fma_instruction", .Fma_Instruction, false},
+	{"core:math", "sqrt_instruction", .Sqrt_Instruction, false},
+	{"core:math", "floor_instruction", .Floor_Instruction, false},
+	{"core:math", "ceil_instruction", .Ceil_Instruction, false},
+	{"core:math", "trunc_instruction", .Trunc_Instruction, false},
+	{"core:math", "round_instruction", .Round_Instruction, false},
+	{"core:math", "mod_instruction", .Mod_Instruction, false},
+	{"core:math", "count_ones", .Count_Ones, true},
+	{"core:math", "leading_zeros", .Leading_Zeros, true},
+	{"core:math", "trailing_zeros", .Trailing_Zeros, true},
+	{"core:math", "rotate_left", .Rotate_Left, true},
+	{"core:math", "rotate_right", .Rotate_Right, true},
+	{"core:math", "bit_width", .Bit_Width, true},
+	{"core:math", "reverse_bits", .Reverse_Bits, true},
+	{"core:math", "is_power_of_two", .Is_Power_Of_Two, true},
+	{"core:math", "next_power_of_two", .Next_Power_Of_Two, true},
+	{"core:math", "checked_next_power_of_two", .Checked_Next_Power_Of_Two, true},
+	{"base:runtime", "atomic_load", .Atomic_Load, false},
+	{"base:runtime", "atomic_store", .Atomic_Store, false},
+	{"base:runtime", "atomic_exchange", .Atomic_Exchange, false},
+	{"base:runtime", "atomic_compare_exchange", .Atomic_Compare_Exchange, false},
+	{"base:runtime", "atomic_add", .Atomic_Add, false},
+	{"base:runtime", "atomic_sub", .Atomic_Sub, false},
+	{"base:runtime", "atomic_and", .Atomic_And, false},
+	{"base:runtime", "atomic_or", .Atomic_Or, false},
+	{"base:runtime", "atomic_xor", .Atomic_Xor, false},
+	{"base:runtime", "atomic_fence", .Atomic_Fence, false},
+	{"core:sync", "atomic_load", .Atomic_Load, false},
+	{"core:sync", "atomic_store", .Atomic_Store, false},
+	{"core:sync", "atomic_exchange", .Atomic_Exchange, false},
+	{"core:sync", "atomic_compare_exchange", .Atomic_Compare_Exchange, false},
+	{"core:sync", "atomic_add", .Atomic_Add, false},
+	{"core:sync", "atomic_sub", .Atomic_Sub, false},
+	{"core:sync", "atomic_and", .Atomic_And, false},
+	{"core:sync", "atomic_or", .Atomic_Or, false},
+	{"core:sync", "atomic_xor", .Atomic_Xor, false},
+	{"core:sync", "atomic_fence", .Atomic_Fence, false},
+	{"core:simd", "simd_select", .Simd_Select, false},
+	{"core:simd", "simd_reduce", .Simd_Reduce, false},
+};
+
+/// A build constant that is a member of a type of its own, and that type's (design.md "Build
+/// constants").
+Enumerated :: struct { constant, type, members: string_view }
+
+ENUMERATED :: [?]Enumerated{
+	{"LOKE_ARCH", "Arch", "Amd64 Arm64"},
+	{"LOKE_OS", "Os", "Windows Linux Darwin"},
+	{"LOKE_ENDIAN", "Endian", "Little Big"},
+	{"LOKE_BUILD_MODE", "Build_Mode", "Exe Obj Test"},
+	{"LOKE_OPTIMIZATION_MODE", "Optimization_Mode", "None Minimal Size Speed Aggressive"},
+	{"LOKE_LOG_LEVEL", "log.Level", "Debug Info Warning Error Off"},
+	{"LOKE_VENDOR", "Vendor", "Loke"},
+};
+
+impl Build {
+	/// Which member of its type each of `ENUMERATED` is.
+	members :: proc(self: ^) -> [ENUMERATED.len()]int {
+		return {0, 0 if self.windows else 1, 0, int(self.mode), int(self.optimization), int(self.log_level), 0};
+	}
+}
+
+impl Program {
+	/// Declares in the scope `at`, of the package with that `key`, the procedures that the compiler
+	/// supplies there. Those of every package are at zero.
+	supply :: proc(self: inout, at: Package_Id, key: string_view) {
+		// Their signatures are in no type.
+		held := self.procedure_type({}, {});
+		foreach (one in SUPPLIED[:]) {
+			if (one.package != key) { continue; }
+			name := self.names.intern(one.name);
+			self.packages[int(at)].scope[name] = self.add_symbol({name = name, meaning = .builtin({held, one.which, one.public})});
+		}
+	}
+
+	/// Declares the constants that say which build it is.
+	supply_build :: proc(self: inout) {
+		chosen := self.build.members();
+		foreach (one, at in ENUMERATED[:].indexed()) {
+			made := self.supplied_enum(one.type, one.members);
+			known := self.symbol(self.members(made)[chosen[at]]).meaning;
+			self.predeclare(one.constant, known);
+		}
+		debug := self.add_value(.boolean(self.build.debug));
+		self.predeclare("LOKE_DEBUG", .constant({UNFIXED_BOOL, debug}));
+		version := self.add_value(.text(RELEASE));
+		self.predeclare("LOKE_VERSION", .constant({UNFIXED_STRING, version}));
+	}
+}

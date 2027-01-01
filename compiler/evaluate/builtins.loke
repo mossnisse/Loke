@@ -1,0 +1,246 @@
+@(public)
+package evaluate;
+
+import "../number";
+import "../program";
+import "../source";
+import "../syntax";
+import "core:math";
+
+// Calls of what the compiler supplies (design.md "Built-in procedures"). Storage is the run's own whichever
+// allocator is named, so of an allocation only what its operands do is left.
+
+impl Machine {
+	@(private)
+	builtin :: proc(self: inout, node: program.Node, called: program.Symbol_Id, which: program.Builtin, arguments: program.Range) -> Run(Held) {
+		given := self.nodes(arguments);
+		switch (which) {
+		case .Assert:
+			condition := self.value(given[0]) or_return;
+			if (condition.truth()) { return .ok({type = program.VOID}); }
+			said := self.message(given[1:]);
+			return .err(self.fail(node.span, "L0343", source.say("compile-time assertion failed", said)));
+		case .Panic:
+			said := self.message(given[:]);
+			return .err(self.fail(node.span, "L0343", source.say("compile-time panic", said)));
+		case .Drop:
+			cell := self.place(given[0]) or_return;
+			empty := self.storage.zero(self.known(), self.storage.at(cell).type) or_return;
+			self.storage.store(cell, empty);
+			return .ok({type = program.VOID});
+		case .Exchange:
+			cell := self.place(given[0]) or_return;
+			value := self.owned(given[1]) or_return;
+			taken := self.storage.taken(cell) or_return;
+			self.storage.store(cell, {taken.type, value.is});
+			return .ok(taken);
+		case .Default_Allocator:  return self.storage.zero(self.known(), program.ALLOCATOR);
+		case .Make, .Try_Make:    return self.container(node, which == .Try_Make, given[:]);
+		case .Box, .Try_Box:      return self.box(node, which == .Try_Box, given[:]);
+		case .Allocate_String:
+			text := self.operand(given[0], given[1]) or_return;
+			_ = self.value(given[1]) or_return;
+			return self.succeeded(node.type, {program.STRING, text.is});
+		case .View_Of_Valid:
+			bytes := self.value(given[0]) or_return;
+			self.steps_over(node.span, bytes.row().len()) or_return;
+			spelled := self.bytes_in(bytes.row());
+			return .ok(self.storage.text_of(node.type, spelled[:]));
+		case .Take:
+			cell := self.stored_at(given[0], node.type) or_return;
+			held := self.storage.at(cell);
+			self.storage.put(cell, {type = held.type});
+			return .ok(held);
+		case .Write:
+			cell := self.stored_at(given[0], self.node(given[1]).type) or_return;
+			value := self.owned(given[1]) or_return;
+			self.storage.store(cell, {self.node(given[1]).type, value.is});
+			return .ok({type = program.VOID});
+		// No hook runs, and what was moved there is gone already.
+		case .Forget:
+			_ = self.value(given[0]) or_return;
+			return .ok({type = program.VOID});
+		case .Storage:
+			pointer := self.value(given[0]) or_return;
+			within := self.reached(pointer, node.span) or_return;
+			return .ok({node.type, .pointer(self.storage.at(within).row().first)});
+		case .Transmute:          return self.transmuted(node, given[0]);
+		case .Wrap:
+			value := self.value(given[0]) or_return;
+			return self.low_bits(node.type, value);
+		case .Count_Ones, .Leading_Zeros, .Trailing_Zeros, .Bit_Width, .Reverse_Bits:
+			value := self.value(given[0]) or_return;
+			return self.bits_of(node, which, value, {}, self.node(given[0]).type);
+		case .Rotate_Left, .Rotate_Right:
+			value := self.operand(given[0], given[1]) or_return;
+			count := self.value(given[1]) or_return;
+			return self.bits_of(node, which, value, count, self.node(given[0]).type);
+		case .Is_Power_Of_Two, .Next_Power_Of_Two, .Checked_Next_Power_Of_Two: return self.power_of_two(node, which, given[0]);
+		case .Sqrt_Instruction, .Floor_Instruction, .Ceil_Instruction, .Trunc_Instruction, .Round_Instruction:
+			value := self.value(given[0]) or_return;
+			return .ok(self.instructed(node.type, which, [3]Held{value, value, value}));
+		case .Mod_Instruction:
+			first := self.operand(given[0], given[1]) or_return;
+			second := self.value(given[1]) or_return;
+			return .ok(self.instructed(node.type, which, [3]Held{first, second, second}));
+		case .Fma_Instruction:
+			first := self.operand(given[0], given[1]) or_return;
+			second := self.operand(given[1], given[2]) or_return;
+			third := self.value(given[2]) or_return;
+			return .ok(self.instructed(node.type, which, [3]Held{first, second, third}));
+		// A run is the build's, and no copy of a procedure for another level (design.md
+		// "`@(cpu_dispatch=<string>)`").
+		case .Fma_Available:      return .ok({program.BOOL, .boolean(self.known().build.cpu == .X86_64_V3)});
+		case .Simd_Select, .Simd_Reduce: return .err(self.lacks(node.span, "an operation of `core:simd` at compile time"));
+		case:
+			name := self.name(called);
+			return .err(self.fail(node.span, "L0341", source.say("`", name, "` has no compile-time meaning")));
+		}
+	}
+
+	// The message of an assertion and what is printed after that, for which a value of several parts is
+	// only that.
+	@(private)
+	message :: proc(self: inout, given: []program.Node_Id) -> string {
+		if (given.len() == 0) { return ""; }
+		constant := self.node(given[0]).value;
+		said := self.known().value(constant)^.as(.text) or_else return "";
+		made := source.say(": ", said);
+		foreach (id in given[1:]) {
+			text := "<value>";
+			if (case .ok(value) = self.value(id)) { text = self.shown(value); }
+			made = source.say(made, " ", text);
+		}
+		return made;
+	}
+
+	@(private)
+	shown :: proc(self: ^, value: Held) -> string {
+		switch (value.is) {
+		case .integer, .large:  return source.say(self.storage.integer(value));
+		case .boolean(known):   return source.say(known);
+		case .text:             return string.from_utf8(self.storage.text(value)) or_else "";
+		case .type(named):      return self.known().type_name(named);
+		case .procedure(named): return self.known().name_of(named).copy();
+		case .float, .exact:    return self.storage.float(value).to_text();
+		case:                   return "<value>";
+		}
+	}
+
+	// ------------------------------------------------------ allocation --
+
+	@(private)
+	box :: proc(self: inout, node: program.Node, fails: bool, given: []program.Node_Id) -> Run(Held) {
+		payload := self.owned(given[0]) or_return;
+		if (given.len() > 1) { _ = self.value(given[1]) or_return; }
+		made := self.storage.reserve(1) or_return;
+		self.storage.put(made.first, payload);
+		if (!fails) { return .ok({node.type, .contents(made)}); }
+		return self.succeeded(node.type, {self.carried_by(node.type), .contents(made)});
+	}
+
+	@(private)
+	container :: proc(self: inout, node: program.Node, fails: bool, given: []program.Node_Id) -> Run(Held) {
+		of := self.carried_by(node.type) if fails else node.type;
+		counts := [2]int{0, 0};
+		foreach (id, at in given.indexed()) {
+			value := self.value(id) or_return;
+			if (self.node(id).type != program.ALLOCATOR) { counts[at] = self.count(value, self.node(id).span) or_return; }
+		}
+		has_capacity := given.len() > 1 && self.node(given[1]).type != program.ALLOCATOR;
+		made := self.storage.zero(self.known(), of) or_return;
+		if (case .dynamic_array = self.shape(of)) {
+			if (has_capacity && counts[0] > counts[1]) { return .err(self.fail(node.span, "L0343", "a container's length cannot exceed its capacity")); }
+			cell := self.held(made) or_return;
+			self.grow(cell, counts[0]) or_return;
+			made = self.storage.at(cell);
+		}
+		return self.succeeded(node.type, made) if fails else .ok(made);
+	}
+
+	// Where the value of type `held` is that the place `id` stores, which for an `Uninit` is in it.
+	@(private)
+	stored_at :: proc(self: inout, id: program.Node_Id, held: program.Type_Id) -> Run(Cell) {
+		cell := self.place(id) or_return;
+		given := self.node(id).type;
+		return .ok(self.storage.at(cell).row().first if given != held && self.known().is_uninit(given) else cell);
+	}
+
+	// --------------------------------------------------------- numbers --
+
+	// The bits of an integer of type `of`, or of each lane of a vector of those.
+	@(private)
+	bits_of :: proc(self: inout, node: program.Node, which: program.Builtin, value, count: Held, of: program.Type_Id) -> Run(Held) {
+		if (!self.is_vector(of)) {
+			made := of_bits(self.known(), which, self.storage.integer(value), self.storage.integer(count), of);
+			return .ok(self.storage.integer_of(node.type, made));
+		}
+		made := self.storage.reserve(value.row().len()) or_return;
+		held := self.known().part_type(of, 0);
+		foreach (at in 0 ..< made.len()) {
+			lane := of_bits(self.known(), which, self.storage.integer(self.lane(value, at)), self.storage.integer(self.lane(count, at)), held);
+			kept := self.storage.integer_of(held, lane);
+			self.storage.put(made.at(at), kept);
+		}
+		return .ok({node.type, .parts(made)});
+	}
+
+	// `math.wrap`: the low bits that the type `of` has.
+	@(private)
+	low_bits :: proc(self: inout, of: program.Type_Id, value: Held) -> Run(Held) {
+		if (!self.is_vector(of)) {
+			made := wrapped(self.known(), self.storage.integer(value), self.known().underlying(of));
+			return .ok(self.storage.integer_of(of, made));
+		}
+		made := self.storage.reserve(self.known().count_of_parts(of)) or_return;
+		foreach (at in 0 ..< made.len()) {
+			lane := self.low_bits(self.known().part_type(of, at), self.lane(value, at)) or_return;
+			self.storage.put(made.at(at), lane);
+		}
+		return .ok({of, .parts(made)});
+	}
+
+	@(private)
+	power_of_two :: proc(self: inout, node: program.Node, which: program.Builtin, id: program.Node_Id) -> Run(Held) {
+		value := self.value(id) or_return;
+		known, of := self.storage.integer(value), self.node(id).type;
+		if (which == .Is_Power_Of_Two) { return .ok({node.type, .boolean(is_power_of_two(known))}); }
+		switch (next_power_of_two(self.known(), known, of)) {
+		case .ok(next):
+			made := self.storage.integer_of(of, next);
+			return .ok(made) if which == .Next_Power_Of_Two else self.succeeded(node.type, made);
+		case .err(fault): return .err(self.stopped_by(fault, of, node.span)) if which == .Next_Power_Of_Two else .ok(self.failed(node.type));
+		}
+	}
+
+	// What an instruction of the processor gives for floats, which is the exact result rounded once.
+	@(private)
+	instructed :: proc(self: inout, of: program.Type_Id, which: program.Builtin, given: [3]Held) -> Held {
+		x, y, z := self.storage.float(given[0]), self.storage.float(given[1]), self.storage.float(given[2]);
+		a, b, c := x.value(), y.value(), z.value();
+		made := 0.0;
+		switch (which) {
+		case .Sqrt_Instruction:  made = math.sqrt(a);
+		case .Floor_Instruction: made = math.floor(a);
+		case .Ceil_Instruction:  made = math.ceil(a);
+		case .Trunc_Instruction: made = math.trunc(a);
+		case .Round_Instruction: made = math.round(a);
+		case .Mod_Instruction:   made = math.mod(a, b);
+		case: made = fused(a, b, c) if x.bits == 32 else math.fma(a, b, c);
+		}
+		return self.storage.float_of(of, number.Float.of(made, x.bits));
+	}
+}
+
+// `a * b + c` of three that are `f32`, for that to be rounded to one: of the two nearest of more bits it is
+// the odd one, which is never half-way between two of fewer.
+@(private)
+fused :: proc(a, b, c: f64) -> f64 {
+	product := a * b;
+	sum := product + c;
+	part := sum - product;
+	left := product - (sum - part) + (c - part);
+	pattern := number.Float.of(sum, 64).pattern;
+	if (!(left < 0 || left > 0) || pattern & 1 != 0) { return sum; }
+	return number.Float.stored(pattern + 1 if (left > 0) == (sum > 0) else pattern - 1, 64).value();
+}

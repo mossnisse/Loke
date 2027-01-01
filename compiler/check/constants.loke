@@ -17,6 +17,11 @@ impl Checker {
 		}
 	}
 
+	string_of :: proc(self: ^, id: program.Value_Id) -> string {
+		if (case .text(known) = self.program.values[int(id)]) { return known.clone(); }
+		return "";
+	}
+
 	boolean :: proc(self: ^, id: program.Value_Id) -> bool {
 		if (case .boolean(known) = self.program.values[int(id)]) { return known; }
 		return false;
@@ -130,14 +135,20 @@ impl Checker {
 			return self.order_of_bytes(left, right);
 		case .bytes:        return self.order_of_bytes(left, right);
 		case .boolean(x):   return .order(0) if x == (second^.as(.boolean) or_else return .unknown) else .unequal;
-		case .type(x):      return .order(0) if x == (second^.as(.type) or_else return .unknown) else .unequal;
+		// A type has no number yet, but for none, which is zero (design.md "`type` and `typeid`").
+		case .type(x):
+			if (second^.as(.forged) != .none) { return .unequal if x == program.Type_Id(0) else .unknown; }
+			return .order(0) if x == (second^.as(.type) or_else return .unknown) else .unequal;
+		case .forged(x):
+			if (case .type = second^) { return self.order_of(right, left); }
+			return .order(0) if x == (second^.as(.forged) or_else return .unknown) else .unequal;
 		case .procedure(x): return .order(0) if x == (second^.as(.procedure) or_else return .unknown) else .unequal;
 		// The null address is before any other, and no failure before each.
 		case .nil:
 			if (second^.as(.integer) != .none) { return .order(-1); }
 			return .order(0) if second^.as(.nil) != .none else .unknown;
 		case .variant, .aggregate, .zero: return .parts;
-		case .missing, .refused, .computed: return .unknown;
+		case .missing, .refused, .computed, .computed_apart, .located, .unknown: return .unknown;
 		}
 	}
 
@@ -203,7 +214,7 @@ impl Checker {
 			held := self.program.type_of(self.program.members(own)[0]);
 			payload := self.zero_of(held) if held != program.VOID else program.Value_Id(0);
 			return self.program.add_value(.variant({0, payload}));
-		case .struct, .array, .simd, .map, .dynamic_array: return self.program.add_value(.zero);
+		case .struct, .range, .array, .simd, .map, .dynamic_array: return self.program.add_value(.zero);
 		case: return self.program.add_value(.nil);
 		}
 	}
@@ -221,7 +232,7 @@ impl Checker {
 		case .array(of, count): return self.repeated_parts(of, count, limit);
 		case .simd(of, count):  return self.repeated_parts(of, u64(count), limit);
 		case .union(known):     return 1 + self.parts_of(self.program.type_of(self.program.members(own)[0]), limit - 1) if known.traits.zero else 1;
-		case .struct:
+		case .struct, .range:
 			total := u64(1);
 			foreach (field in self.program.fields(own)) { if (total <= limit) { total += self.parts_of(self.program.type_of(field), limit - total); } }
 			return total;

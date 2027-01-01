@@ -1,0 +1,99 @@
+@(public)
+package evaluate;
+
+import "../number";
+import "../program";
+
+// What the language does with text, and makes text of (design.md "string type", "string type
+// conversions"). Text is never written to, so a copy, a view, and a loan of one are the same here.
+
+impl Machine {
+	@(private)
+	text :: proc(self: inout, node: program.Node, op: program.Text_Op, of: program.Node_Id) -> Run(Held) {
+		given := self.value(of) or_return;
+		switch (op) {
+		case .Byte_Len: return .ok({node.type, .integer(i64(self.storage.text(given).len()))});
+		case .Runes, .Copy, .To_C_View: return .ok({node.type, given.is});
+		case .Rune_Count:
+			self.steps_over(node.span, self.storage.text(given).len()) or_return;
+			return .ok({node.type, .integer(i64(runes_in(self.storage.text(given)).len()))});
+		case .Bytes:
+			bytes := joined(self.storage.text(given), {});
+			made := self.storage.reserve(bytes.len()) or_return;
+			foreach (byte, at in bytes.indexed()) { self.storage.put(made.at(at), {program.U8, .integer(i64(byte))}); }
+			return .ok({node.type, .view(made)});
+		case .To_Runes:
+			self.steps_over(node.span, self.storage.text(given).len()) or_return;
+			runes := runes_in(self.storage.text(given));
+			made := self.storage.reserve(runes.len()) or_return;
+			foreach (r, at in runes.indexed()) { self.storage.put(made.at(at), {program.RUNE, .integer(i64(r))}); }
+			return .ok({node.type, .contents(made)});
+		case .String_From_C_View: return self.up_to_zero(node, given);
+		case .String_From_Bytes, .View_From_Bytes, .Prefix_From_Bytes, .C_View_From_Bytes, .String_From_Runes:
+			return self.spelled(node, op, given.row());
+		case .Rune_Offsets: return .err(self.lacks(node.span, "a view that is traversed at compile time"));
+		}
+	}
+
+	// C reads up to the first zero.
+	@(private)
+	up_to_zero :: proc(self: inout, node: program.Node, given: Held) -> Run(Held) {
+		bytes := joined(self.storage.text(given), {});
+		end := bytes.len();
+		foreach (byte, at in bytes.indexed()) { if (byte == 0) { end = at; break; } }
+		if (prefix_of(bytes[:end]) < end) { return .ok(self.failed(node.type)); }
+		made := self.storage.text_of(program.STRING, bytes[:end]);
+		return self.succeeded(node.type, made);
+	}
+
+	// The text that bytes or runes are, if they are any.
+	@(private)
+	spelled :: proc(self: inout, node: program.Node, op: program.Text_Op, row: Row) -> Run(Held) {
+		self.steps_over(node.span, row.len()) or_return;
+		bytes := self.bytes_in(row) if op != .String_From_Runes else self.bytes_of_runes(row) or_else return .ok(self.failed(node.type));
+		valid := prefix_of(bytes[:]);
+		if (op == .Prefix_From_Bytes) { return .ok(self.storage.text_of(node.type, bytes[:valid])); }
+		length := bytes.len();
+		if (op == .C_View_From_Bytes) {
+			// The zero that must end them is the one that ends the view.
+			if (length == 0 || bytes[length - 1] != 0) { return .ok(self.failed(node.type)); }
+			length -= 1;
+		} else if (valid < length) { return .ok(self.failed(node.type)); }
+		made := self.storage.text_of(self.carried_by(node.type), bytes[:length]);
+		return self.succeeded(node.type, made);
+	}
+
+	@(private)
+	bytes_in :: proc(self: ^, row: Row) -> [dynamic]u8 {
+		made: [dynamic]u8 = {};
+		foreach (at in 0 ..< row.len()) { made.append(u8(self.storage.at(row.at(at)).is.as(.integer) or_else 0)); }
+		return made;
+	}
+
+	// Those that runes are spelled with, if each is one that text may have.
+	@(private)
+	bytes_of_runes :: proc(self: ^, row: Row) -> Option([dynamic]u8) {
+		made: [dynamic]u8 = {};
+		foreach (at in 0 ..< row.len()) {
+			value := self.storage.at(row.at(at)).is.as(.integer) or_else -1;
+			if (value < 0 || value > 0x10ffff || value >= 0xd800 && value <= 0xdfff) { return .none; }
+			made.append(..(string.from_runes([1]rune{rune(value)}[:]) or_else "").bytes());
+		}
+		return .some(made);
+	}
+}
+
+@(private)
+runes_in :: proc(text: []u8) -> [dynamic]rune {
+	made: [dynamic]rune = {};
+	at := 0;
+	for (case .some(found) = rune_at(text, at)) {
+		made.append(found.value);
+		at += found.width;
+	}
+	return made;
+}
+
+// How many of the first bytes are UTF-8.
+@(private)
+prefix_of :: proc(bytes: []u8) -> int { return string_view.from_utf8_prefix(bytes).len(); }

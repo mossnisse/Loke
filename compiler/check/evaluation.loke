@@ -35,7 +35,9 @@ impl Checker {
 		case .missing, .pointer: made = .missing;
 		case .nil:               made = .nil;
 		case .boolean(value):    made = .boolean(value);
-		case .integer, .large:   made = .integer(storage.integer(held));
+		case .integer, .large:
+			value := storage.integer(held);
+			made = .forged(u64(value.pattern(64))) if self.program.is_class(self.program.underlying(held.type), .Typeid) else .integer(value);
 		case .float, .exact:     made = .float(storage.float(held));
 		case .text:              made = program.Value.of_bytes(storage.text(held));
 		case .type(named):       made = .type(named);

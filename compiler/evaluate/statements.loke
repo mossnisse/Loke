@@ -16,30 +16,48 @@ impl Machine {
 	block :: proc(self: inout, id: program.Statement_Id) -> Run(Flow) {
 		range := self.body().statements[int(id)].as(.block) or_else return .ok(.On);
 		locals, deferred := self.locals.len(), self.deferred.len();
-		flow := Flow.On;
-		for (at := 0; at < int(range.count) && flow == .On; at += 1) {
-			flow = self.statement(syntax.part(self.body().statement_lists[:], range)[at]) or_return;
-		}
+		flow := self.sequence(range) or_return;
+		failing := flow == .Return && .some(self.frame().result.variant()) == self.failure_of(self.result_type());
 		for (self.deferred.len() > deferred) {
 			last := self.deferred.pop() or_else break;
-			_ = self.statement(last) or_return;
+			if (!last.on_failure || failing) { _ = self.statement(last.statement) or_return; }
 		}
 		program.cut(inout self.locals, locals);
 		return .ok(flow);
 	}
 
-	// How the statement `id` leaves, which an expression in it may decide.
+	@(private)
+	sequence :: proc(self: inout, range: program.Range) -> Run(Flow) {
+		flow := Flow.On;
+		for (at := 0; at < int(range.count) && flow == .On; at += 1) {
+			flow = self.statement(syntax.part(self.body().statement_lists[:], range)[at]) or_return;
+		}
+		return .ok(flow);
+	}
+
+	// How the statement `id` leaves, which an expression in it may decide (`leave`).
 	statement :: proc(self: inout, id: program.Statement_Id) -> Run(Flow) {
 		locals := self.locals.len();
-		outcome := self.executed(id);
-		if (outcome.as(.err) != .none && !self.has_failed()) {
+		flow := Flow.On;
+		switch (self.executed(id)) {
+		case .ok(left): flow = left;
+		case .err:
 			at := self.frames.len() - 1;
-			leaving := exchange(inout self.frames[at].leaving, .On);
-			if (leaving != .On) { outcome = .ok(leaving); }
+			flow = exchange(inout self.frames[at].leaving, .On);
+			// One that stops the run leaves the frames as they were.
+			if (flow == .On) { return .err({}); }
 		}
-		// Those of a declaration stay to the end of the block.
-		if (self.body().statements[int(id)].as(.declare) == .none) { program.cut(inout self.locals, locals); }
-		return outcome;
+		if (!self.declares(id)) { program.cut(inout self.locals, locals); }
+		return .ok(flow);
+	}
+
+	// Whether what the statement `id` declares stays to the end of the block, as what stands in a `when` does.
+	@(private)
+	declares :: proc(self: ^, id: program.Statement_Id) -> bool {
+		switch (self.body().statements[int(id)]) {
+		case .declare, .declare_via, .declare_parts, .when: return true;
+		case:                                               return false;
+		}
 	}
 
 	@(private)
@@ -49,7 +67,11 @@ impl Machine {
 		statement := self.body().statements[int(id)];
 		switch (statement) {
 		case .missing:
-		case .declare(symbols, values): self.declare(symbols, values) or_return;
+		case .declare(symbols, values):        self.declare(symbols, values) or_return;
+		case .declare_via(symbols, values, _): self.declare(symbols, values) or_return;
+		case .declare_parts(symbols, value):   self.declare_parts(symbols, value) or_return;
+		case .define(symbols, _):              self.define(span, symbols) or_return;
+		case .assign_parts(targets, value):    self.assign_parts(targets, value) or_return;
 		case .assign(op, at, targets, values):
 			if (op == .Assign) { self.assign(targets, values) or_return; } else { self.assign_result(op, at, targets, values) or_return; }
 		case .evaluate(value): _ = self.value(value) or_return;
@@ -63,47 +85,58 @@ impl Machine {
 			if (test.truth()) { return self.block(then); }
 			if (otherwise != program.Statement_Id(0)) { return self.statement(otherwise); }
 		case .for(initial, condition, post, body): return self.loop(span, initial, condition, post, body);
-		case .foreach: return .err(self.lacks(span, "a `foreach` at compile time"));
-		case .defer(deferred): self.deferred.append(deferred);
-		case .return(value):
-			if (value != program.Node_Id(0)) {
-				result := self.owned(value) or_return;
-				self.frames[self.frames.len() - 1].result = result;
-			}
-			return .ok(.Return);
+		case .foreach(loop):   return self.traversal(id, span, loop.over);
+		case .switch:          return self.selection(id);
+		// It stands for what is in its branch.
+		case .when(_, _, branch):
+			chosen := branch;
+			for (case .when(_, _, next) = self.body().statements[int(chosen)]) { chosen = next; }
+			return self.sequence(self.body().statements[int(chosen)].as(.block) or_else {});
+		case .defer(on_failure, deferred): self.deferred.append({deferred, on_failure});
+		case .return(value):   self.returned(value) or_return; return .ok(.Return);
 		case .break:    return .ok(.Break);
 		case .continue: return .ok(.Continue);
 		}
 		return .ok(.On);
 	}
 
+	// Leaves the result of the call here, which for one that gives a place is where that is as well.
 	@(private)
-	loop :: proc(self: inout, span: source.Span, initial: program.Statement_Id, condition: program.Node_Id, post, body: program.Statement_Id) -> Run(Flow) {
-		if (initial != program.Statement_Id(0)) {
-			flow := self.statement(initial) or_return;
-			if (flow != .On) { return .ok(flow); }
+	returned :: proc(self: inout, value: program.Node_Id) -> Status(Stopped) {
+		if (value == program.Node_Id(0)) { return; }
+		at := self.frames.len() - 1;
+		if (self.node(value).form.as(.borrow) != .none) {
+			place := self.place(value) or_return;
+			self.frames[at].place = place;
 		}
-		for (;;) {
-			self.step(span) or_return;
-			if (condition != program.Node_Id(0)) {
-				test := self.value(condition) or_return;
-				if (!test.truth()) { return .ok(.On); }
-			}
-			flow := self.block(body) or_return;
-			if (flow == .Return) { return .ok(flow); }
-			if (flow == .Break) { return .ok(.On); }
-			if (post != program.Statement_Id(0)) {
-				left := self.statement(post) or_return;
-				if (left != .On) { return .ok(left); }
+		result := (self.owned(value) if self.frames[at].place == Cell(0) else self.storage.copied(self.storage.at(self.frames[at].place))) or_return;
+		self.frames[at].result = result;
+		return;
+	}
+
+	// What lasts from one call to another is no business of a run, and the rest is read where it is named.
+	@(private)
+	define :: proc(self: inout, span: source.Span, symbols: program.Range) -> Status(Stopped) {
+		foreach (at in 0 ..< int(symbols.count)) {
+			symbol := syntax.part(self.body().locals[:], symbols)[at];
+			switch (self.known().symbol(symbol).storage) {
+			case .Automatic:
+			case .Static:       return .err(self.fail(span, "L0341", "a `static` local has no compile-time meaning"));
+			case .Thread_Local: return .err(self.fail(span, "L0341", "a `thread_local` local has no compile-time meaning"));
 			}
 		}
+		return;
 	}
 
 	@(private)
 	declare :: proc(self: inout, symbols, values: program.Range) -> Status(Stopped) {
 		foreach (at in 0 ..< int(values.count)) {
 			value, symbol := self.body().nodes_in(values)[at], syntax.part(self.body().locals[:], symbols)[at];
-			held := (self.owned(value) if value != program.Node_Id(0) else self.storage.zero(self.known(), self.known().type_of(symbol))) or_return;
+			if (value == program.Node_Id(0) && symbol == program.Symbol_Id(0)) { continue; }
+			// What `---` leaves is not said, and zero here.
+			is_written := value != program.Node_Id(0) && self.node(value).form != .unset;
+			held := (self.owned(value) if is_written else self.storage.zero(self.known(), self.known().type_of(symbol))) or_return;
+			if (symbol == program.Symbol_Id(0)) { continue; }
 			cell := self.held(held) or_return;
 			self.locals.append({symbol, cell});
 		}
@@ -118,6 +151,12 @@ impl Machine {
 			value := self.owned(self.body().nodes_in(values)[at]) or_return;
 			made.append(value);
 		}
+		return self.write(targets, made[:]);
+	}
+
+	// Writes each of `made` to its place.
+	@(private)
+	write :: proc(self: inout, targets: program.Range, made: []Held) -> Status(Stopped) {
 		destinations: [dynamic]Destination = {};
 		foreach (at in 0 ..< int(targets.count)) {
 			destination := self.destination(self.body().nodes_in(targets)[at]) or_return;

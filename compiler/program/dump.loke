@@ -101,7 +101,9 @@ impl Dump {
 		for (at := 0; at < self.applied.len(); at += 1) {
 			known := self.program.nominal(self.applied[at]) or_else continue;
 			// One without its fields is among those that are not ported.
-			if (known.unported == Name_Id(0)) { made.append({known.template, self.nominal(self.applied[at])}); }
+			if (known.unported == Name_Id(0)) {
+				made.append({known.template if known.template != Symbol_Id(0) else known.symbol, self.nominal(self.applied[at])});
+			}
 		}
 		slice.sort_by(made[mut :], proc(a, b: Instance) -> bool {
 			return u32(a.template) < u32(b.template) if a.template != b.template else a.text < b.text;
@@ -119,6 +121,11 @@ impl Dump {
 			foreach (instance in instances) { if (instance.template == symbol) { self.out.append(source.say("  ", instance.text)); } }
 			if (self.partial) { self.out.append("  unported instances\n"); }
 		}
+		// What a body declares, in the order of their texts.
+		local: [dynamic]string = {};
+		foreach (instance in instances) { if (self.program.is_local(instance.template) && self.program.symbol(instance.template).package == id) { local.append(instance.text); } }
+		slice.sort(local[mut :]);
+		foreach (line in local) { self.out.append(source.say("  ", line)); }
 		if (self.partial) { self.out.append("  unported instances\n"); }
 		foreach (body in text.bodies) { self.out.append(body); }
 		if (self.partial) { self.out.append("unported bodies\n"); }
@@ -144,7 +151,7 @@ impl Dump {
 			return source.say("perhaps " if self.program.is_possible(id) else "unported ", key, "\t", self.program.names.text(gap), "\n");
 		}
 		switch (self.program.symbol(id).meaning) {
-		case .unsettled, .refused, .unported, .package, .parameter, .field: return "";
+		case .unsettled, .refused, .unported, .package, .parameter, .binding, .field, .builtin: return "";
 		case .template:        return source.say("generic ", key, "\n");
 		case .type(known):     return self.nominal(known);
 		case .constant(known): return source.say("const ", key, ": ", self.type(known.type), " = ", self.declared_constant(known.value, known.type), "\n");
@@ -206,12 +213,13 @@ impl Dump {
 		case .simd(of, _):    self.name(of);
 		case .dynamic_array(of): self.name(of);
 		case .box(of):        self.name(of);
+		case .range(of):      self.name(of);
 		case .map(key, value):
 			self.name(key);
 			self.name(value);
 		case .struct, .union, .enum, .distinct:
 			known := self.program.nominal(id) or_else return;
-			if (known.template != Symbol_Id(0)) { self.applied.append(id); }
+			if (known.template != Symbol_Id(0) || self.is_named_local(known.symbol)) { self.applied.append(id); }
 			foreach (member in self.program.members(id)) { self.name(self.program.type_of(member)); }
 			self.name(known.element);
 		case .procedure(signature):
@@ -270,7 +278,7 @@ impl Dump {
 		names_type := mention.type != Type_Id(0);
 		if (mention.symbol != Symbol_Id(0)) {
 			switch (self.program.symbol(mention.symbol).meaning) {
-			case .package, .procedure: names_type = false;
+			case .package, .procedure, .builtin: names_type = false;
 			case:
 			}
 			text = source.say(text, " is ", self.keys.symbol(mention.symbol));
@@ -280,11 +288,36 @@ impl Dump {
 
 	// A variable or a parameter that the body owns, and where it is dropped.
 	local :: proc(self: inout, body: ^Body, id: Symbol_Id) {
-		text := source.say(self.program.name_of(id), ": ", self.type(self.program.type_of(id)));
+		// What is under `_` has no name to show.
+		if (id == Symbol_Id(0)) { return; }
+		text := source.say(self.program.name_of(id), ": ", self.declared_as(id));
 		foreach (drop in body.drops) {
 			if (drop.symbol == id) { text = source.say(text, " drops", " exit" if drop.exits else "", " unwind" if drop.unwinds else "", " flag" if drop.flagged else ""); }
 		}
 		self.line(self.program.symbol(id).span, text);
+	}
+
+	// Whether a body declares `id`, and that is no type without a name of its own.
+	is_named_local :: proc(self: ^, id: Symbol_Id) -> bool { return self.program.is_local(id) && self.program.symbol(id).name != Name_Id(0); }
+
+	// What a name that a body declares is.
+	declared_as :: proc(self: inout, id: Symbol_Id) -> string {
+		switch (self.program.symbol(id).meaning) {
+		case .type(known): return self.type(known);
+		case .procedure:   return "()";
+		case .group:       return "<invalid>";
+		case:              return self.type(self.program.type_of(id));
+		}
+	}
+
+	// The provider `via` of what `value` is put in, if it has one, where that is a literal: it has the
+	// provider it is built with as well, and the names in that.
+	@(private)
+	provider :: proc(self: inout, body: ^Body, via, value: Node_Id) {
+		if (via == Node_Id(0) || !self.program.is_built_literal(body.node(value))) { return; }
+		span := body.node(via).span;
+		foreach (mention in body.mentions) { if (mention.span.lo >= span.lo && mention.span.hi <= span.hi) { self.mention(mention); } }
+		self.node(body, via);
 	}
 
 	statement :: proc(self: inout, body: ^Body, id: Statement_Id) {
@@ -295,14 +328,31 @@ impl Dump {
 				self.local(body, local);
 			}
 			foreach (value in body.nodes_in(values)) { self.stored(body, value); }
-		case .assign(_, _, targets, values):
-			foreach (target in body.nodes_in(targets)) {
-				self.node(body, target);
-				foreach (replaced in body.replaced) {
-					if (replaced.target == target) { self.line(body.node(target).span, source.say("over ", replaced.held)); }
-				}
+		case .declare_via(symbols, values, via):
+			foreach (local in syntax.part(body.locals[:], symbols)) { self.local(body, local); }
+			self.node(body, via);
+			foreach (value in body.nodes_in(values)) {
+				self.provider(body, via, value);
+				self.stored(body, value);
 			}
-			foreach (value in body.nodes_in(values)) { self.stored(body, value); }
+		case .define(symbols, values):
+			foreach (known in syntax.part(body.locals[:], symbols)) { self.local(body, known); }
+			foreach (value in body.nodes_in(values)) { self.node(body, value); }
+		case .declare_parts(symbols, value):
+			foreach (local in syntax.part(body.locals[:], symbols)) { self.local(body, local); }
+			self.node(body, value);
+		case .assign_parts(targets, value):
+			foreach (target in body.nodes_in(targets)) { self.target(body, target); }
+			self.node(body, value);
+		case .assign(_, _, targets, values):
+			foreach (target in body.nodes_in(targets)) { self.target(body, target); }
+			foreach (value, at in body.nodes_in(values).indexed()) {
+				if (at < int(targets.count)) {
+					via := body.provider_of(body.root_symbol(body.nodes_in(targets)[at]));
+					self.provider(body, via, value);
+				}
+				self.stored(body, value);
+			}
 		case .evaluate(value): self.node(body, value);
 		case .block(statements):
 			foreach (statement in syntax.part(body.statement_lists[:], statements)) { self.statement(body, statement); }
@@ -316,17 +366,33 @@ impl Dump {
 			self.node(body, condition);
 			self.statement(body, post);
 			self.statement(body, looped);
-		case .defer(statement): self.statement(body, statement);
-		case .foreach(over, element, ordinal, looped):
-			held := self.type(self.program.type_of(element));
-			bound := held if ordinal == Symbol_Id(0) else source.say("(value: ", held, ", index: int)");
-			self.line(body.statement_spans[int(id)], source.say("foreach ", bound, " lent"));
-			self.local(body, element);
-			if (ordinal != Symbol_Id(0)) { self.local(body, ordinal); }
+		case .defer(_, statement): self.statement(body, statement);
+		case .when(condition, taken, branch):
+			self.line(body.statement_spans[int(id)], "when nothing" if chooses_nothing(body, id) else "when then" if taken else "when else");
+			self.node(body, condition);
+			self.statement(body, branch);
+		case .foreach(over, element, _, _, lent, leaves, looped):
+			held := self.type(element);
+			self.line(body.statement_spans[int(id)], source.say("foreach ", held, " lent" if lent else ""));
+			foreach (leaf in syntax.part(body.leaves[:], leaves)) { self.local(body, leaf.symbol); }
 			self.node(body, over);
 			self.statement(body, looped);
+		case .switch(initial, subject, cases, _):
+			self.statement(body, initial);
+			self.node(body, subject);
+			foreach (one in syntax.part(body.cases[:], cases)) {
+				foreach (value in body.nodes_in(one.values)) { self.node(body, value); }
+				foreach (bound in syntax.part(body.locals[:], one.locals)) { self.local(body, bound); }
+				self.statement(body, one.body);
+			}
 		case .return(value):    self.stored(body, value);
 		}
+	}
+
+	// A place that an assignment writes, and what that finds there.
+	target :: proc(self: inout, body: ^Body, id: Node_Id) {
+		self.node(body, id);
+		foreach (replaced in body.replaced) { if (replaced.target == id) { self.line(body.node(id).span, source.say("over ", replaced.held)); } }
 	}
 
 	// A value that is put somewhere, and that it is cloned for that.
@@ -355,7 +421,7 @@ impl Dump {
 		node := body.node(id);
 		// What stands around another has its line in the other's.
 		switch (node.form) {
-		case .missing, .omitted: return;
+		case .missing, .omitted, .denoted, .unset: return;
 		case .convert(inner):
 			self.node(body, inner, {to = node.type, copied = around.copied});
 			return;
@@ -377,31 +443,31 @@ impl Dump {
 		case .pack(values):
 			foreach (value in body.nodes_in(values)) { self.node(body, value); }
 			return;
+		case .spread(of):
+			self.node(body, of, around);
+			return;
 		case:
 		}
 		text := self.type(node.type);
 		if (around.to != Type_Id(0)) { text = source.say(text, " to ", self.type(around.to)); }
 		if (around.copied) { text = source.say(text, " copied"); }
 		if (node.value != Value_Id(0)) { text = source.say(text, " = ", self.constant(node.value)); }
+		if (node.type == TYPE) { text = source.say("type ", self.constant(node.value)); }
 		switch (node.form) {
 		case .symbol(symbol):  text = source.say(text, " is ", self.keys.symbol(symbol));
 		case .field(selected): text = source.say(text, " is ", self.keys.symbol(selected.field));
-		case .text_copy:       text = source.say(text, " text Copy");
+		case .text(op, _):     text = source.say(text, " text ", op);
 		case .construct(held): if (held.payload != Node_Id(0)) { text = source.say(text, " construct ", held.index, " clone" if self.is_clone(body, held.payload) else ""); }
+		case .unbox:           text = source.say(text, " unbox");
+		case .from_int(owner, _): text = source.say(text, " enum_from_int ", self.type(owner));
+		case .as(_, index, _): text = source.say(text, " as ", index);
 		case .conversion(of):  text = source.say(text, " convert", " clone" if self.is_clone(body, of) else "");
 		case .slot(called):    text = source.say(text, " slot ", called.index);
-		case .intrinsic(called): text = source.say(text, " is ", self.keys.symbol(called.procedure), " builtin");
+		case .builtin(called): text = source.say(text, " is ", self.keys.symbol(called.procedure), self.supplied(called.which, node.type));
 		case .call(procedure, arguments, order):
-			text = source.say(text, " is ", self.keys.symbol(procedure), " call");
-			foreach (step, at in syntax.part(body.orders[:], order).indexed()) { text = source.say(text, " order:[" if at == 0 else ", ", step); }
-			if (order.count > 0) { text = source.say(text, "]"); }
-			if (self.is_variadic(procedure)) {
-				text += " pack:";
-				switch (body.node(body.nodes_in(arguments)[int(arguments.count) - 1]).form) {
-				case .pack(values): text = source.say(text, values.count);
-				case:               text += "-1"; // one that the caller has is passed on
-				}
-			}
+			text = source.say(text, " is ", self.keys.symbol(procedure), " call", self.passing(body, self.program.type_of(procedure), arguments, order));
+		case .invoke(callee, arguments, order):
+			text = source.say(text, " call", self.passing(body, self.program.underlying(body.node(callee).type), arguments, order));
 		case:
 		}
 		self.line(node.span, text);
@@ -416,9 +482,38 @@ impl Dump {
 		}
 	}
 
-	is_variadic :: proc(self: ^, procedure: Symbol_Id) -> bool {
-		parameters := self.program.parameters_of(self.program.type_of(procedure));
-		return parameters.len() > 0 && parameters[parameters.len() - 1].mode == .Variadic;
+	// What a call of what the compiler supplies does.
+	supplied :: proc(self: inout, which: Builtin, of: Type_Id) -> string {
+		made := of;
+		switch (which) {
+		case .Type_Of:           return "";
+		case .View_Of_Valid:     return " text View_Of_Valid";
+		case .Make, .Box, .New:
+		case .Try_Make, .Try_Box, .Try_New: made = self.program.type_of(self.program.members(of)[0]);
+		case: return " builtin";
+		}
+		switch (self.program.type(made)) {
+		case .box(held):       if (which == .Box || which == .Try_Box) { made = held; }
+		case .c_pointer(held): if (which == .New || which == .Try_New) { made = held; }
+		case:
+		}
+		return source.say(" allocate ", self.type(made), "" if made == of || which == .Box || which == .New else " fallible");
+	}
+
+	// How a call of a procedure of the type `of` passes what it does, where that is not as it stands.
+	passing :: proc(self: ^, body: ^Body, of: Type_Id, arguments, order: Range) -> string {
+		text := "";
+		foreach (argument, at in body.nodes_in(arguments).indexed()) {
+			if (case .omitted(parameter) = body.node(argument).form) { if (self.program.is_apart(parameter)) { text = source.say(text, " default:", at); } }
+		}
+		foreach (step, at in syntax.part(body.orders[:], order).indexed()) { text = source.say(text, " order:[" if at == 0 else ", ", step); }
+		if (order.count > 0) { text = source.say(text, "]"); }
+		parameters := self.program.parameters_of(of);
+		if (parameters.len() == 0 || parameters[parameters.len() - 1].mode != .Variadic) { return text; }
+		switch (body.node(body.nodes_in(arguments)[int(arguments.count) - 1]).form) {
+		case .pack(values): return source.say(text, " pack:", values.count);
+		case:               return source.say(text, " pack:-1"); // one that the caller has is passed on
+		}
 	}
 
 	operands :: proc(self: inout, body: ^Body, id: Node_Id) {
@@ -431,6 +526,11 @@ impl Dump {
 			made := self.type(owner);
 			if (named.is_some()) { self.line(named, made); }
 			self.node(body, payload);
+		case .as(of, index, named):
+			self.node(body, of);
+			whole := self.type(body.node(of).type);
+			carried := self.program.type_of(self.program.members(self.program.underlying(body.node(of).type))[int(index)]);
+			self.line(named, source.say(whole, " = aggregate") if carried == VOID else whole);
 		case .or_else(of, copied, fallback, exit):
 			self.node(body, of, {copied = copied != .No});
 			self.chosen(body, fallback);
@@ -454,4 +554,12 @@ impl Dump {
 			self.node(body, element.value);
 		}
 	}
+}
+
+// Whether the `when` that the statement `id` is has no branch for what its conditions say.
+@(private)
+chooses_nothing :: proc(body: ^Body, id: Statement_Id) -> bool {
+	if (id == Statement_Id(0)) { return true; }
+	choice := body.statements[int(id)].as(.when) or_else return false;
+	return !choice.taken && chooses_nothing(body, choice.branch);
 }

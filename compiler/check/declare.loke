@@ -11,9 +11,10 @@ import "core:slice";
 // "Packages"): the names at file scope, and the members of `impl` and `foreign` blocks.
 
 /// The declaration that a symbol comes from, and `name` its index among the names there. `block` is
-/// the `impl` or `foreign` block that it is in, or none.
+/// the `impl` or `foreign` block that it is in, or none. A procedure that is no declaration's but a
+/// value is the `literal`.
 @(private)
-Site :: struct { tree: u32, statement, block: syntax.Stmt_Id, name: u32, public: bool, attributes: Weight }
+Site :: struct { tree: u32, statement, block: syntax.Stmt_Id, name: u32, public: bool, attributes: Weight, literal: syntax.Expr_Id }
 
 /// What the attributes of a declaration matter to, but for who may name it: nothing, only what the
 /// backend makes of it, or what a use of it means.
@@ -89,7 +90,10 @@ impl Checker {
 			case .impl(block):
 				members := self.tree().stmt_list(block.members).clone();
 				self.note_hooks(block.subject, members[:]);
-				if (self.applies_template(block.subject)) { continue; }
+				if (self.applies_template(block.subject)) {
+					self.leave_unplaced(members[:]);
+					continue;
+				}
 				foreach (member in members) { self.declare_item(member, item.statement, inout declared); }
 			case .static_assert:
 				self.declare_assertion(item.statement, .unsettled, inout declared);
@@ -116,11 +120,28 @@ impl Checker {
 			}
 		}
 		foreach (one in given) { self.program.packages[0].scope[one.name] = one.symbol; }
-		// Of what the compiler gives these, its own types are here so far (design.md "Allocators").
-		if (key != "base:runtime" && key != "core:mem") { return; }
-		foreach (name in [2]string_view{"Allocator", "Allocator_Error"}) {
-			interned := self.program.names.intern(name);
-			self.program.packages[int(id)].scope[interned] = self.program.declared(program.Package_Id(0), interned);
+		if (!self.program.is_bundled(id)) { return; }
+		supplied := key.clone();
+		self.program.supply(id, supplied);
+		// Its own types have more than one name (design.md "Allocators").
+		if (supplied == "base:runtime" || supplied == "core:mem") {
+			foreach (name in [2]string_view{"Allocator", "Allocator_Error"}) {
+				interned := self.program.names.intern(name);
+				self.program.packages[int(id)].scope[interned] = self.program.declared(program.Package_Id(0), interned);
+			}
+		}
+		if (supplied == "core:log") {
+			constant := self.program.names.intern("LOKE_LOG_LEVEL");
+			held := self.program.type_of(self.program.declared(program.Package_Id(0), constant));
+			self.program.export(id, "Level", .type(held));
+		}
+		if (supplied == "core:mem") {
+			// `try_arena` is found in the package alone, and not as a member.
+			made := self.program.supply_arena(id);
+			result := self.result_of(made.arena, {}) or_else return;
+			signature := self.program.procedure_type(made.parameters[:], {result = result});
+			named := program.listed(inout self.program.symbol_lists, made.named[:]);
+			self.program.export(id, "try_arena", .procedure({type = signature, parameters = named}), .provided(made.arena));
 		}
 	}
 
@@ -360,6 +381,14 @@ impl Checker {
 		public := self.tree().attribute(self.sources, attributes, "public") or_else return;
 		if (self.tree().has_attribute(self.sources, attributes, "private")) { return; }
 		_ = self.refuse(public.span, "L0338", "a variable cannot be `@(public)`; export a procedure that reads it or returns a borrow of it");
+	}
+
+	// Notes the names that an `impl` block which is not ported gives.
+	@(private)
+	leave_unplaced :: proc(self: inout, members: []syntax.Stmt_Id) {
+		names: map[string]bool = {};
+		foreach (member in members) { self.tree().names_declared(self.sources, member, inout names); }
+		foreach (name in names.keys()) { self.unplaced[self.program.names.intern(name)] = true; }
 	}
 
 	// Whether the subject of an `impl` block applies a generic declaration, or names an alias of such

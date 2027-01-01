@@ -26,7 +26,7 @@ main :: proc() -> i32 {
 	case .ok(read):    options = read;
 	case .err(status): return status;
 	}
-	target := source.host(options.settings.cpu);
+	target := source.host(options.settings.build.cpu);
 	if (options.action == .Help) {
 		fmt.print(USAGE);
 		return 0;

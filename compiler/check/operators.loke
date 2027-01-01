@@ -61,7 +61,15 @@ impl Checker {
 	}
 
 	logical :: proc(self: inout, node: program.Node, op: syntax.Kind, at: u32, left, right: syntax.Expr_Id) -> Checked(program.Node_Id) {
-		a, b := self.both(left, right, program.BOOL, program.BOOL) or_return;
+		a := self.expression(left, program.BOOL);
+		b := self.expression_apart(right, program.BOOL);
+		return self.logic_of(node, op, at, {a or_return, b or_return});
+	}
+
+	@(private)
+	logic_of :: proc(self: inout, node: program.Node, op: syntax.Kind, at: u32, operands: Two) -> Checked(program.Node_Id) {
+		a, b := operands.a, operands.b;
+		if (self.is_typeless(a) || self.is_typeless(b)) { return .err({}); }
 		first, second := self.here.body.node(a), self.here.body.node(b);
 		if (self.is_lanes(first.type) || self.is_lanes(second.type)) {
 			return .err(self.refuse(sign_at(node.span, at, op), "L0686", source.say(
@@ -115,9 +123,9 @@ impl Checker {
 		tested := self.condition(condition);
 		returned := self.is_handed_on(node);
 		if (returned) { self.here.constructs = then; }
-		first := self.expression(then, expected);
+		first := self.expression_apart(then, expected);
 		if (returned) { self.here.constructs = otherwise; }
-		second := self.expression(otherwise, expected);
+		second := self.expression_apart(otherwise, expected);
 		test := tested or_return;
 		operands := Two{first or_return, second or_return};
 		if (self.is_typeless(operands.a) || self.is_typeless(operands.b)) { return .err({}); }
@@ -126,6 +134,7 @@ impl Checker {
 			operands = {self.materialized(operands.a, expected) or_return, self.materialized(operands.b, expected) or_return};
 			return self.add(node, expected, .conditional({operands.a, test, operands.b}));
 		}
+		if (case .some(both) = self.program.joined_contracts(x, y)) { return self.add(node, both, .conditional({operands.a, test, operands.b})); }
 		met := self.unified(inout operands, node.span, .Question) or_return;
 		operands.a = self.handed(operands.a, .Conditional, returned) or_return;
 		operands.b = self.handed(operands.b, .Conditional, returned) or_return;

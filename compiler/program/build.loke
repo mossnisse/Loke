@@ -10,6 +10,7 @@ import "core:strings";
 /// reported of it depends on that.
 Build :: struct {
 	windows:        bool,
+	cpu:            source.Cpu,
 	mode:           Build_Mode,
 	optimization:   Optimization,
 	log_level:      Log_Level,

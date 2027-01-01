@@ -20,9 +20,20 @@ impl Machine {
 		}
 		first := self.operand(left, right) or_return;
 		second := self.value(right) or_return;
-		if (op == .In) { return .ok({program.BOOL, .boolean((self.found(second, first) or_return) != .none)}); }
+		if (op == .In) {
+			held := self.contained(first, second) or_return;
+			return .ok({program.BOOL, .boolean(held)});
+		}
 		sign := source.Span{file = node.span.file, lo = at, hi = at + u32(syntax.spelling(op).len())};
 		return self.operated(op, first, second, node.type, sign);
+	}
+
+	// Whether `value` is a key of the map `within`, or in that range.
+	@(private)
+	contained :: proc(self: inout, value, within: Held) -> Run(bool) {
+		if (self.shape(within.type).as(.range) == .none) { return .ok((self.found(within, value) or_return) != .none); }
+		low, high, closed := self.ends(within);
+		return .ok((self.within(value, low, high, closed) or_return) or_else false);
 	}
 
 	// `first op second`, of type `of`, for the operator at `sign`.
@@ -160,7 +171,10 @@ impl Machine {
 	ordered :: proc(self: ^, op: syntax.Kind, first, second: Held) -> Option(bool) {
 		switch (first.is) {
 		case .boolean(known): return only_equal(op, known == second.is.as(.boolean) or_return);
-		case .type(known):    return only_equal(op, known == second.is.as(.type) or_return);
+		// A type has no number yet, but for none, which is zero (design.md "`type` and `typeid`").
+		case .type(known):
+			other := second.is.as(.type) or_else return only_equal(op, false) if known == program.Type_Id(0) else .none;
+			return only_equal(op, known == other);
 		case .procedure(known): return only_equal(op, known == second.is.as(.procedure) or_return);
 		case .float, .exact:
 			right := self.storage.float(second);
@@ -170,6 +184,7 @@ impl Machine {
 		// The null address is before any other, and no failure before each.
 		case .nil: return .some(holds(op, 0 if second.is == .nil else -1));
 		case .integer, .large:
+			if (case .type = second.is) { return self.ordered(op, second, first); }
 			if (second.is == .nil) { return .some(holds(op, 1)); }
 			return .some(holds(op, number.compare(self.storage.integer(first), self.storage.integer(second))));
 		case: return .none;
@@ -270,6 +285,35 @@ impl Machine {
 		case: return .err(self.lacks(node.span, "this conversion at compile time"));
 		}
 		return .err(self.fail(node.span, "L0341", "this conversion has no compile-time value"));
+	}
+
+	// `unsafe.transmute` of the value of `id`, where a vector and an array of the same have the same lanes.
+	transmuted :: proc(self: inout, node: program.Node, id: program.Node_Id) -> Run(Held) {
+		from := self.node(id).type;
+		if (self.are_alike(from, node.type)) {
+			value := self.owned(id) or_return;
+			return .ok({node.type, value.is});
+		}
+		value := self.value(id) or_return;
+		why := Unread.Unstored;
+		switch (self.storage.transmuted(self.known(), value, from, node.type)) {
+		case .ok(made):    return .ok(made);
+		case .err(unread): why = unread;
+		}
+		given, asked := self.known().type_name(from), self.known().type_name(node.type);
+		return .err(self.fail(node.span, "L0688", source.say("this bit pattern is not a valid `", asked, "`") if why == .Invalid
+			else source.say("`unsafe.transmute` reads the padding of `", given, "` into `", asked, "`, and padding has no compile-time value") if why == .Padding
+			else source.say("`unsafe.transmute` has no compile-time meaning from `", given, "` to `", asked, "`")));
+	}
+
+	// Whether one is a vector and the other an array of the same.
+	@(private)
+	are_alike :: proc(self: ^, first, second: program.Type_Id) -> bool {
+		switch (self.shape(first)) {
+		case .array(of, count): return self.shape(second).as(.simd) == .some({of, count});
+		case .simd(of, count):  return self.shape(second).as(.array) == .some({of, count});
+		case:                   return false;
+		}
 	}
 
 	// The same of a vector, lane by lane, or of a scalar for each.

@@ -13,16 +13,17 @@ Reserved :: struct { argument: int, place: Place, span: source.Span, hold, conte
 
 impl Graph {
 	call :: proc(self: inout, node: program.Node, callee: program.Symbol_Id, arguments, order: program.Range) -> Held {
-		if (self.is_length(callee)) { return self.length(self.body.nodes_in(arguments)[0]); }
+		if (self.program.is_length(callee)) { return self.length(self.body.nodes_in(arguments)[0]); }
+		if (!self.program.is_called_simply(callee)) {
+			self.lacks(node.span, "borrow analysis of a call of such a procedure");
+			return {};
+		}
 		if (self.calls == 0) { self.writers.clear(); }
 		self.calls += 1;
 		result := self.called(node, callee, arguments, order);
 		self.calls -= 1;
 		return result;
 	}
-
-	/// Whether `callee` is the `len` that a map has from the compiler.
-	is_length :: proc(self: ^, callee: program.Symbol_Id) -> bool { return self.program.symbol(callee).place.as(.provided) != .none; }
 
 	/// Whether the package `id` is one of the compiler's own libraries, whose bodies are taken to
 	/// be right (self-hosting.md "Thin slice").

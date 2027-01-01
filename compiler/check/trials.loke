@@ -77,8 +77,7 @@ impl Checker {
 		self.move_to(id);
 		unit := self.begin_unit();
 		found := self.body_of(id);
-		if (self.applied.find(id) != .none) { self.only_plain_errors(unit); }
-		lacked := self.end_unit(unit);
+		lacked := self.end_unit_of(unit, id);
 		if (lacked != program.Name_Id(0)) {
 			self.leave_body(id, self.here.body.span, lacked);
 		} else if (found) {

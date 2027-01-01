@@ -1,0 +1,314 @@
+@(public)
+package check;
+
+import "../program";
+import "../source";
+import "../syntax";
+import "core:slice";
+import "core:strings";
+
+// What a report of an unknown name says besides: what Loke writes where another language writes this
+// word, the bundled package an import would name, or the declared name this one is a slip from. Only
+// notes, so a report reads the same without them, and none is made for a name that is found.
+
+/// A package in `core:`, by its import path, and the text of its interface file.
+Library :: struct { path, interface: string }
+
+/// Where the collection `core:` is, or "", and what reads the packages there. They are read once, and
+/// only for a program that has something to report.
+Libraries :: struct { root: string, read: Option(proc(root: string_view) -> [dynamic]Library), known: [dynamic]Library }
+
+// A report names at most this many declarations that share a word with the unknown one.
+@(private)
+RELATED_NAMES :: 6;
+
+@(private)
+NO_FORMAT_STRING :: "there is no format string: `println(a, b)` prints its arguments, and `to_string(allocator, a, b)` makes text of them";
+
+impl Library {
+	// Whether it declares `name`, as `form` where that is not "".
+	@(private)
+	declares :: proc(self: ^, name: string_view, form: string_view = "") -> bool {
+		return strings.contains(self.interface, source.say("\n", name, " :: ", form));
+	}
+}
+
+impl Checker {
+	// The notes of the unknown name just reported at `span`.
+	note_unknown :: proc(self: inout, span: source.Span, wanted: Wanted) {
+		name := self.text(span).copy();
+		if (self.note_unnamed_import(name, span)) { return; }
+		if (self.import_alias("core:fmt") != "") {
+			switch (name) {
+			case "print", "println":
+				_ = self.note_library_declaration(name);
+				return;
+			case "printf":
+				self.reports.note({}, NO_FORMAT_STRING);
+				return;
+			case:
+			}
+		}
+		if (wanted == .Value && self.is_field_of_result(span)) {
+			self.reports.note({}, source.say("`", name, "` is a field of the result, which has no local: `return` takes every field at once"));
+			return;
+		}
+		if (self.note_other_spelling(span)) { return; }
+		after := self.sources.get(span.file).text[int(span.hi):];
+		// Only what is selected from can be a package.
+		if (strings.starts_with(after, ".")) { if (self.note_library_called(name, span)) { return; } }
+		if (self.note_member_in_reach(span, wanted)) { return; }
+		near := source.near_name(name);
+		self.consider_names(inout near, wanted);
+		// A type or a procedure is likelier to be a bundled package's than a slip.
+		slip := near.best != "" && wanted != .Type && !strings.starts_with(after, "(");
+		if (!slip && self.note_library_declaration(name)) { return; }
+		self.note_near(&near, span);
+		written := strings.trim_left_space(after);
+		if (near.best == "" && wanted != .Type && written.len() > 1 && strings.starts_with(written, "=") && !strings.starts_with(written, "==")) {
+			self.reports.note({}, source.say("a variable is declared by `", name, " := value;`"));
+		}
+	}
+
+	// Tells an unknown name from a package that the file imports without naming it.
+	@(private)
+	note_unnamed_import :: proc(self: inout, name: string_view, span: source.Span) -> bool {
+		foreach (at in 0 ..< self.program.unbound.len()) {
+			one := &self.program.unbound[at];
+			if (one.reported || one.file != span.file || one.name != name) { continue; }
+			self.reports.note(one.span, source.say(one.path, " gives this import no name; write one, as in `import ", name, " ", one.path, ";`"));
+			if (self.trials == 0) { self.program.unbound[at].reported = true; }
+			return true;
+		}
+		return false;
+	}
+
+	@(private)
+	note_other_spelling :: proc(self: inout, span: source.Span) -> bool {
+		hint := syntax.other_spelling(self.text(span));
+		if (hint == "") { return false; }
+		self.reports.note({}, hint);
+		exact := syntax.exact_spelling(self.text(span));
+		if (exact != "") { self.reports.correct_to(span, exact); }
+		return true;
+	}
+
+	@(private)
+	is_field_of_result :: proc(self: inout, span: source.Span) -> bool {
+		name := self.name(span);
+		known := self.program.type(self.here.result).as(.struct) or_else return false;
+		return known.symbol == program.Symbol_Id(0) && self.program.field_named(self.here.result, name) != program.Symbol_Id(0);
+	}
+
+	note_near :: proc(self: inout, near: ^source.Near_Name, span: source.Span) {
+		if (near.best == "") { return; }
+		self.reports.note({}, source.say("did you mean `", near.best, "`?"));
+		self.reports.correct_to(span, near.best);
+	}
+
+	// Every name in reach, or those that are called as types are.
+	@(private)
+	consider_names :: proc(self: ^, near: inout source.Near_Name, wanted: Wanted) {
+		foreach (local in self.here.locals) { if (wanted != .Type || self.is_called_type(local.symbol)) { near.consider(self.program.names.text(local.name)); } }
+		foreach (at in [2]program.Package_Id{self.here.package, program.Package_Id(0)}) {
+			foreach (name, symbol in self.program.package(at).scope) {
+				if (wanted != .Type || self.is_called_type(symbol)) { near.consider(self.program.names.text(name)); }
+			}
+		}
+	}
+
+	// Whether the declaration of `id` makes a type or is generic.
+	@(private)
+	is_called_type :: proc(self: ^, id: program.Symbol_Id) -> bool {
+		if (case .some(site) = self.site(id)) {
+			switch (self.declared_value(&site)) {
+			case .struct, .union, .enum, .interface, .distinct: return true;
+			case:                                               return self.is_generic(&site);
+			}
+		}
+		switch (self.program.symbol(id).meaning) {
+		case .type, .template: return true;
+		case:                  return false;
+		}
+	}
+
+	// A name as a member of `self`, of the type of the block here, or of an enum declared here, which
+	// is reached only through it.
+	@(private)
+	note_member_in_reach :: proc(self: inout, span: source.Span, wanted: Wanted) -> bool {
+		name, text := self.name(span), self.text(span).copy();
+		own := self.program.names.intern("self");
+		foreach (local in self.here.locals) {
+			if (local.name != own) { continue; }
+			held := (self.program.symbol(local.symbol).meaning.as(.parameter) or_else continue).type;
+			held = (self.program.type(held).as(.pointer) or_else {to = held}).to;
+			if (self.program.field_named(held, name) != program.Symbol_Id(0) || self.has_receiver(self.member_of(held, name))) {
+				self.reports.note({}, source.say("did you mean `self.", text, "`?"));
+				return true;
+			}
+		}
+		if (self.note_associated(name, wanted)) { return true; }
+		owner := "";
+		foreach (at in [2]program.Package_Id{self.here.package, program.Package_Id(0)}) {
+			foreach (called, symbol in self.program.package(at).scope) {
+				held := self.program.symbol(symbol).meaning.as(.type) or_else continue;
+				if (self.program.type(held).as(.enum) == .none || self.program.member_named(held, name) == program.Symbol_Id(0)) { continue; }
+				candidate := self.program.names.text(called);
+				if (owner == "" || candidate < owner) { owner = candidate.copy(); }
+			}
+		}
+		if (owner != "") { self.reports.note({}, source.say("a member of `", owner, "` is `", owner, ".", text, "`, or `.", text, "` where the type is known")); }
+		return owner != "";
+	}
+
+	// A name as what the `impl` block here associates with its type, which even its own procedures reach
+	// only through the type.
+	@(private)
+	note_associated :: proc(self: inout, name: program.Name_Id, wanted: Wanted) -> bool {
+		subject := self.here.subject;
+		if (subject == program.Type_Id(0)) { return false; }
+		member := self.member_of(subject, name);
+		if (member == program.Symbol_Id(0) || self.has_receiver(member)) { return false; }
+		text := self.program.names.text(name).copy();
+		owner := self.program.type_name(subject);
+		template := (self.program.nominal(subject) or_else {}).template;
+		if (template != program.Symbol_Id(0)) { owner = source.say(self.program.name_of(template), "(...)"); }
+		if (template != program.Symbol_Id(0) && wanted == .Type) {
+			self.reports.note({}, source.say(
+				"`", text, "` is a member of `", owner, "`, which cannot be selected from here; declare it beside the `impl`, with a `$` before each parameter, and write `",
+				text, "(...)`",
+			));
+		} else {
+			self.reports.note({}, source.say("a member of `", owner, "` is reached through it: `", owner, ".", text, "`"));
+		}
+		return true;
+	}
+
+	// ------------------------------------------------------ libraries --
+
+	// The packages of `core:` and what each declares.
+	@(private)
+	library :: proc(self: inout) -> []Library {
+		if (case .some(read) = self.libraries.read) {
+			self.libraries.known = read(self.libraries.root);
+			self.libraries.read = .none;
+		}
+		return self.libraries.known[:];
+	}
+
+	// The name that the file here imports the bundled package `path` under, or "".
+	@(private)
+	import_alias :: proc(self: ^, path: string_view) -> string {
+		file := self.tree().file;
+		foreach (edge in self.program.package(self.here.package).imports) {
+			if (edge.span.file == file && edge.alias != program.Name_Id(0) && self.program.package(edge.target).key == path) { return self.program.names.text(edge.alias).copy(); }
+		}
+		return "";
+	}
+
+	// The bundled packages that declare `name`, which another reaches only through an import.
+	@(private)
+	note_library_declaration :: proc(self: inout, name: string_view) -> bool {
+		paths: [dynamic]string = {};
+		foreach (library in self.library()) { if (library.declares(name)) { paths.append(library.path); } }
+		foreach (path in paths) {
+			alias := self.import_alias(path);
+			if (alias == "") { continue; }
+			self.reports.note({}, source.say("did you mean `", alias, ".", name, "`?"));
+			return true;
+		}
+		if (paths.len() == 0) { return false; }
+		also := " declares it" if paths.len() == 1 else source.say(" and `", paths[1], "` declare it");
+		self.reports.note({}, source.say("`", paths[0], "`", also, ": `import \"", paths[0], "\";` and then `", syntax.last_name(paths[0]), ".", name, "`"));
+		return true;
+	}
+
+	@(private)
+	note_library_called :: proc(self: inout, name: string_view, span: source.Span) -> bool {
+		found := "";
+		foreach (library in self.library()) { if (found == "" && syntax.last_name(library.path) == name) { found = library.path; } }
+		if (found == "") { return false; }
+		self.reports.note({}, source.say("a bundled package has that name: `import \"", found, "\";`"));
+		// The uses after this one need no report.
+		if (self.trials == 0) { self.program.unbound.append({file = span.file, name = name.copy(), reported = true}); }
+		return true;
+	}
+
+	// The nearest name that the package `alias` stands for exports to what is written at `member`.
+	note_near_export :: proc(self: inout, alias: program.Symbol_Id, member: source.Span) {
+		target := self.program.symbol(alias).meaning.as(.package) or_else return;
+		name := self.text(member).copy();
+		key := self.program.package(target).key;
+		hint := package_spelling(key, strings.to_lower(name));
+		if (hint != "") {
+			self.reports.note({}, hint);
+			return;
+		}
+		near := source.near_name(name);
+		exports := self.supplied_names(target);
+		foreach (called, symbol in self.program.package(target).scope) {
+			if (self.is_exported(symbol) && !(self.program.symbol(symbol).marked && self.is_test(symbol))) { exports[self.program.names.text(called).copy()] = true; }
+		}
+		related: [dynamic]string = {};
+		foreach (exported in exports.keys()) {
+			near.consider(exported);
+			if (share_a_word(name, exported)) { related.append(exported.copy()); }
+		}
+		if (near.best != "") {
+			self.note_near(&near, member);
+			return;
+		}
+		if (related.len() > 0 && related.len() <= RELATED_NAMES) {
+			slice.sort(related[mut :]);
+			self.reports.note({}, source.say("`", key, "` declares `", strings.join(related[:], "`, `"), "`"));
+		}
+		listed := false;
+		declaring: [dynamic]string = {};
+		foreach (library in self.library()) {
+			listed = listed || library.path == key;
+			// A procedure named by one plain word, `create`, is no sign of its package.
+			if (related.len() == 0 && library.declares(name) && (strings.contains(name, "_") || !library.declares(name, "proc"))) { declaring.append(library.path); }
+		}
+		foreach (path in declaring) { self.reports.note({}, source.say("`", path, "` declares a `", name, "`")); }
+		if (listed) { self.reports.note({}, source.say("`", strings.replace(key, ":", "/"), "/api.loki`, beside the compiler, lists what it declares")); }
+	}
+}
+
+// Whether two names have one of their `_`-separated words in common.
+@(private)
+share_a_word :: proc(a, b: string_view) -> bool {
+	foreach (word in strings.split(a, "_")) {
+		foreach (other in strings.split(b, "_")) { if (strings.to_lower(word) == strings.to_lower(other)) { return true; } }
+	}
+	return false;
+}
+
+// What Loke writes for `name`, in lower case, which another language's library declares in the package
+// it calls as the bundled one at `path`, or "".
+@(private)
+package_spelling :: proc(path, name: string_view) -> string {
+	switch (path) {
+	case "core:fmt":
+		switch (name) {
+		case "printf", "printfln", "fprintf", "eprintf", "sprintf", "sprint", "sprintln", "format": return NO_FORMAT_STRING;
+		case "scan", "scanf", "scanln", "input", "readln", "read_line": return "`core:term` reads a line from the console: `term.read_line`";
+		case: return "";
+		}
+	case "core:os", "core:io":
+		switch (name) {
+		case "stdin", "stdout", "stderr": return "`core:term` has the console's streams: `term.stdin()`, `term.stdout()`, and `term.stderr()`";
+		case "open", "create", "readfile", "read_file", "read_entire_file", "writefile", "write_file", "write_entire_file", "remove", "rename", "exists":
+			return "files are in `core:fs`, as in `fs.read_text` and `fs.write_text`";
+		case "getenv", "get_env", "lookup_env", "lookupenv": return "`core:os` reads an environment variable by `os.get_environment`";
+		case: return "";
+		}
+	case "core:strconv":
+		switch (name) {
+		case "atoi", "stoi", "parseint": return "a number is read from text by `strconv.parse_int(text)`";
+		case "atof", "parsefloat", "parse_float": return "a number is read from text by `strconv.parse_f64(text)`";
+		case "itoa", "formatint", "ftoa": return "`core:fmt` writes a value as text: `fmt.to_string(allocator, value)`";
+		case: return "";
+		}
+	case: return "";
+	}
+}

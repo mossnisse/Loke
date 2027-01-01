@@ -1,0 +1,170 @@
+@(public)
+package evaluate;
+
+import "../program";
+import "../source";
+import "../syntax";
+
+// Statements that take a value apart: `switch`, and a record whose fields go to several names.
+
+impl Machine {
+	// The `switch` at `id`.
+	@(private)
+	selection :: proc(self: inout, id: program.Statement_Id) -> Run(Flow) {
+		chosen := self.body().statements[int(id)].as(.switch) or_else return .err({});
+		if (chosen.initial != program.Statement_Id(0)) {
+			flow := self.statement(chosen.initial) or_return;
+			if (flow != .On) { return .ok(flow); }
+		}
+		if (self.names_variants(chosen.cases)) { return self.by_variant(chosen.subject, chosen.cases); }
+		writes, otherwise := false, program.Statement_Id(0);
+		foreach (arm in self.cases(chosen.cases)) { foreach (value in self.nodes(arm.values)) { writes = writes || !self.is_calm(value); } }
+		subject := (self.owned(chosen.subject) if writes else self.value(chosen.subject)) or_return;
+		foreach (arm in self.cases(chosen.cases)) {
+			if (arm.values.count == 0) { otherwise = arm.body; }
+			foreach (value in self.nodes(arm.values)) {
+				if (self.matches(subject, value) or_return) { return self.block(arm.body); }
+			}
+		}
+		return self.block(otherwise);
+	}
+
+	@(private)
+	cases :: proc(self: ^, range: program.Range) -> [dynamic]program.Case {
+		listed: [dynamic]program.Case = {};
+		listed.append(..syntax.part(self.body().cases[:], range));
+		return listed;
+	}
+
+	@(private)
+	nodes :: proc(self: ^, range: program.Range) -> [dynamic]program.Node_Id {
+		listed: [dynamic]program.Node_Id = {};
+		listed.append(..self.body().nodes_in(range));
+		return listed;
+	}
+
+	@(private)
+	names_variants :: proc(self: ^, cases: program.Range) -> bool {
+		foreach (arm in self.cases(cases)) {
+			values := self.nodes(arm.values);
+			if (values.len() > 0) { return self.node(values[0]).form.as(.variant) != .none; }
+		}
+		return false;
+	}
+
+	// Whether `subject` is the value of a case, or within that if it is a range.
+	@(private)
+	matches :: proc(self: inout, subject: Held, value: program.Node_Id) -> Run(bool) {
+		node := self.node(value);
+		matched := Option(bool).none;
+		if (case .range(op, first, last) = self.bare(value).form) {
+			low := self.value(first) or_return;
+			high := self.value(last) or_return;
+			matched = self.within(subject, low, high, op == .Range_Incl) or_return;
+		} else {
+			other := self.value(value) or_return;
+			matched = self.compared(.Eq_Eq, subject, other) or_return;
+		}
+		if (case .some(answer) = matched) { return .ok(answer); }
+		return .err(self.fail(node.span, "L0341", "this case has no compile-time meaning"));
+	}
+
+	// Whether `low <= value`, and `value < high`, or `value <= high` where that is `closed`.
+	within :: proc(self: inout, value, low, high: Held, closed: bool) -> Run(Option(bool)) {
+		above := (self.compared(.Lt_Eq, low, value) or_return) or_else return .ok(.none);
+		below := (self.compared(.Lt_Eq if closed else .Lt, value, high) or_return) or_else return .ok(.none);
+		return .ok(.some(above && below));
+	}
+
+	// By the variant that a union is, whose payload is bound where it is if the union has a place, and as a
+	// copy otherwise (design.md "Switch ownership").
+	@(private)
+	by_variant :: proc(self: inout, of: program.Node_Id, cases: program.Range) -> Run(Flow) {
+		is_place := self.is_stored(of) || self.writes_payload(cases);
+		subject := Held{};
+		if (is_place) {
+			cell := self.place(of) or_return;
+			subject = self.storage.at(cell);
+		} else { subject = self.value(of) or_return; }
+		chosen := Option(program.Case).none;
+		foreach (arm in self.cases(cases)) {
+			if (chosen != .none && (chosen or_else return .err({})).values.count > 0) { break; }
+			if (arm.values.count == 0) { chosen = .some(arm); }
+			foreach (value in self.nodes(arm.values)) { if (self.node(value).form.as(.variant) == .some(subject.variant())) { chosen = .some(arm); } }
+		}
+		arm := chosen or_else return .ok(.On);
+		locals := self.locals.len();
+		foreach (at in 0 ..< int(arm.locals.count)) {
+			symbol := syntax.part(self.body().locals[:], arm.locals)[at];
+			if (symbol == program.Symbol_Id(0)) { continue; }
+			cell := subject.payload();
+			if (arm.fields.count > 0) { cell = self.storage.at(cell).row().at(int(syntax.part(self.body().orders[:], arm.fields)[at])); }
+			// One that is no place, or that says nothing, is bound to what it is.
+			if (!is_place || cell == Cell(0)) {
+				bound := self.storage.copied(self.storage.at(cell) if cell != Cell(0) else subject) or_return;
+				cell = self.held(bound) or_return;
+			}
+			self.locals.append({symbol, cell});
+		}
+		flow := self.block(arm.body) or_return;
+		program.cut(inout self.locals, locals);
+		return .ok(flow);
+	}
+
+	@(private)
+	writes_payload :: proc(self: ^, cases: program.Range) -> bool {
+		foreach (arm in self.cases(cases)) {
+			foreach (at in 0 ..< int(arm.locals.count)) {
+				symbol := syntax.part(self.body().locals[:], arm.locals)[at];
+				if (self.stands_for(symbol, .Payload_Place)) { return true; }
+			}
+		}
+		return false;
+	}
+
+	// ------------------------------------------------- destructuring --
+
+	// The fields of the record `of` that go somewhere, as `taken` says of each, which are copies where the
+	// record is still another's.
+	@(private)
+	apart :: proc(self: inout, of: program.Node_Id, taken: []bool) -> Run([dynamic]Held) {
+		record := self.value(of) or_return;
+		row := record.row();
+		if (row.len() < taken.len()) { return .err(self.fail(self.node(of).span, "L0341", "this value has no compile-time fields to destructure")); }
+		fresh := self.is_new(of);
+		made: [dynamic]Held = {};
+		foreach (is_taken, at in taken.indexed()) {
+			part := self.storage.at(row.at(at));
+			if (is_taken && !fresh) { part = self.storage.copied(part) or_return; }
+			made.append(part);
+		}
+		return .ok(move(made));
+	}
+
+	@(private)
+	declare_parts :: proc(self: inout, symbols: program.Range, of: program.Node_Id) -> Status(Stopped) {
+		taken: [dynamic]bool = {};
+		foreach (symbol in syntax.part(self.body().locals[:], symbols)) { taken.append(symbol != program.Symbol_Id(0)); }
+		parts := self.apart(of, taken[:]) or_return;
+		foreach (at in 0 ..< taken.len()) {
+			if (!taken[at]) { continue; }
+			symbol := syntax.part(self.body().locals[:], symbols)[at];
+			cell := self.held(parts[at]) or_return;
+			self.locals.append({symbol, cell});
+		}
+		return;
+	}
+
+	@(private)
+	assign_parts :: proc(self: inout, targets: program.Range, of: program.Node_Id) -> Status(Stopped) {
+		taken: [dynamic]bool = {};
+		foreach (target in self.nodes(targets)) { taken.append(self.node(target).form != .discard); }
+		parts := self.apart(of, taken[:]) or_return;
+		foreach (at in 0 ..< taken.len()) {
+			if (!taken[at]) { continue; }
+			into := self.node(self.body().nodes_in(targets)[at]).type;
+			if (self.known().widens(parts[at].type, into)) { parts[at] = self.widened(parts[at], parts[at].type, into); }
+		}
+		return self.write(targets, parts[:]);
+	}
+}

@@ -61,9 +61,7 @@ impl Machine {
 			sign := source.Span{file = node.span.file, lo = node.span.lo, hi = node.span.lo + 1};
 			return self.applied(op, value, node.type, sign);
 		case .binary(op, at, left, right): return self.binary(node, op, at, left, right);
-		case .text_copy(of):
-			text := self.value(of) or_return;
-			return .ok({node.type, text.is});
+		case .text(op, of):   return self.text(node, op, of);
 		case .conversion(of):   return self.conversion(node, of);
 		case .or_else(tested):  return self.success_or(node, tested.of, tested.fallback, tested.exit);
 		case .or_return(tested): return self.success_or_return(node, tested.of, tested.exit);
@@ -73,7 +71,28 @@ impl Machine {
 			if (self.known().payload_type(made.owner, made.index) != program.VOID) { carried = self.held(payload) or_return; }
 			return .ok({node.type, .variant({made.index, carried})});
 		case .record, .sequence, .entries: return self.composed(node);
-		case .call(called): return self.call(node, called.procedure, called.arguments, called.order);
+		case .call, .invoke: return self.call(node);
+		case .builtin(called):   return self.builtin(node, called.procedure, called.which, called.arguments);
+		case .procedure(symbol): return .ok({node.type, .procedure(symbol)});
+		case .unbox(of):
+			box := self.value(of) or_return;
+			cell := self.boxed(box, node.span) or_return;
+			return .ok(self.storage.at(cell));
+		case .from_int(owner, of):
+			value := self.value(of) or_return;
+			if (!self.storage.is_member(self.known(), owner, value)) { return .ok(self.failed(node.type)); }
+			return self.succeeded(node.type, {owner, value.is});
+		case .as(of, index, _):
+			value := self.value(of) or_return;
+			if (value.variant() != index) { return .ok(self.failed(node.type)); }
+			held := (self.success_in(value) if value.payload() == Cell(0) else self.storage.copied(self.storage.at(value.payload()))) or_return;
+			return self.succeeded(node.type, held);
+		case .range(op, low, high):
+			first := self.value(low) or_return;
+			last := self.value(high) or_return;
+			made := self.storage.reserve(3) or_return;
+			foreach (part, at in [3]Held{first, last, {program.BOOL, .boolean(op == .Range_Incl)}}[:].indexed()) { self.storage.put(made.at(at), part); }
+			return .ok({node.type, .parts(made)});
 		case: return .err(self.lacks(node.span, "this expression at compile time"));
 		}
 	}
@@ -110,7 +129,7 @@ impl Machine {
 		node := self.node(id);
 		if (node.value != program.Value_Id(0)) { return true; }
 		switch (node.form) {
-		case .copy, .move, .binary, .record, .sequence, .entries, .construct, .call: return true;
+		case .copy, .move, .binary, .record, .sequence, .entries, .construct, .call, .invoke, .builtin, .text, .from_int, .as: return true;
 		case .convert(of): return self.is_new(of);
 		case .weaken(of):  return self.is_new(of);
 		case:              return false;
@@ -143,6 +162,23 @@ impl Machine {
 		known := self.shape(of).as(.union) or_return;
 		return known.traits.failure;
 	}
+
+	// Which one is its success, of a union with one other variant.
+	success_of :: proc(self: ^, of: program.Type_Id) -> u32 { return 1 - (self.failure_of(of) or_else 0); }
+
+	// What that carries.
+	carried_by :: proc(self: ^, of: program.Type_Id) -> program.Type_Id {
+		index := self.success_of(of);
+		return self.known().payload_type(of, index);
+	}
+
+	// The success of the type `of` that carries `held`, and its failure, which carries nothing.
+	succeeded :: proc(self: inout, of: program.Type_Id, held: Held) -> Run(Held) {
+		cell := self.held(held) or_return;
+		return .ok({of, .variant({self.success_of(of), cell})});
+	}
+
+	failed :: proc(self: ^, of: program.Type_Id) -> Held { return {of, .variant({self.failure_of(of) or_else 0, Cell(0)})}; }
 
 	// What the success `value` carries, which is the one value of its type where that says nothing.
 	@(private)

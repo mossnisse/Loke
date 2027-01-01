@@ -1,0 +1,140 @@
+@(public)
+package evaluate;
+
+import "../number";
+import "../program";
+
+// `unsafe.transmute`: the bytes that a value is stored as, read back as another type (design.md
+// "`unsafe.transmute`"). A byte that no value put there is padding.
+
+/// Why bytes are no value of a type: they spell none, no value put some of them there, or one of the two
+/// has no storage while compiling.
+Unread :: enum { Invalid, Padding, Unstored }
+
+@(private)
+Bytes :: [dynamic]Option(u8);
+
+/// The constant `id` of type `from`, read back as an `into`, and what holds that. Only a scalar is made so.
+transmuted :: proc(known: ^program.Program, id: program.Value_Id, from, into: program.Type_Id) -> Result((held: Held, storage: Storage), Unread) {
+	storage := Storage.empty();
+	if (scalar_bits(known, into) == .none) { return .err(.Unstored); }
+	held := storage.constant(known, id, from) or_else return .err(.Unstored);
+	made := storage.transmuted(known, held, from, into) or_return;
+	return .ok({made, move(storage)});
+}
+
+// How many bits a scalar of the type `of` has, if it is one that is stored while compiling.
+@(private)
+scalar_bits :: proc(known: ^program.Program, of: program.Type_Id) -> Option(int) {
+	own := known.underlying(of);
+	if (!known.is_enum(own)) {
+		switch (known.class_of(own) or_return) {
+		case .Integer, .Rune, .Float, .Bool, .Typeid, .Allocator_Error:
+		case: return .none;
+		}
+	}
+	return .some(int(known.layout(own).size) * 8);
+}
+
+// Where the part `index` is of a record, an array, or a vector of the type `of`.
+@(private)
+offset_of :: proc(known: ^program.Program, of: program.Type_Id, index: int) -> int {
+	own := known.underlying(of);
+	if (known.type(own).as(.struct) == .none) { return index * int(known.layout(known.part_type(own, 0)).size); }
+	offsets, _ := known.layout_of_fields(own);
+	return int(offsets[index]);
+}
+
+// Whether the parts of an `of` are stored in it while compiling (design.md "Uninitialized capacity").
+@(private)
+has_stored_parts :: proc(known: ^program.Program, of: program.Type_Id) -> bool {
+	own := known.underlying(of);
+	switch (known.type(own)) {
+	case .array, .simd: return true;
+	case .struct:       return !known.is_uninit(own);
+	case:               return false;
+	}
+}
+
+impl Storage {
+	@(private)
+	transmuted :: proc(self: inout, known: ^program.Program, value: Held, from, into: program.Type_Id) -> Result(Held, Unread) {
+		bytes: Bytes = {};
+		bytes.resize(int(known.layout(from).size));
+		if (!self.stores(known, value, from, inout bytes, 0)) { return .err(.Unstored); }
+		return self.read_back(known, bytes[:], into);
+	}
+
+	// Writes the bytes of `value`, of the type `of`, from `at` on, if it is stored while compiling.
+	@(private)
+	stores :: proc(self: ^, known: ^program.Program, value: Held, of: program.Type_Id, bytes: inout Bytes, at: int) -> bool {
+		if (case .some(bits) = scalar_bits(known, of)) {
+			pattern := self.pattern(value, bits) or_else return false;
+			foreach (index in 0 ..< bits / 8) { bytes[at + index] = .some(u8(pattern >> (index * 8) & 0xff)); }
+			return true;
+		}
+		row := value.is.as(.parts) or_else return false;
+		if (!has_stored_parts(known, of)) { return false; }
+		foreach (index in 0 ..< row.len()) {
+			if (!self.stores(known, self.at(row.at(index)), known.part_type(of, index), inout bytes, at + offset_of(known, of, index))) { return false; }
+		}
+		return true;
+	}
+
+	// The bits of a scalar. A type has no number yet, but for none, which is zero (design.md "`type` and
+	// `typeid`").
+	@(private)
+	pattern :: proc(self: ^, value: Held, bits: int) -> Option(u128) {
+		switch (value.is) {
+		case .boolean(known):  return .some(1 if known else 0);
+		case .float:           return .some(u128(self.float(value).pattern));
+		case .integer, .large: return .some(self.integer(value).pattern(bits));
+		case .nil:             return .some(0);
+		case .type(named):     return .some(0) if named == program.Type_Id(0) else .none;
+		case:                  return .none;
+		}
+	}
+
+	@(private)
+	read_back :: proc(self: inout, known: ^program.Program, bytes: []Option(u8), of: program.Type_Id) -> Result(Held, Unread) {
+		if (case .some(bits) = scalar_bits(known, of)) {
+			pattern: u128 = 0;
+			foreach (index in 0 ..< bits / 8) { pattern = pattern | u128(bytes[index] or_else return .err(.Padding)) << (index * 8); }
+			return self.spelled_by(known, pattern, bits, of);
+		}
+		if (!has_stored_parts(known, of)) { return .err(.Unstored); }
+		made := self.reserve(known.count_of_parts(of)) or_else return .err(.Unstored);
+		foreach (index in 0 ..< made.len()) {
+			held, from := known.part_type(of, index), offset_of(known, of, index);
+			part := self.read_back(known, bytes[from:from + int(known.layout(held).size)], held) or_return;
+			self.put(made.at(index), part);
+		}
+		return .ok({of, .parts(made)});
+	}
+
+	// The scalar of type `of` that is stored as `pattern`.
+	@(private)
+	spelled_by :: proc(self: inout, known: ^program.Program, pattern: u128, bits: int, of: program.Type_Id) -> Result(Held, Unread) {
+		own := known.underlying(of);
+		switch (known.class_of(own) or_else .Integer) {
+		case .Float:           return .ok({of, .float({u64(pattern), u32(bits)})});
+		case .Bool:            return .ok({of, .boolean(pattern == 1)}) if pattern < 2 else .err(.Invalid);
+		case .Allocator_Error: if (pattern == 0) { return .ok({of, .nil}); }
+		case .Typeid:          if (pattern == 0) { return .ok({of, .type(program.Type_Id(0))}); }
+		case:
+		}
+		width, signed := known.bits_of(own);
+		made := self.integer_of(of, number.Integer.from_u128(pattern).wrap(width, signed));
+		return .ok(made) if !known.is_enum(own) || self.is_member(known, own, made) else .err(.Invalid);
+	}
+
+	// Whether the enum `of` has a member with that representation.
+	@(private)
+	is_member :: proc(self: ^, known: ^program.Program, of: program.Type_Id, value: Held) -> bool {
+		foreach (member in known.members(known.underlying(of))) {
+			named := known.symbol(member).meaning.as(.constant) or_else continue;
+			if (case .integer(held) = known.value(named.value)^) { if (held == self.integer(value)) { return true; } }
+		}
+		return false;
+	}
+}

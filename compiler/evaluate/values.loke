@@ -227,7 +227,7 @@ impl Storage {
 
 	float :: proc(self: ^, held: Held) -> number.Float {
 		switch (held.is) {
-		case .float(pattern, bits): return number.Float.encoded(pattern, int(bits));
+		case .float(pattern, bits): return number.Float.stored(pattern, int(bits));
 		case .exact(at):    return self.floats[int(at)].clone();
 		case:               return number.Float.of(0.0, 64);
 		}
@@ -279,6 +279,7 @@ impl Storage {
 		case .float(value):     return self.float_of(of, value);
 		case .type(named):      return {of, .type(named)};
 		case .procedure(named): return {of, .procedure(named)};
+		case .forged(pattern):  return self.integer_of(of, number.Integer.from_u128(u128(pattern)));
 		case .nil:              return {of, .nil};
 		case .zero:             return self.zero(known, of);
 		case .text, .bytes:
@@ -299,7 +300,7 @@ impl Storage {
 			if (held.payload == program.Value_Id(0)) { return {of, .variant({held.index, Cell(0)})}; }
 			carried := self.constant(known, held.payload, known.payload_type(of, held.index)) or_return;
 			return {of, .variant({held.index, self.hold(carried) or_return})};
-		case .missing, .refused, .computed: return {type = of};
+		case .missing, .refused, .computed, .computed_apart, .located, .unknown: return {type = of};
 		}
 	}
 
@@ -324,7 +325,7 @@ impl Storage {
 		case .box:                 return {type = of};
 		case .array(held, count):  return self.zeros(known, of, held, count);
 		case .simd(held, count):   return self.zeros(known, of, held, count);
-		case .struct:
+		case .struct, .range:
 			if (known.is_uninit(own)) { return {of, .parts(self.reserve(1) or_return)}; }
 			made := self.reserve(known.fields(own).len()) or_return;
 			foreach (index in 0 ..< made.len()) {

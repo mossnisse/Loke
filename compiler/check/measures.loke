@@ -1,0 +1,141 @@
+@(public)
+package check;
+
+import "../number";
+import "../program";
+import "../source";
+import "../syntax";
+
+// The built-in procedures that ask about a type, or that of a value, which is not evaluated for that
+// (design.md "Built-in procedures").
+
+/// What is written where a type or a value may be.
+@(private)
+Operand :: union { type: program.Type_Id, value: program.Node_Id }
+
+impl Checker {
+	// What `id` is, of which a value is beside what runs here, as it is only asked for its type.
+	type_or_value :: proc(self: inout, id: syntax.Expr_Id) -> Checked(Operand) {
+		if (self.names_type(id)) { return .ok(.type(self.named_type(id) or_return)); }
+		node := self.expression(id) or_return;
+		self.here.body.keep_aside(node);
+		known := self.here.body.node(node);
+		if (known.type == program.TYPE) { if (case .type(named) = self.program.value(known.value)^) { return .ok(.type(named)); } }
+		return .ok(.value(node));
+	}
+
+	// The type that `id` is or that its value has, which `name` is asked of.
+	operand_type :: proc(self: inout, id: syntax.Expr_Id, name: string) -> Checked(program.Type_Id) {
+		switch (self.type_or_value(id) or_return) {
+		case .type(named): return named;
+		case .value(node):
+			held := self.here.body.node(node).type;
+			if (!self.program.is_unfixed(held)) { return held; }
+			if (self.program.is_class(held, .Nil)) {
+				return .err(self.refuse(self.tree().expr_span(id), "L0386", source.say("`", name, "` needs a typed value, found `", self.program.type_name(held), "`")));
+			}
+			made := self.fixed(node) or_return;
+			return self.here.body.node(made).type;
+		}
+	}
+
+	// The same for a type that a running program has values of.
+	@(private)
+	stored_type :: proc(self: inout, id: syntax.Expr_Id, name: string) -> Checked(program.Type_Id) {
+		held := self.operand_type(id, name) or_return;
+		self.has_storage(held, self.tree().expr_span(id)) or_return;
+		return held;
+	}
+
+	// Refuses a type that exists only while compiling (design.md "`type` and `typeid`").
+	has_storage :: proc(self: inout, held: program.Type_Id, span: source.Span) -> Status(Refused) {
+		if (self.program.type(held).as(.interface) != .none) { return .err(self.lacks(span, "an interface as the type of a value")); }
+		if (self.program.underlying(held) != program.TYPE) { return; }
+		refused := self.refuse(span, "L0378", "`type` is compile-time only and cannot be stored in a variable");
+		self.reports.note({}, "a type is given a name by `Name :: ...;`");
+		return .err(refused);
+	}
+
+	// `size_of`, `align_of`, and `offset_of`.
+	measured :: proc(self: inout, call: Supplied_Call, written: []Written) -> Checked(program.Node_Id) {
+		name := self.program.name_of(call.called).copy();
+		self.takes_count(call.node.span, name, "L0322", written.len(), 2 if call.which == .Offset_Of else 1) or_return;
+		self.takes_plain(written) or_return;
+		held := self.stored_type(written[0].value, name) or_return;
+		gap := self.program.gap_in(held);
+		if (gap != program.Name_Id(0)) { return .err(self.depends(gap)); }
+		if (self.program.waits(held)) { return .err(self.lacks(call.node.span, "a question about a type in its own definition")); }
+		whole := self.program.layout(held);
+		if (whole.size > program.LARGEST_LAYOUT) { return .err(self.lacks(call.node.span, TOO_LARGE)); }
+		count := whole.size if call.which == .Size_Of else whole.align;
+		if (call.which == .Offset_Of) { count = self.offset_of(written[1].value, held) or_return; }
+		value := self.program.add_value(.integer(number.Integer.from_u64(count)));
+		return self.supplied(call, {}, program.INT, value);
+	}
+
+	// Where in a `held` the field is that `id` names, which is no value.
+	@(private)
+	offset_of :: proc(self: inout, id: syntax.Expr_Id, held: program.Type_Id) -> Checked(u64) {
+		span := self.tree().expr_span(id);
+		if (self.tree().expr(id).as(.name) == .none) { return .err(self.refuse(span, "L0386", "`offset_of` needs a field name")); }
+		own := self.program.underlying(held);
+		name := self.name(span);
+		found := self.program.field_named(own, name);
+		known := self.program.symbol(found).meaning.as(.field) or_else {
+			type = program.Type_Id(0), index = 0, required = false};
+		if (known.type == program.Type_Id(0)) {
+			refused := self.refuse(span, "L0363", source.say("`", self.program.type_name(held), "` has no field `", self.text(span), "`"));
+			self.note_near_member(held, span);
+			return .err(refused);
+		}
+		self.require_visible(span, held, found, "L0472", "measured with `offset_of`") or_return;
+		self.mention(span, program.Type_Id(0), found);
+		return self.program.layout_of_fields(own).offsets[int(known.index)];
+	}
+
+	// `is_copyable` and `is_union`.
+	type_predicate :: proc(self: inout, call: Supplied_Call, written: []Written) -> Checked(program.Node_Id) {
+		name := self.program.name_of(call.called).copy();
+		self.takes_count(call.node.span, name, "L0322", written.len(), 1) or_return;
+		self.takes_plain(written) or_return;
+		holds := false;
+		if (call.which == .Is_Union) {
+			held := self.operand_type(written[0].value, name) or_return;
+			holds = self.program.type(held).as(.union) != .none;
+		} else {
+			held := self.stored_type(written[0].value, name) or_return;
+			gap := self.program.gap_in(held);
+			if (gap != program.Name_Id(0)) { return .err(self.depends(gap)); }
+			if (self.program.waits(held)) { return .err(self.lacks(call.node.span, "a question about a type in its own definition")); }
+			holds = !self.program.is_only_moved(held);
+		}
+		value := self.program.add_value(.boolean(holds));
+		return self.supplied(call, {}, program.BOOL, value);
+	}
+
+	// `type_of` and `typeid_of`.
+	reflected :: proc(self: inout, call: Supplied_Call, written: []Written) -> Checked(program.Node_Id) {
+		self.takes_plain(written) or_return;
+		name := self.program.name_of(call.called).copy();
+		self.takes_count(call.node.span, name, "L0322", written.len(), 1) or_return;
+		id := written[0].value;
+		if (call.which == .Type_Of) {
+			held := program.Type_Id(0);
+			switch (self.type_or_value(id) or_return) {
+			case .type(named): held = named;
+			case .value(node): held = self.program.default_type(self.here.body.node(node).type);
+			}
+			value := self.program.add_value(.type(held));
+			return self.supplied(call, {}, program.TYPE, value);
+		}
+		span := self.tree().expr_span(id);
+		switch (self.type_or_value(id) or_return) {
+		case .type(named):
+			if (self.program.underlying(named) == program.TYPE) { return .err(self.refuse(span, "L0451", source.say("`", self.program.type_name(named), "` exists only during compilation, so it has no `typeid`"))); }
+			self.has_storage(named, span) or_return;
+			value := self.program.add_value(.type(named));
+			return self.supplied(call, {}, program.TYPEID, value);
+		case .value: return .err(self.refuse(span, "L0451", source.say("`", name, "` needs a type")));
+		}
+	}
+}

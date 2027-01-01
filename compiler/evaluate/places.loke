@@ -15,17 +15,24 @@ impl Machine {
 		case .weaken(of):  return self.is_addressable(of);
 		case .symbol(symbol):
 			switch (self.known().symbol(symbol).meaning) {
-			case .variable, .parameter: return true;
-			case:                       return false;
+			case .variable, .parameter, .binding: return true;
+			case:                                 return false;
 			}
 		case .field(selected): return self.is_addressable(selected.of);
-		case .element(found):  
+		case .element(found):
 			carrier := self.node(found.of).type;
 			return !self.holds_inline(carrier) || self.is_addressable(found.of);
 		case .entry, .dereference, .record, .entries: return true;
 		case .sequence, .literal: return self.holds_inline(node.type);
-		case: return false;
+		case: return self.gives_place(node);
 		}
+	}
+
+	// Whether `node` is a call that gives a place.
+	@(private)
+	gives_place :: proc(self: ^, node: program.Node) -> bool {
+		known := self.known();
+		return body_in(known, self.frame()).gives_place(known, node);
 	}
 
 	// The same, or whether it is a named constant or a part of one, which has storage for whatever asks for
@@ -46,7 +53,7 @@ impl Machine {
 	// Whether the parts of an `of` are where it is.
 	holds_inline :: proc(self: ^, of: program.Type_Id) -> bool {
 		switch (self.shape(of)) {
-		case .array, .simd, .struct: return true;
+		case .array, .simd, .struct, .range: return true;
 		case:                        return false;
 		}
 	}
@@ -81,6 +88,7 @@ impl Machine {
 			row := self.storage.at(of).row();
 			return .ok(row.at(self.index_within(found.index, index, row.len()) or_return));
 		case .dereference(reached): return self.led_to(reached.of, caret_of(node));
+		case .call, .invoke: return self.place_called(node);
 		case .record, .sequence, .entries:
 			held := self.composed(node) or_return;
 			return self.held(held);

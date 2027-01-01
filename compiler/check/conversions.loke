@@ -67,13 +67,12 @@ impl Checker {
 		return .err(self.unrepresentable(node, wanted));
 	}
 
-	// The value `id` as a type that says less of it. What is known of a procedure is asked of what
-	// calls through the type.
+	// The value `id` as a type that says less of it. What its body does with a parameter is known only
+	// once its borrows are.
 	@(private)
 	weakened :: proc(self: inout, id: program.Node_Id, target: program.Type_Id) -> Checked(program.Node_Id) {
-		if (case .procedure(signature) = self.program.type(self.here.body.node(id).type)) {
-			if (signature.contract != program.Symbol_Id(0)) { return .err(self.lacks(self.here.body.node(id).span, "a procedure whose contract another type takes")); }
-		}
+		node := self.here.body.node(id);
+		if (self.program.owes_contract(node.type, target)) { return .err(self.lacks(node.span, "a procedure whose contract another type takes")); }
 		return self.here.body.wrap(id, target, .weaken(id));
 	}
 

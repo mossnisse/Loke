@@ -12,11 +12,33 @@ Use :: enum { Value, Place, Insert }
 
 impl Checker {
 	/// The node for `id`. `expected` is the type its place has, if any, which only a literal
-	/// in braces needs: the value is still to be put `into` it.
+	/// in braces needs: the value is still to be put `into` it. A call that never returns has that
+	/// type (design.md "Diverging procedures").
 	expression :: proc(self: inout, id: syntax.Expr_Id, expected := program.Type_Id(0), use: Use = .Value) -> Checked(program.Node_Id) {
 		made := self.effect(id, expected, use) or_return;
-		if (self.here.body.node(made).type != program.VOID) { return made; }
-		return .err(self.refuse(self.tree().expr_span(id), "L0309", "this expression produces no value"));
+		return self.valued(made, id, expected);
+	}
+
+	/// The node `made` of `id`, where a value is wanted.
+	valued :: proc(self: inout, made: program.Node_Id, id: syntax.Expr_Id, expected: program.Type_Id) -> Checked(program.Node_Id) {
+		node := self.here.body.node(made);
+		if (node.type != program.VOID) { return made; }
+		diverges := self.here.body.never_ends(&self.program, node);
+		if (diverges && expected != program.Type_Id(0) && expected != program.VOID && !self.program.is_unfixed(expected)) {
+			self.here.body.nodes[int(made)].type = expected;
+			return made;
+		}
+		refused := self.refuse(self.tree().expr_span(id), "L0309", "this expression produces no value");
+		if (diverges) { self.reports.note(self.tree().expr_span(id), "a call that never returns stands in for a value only where a type is expected"); }
+		return .err(refused);
+	}
+
+	/// The same for one that may not run, so that what follows runs even if it never returns.
+	expression_apart :: proc(self: inout, id: syntax.Expr_Id, expected: program.Type_Id) -> Checked(program.Node_Id) {
+		diverges := self.here.diverges;
+		made := self.expression(id, expected);
+		self.here.diverges = diverges;
+		return made;
 	}
 
 	/// The same for an expression that may have no value, as a call has none that is a statement.
@@ -25,17 +47,21 @@ impl Checker {
 		node := program.Node{span = span, syntax = id};
 		switch (self.tree().expr(id)) {
 		case .literal(kind): return self.literal(node, kind);
-		case .name:          return self.name_used(node, expected);
+		case .name:
+			symbol := self.lookup(span) or_return;
+			return self.named_value(node, symbol, span, expected);
 		case .selector(operand, member):
-			if (case .some(alias) = self.package_at(operand)) { return .err(self.lacks(span, "a value of another package")); }
+			if (case .some(alias) = self.package_at(operand)) {
+				self.mention(self.tree().expr_span(operand), program.VOID, alias);
+				symbol := self.member_of_package(span, alias, member) or_return;
+				return self.named_value(node, symbol, member, expected);
+			}
 			if (operand == syntax.Expr_Id(0)) { return self.contextual(node, member, expected); }
 			if (self.names_type(operand)) {
 				owner := self.named_type(operand) or_return;
 				if (case .some(made) = self.own_member(node, owner, member)) { return made; }
-				symbol := self.member_of_type(operand, member) or_return;
-				known := (self.settled(symbol, span) or_return).as(.constant) or_else return .err(self.lacks(span, "a member of a type that is no constant"));
-				if (known.type == program.TYPE) { return .err(self.lacks(span, "an associated type")); }
-				return self.add(node, known.type, .symbol(symbol), known.value);
+				symbol := self.member_of_type(span, owner, member) or_return;
+				return self.named_value(node, symbol, member, expected);
 			}
 			return self.field(node, operand, member, use);
 		case .index(operand, indices):
@@ -43,9 +69,12 @@ impl Checker {
 		case .slice(mutable, operand, low, high): return self.part(node, mutable, operand, low, high);
 		case .dereference(operand, at): return self.dereference(node, operand, at, use);
 		case .call(callee, arguments):
+			if (self.names_type(id)) { return self.type_value(node); }
 			if (case .some(made) = self.variant_called(node, callee, arguments, expected)) { return made; }
-			if (self.package_at(callee) == .none && self.intrinsic_at(self.tree().expr_span(callee)) == .none && self.names_type(callee)) { return self.written_conversion(node, callee, arguments); }
-			return self.call(node, callee, arguments);
+			if (self.package_at(callee) == .none && self.names_type(callee)) { return self.written_conversion(node, callee, arguments); }
+			return self.call(node, callee, arguments, expected);
+		case .map, .dyn, .pointer, .c_pointer, .slice_type, .dynamic_array, .array, .signature, .record, .anonymous_union, .distinct, .type, .generic:
+			return self.type_value(node);
 		case .unary(op, mutable, operand):
 			if (op == .Amp) { return self.address(node, mutable, operand, expected); }
 			return self.unary(node, op, operand, expected);
@@ -58,6 +87,8 @@ impl Checker {
 			}
 		case .composite(written, elements): return self.composite(node, written, elements, expected);
 		case .move(operand): return self.moved(node, operand);
+		case .procedure(literal): return self.written_procedure(node, literal);
+		case .range(op, at, low, high): return self.written_range(node, op, at, low, high, expected);
 		case .or_else(value, fallback):   return self.success_or(node, value, fallback);
 		case .or_else_exit(value, exit):  return self.success_or_exit(node, value, exit);
 		case .or_return(value, at, failure): return self.success_or_return(node, value, at, failure);
@@ -81,9 +112,8 @@ impl Checker {
 	// Whether this compiler knows what can be done with a value of the type `id`.
 	has_operations :: proc(self: ^, id: program.Type_Id) -> bool {
 		switch (self.program.type(id)) {
-		case .missing, .basic, .map, .pointer, .dyn, .procedure: return true;
-		case .slice, .struct, .union, .enum, .c_pointer, .array, .dynamic_array, .box, .distinct, .simd: return true;
 		case .interface: return false;
+		case:            return true;
 		}
 	}
 
@@ -111,27 +141,6 @@ impl Checker {
 			return self.add(node, program.UNFIXED_STRING, .literal, constant);
 		case: return .err(self.lacks(node.span, "this kind of literal"));
 		}
-	}
-
-	name_used :: proc(self: inout, node: program.Node, expected: program.Type_Id) -> Checked(program.Node_Id) {
-		symbol := self.lookup(node.span) or_return;
-		meaning := self.known(symbol, node.span) or_return;
-		switch (meaning) {
-		case .variable(known):  return self.add(node, known, .symbol(symbol));
-		case .parameter(known):
-			held := known.type;
-			if (known.mode == .Variadic) { held = self.program.shaped(.slice({false, held})); }
-			return self.add(node, held, .symbol(symbol));
-		case .constant(known):
-			if (known.type != program.TYPE) { return self.add(node, known.type, .symbol(symbol), known.value); }
-		case .refused:
-			// Its error is reported once, so it passes for a value of what is asked for.
-			if (expected == program.Type_Id(0)) { return .err({}); }
-			value := self.program.add_value(.refused);
-			return self.add(node, expected, .symbol(symbol), value);
-		case: _ = self.settled(symbol, node.span) or_return;
-		}
-		return .err(self.lacks(node.span, "a name that is no value here"));
 	}
 
 	// Whether the node names what has not even a type, and only passes for what was asked for.

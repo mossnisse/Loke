@@ -10,24 +10,69 @@ import "../syntax";
 impl Checker {
 	field :: proc(self: inout, node: program.Node, operand: syntax.Expr_Id, member: source.Span, use: Use) -> Checked(program.Node_Id) {
 		of := self.expression(operand, use = .Place if use != .Value else .Value) or_return;
+		return self.field_of(node, of, member);
+	}
+
+	// The field of `of` that `member` names, as `node`.
+	field_of :: proc(self: inout, node: program.Node, whole: program.Node_Id, member: source.Span) -> Checked(program.Node_Id) {
+		of := whole;
 		if (self.is_typeless(of)) { return .err({}); }
 		held := self.here.body.node(of).type;
 		own := self.program.underlying(held);
 		name := self.name(member);
 		if (case .box(content) = self.program.type(own)) {
-			if (self.program.field_named(self.program.underlying(content), name) == program.Symbol_Id(0)) { return .err(self.lacks(member, "a member that is no field")); }
+			if (self.program.field_named(self.program.underlying(content), name) == program.Symbol_Id(0)) { return .err(self.refuse_selection(node, of, member)); }
 			of = self.reached(of, content, .Implied);
 			held, own = content, self.program.underlying(content);
 		}
 		through := self.program.type(own).as(.pointer) or_else {mutable = false, to = program.Type_Id(0)};
 		record := own if through.to == program.Type_Id(0) else self.program.underlying(through.to);
 		found := self.program.field_named(record, name);
-		known := self.program.symbol(found).meaning.as(.field) or_else return .err(self.lacks(member, "a member that is no field"));
+		known := self.program.symbol(found).meaning.as(.field) or_else return .err(self.refuse_selection(node, of, member));
 		self.require_visible(node.span, held, found, "L0471", "used") or_return;
 		if (record != own) { of = self.reached(of, through.to, .Selected); }
-		whole, value := self.here.body.node(of).value, program.Value_Id(0);
-		if (whole != program.Value_Id(0)) { value = self.part_of(whole, record, int(known.index)); }
+		constant, value := self.here.body.node(of).value, program.Value_Id(0);
+		if (constant != program.Value_Id(0)) { value = self.part_of(constant, record, int(known.index)); }
 		return self.add(node, known.type, .field({of, found}), value);
+	}
+
+	// Whether the value `of`, or what it leads to, has the field `name`.
+	has_field :: proc(self: ^, of: program.Node_Id, name: program.Name_Id) -> bool {
+		own := self.program.underlying(self.here.body.node(of).type);
+		if (case .box(content) = self.program.type(own)) { own = self.program.underlying(content); }
+		if (case .pointer(_, to) = self.program.type(own)) { own = self.program.underlying(to); }
+		return self.program.field_named(own, name) != program.Symbol_Id(0);
+	}
+
+	// Refuses the `member` of the value `of`, which is no field. A method is only called.
+	@(private)
+	refuse_selection :: proc(self: inout, node: program.Node, of: program.Node_Id, member: source.Span) -> Refused {
+		name := self.name(member);
+		found := self.methods_reached(of, name) or_else return {};
+		if (found.methods.count > 0) { return self.refuse(node.span, "L0408", source.say("`", self.text(member), "` is a method and must be called")); }
+		return self.missing_member(node.span, of, member, syntax.Expr_Id(0), false);
+	}
+
+	/// The methods called `name` of the value `of`, or else of what a box or a pointer there leads to, or of
+	/// the type that a constant has by default; and the node that they are called on.
+	methods_reached :: proc(self: inout, of: program.Node_Id, name: program.Name_Id) -> Checked((of: program.Node_Id, methods: syntax.Range)) {
+		at, held := of, self.here.body.node(of).type;
+		methods := self.members_called(held, name, true) or_return;
+		if (methods.count > 0) { return .ok({at, methods}); }
+		if (case .box(content) = self.program.type(self.program.underlying(held))) {
+			at, held = self.reached(at, content, .Implied), content;
+			methods = self.members_called(held, name, true) or_return;
+			if (methods.count > 0) { return .ok({at, methods}); }
+		}
+		if (case .pointer(_, to) = self.program.type(self.program.underlying(held))) {
+			methods = self.members_called(to, name, true) or_return;
+			return .ok({self.reached(at, to, .Implied) if methods.count > 0 else at, methods});
+		}
+		target := self.receiver_type(held) if self.program.is_unfixed(held) else program.Type_Id(0);
+		if (target == program.Type_Id(0)) { return .ok({at, {}}); }
+		methods = self.members_called(target, name, true) or_return;
+		if (methods.count > 0) { at = self.materialized(at, target) or_return; }
+		return .ok({at, methods});
 	}
 
 	/// What the pointer or the box `of` leads to, of type `held`, which is no constant.
@@ -63,7 +108,8 @@ impl Checker {
 	require_visible :: proc(self: inout, span: source.Span, held: program.Type_Id, field: program.Symbol_Id, code: string, done: string_view) -> Status(Refused) {
 		if (self.is_visible(field)) { return; }
 		refused := self.refuse(span, code, source.say("field `", self.program.name_of(field), "` of `", self.program.type_name(held), "` is not public, so it cannot be ", done, " here"));
-		self.reports.note(self.program.symbol(field).span, "declared here; add `@(public)` to export it");
+		// One that the compiler supplies is declared nowhere.
+		if (declared := self.program.symbol(field).span; declared.is_some()) { self.reports.note(declared, "declared here; add `@(public)` to export it"); }
 		return .err(refused);
 	}
 

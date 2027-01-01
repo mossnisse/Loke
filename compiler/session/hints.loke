@@ -1,8 +1,10 @@
 @(public)
 package session;
 
+import "../check";
 import "../source";
 import "../syntax";
+import "core:fs";
 import "core:path";
 import "core:strings";
 
@@ -67,17 +69,34 @@ impl Session {
 		return "";
 	}
 
-	// The packages of `core:`, and those one level below them, which is as deep as any is.
 	@(private)
 	bundled_packages :: proc(self: ^) -> [dynamic]string {
 		root := self.collection("core") or_else return {};
-		found: [dynamic]string = {};
-		foreach (name in (list(root) or_else return {}).directories) { found.append(source.say("core:", name)); }
-		direct := found.len();
-		foreach (at in 0 ..< direct) {
-			listing := list(source.say(root, "/", syntax.last_name(found[at]))) or_else continue;
-			foreach (name in listing.directories) { found.append(source.say(found[at], "/", name)); }
-		}
-		return found;
+		return bundled_in(root);
 	}
+}
+
+// The packages of the collection `core:` in `root`, and those one level below them, which is as
+// deep as any is.
+@(private)
+bundled_in :: proc(root: string_view) -> [dynamic]string {
+	found: [dynamic]string = {};
+	foreach (name in (list(root) or_else return {}).directories) { found.append(source.say("core:", name)); }
+	direct := found.len();
+	foreach (at in 0 ..< direct) {
+		listing := list(source.say(root, "/", syntax.last_name(found[at]))) or_else continue;
+		foreach (name in listing.directories) { found.append(source.say(found[at], "/", name)); }
+	}
+	return found;
+}
+
+// The same with the interface file of each, which a report of an unknown name asks.
+@(private)
+libraries :: proc(root: string_view) -> [dynamic]check.Library {
+	found: [dynamic]check.Library = {};
+	foreach (written in bundled_in(root)) {
+		below := strings.cut_prefix(written, "core:") or_else continue;
+		found.append({path = written, interface = fs.read_text(source.say(root, "/", below, "/api.loki")) or_else ""});
+	}
+	return found;
 }

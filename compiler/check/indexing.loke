@@ -113,7 +113,9 @@ impl Checker {
 		made := self.here.body.node(node);
 		if (self.program.is_integral(made.type)) { return node; }
 		if (bound) { return .err(self.refuse(made.span, "L0477", source.say("a slice bound must be an integer or rune, found `", self.program.type_name(given), "`"))); }
-		return .err(self.refuse(made.span, "L0362", source.say("an index must be an integer or rune, found `", self.program.type_name(given), "`")));
+		refused := self.refuse(made.span, "L0362", source.say("an index must be an integer or rune, found `", self.program.type_name(given), "`"));
+		if (self.program.type(given).as(.range) != .none) { self.reports.note({}, "a part of a sequence is written `values[low:high]`, without the element at `high`"); }
+		return .err(refused);
 	}
 
 	// `of[low:high]`, and `of[mut low:high]` of what may be written (design.md "Slices").

@@ -1,0 +1,88 @@
+@(public)
+package check;
+
+import "../program";
+import "../source";
+import "../syntax";
+
+// The types that `impl` blocks give to others (design.md "Methods and implementation blocks").
+
+impl Checker {
+	/// The type `operand.member`, which is written at `span`, where the operand is no package.
+	@(private)
+	associated_type :: proc(self: inout, span: source.Span, operand: syntax.Expr_Id, member: source.Span) -> Checked(program.Type_Id) {
+		owner := program.Type_Id(0);
+		switch (self.tree().expr(operand)) {
+		case .name, .selector: owner = self.type_behind(operand);
+		case: owner = self.written_type(operand) or_return;
+		}
+		if (owner == program.Type_Id(0)) { return .err(self.refuse_no_owner(span, operand, member)); }
+		if (self.may_be_given(owner, member)) { return .err(self.lacks(span, "this member of a type")); }
+		name := self.name(member);
+		symbol := self.member_of(owner, name);
+		if (symbol != program.Symbol_Id(0)) {
+			meaning := self.known(symbol, span) or_return;
+			if (self.denoted(meaning) != program.Type_Id(0)) {
+				_ = self.written_type(operand) or_return;
+				return self.type_called(span, symbol);
+			}
+		}
+		return .err(self.refuse_associated(span, operand, member));
+	}
+
+	// The type that the name or the selection `id` stands for, or zero.
+	@(private)
+	type_behind :: proc(self: inout, id: syntax.Expr_Id) -> program.Type_Id {
+		symbol := self.named(id) or_else return program.Type_Id(0);
+		meaning := self.known(symbol, self.tree().expr_span(id)) or_else return program.Type_Id(0);
+		return self.denoted(meaning);
+	}
+
+	/// Refuses the type `id` at `span` where a declaration at file scope alone may have it, and says whether
+	/// it is one (design.md "Methods and implementation blocks").
+	@(private)
+	refuse_in_place :: proc(self: inout, span: source.Span, id: syntax.Expr_Id) -> bool {
+		switch (self.tree().expr(id)) {
+		case .struct(definition):
+			if (definition.generics.count > 0) { return false; }
+			_ = self.refuse(span, "L0717", "a `struct` type is declared, `Name :: struct { ... }`, not written in place");
+			self.reports.note(span, "a record written in place is an anonymous record, `(x: int, y: int)`");
+			foreach (at in 0 ..< int(definition.members.count)) {
+				field := syntax.part(self.tree().fields[:], definition.members)[at];
+				_ = self.written_type(field.type);
+			}
+		case .union(definition):
+			if (definition.generics.count > 0) { return false; }
+			_ = self.refuse(span, "L0717", "a `union` type is declared, `Name :: union { ... }`, not written in place");
+			self.reports.note(span, "a union written in place is an anonymous union, `(a: int | b: bool)`");
+			foreach (at in 0 ..< int(definition.members.count)) {
+				payload := syntax.part(self.tree().variants[:], definition.members)[at].value;
+				if (payload != syntax.Expr_Id(0)) { _ = self.written_type(payload); }
+			}
+		case .enum:      _ = self.refuse(span, "L0717", "an `enum` type is declared, `Name :: enum { ... }`, not written in place");
+		case .interface: _ = self.refuse(span, "L0717", "an `interface` is declared, `Name :: interface(...) { ... }`, not written in place");
+		case: return false;
+		}
+		return true;
+	}
+
+	// Refuses a member of what is no type.
+	@(private)
+	refuse_no_owner :: proc(self: inout, span: source.Span, operand: syntax.Expr_Id, member: source.Span) -> Refused {
+		// Only what describes a field or a variant has a type that a program computes.
+		if (self.text(member) == "type") { return self.lacks(span, "a type that is computed"); }
+		written := self.tree().expr_span(operand);
+		if (self.tree().expr(operand).as(.name) == .none) { return self.refuse_associated(span, operand, member); }
+		name := self.text(written).copy();
+		foreach (one in self.program.unbound) { if (one.reported && one.file == span.file && one.name == name) { return {}; } }
+		refused := self.refuse(span, "L0306", source.say("unknown type `", name, ".", self.text(member), "`: `", name, "` is not an imported package"));
+		self.note_unknown(written, .Type);
+		return refused;
+	}
+
+	@(private)
+	refuse_associated :: proc(self: inout, span: source.Span, operand: syntax.Expr_Id, member: source.Span) -> Refused {
+		head, name := self.text(self.tree().expr_span(operand)), self.text(member);
+		return self.refuse(span, "L0306", source.say("unknown type `", head, ".", name, "`: `", head, "` has no associated type `", name, "`"));
+	}
+}

@@ -42,7 +42,7 @@ impl Session {
 		self.load_providers(self.program.root);
 		if (!self.discover() || self.reports.missing != .none) { return; }
 		// What a syntax error leaves of a source is checked as well.
-		check.check_program(&self.sources, self.trees[:], inout self.program, inout self.reports, runs);
+		check.check_program(&self.sources, self.trees[:], inout self.program, inout self.reports, runs, {root = self.collection("core") or_else "", read = .some(libraries)});
 		foreach (tree in self.trees) { syntax.check_doc_comments(self.sources.get(tree.file), &tree, inout self.reports); }
 		if (runs) { if (case .some(found) = self.program.unbuilt()) { self.reports.not_ported(found.span, found.message.clone()); } }
 		if (runs && self.reports.missing == .none) { borrow.check_borrows(&self.program, inout self.reports); }
@@ -235,23 +235,37 @@ impl Session {
 			self.reports.error(at, "L0329", "an import path cannot be empty");
 			return;
 		}
+		name := syntax.import_name(&self.sources, alias, written);
 		directory := "";
 		switch (self.directory_named(written, .some(at.file))) {
 		case .ok(named): directory = named;
 		case .err(why):
 			problem := self.misnamed(written, why);
 			self.reports.error(at, "L0329", problem);
+			self.leave_out(at, literal, name, true);
 			return;
 		}
-		target := self.load_package(directory, written, at, false) or_else return;
+		loaded := self.load_package(directory, written, at, false);
+		if (loaded == .none) { self.leave_out(at, literal, name, true); }
+		target := loaded or_else return;
 		if (self.program.names.text(self.program.package(target).name) == "main") {
 			self.reports.error(at, "L0719", source.say("`", written, "` is a `package main`, which cannot be imported"));
 			self.reports.note({}, "move what both programs share into a package of its own");
+			self.leave_out(at, literal, name, true);
 			return;
 		}
-		name := syntax.import_name(&self.sources, alias, written);
+		if (name == "") {
+			called := self.program.names.text(self.program.package(target).name).copy();
+			self.leave_out(at, literal, called, false);
+		}
 		bound := self.program.names.intern(name) if name != "" && name != "_" else program.Name_Id(0);
 		self.program.packages[int(id)].imports.append({alias = bound, span = at, named = alias if alias.is_some() else at, target = target, round = round});
+	}
+
+	// Notes that the import at `at` binds no name, which would be `name`, and whether an error says so.
+	@(private)
+	leave_out :: proc(self: inout, at, path: source.Span, name: string_view, reported: bool) {
+		self.program.unbound.append({file = at.file, name = name.copy(), path = self.sources.text(path).copy(), span = at, reported = reported});
 	}
 
 	// Where the items of the program that are in this file first use the `IMPLIED` package.

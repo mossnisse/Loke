@@ -12,18 +12,6 @@ import "core:strings";
 // What a declaration has to answer is undecided, and not ported (self-hosting.md "3. Checking,
 // generics, and evaluation").
 
-// The build constants that are members of a type of their own, and its members.
-@(private)
-ENUMERATED :: [?](constant, members: string_view){
-	{"LOKE_ARCH", "Amd64 Arm64"},
-	{"LOKE_OS", "Windows Linux Darwin"},
-	{"LOKE_ENDIAN", "Little Big"},
-	{"LOKE_BUILD_MODE", "Exe Obj Test"},
-	{"LOKE_OPTIMIZATION_MODE", "None Minimal Size Speed Aggressive"},
-	{"LOKE_LOG_LEVEL", "Debug Info Warning Error Off"},
-	{"LOKE_VENDOR", "Loke"},
-};
-
 // A `when`, in the tree of that index.
 @(private)
 When :: struct { tree: u32, statement: syntax.Stmt_Id }
@@ -37,7 +25,7 @@ Known :: union {
 	boolean: bool,
 	integer: number.Integer,
 	text: string,
-	/// The member `at` of the constant `of` of `ENUMERATED`.
+	/// The member `at` of the constant `of` of `program.ENUMERATED`.
 	member: Member,
 	/// `.Name`, as the other side has to say of which type.
 	selected: string_view,
@@ -186,8 +174,8 @@ impl Session {
 		case:
 		}
 		build := &self.program.build;
-		members := [ENUMERATED.len()]int{0, 0 if build.windows else 1, 0, int(build.mode), int(build.optimization), int(build.log_level), 0};
-		foreach (known, of in ENUMERATED[:].indexed()) { if (known.constant == name) { return .some(.member({of, members[of]})); } }
+		members := build.members();
+		foreach (known, of in program.ENUMERATED[:].indexed()) { if (known.constant == name) { return .some(.member({of, members[of]})); } }
 		return .none;
 	}
 
@@ -212,7 +200,7 @@ impl Member {
 		case .member(known): return .some(known.at) if known.of == self.of else .none;
 		case .selected(name):
 			at := 0;
-			foreach (member in strings.fields(ENUMERATED[self.of].members)) {
+			foreach (member in strings.fields(program.ENUMERATED[self.of].members)) {
 				if (member == name) { return .some(at); }
 				at += 1;
 			}

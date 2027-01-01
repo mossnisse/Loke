@@ -55,6 +55,7 @@ impl Keys {
 		case .simd(of, count):      return self.wrapped("Simd", false, of, count);
 		case .dynamic_array(of):    return self.wrapped("Dynamic_Array", false, of, 0);
 		case .box(of):              return self.wrapped("Box", false, of, 0);
+		case .range(of):            return source.say("named:Struct:", self.program.type_name(id), ":mfalse:e{", self.type(of), "}");
 		case .map(key, value):
 			held := self.type(value);
 			return source.say("shape:Map:mfalse:e{", held, "}:k{", self.type(key), "}");
@@ -82,6 +83,11 @@ impl Keys {
 	@(private)
 	nominal :: proc(self: inout, id: Type_Id, known: ^Nominal, called, mark: string_view) -> string {
 		if (known.template != Symbol_Id(0)) { return source.say("instance:", self.application(known.template, known.arguments)); }
+		// One of the compiler's is in no package.
+		if (known.symbol != Symbol_Id(0) && self.program.symbol(known.symbol).package == Package_Id(0)) {
+			held := source.say(":e{", self.type(known.element), "}") if known.element != Type_Id(0) else "";
+			return source.say("named:", self.program.form(id), ":", self.program.name_of(known.symbol), ":mfalse", held);
+		}
 		if (known.symbol != Symbol_Id(0)) { return source.say("nominal:", self.declared(known.symbol)); }
 		key := called.copy();
 		foreach (member in syntax.part(self.program.symbol_lists[:], known.members)) {
@@ -116,6 +122,7 @@ impl Keys {
 	declared :: proc(self: inout, id: Symbol_Id) -> string {
 		symbol := self.program.symbol(id);
 		key := source.say(self.program.package(symbol.package).key, ":", self.program.names.text(symbol.name));
+		if (symbol.bound) { return key; }
 		switch (symbol.place) {
 		case .file, .member, .provided: return key;
 		case .assertion:     return "static_assert";
