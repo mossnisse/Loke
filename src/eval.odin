@@ -1102,7 +1102,8 @@ eval_ident :: proc(ev: ^Evaluator, v: ^Expr_Ident) -> (Eval_Value, bool) {
 		}
 		return value_from_const(ev, symbol.const_value, unconverted_type(v))
 	case .Proc:
-		if !ensure_proc_typed_for_eval(ev.k, v.symbol) {
+		// Naming one takes its type alone, and its body may name what is evaluated here.
+		if symbol.proc_type == INVALID_TYPE && !ensure_proc_typed_for_eval(ev.k, v.symbol) {
 			return {}, eval_fail(ev, v.span, "L0344", "`%s` cannot be evaluated: its declaration is still being checked", v.name)
 		}
 		return Eval_Value{constant = procedure_const(v.symbol), type = unconverted_type(v)}, true

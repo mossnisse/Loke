@@ -1440,6 +1440,9 @@ checklist.
   `+5`, or `_`, which no document mentioned.
 - A constant that was refused is not reported again (`L0341`) wherever its value is read, where the condition
   of a `when` at file scope asked for it, or where a `foreach` that runs at compile time goes over it.
+- A constant may name a procedure whose body asks for that constant, as [Constant declarations](docs/design.md#constant-declarations)
+  says that they may be in any order. With `later :: down;`, a `down` that calls `later` was `L0344` where it came first, and
+  `L0324` where `later` did.
 - `foreach (, b in pairs)`, which lacks its first name, is no longer also reported at the first line of
   `base/runtime/runtime.loke`, as a value that cannot be taken apart (`L0459`).
 - A foreign file that is named both by a relative and by an absolute path is linked once, as
