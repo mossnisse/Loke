@@ -586,7 +586,6 @@ join_carrier_move :: proc(row: ^Carrier_Move, move: Carrier_Move, allocator: mem
 // once a callee is seen to call it, so the set may grow on a later round.
 @(private)
 record_summary_dependencies :: proc(c: ^Compiler, declaration: Symbol_Id, callees: []Symbol_Id) {
-	// Appended, as the worklist registers only what follows those it has.
 	known := c.result_summary_dependencies[declaration]
 	if set_join(&known, callees, c.semantic_allocator) {
 		c.result_summary_dependencies[declaration] = known
@@ -797,6 +796,7 @@ merge_written_content :: proc(c: ^Compiler, row: ^[]Prov_Region_Content, from: [
 	// A new entry goes to `grown`, made once with room for all of `from`.
 	grown: [dynamic]Prov_Region_Content
 	index := make(Fact_Index, c.analysis_allocator)
+	next := 0
 	for entry in from {
 		entry := entry
 		if len(entry.path) > WRITTEN_ALIAS_DEPTH {
@@ -806,7 +806,9 @@ merge_written_content :: proc(c: ^Compiler, row: ^[]Prov_Region_Content, from: [
 			entry.from = Prov_Region_Source{from.path[:WRITTEN_ALIAS_DEPTH], .All}
 		}
 		rows := grown != nil ? grown[:] : row^
-		if at := find_fact(&index, 0, rows, entry, hash_region_content, prov_region_content_covers); at < len(rows) {
+		at := find_region_content(&index, 0, rows, entry, next)
+		next = at + 1
+		if at < len(rows) {
 			changed = region_merge(&rows[at].region, entry.region) || changed
 			continue
 		}

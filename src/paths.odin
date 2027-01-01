@@ -6,10 +6,28 @@ import "core:os"
 import "core:path/filepath"
 import "core:strings"
 
-// `filepath.join` with its allocation error dropped: a path the compiler
-// cannot allocate is not one it can go on with either.
+// `filepath.clean` with its allocation error dropped: a path the compiler
+// cannot allocate is not one it can go on with either. That makes `\a`, which Windows
+// reads from the root of the drive it is at, the relative `a`, so here it gets a drive meanwhile.
+clean_path :: proc(path: string, allocator := context.allocator) -> string {
+	when ODIN_OS == .Windows {
+		if len(path) > 0 && filepath.is_separator(path[0]) && (len(path) == 1 || !filepath.is_separator(path[1])) {
+			on_drive := strings.concatenate({"C:", path}, context.temp_allocator)
+			cleaned := filepath.clean(on_drive, context.temp_allocator) or_else on_drive
+			return strings.clone(cleaned[len("C:"):], allocator)
+		}
+	}
+	return filepath.clean(path, allocator) or_else ""
+}
+
+// The elements that are not empty as one path, cleaned.
 join_path :: proc(elems: []string, allocator := context.allocator) -> string {
-	return filepath.join(elems, allocator) or_else ""
+	for elem, index in elems {
+		if elem != "" {
+			return clean_path(strings.join(elems[index:], filepath.SEPARATOR_STRING, context.temp_allocator), allocator)
+		}
+	}
+	return ""
 }
 
 // Deletes `path` and everything below it, entry by entry. `os.remove_all`
@@ -32,7 +50,7 @@ remove_tree :: proc(path: string) -> os.Error {
 // The cleaned directory part of `path`, `.` when it has none. `filepath.dir`
 // only splits, so `a/../b/x` would keep its `..` and `x` would give "".
 path_dir :: proc(path: string, allocator := context.allocator) -> string {
-	return filepath.clean(filepath.dir(path), allocator) or_else "."
+	return clean_path(filepath.dir(path), allocator)
 }
 
 // `path` with its extension, if any, replaced by `ext`.
@@ -98,8 +116,7 @@ absolute_path :: proc(path: string, allocator := context.allocator) -> (absolute
 			working := os.get_working_directory(context.temp_allocator) or_return
 			full = join_path({working, path}, context.temp_allocator)
 		}
-		cleaned, clean_err := filepath.clean(full, allocator)
-		return cleaned, clean_err
+		return clean_path(full, allocator), nil
 	}
 }
 
@@ -137,8 +154,8 @@ path_below :: proc(base, path: string) -> (relative: string, below: bool) {
 	below = err == nil && relative != ".." && !strings.has_prefix(relative, "../")
 	when !PATHS_FOLD_CASE {
 		// `filepath.rel` takes `/work/Stock` for `/work/stock` on every host.
-		cleaned_base := filepath.clean(base, context.temp_allocator) or_else base
-		cleaned_path := filepath.clean(path, context.temp_allocator) or_else path
+		cleaned_base := clean_path(base, context.temp_allocator)
+		cleaned_path := clean_path(path, context.temp_allocator)
 		below &&= strings.has_prefix(cleaned_path, cleaned_base)
 	}
 	return relative, below
@@ -148,7 +165,7 @@ path_below :: proc(base, path: string) -> (relative: string, below: bool) {
 // host's (`expand_short_names`).
 canonical_dir :: proc(path: string) -> string {
 	absolute, abs_err := absolute_path(path, context.temp_allocator)
-	return expand_short_names(forward_slashes(filepath.clean(abs_err == nil ? absolute : path, context.temp_allocator) or_else path))
+	return expand_short_names(forward_slashes(clean_path(abs_err == nil ? absolute : path, context.temp_allocator)))
 }
 
 // Whether the host reads two spellings of a path that differ only by case as

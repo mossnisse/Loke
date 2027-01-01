@@ -1,0 +1,99 @@
+// design.md "Temporaries and procedure boundaries": what a result may borrow, and the
+// region it is in, are the same whichever of the procedures that call each other is
+// declared first. Here a loop's `next`, a copy hook, and a view that a string is read
+// through are each in a recursion that is summarized from the other end.
+package main;
+
+import "core:fmt";
+import "core:mem";
+
+// A part that `next` hands back is what the track holds, and borrows no track.
+Track :: struct { held: []int }
+Parts :: struct { track: ^mut Track, left: int }
+Parts_Iterator :: struct { track: ^mut Track, left: int }
+
+impl Parts {
+	Element :: []int;
+	iter :: proc(self: ^) -> Parts_Iterator { return {self.track, self.left}; }
+}
+
+impl Parts_Iterator {
+	next :: proc(self: inout) -> Option([]int) {
+		if (self.left == 0) { return .none; }
+		self.left -= 1;
+		return .some(last_part(self.track, self.left));
+	}
+}
+
+last_part :: proc(track: ^mut Track, depth: int) -> []int {
+	last := track.held;
+	foreach (part in Parts{track, depth}) { last = part; }
+	track.held = last[1:];
+	return last;
+}
+
+// A copy is in the default region, whatever its source is in.
+Name :: struct { text: string, depth: int }
+
+impl Name {
+	duplicate :: hook(copy) proc(self, allocator: Allocator) -> Result(Name, Allocator_Error) {
+		if (self.depth == 0) { return .ok(Name{"copied", 0}); }
+		below := Name{"", self.depth - 1};
+		return .ok(shallower(&below));
+	}
+}
+
+shallower :: proc(name: ^Name) -> Name {
+	if (name.depth == 0) { return Name{"shallow", 0}; }
+	copied := name^.clone();
+	return copied;
+}
+
+copy_outlives_its_source :: proc(@(allocator_reset) allocator: mem.Allocator) -> string {
+	kept := Name{};
+	{
+		name := Name{fmt.to_string(allocator, 1), 1};
+		kept = shallower(&name);
+	}
+	free_all(allocator);
+	return kept.text;
+}
+
+// The string is of `names`, and never of `others`.
+chosen :: proc(names, others: []string, depth: int) -> []string {
+	if (depth == 0) { return names; }
+	return chosen_below(names, others, depth - 1);
+}
+
+chosen_below :: proc(names, others: []string, depth: int) -> []string { return chosen(names, others, depth); }
+
+named :: proc(names, others: []string, depth: int) -> []string {
+	if (first_name(names, others, depth - 1).len() > 9) { return names; }
+	return chosen(names, others, depth);
+}
+
+first_name :: proc(names, others: []string, depth: int) -> string {
+	if (depth == 0) { return "none"; }
+	return named(names, others, depth)[0];
+}
+
+name_outlives_the_others :: proc(@(allocator_reset) allocator: mem.Allocator) -> string {
+	kept := "";
+	{
+		names := [dynamic]string{"first"};
+		others: [dynamic]string via allocator = {};
+		others.append(fmt.to_string(allocator, 2));
+		kept = first_name(names[:], others[:], 1);
+	}
+	free_all(allocator);
+	return kept;
+}
+
+main :: proc() {
+	numbers := [4]int{1, 2, 3, 4};
+	track := Track{numbers[:]};
+	fmt.println(last_part(&mut track, 2));
+	arena := mem.Arena.init();
+	fmt.println(copy_outlives_its_source(arena.allocator()));
+	fmt.println(name_outlives_the_others(arena.allocator()));
+}

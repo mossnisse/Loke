@@ -6,33 +6,39 @@ import "core:math";
 import "core:strconv";
 import "core:strings";
 
-// The options that say which build it is. Of those that change only what the backend makes, a dump
-// needs nothing, and the rest lacks all but the defaults.
+// The options that say which build it is.
+
+Panic :: enum { Unwind, Abort }
 
 Settings :: struct {
 	build:        program.Build,
 	defines:      [dynamic]string,
+	cpu:          source.Cpu,
+	panic:        Panic,
+	debug_info:   bool,
+	/// Of the `source.TARGET_NAMES`.
+	target:       string_view,
 	test:         bool,
 	test_jobs:    bool,
 	mode_written: bool,
-	/// The first option that only the backend could follow, or "".
-	lacks:        string,
 }
-
-Panic :: enum { Unwind, Abort }
 
 Taken :: enum { Yes, No, Wrong }
 
 impl Settings {
+	default :: proc() -> Settings { return {build = program.default_build(), target = source.host().name}; }
+
 	// Whether `argument` is one of these options; where its value is wrong it says so.
 	take :: proc(self: inout, argument: string_view) -> Taken {
 		switch (argument) {
 		case "-debug":
 			self.build.debug = true;
 			return .Yes;
-		case "-test", "-g":
-			self.test = self.test || argument == "-test";
-			self.lack(argument);
+		case "-test":
+			self.test = true;
+			return .Yes;
+		case "-g":
+			self.debug_info = true;
 			return .Yes;
 		case:
 		}
@@ -43,25 +49,21 @@ impl Settings {
 		ends := strings.index_byte(argument, '=') or_else return .No;
 		flag, value := argument[:ends], argument[ends + 1:];
 		switch (flag) {
-		case "-panic":
-			if ((member(flag, value, Panic) or_else return .Wrong) != .Unwind) { self.lack(argument); }
-		case "-cpu":
-			if ((choice(flag, value, []string_view{"x86-64", "x86-64-v2", "x86-64-v3"}) or_else return .Wrong) > 0) { self.lack(argument); }
-		case "-opt":
-			self.build.optimization = member(flag, value, program.Optimization) or_else return .Wrong;
-			if (self.build.optimization != .None) { self.lack(argument); }
+		case "-panic":     self.panic = member(flag, value, Panic) or_else return .Wrong;
+		case "-cpu":       self.cpu = source.Cpu.from_int(choice(flag, value, source.CPU_NAMES[:]) or_else return .Wrong) or_else return .Wrong;
+		case "-target":    self.target = source.TARGET_NAMES[choice(flag, value, source.TARGET_NAMES[:]) or_else return .Wrong];
+		case "-opt":       self.build.optimization = member(flag, value, program.Optimization) or_else return .Wrong;
 		case "-log-level": self.build.log_level = member(flag, value, program.Log_Level) or_else return .Wrong;
 		case "-build-mode":
 			self.build.mode = member(flag, value, program.Build_Mode) or_else return .Wrong;
 			self.mode_written = true;
-			if (self.build.mode != .Exe) { self.lack(argument); }
 		case "-test-jobs":
-			jobs := strconv.parse_u64(value, 10) or_else 0;
+			jobs := count(value) or_else 0;
 			if (jobs == 0 || jobs > 0x7fff_ffff) { return wrong("-test-jobs needs a count of at least 1"); }
 			self.test_jobs = true;
 		case "-copy-cost":
 			if (value == "off") { self.build.copy_cost = .none; } else {
-				bytes := strconv.parse_u64(value) or_else return wrong("-copy-cost needs a byte count or `off`");
+				bytes := count(value) or_else return wrong("-copy-cost needs a byte count or `off`");
 				self.build.copy_cost = .some(int(math.min(bytes, 0x7fff_ffff_ffff_ffff)));
 			}
 		case: return .No;
@@ -78,7 +80,17 @@ impl Settings {
 		return true;
 	}
 
-	lack :: proc(self: inout, argument: string_view) { if (self.lacks == "") { self.lacks = source.say("the option ", argument); } }
+	// The option that what `makes` a module, or only checks it, could not follow yet, or "".
+	lacking :: proc(self: ^, makes: bool) -> string_view {
+		if (self.build.mode == .Test) { return "-test" if self.test else "-build-mode=test"; }
+		return "-g" if makes && self.debug_info else "";
+	}
+}
+
+// A count in decimal digits, or none for any other text and for one that does not fit.
+count :: proc(text: string_view) -> Option(u64) {
+	foreach (byte in text.bytes()) { if (byte < '0' || byte > '9') { return .none; } }
+	return .some(strconv.parse_u64(text, 10) or_else return .none);
 }
 
 wrong :: proc(what: string_view) -> Taken {

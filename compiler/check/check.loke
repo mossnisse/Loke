@@ -439,7 +439,8 @@ impl Checker {
 			foreach (file in self.program.package(id).files) {
 				tree := &self.trees[int(file.tree)];
 				foreach (name in OF_THE_ROOT) {
-					if (tree.has_attribute(self.sources, tree.attributes, name)) { self.reports.not_ported(tree.package_name, source.say("`@(", name, "=...)` in a build")); }
+					// The linker is told of this one (`session.is_windowed`).
+					if (name != "subsystem" && tree.has_attribute(self.sources, tree.attributes, name)) { self.reports.not_ported(tree.package_name, source.say("`@(", name, "=...)` in a build")); }
 				}
 			}
 		}

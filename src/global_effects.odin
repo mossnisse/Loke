@@ -130,6 +130,8 @@ Effect_Program :: struct {
 	exit_hooks:    []Thread_Exit_Hook,
 	// The clean bodies by their index in `checked_bodies` (`bodies_callees_first`).
 	callees_first: []int,
+	// Where each group of bodies that call each other ends in it.
+	group_ends:    []int,
 }
 
 // What a member the compiler supplies runs, and the allocator regions it uses
@@ -734,7 +736,7 @@ compute_global_writes :: proc(k: ^Checker) -> bool {
 			program.supplied_of[body.symbol] = index
 		}
 	}
-	program.callees_first = bodies_callees_first(c, bodies)
+	program.callees_first, program.group_ends = bodies_callees_first(c, bodies)
 	c.effect_unions = make(map[Effect_Key][]int, 16, c.semantic_allocator)
 	for called, index in settle_called_parameters(c, bodies) {
 		if len(called) > 0 {
@@ -772,36 +774,62 @@ compute_global_writes :: proc(k: ^Checker) -> bool {
 	return true
 }
 
-// Each clean body after the bodies it calls directly, but for the calls that close a
-// recursion: the order in which a summary is most often settled before a caller
-// reads it.
+// The clean bodies in groups that call each other directly, by whatever way round, each
+// group after those it calls, and in a group each body after those it calls, but for the
+// calls that close the recursion. So a summary is most often settled before a caller reads
+// it. `ends` is where each group ends in `order`.
 @(private = "file")
-bodies_callees_first :: proc(c: ^Compiler, bodies: []Body_Effects) -> []int {
-	Visit :: struct { body, next: int }
-	order := make([dynamic]int, 0, len(bodies), c.semantic_allocator)
-	seen := make([]bool, len(bodies), context.temp_allocator)
+bodies_callees_first :: proc(c: ^Compiler, bodies: []Body_Effects) -> (order, ends: []int) {
+	// `lowest` is the earliest body entered that this one leads back to (Tarjan's algorithm).
+	Visit :: struct { body, next, lowest: int }
+	visited := make([dynamic]int, 0, len(bodies), c.semantic_allocator)
+	groups := make([dynamic]int, 0, len(bodies), c.semantic_allocator)
+	// When each body was entered, from 1, and `GROUPED` once its group is complete.
+	GROUPED :: max(int)
+	entered := make([]int, len(bodies), context.temp_allocator)
+	clock := 0
 	path := make([dynamic]Visit, context.temp_allocator)
+	// The bodies that are left and whose group is not complete, each after those it calls.
+	waiting := make([dynamic]int, context.temp_allocator)
 	for body, root in bodies {
-		if seen[root] || body.checked < 0 { continue }
-		seen[root] = true
-		append(&path, Visit{body = root})
+		if entered[root] != 0 || body.checked < 0 { continue }
+		clock += 1
+		entered[root] = clock
+		append(&path, Visit{body = root, lowest = clock})
 		for len(path) > 0 {
 			at := &path[len(path) - 1]
 			calls := bodies[at.body].calls
-			if at.next == len(calls) {
-				append(&order, bodies[at.body].checked)
-				pop(&path)
+			if at.next < len(calls) {
+				callee, found := c.effect_program.index_of[calls[at.next].callee]
+				at.next += 1
+				if !found { continue }
+				if entered[callee] == 0 {
+					clock += 1
+					entered[callee] = clock
+					append(&path, Visit{body = callee, lowest = clock})
+				} else {
+					at.lowest = min(at.lowest, entered[callee])
+				}
 				continue
 			}
-			callee, found := c.effect_program.index_of[calls[at.next].callee]
-			at.next += 1
-			if found && !seen[callee] {
-				seen[callee] = true
-				append(&path, Visit{body = callee})
+			left := pop(&path)
+			append(&waiting, left.body)
+			if left.lowest < entered[left.body] {
+				caller := &path[len(path) - 1]
+				caller.lowest = min(caller.lowest, left.lowest)
+				continue
 			}
+			first := len(waiting) - 1
+			for first > 0 && entered[waiting[first - 1]] > entered[left.body] { first -= 1 }
+			for member in waiting[first:] {
+				entered[member] = GROUPED
+				append(&visited, bodies[member].checked)
+			}
+			append(&groups, len(visited))
+			resize(&waiting, first)
 		}
 	}
-	return order[:]
+	return visited[:], groups[:]
 }
 
 // What one body's walk finds, for `collect_body_effects` to take up in the bodies' order.

@@ -315,7 +315,7 @@ prov_region_for_symbol :: proc(graph: ^Flow_Graph, id: Symbol_Id, viewed := fals
 			prov_add_loaded_parameter(&out, received, .Viewed)
 		}
 	}
-	for content in graph.region_content[prov_storage_id(graph, Written_Storage{symbol = id})][:] {
+	for &content in graph.region_content[prov_storage_id(graph, Written_Storage{symbol = id})][:] {
 		region_merge(&out, content.region)
 	}
 	if viewed {
@@ -350,7 +350,7 @@ prov_written_parameter_content :: proc(graph: ^Flow_Graph, id: Symbol_Id, index:
 			region_merge(&whole, direct)
 			region_merge(&owned, direct)
 		}
-		for content in graph.region_content[prov_storage_id(graph, Written_Storage{symbol = id})][:] {
+		for &content in graph.region_content[prov_storage_id(graph, Written_Storage{symbol = id})][:] {
 			add(&out, index, content, written = true)
 		}
 	}
@@ -394,7 +394,7 @@ prov_region_content_at :: proc(graph: ^Flow_Graph, root: Root_Id, path: []Proj_S
 			append(&reads.sources, Prov_Region_Source{slice.clone(path, graph.alloc), query})
 		}
 	}
-	for content in graph.region_content[storage][:] {
+	for &content in graph.region_content[storage][:] {
 		// Own backing facts stay at their value's path. In particular, a
 		// container's allocation does not back its elements, and an element's
 		// allocation does not back the container (design.md "Allocator regions
@@ -604,7 +604,8 @@ prov_add_region_content :: proc(graph: ^Flow_Graph, storage: Storage_Id, entry: 
 	if inserted {
 		content^ = make([dynamic]Prov_Region_Content, 0, 2, graph.alloc)
 	}
-	at := find_fact(&graph.region_index, storage, content[:], entry, hash_region_content, prov_region_content_covers)
+	at := find_region_content(&graph.region_index, storage, content[:], entry, graph.next_content)
+	graph.next_content = at + 1
 	if at < len(content) {
 		region_merge(&content[at].region, region)
 	} else {
@@ -612,8 +613,16 @@ prov_add_region_content :: proc(graph: ^Flow_Graph, storage: Storage_Id, entry: 
 	}
 }
 
-// Of what `prov_region_content_covers` needs alike; what a copy is from it does not.
+// The first of `contents`, the list of `storage`, that covers `entry`, or their count.
+// The rows of a call land in the order that an earlier call's did, so it looks at `next`
+// first. Only copies, which may be covered by several, are searched for from the start.
 @(private)
+find_region_content :: proc(index: ^Fact_Index, storage: Storage_Id, contents: []Prov_Region_Content, entry: Prov_Region_Content, next: int) -> int {
+	return find_fact(index, storage, contents, entry, hash_region_content, prov_region_content_covers, next if entry.from == nil else 0)
+}
+
+// Of what `prov_region_content_covers` needs alike; what a copy is from it does not.
+@(private = "file")
 hash_region_content :: proc(entry: Prov_Region_Content) -> u64 {
 	return hash_path(u64(entry.handle) | u64(entry.own) << 1, entry.path)
 }
@@ -649,7 +658,7 @@ prov_clone_region_content :: proc(entry: Prov_Region_Content, region: Region_Set
 @(private)
 prov_clone_region_contents :: proc(content: []Prov_Region_Content, allocator: mem.Allocator) -> [dynamic]Prov_Region_Content {
 	out := make([dynamic]Prov_Region_Content, len(content), allocator)
-	for entry, index in content {
+	for &entry, index in content {
 		out[index] = prov_clone_region_content(entry, entry.region, allocator)
 	}
 	return out
@@ -976,7 +985,7 @@ prov_call_viewed_region :: proc(graph: ^Flow_Graph, form: Prov_Form_Call) -> Reg
 	callee := call_contract_declaration(c, form.call)
 	prov_note_summary_dependency(graph, callee)
 	view: Region_Set
-	if summary, found := result_summary(c, callee); found && !summary.unknown {
+	if summary, known := prov_result_summary(c, callee); known && !summary.unknown {
 		for taken, index in summary.params {
 			if taken { region_add_param(&view, index, .Viewed) }
 		}
@@ -1593,7 +1602,7 @@ prov_source_region_at :: proc(graph: ^Flow_Graph, id: Value_Id, path: []Proj_Ste
 // depth applied; false when none is there.
 @(private = "file")
 prov_merge_matching_content :: proc(out: ^Region_Set, contents: []Prov_Region_Content, path: []Proj_Step, query: Region_Query) -> (matched: bool) {
-	for content in contents {
+	for &content in contents {
 		if query == .Own && (!content.own || !prov_same_path(content.path, path)) { continue }
 		if content.own && len(content.path) < len(path) { continue }
 		if paths_overlap(content.path, path) {
@@ -1608,9 +1617,9 @@ prov_merge_matching_content :: proc(out: ^Region_Set, contents: []Prov_Region_Co
 prov_copy_hook_region :: proc(graph: ^Flow_Graph, source: Prov_Region_Copy, hook: Symbol_Id, prefix, path: []Proj_Step, query: Region_Query) -> Region_Set {
 	c := graph.k.c
 	prov_note_summary_dependency(graph, hook)
-	summary, found := result_summary(c, hook)
+	summary, known := prov_result_summary(c, hook)
 	out := Region_Set{}
-	if !found {
+	if !known {
 		region_merge(&out, prov_copy_source_region_at(graph, source, prefix))
 		region_merge(&out, source.allocator)
 		return out
@@ -1798,7 +1807,7 @@ prov_call_region_content :: proc(graph: ^Flow_Graph, id: Value_Id) -> []Prov_Reg
 	}
 	out := make([]Prov_Region_Content, len(summary.region_content), graph.alloc)
 	taken := make(Prov_Argument_Regions, graph.alloc)
-	for content, index in summary.region_content {
+	for &content, index in summary.region_content {
 		out[index] = Prov_Region_Content {
 			path = slice.clone(content.path, graph.alloc),
 			region = prov_substitute_region(graph, form, content.region, &taken),

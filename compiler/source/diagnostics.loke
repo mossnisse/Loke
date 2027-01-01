@@ -292,8 +292,7 @@ underline_end :: proc(file: ^Source, span: Span, line_end: int) -> int {
 	return end;
 }
 
-// `bytes` as text, with each run of them that is none as one U+FFFD.
-@(private)
+/// `bytes` as text, with each run of them that is none as one U+FFFD.
 text_of :: proc(bytes: []u8) -> string {
 	out: strings.String_Builder = {};
 	for (rest := bytes; rest.len() > 0;) {

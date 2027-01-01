@@ -303,7 +303,8 @@ install_dyn_forwarding_slots :: proc(
 			receiver       = param_mode_at(slot, 0),
 			index          = u32(index),
 		})
-		members[index] = id
+		// A later slot's signature may ask for a member, as one of `Holder(dyn I)` may.
+		set_table_member(k.c, members, index, id)
 		enroll_synth(k.c, id)
 	}
 	return {}, true

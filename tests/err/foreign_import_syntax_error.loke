@@ -1,0 +1,10 @@
+package main;
+
+// The parser's report of a broken path is the only one: the checker reads no name from it
+// (design.md "Foreign system").
+
+foreign import raw `a.lib`;
+foreign import escaped "\q.lib";
+foreign import number 5;
+
+main :: proc() { }

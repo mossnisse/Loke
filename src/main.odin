@@ -8,7 +8,6 @@ import "core:os"
 import "core:path/filepath"
 import "core:reflect"
 import "core:slice"
-import "core:strconv"
 import "core:strings"
 
 USAGE :: `lokec - the Loke compiler
@@ -369,6 +368,20 @@ enum_choice :: proc($E: typeid, flag, value: string) -> (E, bool) where intrinsi
 	return E(index), ok
 }
 
+// A count in decimal digits, or false for any other text and for one that does not fit.
+// `core:strconv` takes `_` anywhere and lets a large count wrap to a small one.
+@(private = "file")
+parse_count :: proc(text: string) -> (count: u64, ok: bool) {
+	for digit in transmute([]u8)text {
+		value := u64(digit - '0')
+		if value > 9 || count > (max(u64) - value) / 10 {
+			return 0, false
+		}
+		count = count * 10 + value
+	}
+	return count, text != ""
+}
+
 // What an unknown option was probably meant as, by the options `USAGE` lists.
 @(private = "file")
 option_hint :: proc(arg: string) -> string {
@@ -461,8 +474,8 @@ parse_args :: proc(args: []string) -> (opts: Options, ok: bool) {
 		case arg == "-keep-temps":  opts.emission.keep_temps = true
 		case arg == "-test":        opts.run_tests = true
 		case strings.has_prefix(arg, "-test-jobs="):
-			jobs, parsed := strconv.parse_uint(arg[len("-test-jobs="):], 10)
-			if !parsed || jobs == 0 || jobs > uint(max(i32)) {
+			jobs, parsed := parse_count(arg[len("-test-jobs="):])
+			if !parsed || jobs == 0 || jobs > u64(max(i32)) {
 				fmt.eprintln("error: -test-jobs needs a count of at least 1")
 				return opts, false
 			}
@@ -510,7 +523,7 @@ parse_args :: proc(args: []string) -> (opts: Options, ok: bool) {
 				opts.config.copy_cost_enabled = false
 				continue
 			}
-			value, parsed := strconv.parse_u64(text)
+			value, parsed := parse_count(text)
 			if !parsed {
 				fmt.eprintln("error: -copy-cost needs a byte count or `off`")
 				return opts, false
@@ -575,8 +588,9 @@ default_output_path :: proc(input, extension: string) -> string {
 	is_dir := os.is_dir(input)
 	if is_dir {
 		stem = strings.trim_right(input, "/\\")
-		base := filepath.base(stem)
-		if stem == "" || base == "." || base == ".." || stem == filepath.volume_name(input) {
+		// Of nothing, as after a volume, this is `.`.
+		base := filepath.base(stem[len(filepath.volume_name(stem)):])
+		if base == "." || base == ".." {
 			absolute, err := absolute_path(input, context.temp_allocator)
 			if err != nil {
 				return ""

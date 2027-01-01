@@ -225,7 +225,7 @@ canonical :: proc(name: string_view) -> string {
 /// which a report shows. A short name of the system's is what it stands for.
 @(private)
 spelled :: proc(name: string_view) -> string {
-	absolute := path.clean(name if path.is_absolute(name) else path.join([]string_view{os.working_directory() or_else "", name}));
+	absolute := source.absolute(name);
 	if (strings.contains(absolute, "~")) { return slashed(fs.canonicalize(absolute, .Keep) or_else return slashed(absolute)); }
 	return slashed(absolute);
 }
@@ -311,11 +311,5 @@ is_link :: proc(directory, name: string_view) -> bool {
 // `directory` by its absolute path. On Windows that is as written, with its links and its case.
 @(private)
 absolute :: proc(directory: string_view) -> string {
-	if (LOKE_OS == .Windows) {
-		if (path.is_absolute(directory)) { return path.clean(directory); }
-		if (path.volume(directory).len() == 0 && !path.is_separator(directory.bytes()[0])) {
-			return path.join([]string_view{os.working_directory() or_else ".", directory});
-		}
-	}
-	return fs.canonicalize(directory, .Keep if LOKE_OS == .Windows else .Follow) or_else directory.copy();
+	return source.absolute(directory) if LOKE_OS == .Windows else fs.canonicalize(directory) or_else directory.copy();
 }

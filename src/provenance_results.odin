@@ -747,6 +747,17 @@ prov_result_reads_through_receiver :: proc(c: ^Compiler, v: ^Expr_Call, type: Ty
 	return false
 }
 
+// What `callee`'s result may depend on, where its body says: nothing yet for a summary still
+// to be made, as at a direct call. What a caller took it to be instead would stay in the
+// caller's own summary, and which of a recursion is summarized first would decide it.
+@(private)
+prov_result_summary :: proc(c: ^Compiler, callee: Symbol_Id) -> (summary: Result_Provenance, known: bool) {
+	if summary, known = result_summary(c, callee); known || !prov_has_direct_body(c, callee) {
+		return summary, known
+	}
+	return new_result_provenance(c, len(symbol_of(c, callee).param_symbols), INVALID_TYPE, c.analysis_allocator), true
+}
+
 prov_has_direct_body :: proc(c: ^Compiler, id: Symbol_Id) -> bool {
 	if is_contract_join(c, id) {
 		for member in symbol_of(c, id).members {

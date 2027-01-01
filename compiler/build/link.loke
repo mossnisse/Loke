@@ -1,0 +1,74 @@
+package build;
+
+import "../source";
+import "core:fs";
+import "core:strings";
+
+// How many parts an optimized module is split into for machine code, which are compiled at once. It
+// decides the layout of the executable, so it is the same on every machine.
+PARTS_ON_WINDOWS :: "/opt:lldltopartitions=8";
+PARTS_ELSEWHERE :: "--lto-partitions=8";
+
+// What a linker says of a name that nothing defines: Microsoft's, lld, and that of GNU.
+UNDEFINED :: [?]string_view{"unresolved external symbol", "undefined symbol", "undefined reference"};
+
+// Compiles `module` and links it with the runtime and what the program imports. `natvis` is the file
+// of the debugger's rules, or "".
+link :: proc(
+	module, natvis: string_view, options: ^Options, target: ^source.Target, sources: ^source.Sources, reports: inout source.Diagnostics,
+) -> bool {
+	bundled := options.runtime.len() == 0;
+	directory := beside_compiler("runtime") if bundled else options.runtime.copy();
+	files := runtime_sources(directory, inout reports) or_else return false;
+	imported := foreign_inputs(options, target, sources, inout reports);
+	defer { if (!options.keep_temps) { foreach (object in imported.assembled) { _ = fs.remove(object); } } }
+	if (imported.failed) { return false; }
+	tools := find_tools(target);
+	// A directory of the user's own is never written to.
+	runtime := runtime_inputs(&tools, directory, files[:], target, options.optimization) if bundled else Runtime{files = files};
+
+	arguments := words(module, "-o", options.output);
+	append_code_flags(inout arguments, target, options.optimization);
+	// The module has its debug information already, and this has the linker write the database.
+	if (options.debug_info) { append_all(inout arguments, "-g"); }
+	// The linker then hashes the image where it would write the time, so that one source
+	// gives one executable.
+	if (target.is_windows) { append_linker(inout arguments, "/Brepro"); }
+	if (natvis != "") { append_linker(inout arguments, source.say("/NATVIS:", natvis)); }
+	if (runtime.is_bitcode) {
+		append_all(inout arguments, "-flto", "-fuse-ld=lld");
+		append_linker(inout arguments, PARTS_ON_WINDOWS if target.is_windows else PARTS_ELSEWHERE);
+	}
+	// Linux has no subsystem, and gives a program the stack that its limits say.
+	if (target.is_windows) {
+		// The report of a test build needs the console.
+		if (options.windowed && options.mode == .Exe) {
+			append_linker(inout arguments, "/SUBSYSTEM:WINDOWS");
+			append_linker(inout arguments, source.say("/ENTRY:", target.entry, "CRTStartup"));
+		}
+		if (case .some(size) = options.stack_size) { append_linker(inout arguments, source.say("/STACK:", size)); }
+	}
+	arguments.append(..runtime.files[:]);
+	arguments.append(..imported.files[:]);
+	append_all(inout arguments, ANY_TRIPLE);
+	arguments.append(..link_flags(target)[:]);
+	// Only the sources read the headers, and Clang warns of an `-I` without a use.
+	if (!runtime.is_prebuilt) { append_all(inout arguments, "-I", directory); }
+	arguments.append(..tools.flags[:]);
+
+	ran := run_clang(tools.clang, arguments[:], inout reports) or_else return false;
+	if (ran.status == 0) { return true; }
+	// Microsoft's linker reports on standard output, and Clang and lld on standard error.
+	said := source.say(source.text_of(ran.stdout[:]), source.text_of(ran.stderr[:]));
+	lacks_name := false;
+	foreach (phrase in UNDEFINED) { lacks_name = lacks_name || strings.contains(said, phrase); }
+	// With nothing foreign in it, a name that is not there is the runtime's.
+	if (lacks_name && imported.files.len() > 0) {
+		reports.error({}, "L0633", source.say("a foreign link name was not found in any imported library:\n", said));
+	} else {
+		reports.error({}, "L0403", source.say("`", tools.clang, "` failed (seed runtime: `", directory, "`):\n", said));
+	}
+	return false;
+}
+
+append_linker :: proc(arguments: inout [dynamic]string, option: string_view) { append_all(inout arguments, "-Xlinker", option); }
