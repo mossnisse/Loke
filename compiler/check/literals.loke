@@ -1,0 +1,95 @@
+@(public)
+package check;
+
+import "../program";
+import "../source";
+import "../syntax";
+
+// Composite literals (design.md "Struct literals").
+
+impl Checker {
+	composite :: proc(self: inout, node: program.Node, written: syntax.Expr_Id, elements: syntax.Range, expected: program.Type_Id) -> Checked(program.Node_Id) {
+		target := expected;
+		if (written != syntax.Expr_Id(0)) {
+			if (case .array(length, _) = self.tree().expr(written)) { if (length == syntax.Expr_Id(0)) { return .err(self.lacks(node.span, "a literal of this type")); } }
+			target = self.written_type(written) or_return;
+		}
+		self.copies(target);
+		if (case .map = self.program.type(target)) {
+			if (elements.count > 0) { return .err(self.lacks(node.span, "a map with elements")); }
+			value := self.program.add_value(.zero);
+			return self.add(node, target, .literal, value);
+		}
+		if (self.program.type(target).as(.struct) == .none) { return .err(self.lacks(node.span, "a literal of this type")); }
+		fields: [dynamic]program.Symbol_Id = {};
+		foreach (field in self.program.fields(target)) { fields.append(field); }
+		filled: [dynamic]program.Value_Id = {};
+		filled.resize(fields.len());
+		constant, named, refused := true, false, false;
+		made: [dynamic]program.Element = {};
+		returned := self.here.returned != syntax.Expr_Id(0) && self.here.constructs == node.syntax;
+		foreach (at in 0 ..< int(elements.count)) {
+			element := syntax.part(self.tree().elements[:], elements)[at];
+			key := source.Span{};
+			index := at;
+			if (element.key != syntax.Expr_Id(0)) {
+				key = self.tree().expr_span(element.key);
+				index = fields.len();
+				if (self.tree().expr(element.key).as(.name) != .none) {
+					name := self.name(key);
+					if (case .field(field) = self.program.symbol(self.program.field_named(target, name)).meaning) { index = int(field.index); }
+				}
+				named = true;
+			}
+			if (index < fields.len() && self.program.symbol(fields[index]).name == program.Name_Id(0)) { return .err(self.lacks(element.span, "a field without a name")); }
+			if (index >= fields.len() || named && !key.is_some() || self.is_filled(made[:], u32(index))) {
+				return .err(self.lacks(element.span, "an element for no field, or for one that has a value"));
+			}
+			held := self.program.type_of(fields[index]);
+			// Where one is refused, the others may have errors of their own.
+			if (returned) { self.here.constructs = element.value; }
+			value := self.kept(element.value, held, .Initialise, .Literal, returned) or_else program.Node_Id(0);
+			refused = refused || value == program.Node_Id(0);
+			filled[index] = self.here.body.node(value).value;
+			constant = constant && filled[index] != program.Value_Id(0);
+			made.append({key = key, field = u32(index), value = value});
+		}
+		if (refused) { return .err({}); }
+		foreach (field, at in fields.indexed()) {
+			if (!self.is_filled(made[:], u32(at))) { refused = !self.has_zero_for(field, node.span) || refused; }
+		}
+		if (refused) { return .err({}); }
+		value := program.Value_Id(0);
+		if (constant) {
+			foreach (at in 0 ..< fields.len()) { if (filled[at] == program.Value_Id(0)) { filled[at] = self.zero_of(self.program.type_of(fields[at])); } }
+			parts := program.listed(inout self.program.value_lists, filled[:]);
+			value = self.program.add_value(.aggregate(parts));
+		}
+		listed := program.listed(inout self.here.body.elements, made[:]);
+		return self.add(node, target, .record(listed), value);
+	}
+
+	// Whether a literal at `span` may leave out `field` (design.md "Types with no zero value").
+	has_zero_for :: proc(self: inout, field: program.Symbol_Id, span: source.Span) -> bool {
+		held := self.program.type_of(field);
+		if ((self.program.symbol(field).meaning.as(.field) or_else {}).required) { _ = self.lacks(span, "a field that is required"); }
+		if (self.program.has_zero(held)) { return true; }
+		_ = self.refuse(span, "L0424", source.say(
+			"`", self.program.type_name(held), "` has no zero value, so it cannot be produced by the omitted field `", self.program.name_of(field), "`",
+		));
+		switch (self.program.type(held)) {
+		case .pointer, .box:
+			name := self.program.type_name(held);
+			self.reports.note(span, source.say("a `", name, "` always leads to a value; one that may be absent is an `Option(", name, ")`, whose zero value is `.none`"));
+			return false;
+		case:
+		}
+		self.reports.note(span, "construct the value explicitly, or provide a zero variant (an enum member represented by 0, or a union's `@(zero=first_variant)`)");
+		return false;
+	}
+
+	is_filled :: proc(self: ^, elements: []program.Element, field: u32) -> bool {
+		foreach (element in elements) { if (element.field == field) { return true; } }
+		return false;
+	}
+}

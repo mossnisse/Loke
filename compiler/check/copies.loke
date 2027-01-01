@@ -1,0 +1,127 @@
+@(public)
+package check;
+
+import "../program";
+import "../syntax";
+
+// Places, and what takes a value out of one: a copy or a move (design.md "Value semantics
+// and the ownership rule").
+
+impl Checker {
+	/// Whether `id` is somewhere, so that using it as a value copies it.
+	is_place :: proc(self: ^, id: program.Node_Id) -> bool {
+		node := self.here.body.node(id);
+		switch (node.form) {
+		case .field, .entry: return true;
+		case .symbol(symbol):
+			switch (self.program.symbol(symbol).meaning) {
+			case .variable, .parameter: return true;
+			case:                       return false;
+			}
+		case: return false;
+		}
+	}
+
+	is_assignable :: proc(self: ^, id: program.Node_Id) -> bool {
+		switch (self.here.body.node(id).form) {
+		case .field(selected): return self.is_assignable(selected.of);
+		case .entry(entry):    return self.is_assignable(entry.of);
+		case .symbol(symbol):
+			switch (self.program.symbol(symbol).meaning) {
+			case .variable:         return true;
+			case .parameter(known): return known.mode == .Inout || known.mode == .Move;
+			case:                   return false;
+			}
+		case: return false;
+		}
+	}
+
+	/// `id` as something that a destination keeps: a copy of a place, and any other value
+	/// as it is (design.md "Value semantics and the ownership rule").
+	taken :: proc(self: inout, id: program.Node_Id, site: Copy_Site) -> Checked(program.Node_Id) {
+		if (!self.is_place(id)) { return id; }
+		node := self.here.body.node(id);
+		allocates := self.program.clone_may_allocate(node.type);
+		if (case .some(costly) = self.program.build.copy_cost) {
+			if (!allocates && node.type != program.STRING && self.program.layout(node.type).size >= u64(costly)) { return .err(self.lacks(node.span, "the warning of a copy of this many bytes")); }
+		}
+		self.copies(node.type);
+		copy := self.here.body.wrap(id, node.type, .copy({id, self.program.is_managed(node.type)}));
+		if (allocates && self.trials == 0 && self.program.build.copy_cost != .none) {
+			named := self.here.body.named(id);
+			once := self.program.is_owned(named) && self.is_returned_once(named);
+			self.here.copies.append({copy, site, self.here.loops > 0, once});
+			self.here.owns = true;
+		}
+		return copy;
+	}
+
+	/// The value `id` for something of type `held` that keeps it, and that is `returned`.
+	kept :: proc(self: inout, id: syntax.Expr_Id, held: program.Type_Id, purpose: Purpose, site: Copy_Site, returned := false) -> Checked(program.Node_Id) {
+		node := self.expression(id, held) or_return;
+		node = self.value_into(node, held, purpose) or_return;
+		if (case .symbol(symbol) = self.here.body.node(node).form) {
+			if (returned && self.program.is_managed(held) && self.program.is_owned(symbol) && self.is_returned_once(symbol)) {
+				self.here.hands_over = true;
+				return self.here.body.wrap(node, held, .move({node, .Return}));
+			}
+		}
+		return self.taken(node, site);
+	}
+
+	// Notes that what is managed in a value of type `held` has its copies: the record itself,
+	// and then what it holds.
+	copies :: proc(self: inout, held: program.Type_Id) {
+		if (self.trials > 0 || !self.program.is_managed(held)) { return; }
+		switch (self.program.type(held)) {
+		case .map(_, value): self.copies(value);
+		case .struct(known):
+			if (!self.program.contribute(held, .Copy)) { return; }
+			foreach (at in 0 ..< int(known.members.count)) { self.copies(self.program.type_of(self.program.fields(held)[at])); }
+		case:
+		}
+	}
+
+	// Whether what a `return` returns names `symbol` once.
+	is_returned_once :: proc(self: ^, symbol: program.Symbol_Id) -> bool {
+		if (self.here.returned == syntax.Expr_Id(0) || symbol == program.Symbol_Id(0)) { return false; }
+		return self.names_in(self.here.returned, self.program.name_of(symbol)) == 1;
+	}
+
+	// How often the syntax `id` has `name` as a name of its own, and not as that of a field.
+	names_in :: proc(self: ^, id: syntax.Expr_Id, name: string_view) -> int {
+		tree := self.tree();
+		count := 0;
+		switch (tree.expr(id)) {
+		case .name:                   return 1 if self.text(tree.expr_span(id)) == name else 0;
+		case .selector(operand, _):   return self.names_in(operand, name);
+		case .unary(_, _, operand):   return self.names_in(operand, name);
+		case .move(operand):          return self.names_in(operand, name);
+		case .binary(binary):         return self.names_in(binary.left, name) + self.names_in(binary.right, name);
+		case .index(operand, indices):
+			foreach (index in tree.expr_list(indices)) { count += self.names_in(index, name); }
+			return count + self.names_in(operand, name);
+		case .call(callee, arguments):
+			foreach (argument in syntax.part(tree.arguments[:], arguments)) { count += self.names_in(argument.value, name); }
+			return count + self.names_in(callee, name);
+		case .composite(_, elements):
+			foreach (element in syntax.part(tree.elements[:], elements)) { count += self.names_in(element.value, name); }
+			return count;
+		case: return 0;
+		}
+	}
+
+	// `move(name)`, of a local or a `move` parameter.
+	moved :: proc(self: inout, node: program.Node, operand: syntax.Expr_Id) -> Checked(program.Node_Id) {
+		of := self.expression(operand, use = .Place) or_return;
+		known := self.here.body.node(of);
+		if (case .symbol(symbol) = known.form) {
+			if (self.program.is_owned(symbol)) {
+				self.here.owns = true;
+				returned := self.here.returned != syntax.Expr_Id(0) && self.here.constructs == node.syntax;
+				return self.add(node, known.type, .move({of, .Written_Return if returned else .Written}));
+			}
+		}
+		return .err(self.lacks(node.span, "a `move` of what is no local"));
+	}
+}

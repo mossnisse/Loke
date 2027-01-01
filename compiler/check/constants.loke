@@ -1,0 +1,70 @@
+@(public)
+package check;
+
+import "../evaluate";
+import "../number";
+import "../program";
+import "../source";
+import "../syntax";
+
+// What constants are, and what comes of them at compile time.
+
+impl Checker {
+	integer :: proc(self: ^, id: program.Value_Id) -> number.Integer {
+		switch (self.program.values[int(id)]) {
+		case .integer(known): return known.clone();
+		case:                 return {};
+		}
+	}
+
+	boolean :: proc(self: ^, id: program.Value_Id) -> bool {
+		if (case .boolean(known) = self.program.values[int(id)]) { return known; }
+		return false;
+	}
+
+	string_of :: proc(self: ^, id: program.Value_Id) -> string {
+		switch (self.program.values[int(id)]) {
+		case .text(known): return known;
+		case:              return "";
+		}
+	}
+
+	is_refused :: proc(self: ^, id: program.Value_Id) -> bool { return self.program.values[int(id)].as(.refused) != .none; }
+
+	is_zero :: proc(self: ^, id: program.Node_Id) -> bool {
+		if (case .integer(known) = self.program.values[int(self.here.body.node(id).value)]) { return known.is_zero(); }
+		return false;
+	}
+
+	compared :: proc(self: ^, op: syntax.Kind, x, y: program.Value_Id) -> bool {
+		order := 0;
+		switch (self.program.values[int(x)]) {
+		case .integer(left): order = number.compare(left, self.integer(y));
+		case .text(left):    order = evaluate.order_of_text(left, self.string_of(y));
+		case: order = 0 if self.boolean(x) == self.boolean(y) else 1;
+		}
+		return evaluate.holds(op, order);
+	}
+
+	// The constant that an operator gives, of type `of`, or its error at `span`.
+	folded :: proc(self: inout, outcome: Result(number.Integer, evaluate.Fault), of: program.Type_Id, span: source.Span) -> Checked(program.Value_Id) {
+		switch (outcome) {
+		case .ok(value): return self.program.add_value(.integer(value.clone()));
+		case .err(fault):
+			said := fault.said(&self.program, of);
+			return .err(self.refuse(span, said.code, said.message));
+		}
+	}
+
+	zero_of :: proc(self: inout, id: program.Type_Id) -> program.Value_Id {
+		if (case .some(class) = self.program.class_of(id)) {
+			switch (class) {
+			case .Integer:              return self.program.add_value(.integer({}));
+			case .Bool:                 return self.program.add_value(.boolean(false));
+			case .String, .String_View: return self.program.add_value(.text(""));
+			case:
+			}
+		}
+		return self.program.add_value(.zero);
+	}
+}

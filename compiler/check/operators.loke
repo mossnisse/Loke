@@ -1,0 +1,126 @@
+@(public)
+package check;
+
+import "../evaluate";
+import "../program";
+import "../source";
+import "../syntax";
+
+// The operators that the language has for its own types (design.md "Operators").
+
+impl Checker {
+	unary :: proc(self: inout, node: program.Node, op: syntax.Kind, operand: syntax.Expr_Id, expected: program.Type_Id) -> Checked(program.Node_Id) {
+		of := self.expression(operand, expected) or_return;
+		known := self.here.body.node(of);
+		wanted: program.Class = .Bool if op == .Not else .Integer;
+		if (!self.program.is_class(known.type, wanted)) { return .err(self.lacks(node.span, "this operator for its operand")); }
+		value := program.Value_Id(0);
+		if (self.is_refused(known.value)) {
+			value = known.value;
+		} else if (known.value != program.Value_Id(0)) {
+			switch (op) {
+			case .Not:
+				negated := !self.boolean(known.value);
+				value = self.program.add_value(.boolean(negated));
+			case .Plus, .Minus, .Tilde:
+				value = self.folded(evaluate.applied(&self.program, op, self.integer(known.value), known.type), known.type, node.span) or_return;
+			case: return .err(self.lacks(node.span, "this operator"));
+			}
+		} else if (op == .Amp) {
+			return .err(self.lacks(node.span, "an address"));
+		}
+		return self.add(node, known.type, .unary({op, of}), value);
+	}
+
+	// Two operands, of which the second may have errors of its own where the first is refused.
+	both :: proc(self: inout, left, right: syntax.Expr_Id) -> Checked((a: program.Node_Id, b: program.Node_Id)) {
+		first, second := self.expression(left), self.expression(right);
+		return .ok({first or_return, second or_return});
+	}
+
+	logical :: proc(self: inout, node: program.Node, op: syntax.Kind, at: u32, left, right: syntax.Expr_Id) -> Checked(program.Node_Id) {
+		a, b := self.both(left, right) or_return;
+		first, second := self.here.body.node(a), self.here.body.node(b);
+		if (!self.program.is_class(first.type, .Bool) || !self.program.is_class(second.type, .Bool)) {
+			return .err(self.lacks(node.span, "a logical operator for what is no `bool`"));
+		}
+		unfixed := self.program.is_unfixed(first.type) && self.program.is_unfixed(second.type);
+		if (!unfixed) { a, b = self.materialized(a, program.BOOL) or_return, self.materialized(b, program.BOOL) or_return; }
+		value := program.Value_Id(0);
+		if (first.value != program.Value_Id(0)) {
+			// The left one may decide alone.
+			decides := self.is_refused(first.value) || self.boolean(first.value) == (op == .Or_Or);
+			value = first.value if decides else second.value;
+		}
+		return self.add(node, program.UNFIXED_BOOL if unfixed else program.BOOL, .binary({op, at, a, b}), value);
+	}
+
+	binary :: proc(self: inout, node: program.Node, op: syntax.Kind, at: u32, left, right: syntax.Expr_Id) -> Checked(program.Node_Id) {
+		a, b := self.both(left, right) or_return;
+		sign := source.Span{file = node.span.file, lo = at, hi = at + u32(syntax.spelling(op).len())};
+		met := self.meeting(a, b) or_else return .err(self.lacks(sign, "an operator for these two types"));
+		a, b = self.materialized(a, met) or_return, self.materialized(b, met) or_return;
+		x, y := self.here.body.node(a).value, self.here.body.node(b).value;
+		constant := x != program.Value_Id(0) && y != program.Value_Id(0);
+		refused := self.is_refused(x) || self.is_refused(y);
+		class := self.program.class_of(met) or_else return .err(self.lacks(sign, "an operator for what is no number, `bool`, or text"));
+
+		if (is_comparison(op)) {
+			equality := op == .Eq_Eq || op == .Not_Eq;
+			switch (class) {
+			case .Integer, .String, .String_View:
+			case .Bool: if (!equality) { return .err(self.lacks(sign, "an order of `bool`")); }
+			case: return .err(self.lacks(sign, "a comparison of these"));
+			}
+			if (!constant) { return self.add(node, program.BOOL, .binary({op, at, a, b})); }
+			holds := self.compared(op, x, y);
+			value := self.program.add_value(.boolean(holds) if !refused else .refused);
+			return self.add(node, program.UNFIXED_BOOL, .binary({op, at, a, b}), value);
+		}
+		if (op == .Plus && (class == .String || class == .String_View)) {
+			value := program.Value_Id(0);
+			if (constant) {
+				joined := source.say(self.string_of(x), self.string_of(y));
+				value = self.program.add_value(.text(move(joined)) if !refused else .refused);
+			}
+			return self.add(node, met if self.program.is_unfixed(met) else program.STRING, .binary({op, at, a, b}), value);
+		}
+		if (class != .Integer) { return .err(self.lacks(sign, "this operator for these")); }
+		if ((op == .Slash || op == .Percent) && self.is_zero(b)) { return .err(self.refuse(sign, "L0319", "division by zero")); }
+		switch (op) {
+		case .Shl, .Shr: return .err(self.lacks(sign, "a shift"));
+		case:
+		}
+		value := program.Value_Id(0);
+		if (constant && refused) {
+			value = self.program.add_value(.refused);
+		} else if (constant) {
+			value = self.folded(evaluate.calculated(&self.program, op, self.integer(x), self.integer(y), met), met, sign) or_return;
+		}
+		return self.add(node, met, .binary({op, at, a, b}), value);
+	}
+
+	// The type at which two operands meet (design.md "Arithmetic operators"): a constant
+	// without a type takes the other's, and a `string` is read as a `string_view`.
+	meeting :: proc(self: ^, a, b: program.Node_Id) -> Option(program.Type_Id) {
+		x, y := self.here.body.node(a).type, self.here.body.node(b).type;
+		if (x == y) { return .some(x); }
+		first, second := self.program.type(x).as(.basic) or_else return .none, self.program.type(y).as(.basic) or_else return .none;
+		if (first.unfixed != second.unfixed) {
+			suits := first.class == second.class || first.unfixed && first.class == .String && second.class == .String_View
+				|| second.unfixed && second.class == .String && first.class == .String_View;
+			if (!suits) { return .none; }
+			return .some(y if first.unfixed else x);
+		}
+		if ((x == program.STRING && y == program.STRING_VIEW) || (x == program.STRING_VIEW && y == program.STRING)) { return .some(program.STRING_VIEW); }
+		return .none;
+	}
+}
+
+@(private)
+is_comparison :: proc(op: syntax.Kind) -> bool {
+	switch (op) {
+	case .Eq_Eq, .Not_Eq, .Lt, .Lt_Eq, .Gt, .Gt_Eq: return true;
+	case:                                           return false;
+	}
+}

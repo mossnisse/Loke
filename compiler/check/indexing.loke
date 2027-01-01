@@ -1,0 +1,40 @@
+@(public)
+package check;
+
+import "../program";
+import "../syntax";
+
+// Indices, keys, and what `in` asks (design.md "Indexing and slicing", "Maps").
+
+impl Checker {
+	entry :: proc(self: inout, node: program.Node, operand, key: syntax.Expr_Id, use: Use) -> Checked(program.Node_Id) {
+		of := self.expression(operand, use = .Place if use != .Value else .Value) or_return;
+		if (case .map(keys, values) = self.program.type(self.here.body.node(of).type)) {
+			at := self.key(key, keys, use != .Insert) or_return;
+			self.copies(values);
+			if (use == .Insert && !self.is_assignable(of)) { return .err(self.lacks(node.span, "an entry made in a map that is read-only")); }
+			return self.add(node, values, .entry({of, at, use == .Insert}));
+		}
+		return .err(self.lacks(node.span, "an index into what is no map"));
+	}
+
+	// A key of a map. A `string_view` finds an entry, which only a `string` can make.
+	key :: proc(self: inout, id: syntax.Expr_Id, keys: program.Type_Id, borrows: bool) -> Checked(program.Node_Id) {
+		node := self.expression(id, keys) or_return;
+		if (self.is_typeless(node)) { return .err({}); }
+		if (keys == program.STRING && self.here.body.node(node).type == program.STRING_VIEW) {
+			if (borrows) { return node; }
+			return .err(self.lacks(self.here.body.node(node).span, "an entry made for a `string_view`"));
+		}
+		return self.value_into(node, keys, .Key);
+	}
+
+	contained :: proc(self: inout, node: program.Node, at: u32, left, right: syntax.Expr_Id) -> Checked(program.Node_Id) {
+		of := self.expression(right) or_return;
+		if (case .map(keys, _) = self.program.type(self.here.body.node(of).type)) {
+			key := self.key(left, keys, true) or_return;
+			return self.add(node, program.BOOL, .binary({.In, at, key, of}));
+		}
+		return .err(self.lacks(node.span, "`in` for what is no map"));
+	}
+}

@@ -1,0 +1,102 @@
+@(public)
+package check;
+
+import "../program";
+import "../source";
+
+// How a value becomes one of the type its place has (design.md "Implicit type conversions").
+
+/// What a value is given to a destination for, as its error says.
+@(private)
+Purpose :: enum { Initialise, Assign, Pass, Return, Key }
+
+impl Checker {
+	/// `id` with the type it has where nothing asks for one (design.md "Unfixed constants").
+	fixed :: proc(self: inout, id: program.Node_Id) -> Checked(program.Node_Id) {
+		held := self.here.body.node(id).type;
+		if (held == program.VOID) { return .err(self.lacks(self.here.body.node(id).span, "a call without a result as a value")); }
+		return self.materialized(id, self.program.default_type(held));
+	}
+
+	/// `id` as a `target` where a constant or a view makes it one, and otherwise as it is.
+	/// Refused where the constant has no such value.
+	materialized :: proc(self: inout, id: program.Node_Id, target: program.Type_Id) -> Checked(program.Node_Id) {
+		node := self.here.body.node(id);
+		if (node.type == target) { return id; }
+		if (node.type == program.STRING && target == program.STRING_VIEW) { return self.here.body.wrap(id, target, .convert(id)); }
+		if (!self.program.is_unfixed(node.type)) { return id; }
+		switch (self.program.type(self.program.underlying(target))) {
+		case .basic(basic):
+			switch (basic.class) {
+			case .Float, .Rune, .Cstring_View, .Raw_Pointer: return .err(self.lacks(node.span, "a constant of this type"));
+			case:
+			}
+		case .enum, .union, .simd: return .err(self.lacks(node.span, "a constant of this type"));
+		case:
+		}
+		if (!self.represents(target, node)) { return .err(self.unrepresentable(node, target)); }
+		self.here.body.nodes[int(id)].type = target;
+		return id;
+	}
+
+	// Whether the constant `node`, which has no type yet, is a value of `target`.
+	represents :: proc(self: ^, target: program.Type_Id, node: program.Node) -> bool {
+		basic := self.program.type(self.program.underlying(target)).as(.basic) or_else return false;
+		if (self.is_refused(node.value)) { return self.program.is_class(node.type, basic.class); }
+		switch (self.program.values[int(node.value)]) {
+		case .integer(known): return basic.class == .Integer && (basic.unfixed || known.fits(int(basic.bits), basic.signed));
+		case .boolean:        return basic.class == .Bool;
+		case .text:           return basic.class == .String || basic.class == .String_View;
+		case:                 return false;
+		}
+	}
+
+	unrepresentable :: proc(self: inout, node: program.Node, target: program.Type_Id) -> Refused {
+		name := self.program.type_name(target);
+		if (self.program.is_class(node.type, .Integer)) {
+			relation := "representable by" if self.program.is_class(self.program.underlying(target), .Integer) else "a value of";
+			return self.refuse(node.span, "L0352", source.say(self.integer(node.value), " is not ", relation, " `", name, "`"));
+		}
+		written := self.program.type_name(self.program.default_type(node.type));
+		return self.refuse(node.span, "L0310", source.say("a `", written, "` constant is not a value of `", name, "`"));
+	}
+
+	/// `id` as a value of `target`, given there for `purpose`.
+	value_into :: proc(self: inout, id: program.Node_Id, target: program.Type_Id, purpose: Purpose) -> Checked(program.Node_Id) {
+		made := self.materialized(id, target) or_return;
+		node := self.here.body.node(made);
+		if (node.type == target) { return made; }
+		found, wanted := self.program.type(node.type).as(.basic), self.program.type(target).as(.basic);
+		if (found == .none || wanted == .none || node.type == program.VOID) { return .err(self.lacks(node.span, "an error about these two types")); }
+		return .err(self.mismatch(node, target, purpose));
+	}
+
+	mismatch :: proc(self: inout, node: program.Node, target: program.Type_Id, purpose: Purpose) -> Refused {
+		if (self.tree().expr(node.syntax).as(.call) != .none) { return self.lacks(node.span, "the note on an overload that was selected"); }
+		found, wanted := self.program.type_name(node.type), self.program.type_name(target);
+		message := "";
+		switch (purpose) {
+		case .Initialise: message = source.say("cannot initialise `", wanted, "` with `", found, "`");
+		case .Assign:     message = source.say("cannot assign `", found, "` to `", wanted, "`");
+		case .Pass:       message = source.say("cannot pass `", found, "` as `", wanted, "`");
+		case .Return:     message = source.say("cannot return `", found, "` as `", wanted, "`");
+		case .Key:        message = source.say("cannot look up `", found, "` among keys of type `", wanted, "`");
+		}
+		refused := self.refuse(node.span, "L0310", message);
+		class, given := self.program.class_of(target) or_else .Void, self.program.class_of(node.type) or_else .Void;
+		number := given == .Integer || given == .Bool;
+		switch (class) {
+		case .String:
+			if (given == .String_View) { self.reports.note({}, "`copy()` makes a `string` of a view's text"); }
+			else if (number) { self.reports.note({}, "`core:fmt` writes a value as text: `fmt.to_string(allocator, value)`"); }
+			else { return self.lacks(node.span, "the notes on this mismatch"); }
+		case .Integer:
+			if (given == .Integer) { self.reports.note({}, source.say("a conversion is written: `", wanted, "(value)`")); }
+			else if (given == .String || given == .String_View) { self.reports.note({}, "`core:strconv` reads a number from text, as in `strconv.parse_int(text)`"); }
+			else if (given != .Bool) { return self.lacks(node.span, "the notes on this mismatch"); }
+		case .Bool, .String_View:
+		case: return self.lacks(node.span, "the notes on this mismatch");
+		}
+		return refused;
+	}
+}
