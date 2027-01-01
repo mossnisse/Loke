@@ -69,9 +69,8 @@ impl Checker {
 		held := self.stored_type(written[0].value, name) or_return;
 		gap := self.program.gap_in(held);
 		if (gap != program.Name_Id(0)) { return .err(self.depends(gap)); }
-		if (self.program.waits(held)) {
-			if (call.which == .Offset_Of) { return .err(self.refuse_question(call.node.span, name, held)); }
-			self.refuse_measure(call.node.span, held) or_return;
+		if (call.which == .Offset_Of && self.program.waits(held)) { return .err(self.refuse_question(call.node.span, name, held)); }
+		if (!(self.can_be_measured(held, call.node.span) or_return)) {
 			// It counts as empty, as more would be said of it otherwise.
 			empty := self.program.add_value(.integer(number.Integer.from_u64(0)));
 			return self.supplied(call, {}, program.INT, empty);
@@ -109,21 +108,21 @@ impl Checker {
 	// "Built-in procedures").
 	@(private)
 	refuse_question :: proc(self: inout, span: source.Span, asked: string, held: program.Type_Id) -> Refused {
-		of := self.program.unsettled_part(held) or_else return self.lacks(span, OWN_DEFINITION);
+		of := self.program.unsettled_part(held, self.incomplete[:], false) or_else return self.lacks(span, OWN_DEFINITION);
 		named := self.program.type_name(of);
 		return self.refuse(span, "L0364", source.say("`", asked, "` asks about `", named, "` inside the definition of `", named, "`"));
 	}
 
-	// The same of the layout of `held`, which is said of its declaration, and once.
-	@(private)
-	refuse_measure :: proc(self: inout, span: source.Span, held: program.Type_Id) -> Status(Refused) {
-		of := self.program.unsettled_part(held) or_else return .err(self.lacks(span, OWN_DEFINITION));
+	// Whether the layout of `held` can be asked for at `span`. Where that is in the definition of a type that is
+	// laid out in it, it is said of the declaration of that, and once.
+	can_be_measured :: proc(self: inout, held: program.Type_Id, span: source.Span) -> Checked(bool) {
+		of := self.program.unsettled_part(held, self.incomplete[:], true) or_else return true;
 		known := self.program.nominal(of) or_else return .err({});
 		if (self.program.is_enum(of)) { return .err(self.lacks(span, "the size of an enum in its own definition")); }
 		if (slice.contains(self.unsized[:], of)) { return .err(self.lacks(span, OWN_DEFINITION)); }
 		self.unsized.append(of);
 		_ = self.refuse(self.program.symbol(known.symbol).span, "L0364", source.say("the layout of `", self.program.type_name(of), "` is written in terms of its own layout"));
-		return;
+		return false;
 	}
 
 	// `is_copyable` and `is_union`.

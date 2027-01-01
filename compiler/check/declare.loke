@@ -509,7 +509,9 @@ has_generic :: proc(tree: ^syntax.Tree, id: syntax.Expr_Id) -> bool {
 		return false;
 	case .signature(signature):
 		if (signature.result != 0 && has_generic(tree, tree.results[int(signature.result)].type)) { return true; }
-		return has_generic_parameter(tree, id);
+		// A `$` before a name in it is one of that type, and binds nothing around it.
+		foreach (parameter in syntax.part(tree.parameters[:], signature.parameters)) { if (has_generic(tree, parameter.type)) { return true; } }
+		return false;
 	case .record(fields):
 		foreach (field in syntax.part(tree.fields[:], fields)) { if (has_generic(tree, field.type)) { return true; } }
 		return false;

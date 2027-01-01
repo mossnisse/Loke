@@ -100,7 +100,10 @@ impl Checker {
 			targets.append(or_no_node(made, inout refused));
 			refused = self.copied_field(value, fields[at], !discards, .Assignment).as(.err) != .none || refused;
 		}
-		if (refused) { return .err({}); }
+		if (refused) {
+			self.note_unheld(value);
+			return .err({});
+		}
 		self.check_replaced(targets[:]);
 		places := program.listed(inout self.here.body.node_lists, targets[:]);
 		return .ok(.assign_parts({places, value}));

@@ -1,0 +1,35 @@
+L0304
+@11:3
+`first` is already declared in this scope
+`first` is declared here
+L0304
+@12:3
+`second` is already declared in this scope
+`second` is declared here
+a new value is given by `second = value;`
+L0304
+@13:27
+`count` is already declared in this scope
+`count` is declared here
+a new value is given by `count = value;`
+L0426
+@17:13
+`(first: int, second: int)` has 2 fields, so it fills 2 bindings, not 3
+L0304
+@18:3
+`first` is already declared in this scope
+`first` is declared here
+L0304
+@19:3
+`second` is already declared in this scope
+`second` is declared here
+a new value is given by `second = value;`
+L0426
+@20:7
+`Shape` has no variant `missing`
+it has `pair`, `count`
+L0304
+@20:29
+`value` is already declared in this scope
+`value` is declared here
+a new value is given by `value = value;`

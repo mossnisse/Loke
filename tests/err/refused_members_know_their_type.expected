@@ -1,0 +1,27 @@
+L0406
+@8:2
+an `impl` member is a constant, a procedure, or an associated type
+L0315
+@8:18
+unknown name `Own`
+a member of `Thing` is reached through it: `Thing.Own`
+L0406
+@9:2
+an `impl` member is a constant, a procedure, or an associated type
+L0316
+@9:11
+`make` is a built-in procedure and must be called
+L0409
+@10:2
+`Thing` already has a member `make`
+L0315
+@10:10
+unknown name `Own`
+a member of `Thing` is reached through it: `Thing.Own`
+L0409
+@11:2
+`Thing` already has a member `make`
+L0306
+@11:22
+unknown type `Own`
+a member of `Thing` is reached through it: `Thing.Own`

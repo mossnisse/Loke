@@ -218,36 +218,82 @@ impl Checker {
 		}
 	}
 
+	/// Refuses to reach the synchronized `field` as `id` outside its package where another may lead to it
+	/// meanwhile (design.md "`@(synchronized)`").
+	require_exclusive :: proc(self: inout, id: program.Node_Id, field: program.Symbol_Id) {
+		home, access := self.program.symbol(field).package, self.access(id);
+		node := self.here.body.node(id);
+		if (home == self.here.package || access.assignable || self.is_addressed(node.syntax)) { return; }
+		way := "this expression";
+		switch (access.bar) {
+		case .Constant, .Temporary, .Read_Only: return;
+		case .Pointer:      way = "a read-only `^T`";
+		case .Slice:        way = "a read-only `[]T`";
+		case .Parameter:    way = "a value parameter, which shares its caller's storage";
+		case .Element:      way = "a `foreach` binding, which names the element read-only";
+		case .Payload:      way = "a case binding over storage the subject still owns";
+		case .Name:         way = "a read-only name";
+		case .None, .Value:
+		}
+		_ = self.refuse(node.span, "L0722", source.say(
+			"`", self.program.name_of(field), "` is `@(synchronized)`, so outside `", self.program.package(home).key,
+			"` it is reached only with exclusive access to its record, not through ", way,
+		));
+		self.reports.note(node.span, "use the type's synchronizing operations, or reach it through an owner, `^mut`, `[]mut`, or `inout`");
+	}
+
+	// Whether `id` is the place whose address becomes a `rawptr`, or what that is a part of.
+	@(private)
+	is_addressed :: proc(self: ^, id: syntax.Expr_Id) -> bool {
+		at := self.here.addressed;
+		for (at != syntax.Expr_Id(0) && at != id) {
+			switch (self.tree().expr(at)) {
+			case .selector(operand, _): at = operand;
+			case .index(operand, _):    at = operand;
+			case:                       return false;
+			}
+		}
+		return at != syntax.Expr_Id(0);
+	}
+
 	// Whether `id` may be lent to be written to.
 	@(private)
-	is_lendable :: proc(self: ^, id: program.Node_Id) -> bool { return self.packed_field(id) == "" && self.is_assignable(id); }
+	is_lendable :: proc(self: ^, id: program.Node_Id) -> bool { return self.packed_field(id) == program.Name_Id(0) && self.is_assignable(id); }
 
 	/// Refuses what `done` says of `id` at `span` where that is reached through a packed record, whose
 	/// fields may be misaligned (design.md "`@(packed)`").
 	refuse_packed :: proc(self: inout, id: program.Node_Id, span: source.Span, done: string_view) -> bool {
 		field := self.packed_field(id);
-		if (field != "") { _ = self.refuse(span, "L0614", source.say("cannot ", done, " `", field, "`: it is reached through a packed struct")); }
-		return field != "";
+		if (field != program.Name_Id(0)) { _ = self.refuse(span, "L0614", source.say("cannot ", done, " `", self.program.names.text(field), "`: it is reached through a packed struct")); }
+		return field != program.Name_Id(0);
 	}
 
-	@(private)
-	packed_field :: proc(self: ^, id: program.Node_Id) -> string {
+	is_packed :: proc(self: ^, held: program.Type_Id) -> bool { return (self.program.nominal(self.program.underlying(held)) or_else {}).traits.packed; }
+
+	/// Refuses the binding at `span` by `&mut` of what is in the packed `field`.
+	refuse_packed_binding :: proc(self: inout, span: source.Span, field: program.Name_Id) -> Refused {
+		return self.refuse(span, "L0614", source.say("cannot bind `", self.program.names.text(field), "` with `&mut`: it is reached through a packed struct"));
+	}
+
+	/// The field of a packed record that `id` is in the storage of, or zero.
+	packed_field :: proc(self: ^, id: program.Node_Id) -> program.Name_Id {
 		at := id;
 		for (;;) {
 			node := self.here.body.node(self.here.body.bare(at));
 			switch (node.form) {
+			case .symbol(symbol): return (self.program.symbol(symbol).meaning.as(.binding) or_else {}).packed;
 			case .element(found):
 				switch (self.program.type(self.program.underlying(self.here.body.node(found.of).type))) {
 				case .array, .simd: at = found.of;
-				case:               return "";
+				case:               return program.Name_Id(0);
 				}
 			case .field(selected):
 				of := self.here.body.node(selected.of);
-				if ((self.program.nominal(self.program.underlying(of.type)) or_else {}).traits.packed) { return self.program.name_of(selected.field).copy(); }
+				if (self.is_packed(of.type)) { return self.program.symbol(selected.field).name; }
 				// What a pointer leads to is storage of its own.
-				if (of.form.as(.dereference) != .none) { return ""; }
+				if (of.form.as(.dereference) != .none) { return program.Name_Id(0); }
 				at = selected.of;
-			case: return "";
+			case: return program.Name_Id(0);
 			}
 		}
 	}

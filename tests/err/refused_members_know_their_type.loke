@@ -1,0 +1,14 @@
+package main;
+
+// What an `impl` block does not take is checked as what stands in it.
+Thing :: struct {}
+impl Thing {
+	Own :: Thing;
+	make :: proc() -> int { return 1; }
+	size := size_of(Own.Part);
+	other := make;
+	make :: Own;
+	make :: proc(value: Own);
+}
+
+main :: proc() {}

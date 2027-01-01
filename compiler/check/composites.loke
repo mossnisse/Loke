@@ -129,8 +129,7 @@ impl Checker {
 			value = self.zero_of(own);
 			if (elements.len() > 0) {
 				foreach (at in 0 ..< fields.len()) { if (filled[at] == program.Value_Id(0)) { filled[at] = self.zero_of(self.program.type_of(fields[at])); } }
-				parts := program.listed(inout self.program.value_lists, filled[:]);
-				value = self.program.add_value(.aggregate(parts));
+				value = self.made_of(filled[:]);
 			}
 		}
 		listed := program.listed(inout self.here.body.elements, made[:]);
@@ -204,6 +203,7 @@ impl Checker {
 	/// value").
 	has_zero_value :: proc(self: inout, held: program.Type_Id, span: source.Span, what: string_view) -> Status(Refused) {
 		if (self.program.has_zero(held)) { return; }
+		if (self.program.waits(held)) { return .err(self.lacks(span, OWN_DEFINITION)); }
 		name := self.program.type_name(held);
 		refused := self.refuse(span, "L0424", source.say("`", name, "` has no zero value, so it cannot be produced by ", what));
 		switch (self.program.type(held)) {

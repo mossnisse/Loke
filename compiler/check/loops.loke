@@ -14,8 +14,9 @@ Mode :: enum { Owned, Borrowed, Mutable }
 
 /// The same of a whole element: `ordinals` is how often `indexed()` numbers it, each time as a record of
 /// it and the number, and `paired` is that it is then the entry of a map, whose key is always read-only.
+/// It is in the field `packed` of a packed record, if that is not zero.
 @(private)
-Yield :: struct { ordinals: u32, paired: bool, mode: Mode }
+Yield :: struct { ordinals: u32, paired: bool, mode: Mode, packed: program.Name_Id }
 
 /// What is looked for among the names of a header: `$name`, or `&mut name`.
 @(private)
@@ -33,7 +34,7 @@ impl Yield {
 	is_owned :: proc(self) -> bool { return !self.paired && self.mode == .Owned; }
 
 	part :: proc(self, at: int) -> Yield {
-		if (self.ordinals > 0) { return {self.ordinals - 1, self.paired, self.mode} if at == 0 else {mode = .Owned}; }
+		if (self.ordinals > 0) { return {self.ordinals - 1, self.paired, self.mode, self.packed} if at == 0 else {mode = .Owned}; }
 		if (self.paired) { return {mode = .Borrowed if at == 0 else self.mode}; }
 		return self;
 	}
@@ -46,7 +47,7 @@ impl Checker {
 		outer := self.enter();
 		by_reference := self.any_binding(bindings, .Mutable);
 		in_header := exchange(inout self.here.in_header, true);
-		found := self.header_of(iterable);
+		found := self.header_of(iterable, by_reference);
 		self.here.in_header = in_header;
 		flow = self.past();
 		header := found or_return;
@@ -56,6 +57,8 @@ impl Checker {
 		subject := self.here.body.node(header.over).type;
 		if (header.reversals > 0 && !self.is_sequence(subject)) { return .err(self.lacks(span, "a traversal of this that is reversed")); }
 		yield := Yield{ordinals = header.ordinals, paired = self.program.type(subject).as(.map) != .none};
+		// Of every other container the elements are storage of their own.
+		if (self.program.type(subject).as(.array) != .none) { yield.packed = self.packed_field(header.over); }
 		if (self.program.type(subject).as(.array) != .none) { _ = self.lends_constant(header.over); }
 		element := self.traversed(subject, header.over) or_return;
 		if (case .some(at) = by_reference) {
@@ -93,7 +96,7 @@ impl Checker {
 	// What the header's expression `id` goes over, without the `indexed()` and `reversed()` after it,
 	// which a loop over what the compiler traverses does itself.
 	@(private)
-	header_of :: proc(self: inout, id: syntax.Expr_Id) -> Checked(Traversal) {
+	header_of :: proc(self: inout, id: syntax.Expr_Id, by_reference: Option(source.Span)) -> Checked(Traversal) {
 		at := id;
 		reversals, ordinals: u32 = 0, 0;
 		for (case .call(callee, arguments) = self.tree().expr(at)) {
@@ -111,12 +114,18 @@ impl Checker {
 		wraps := reversals + ordinals > 0;
 		if (!wraps && self.names_type(at)) { return .err(self.refuse_type_iterable(at, "L0456")); }
 		over := self.expression(at) or_return;
+		if (wraps && self.refuse_packed(over, self.here.body.node(over).span, "borrow")) { return .err({}); }
 		if (self.here.body.node(over).type == program.UNFIXED_STRING) { over = self.materialized(over, program.STRING_VIEW) or_return; }
 		held := self.here.body.node(over).type;
 		gap := self.program.gap_in(held);
 		if (gap != program.Name_Id(0)) { return .err(self.depends(gap)); }
 		if (!self.is_traversed(held)) {
 			if (self.may_traverse(held) || wraps) { return .err(self.lacks(self.tree().expr_span(id), "a traversal by the iteration protocol")); }
+			if (case .some(place) = by_reference) {
+				return .err(self.refuse(place, "L0457", source.say(
+					"`", self.program.type_name(held), "` cannot be iterated by reference: it needs `Element`, `Mut_Iterator`, and an `iter_mut` returning it",
+				)));
+			}
 			return .err(self.refuse_iterable(at, over));
 		}
 		return .ok({over, reversals, ordinals});
@@ -195,7 +204,6 @@ impl Checker {
 	traversed :: proc(self: inout, subject: program.Type_Id, over: program.Node_Id) -> Checked(program.Type_Id) {
 		switch (self.program.type(subject)) {
 		case .array(of, _):
-			if (self.packed_field(over) != "") { return .err(self.lacks(self.here.body.node(over).span, "a traversal of what a packed record holds")); }
 			return of;
 		case .slice(_, of):      return of;
 		case .dynamic_array(of): return of;
@@ -276,14 +284,15 @@ impl Checker {
 			self.reports.note(first.span, "a loop never invents an index; iterate `source.indexed()` to receive one");
 		}
 		taken := fields or_return;
-		if ((self.program.nominal(self.program.underlying(held)) or_else {}).traits.packed) { return .err(self.lacks(first.span, "a packed record that a loop takes apart")); }
 		foreach (at in 0 ..< int(bindings.count)) {
 			field := self.program.symbol(taken[at]).meaning.as(.field) or_else return .err({});
 			inner: [dynamic]u32 = {};
 			inner.append(..path);
 			inner.append(field.index);
 			one := program.Range{from = bindings.from + u32(at), count = 1};
-			self.bind_names(one, field.type, yield.part(int(field.index)), projects, inout leaves, inner[:], false) or_return;
+			part := yield.part(int(field.index));
+			if (part.packed == program.Name_Id(0) && self.is_packed(held)) { part.packed = self.program.symbol(taken[at]).name; }
+			self.bind_names(one, field.type, part, projects, inout leaves, inner[:], false) or_return;
 		}
 		return;
 	}
@@ -298,10 +307,11 @@ impl Checker {
 				else source.say("`", name, "` is made by the traversal, like the `indexed()` counter, so it cannot be taken by reference") if yield.mode == .Owned
 				else source.say("`", name, "` is lent read-only, so it cannot be taken by reference")));
 		}
+		if (binding.mutable && yield.packed != program.Name_Id(0)) { return .err(self.refuse_packed_binding(binding.span, yield.packed)); }
 		lends := projects && yield.is_record() && !yield.is_owned();
 		bound := self.lent_as(held, yield) if lends else held;
 		how: program.Bound = .Element_Place if binding.mutable else .Owned if lends || yield.is_owned() else .Element;
-		symbol := self.bind_local(binding.span, .binding({bound, how}));
+		symbol := self.bind_local(binding.span, .binding({bound, how, yield.packed if how != .Owned else program.Name_Id(0)}));
 		leaves.append({symbol = symbol, path = program.listed(inout self.here.body.orders, path)});
 		return;
 	}

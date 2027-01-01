@@ -155,8 +155,8 @@ impl Checker {
 
 	/// The variant at `index` of `owner`, which is called by its name at `named`, with the value `payload`.
 	constructed :: proc(self: inout, node: program.Node, owner: program.Type_Id, index: u32, named: source.Span, payload: program.Node_Id) -> program.Node_Id {
-		held := self.here.body.node(payload).value;
-		value := self.program.add_value(.variant({index, held})) if held != program.Value_Id(0) else program.Value_Id(0);
+		value := self.here.body.node(payload).value;
+		if (value != program.Value_Id(0) && !self.is_refused(value)) { value = self.program.add_value(.variant({index, value})); }
 		return self.add(node, owner, .construct({owner, index, named, payload}), value);
 	}
 

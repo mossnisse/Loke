@@ -1,0 +1,13 @@
+L0457
+@5:16
+`int` cannot be iterated by reference: it needs `Element`, `Mut_Iterator`, and an `iter_mut` returning it
+L0457
+@6:16
+`untyped float` cannot be iterated by reference: it needs `Element`, `Mut_Iterator`, and an `iter_mut` returning it
+L0457
+@7:16
+`proc()` cannot be iterated by reference: it needs `Element`, `Mut_Iterator`, and an `iter_mut` returning it
+L0456
+@8:20
+`int` is not iterable
+the numbers from 0 up to it are the range `0 ..< count`

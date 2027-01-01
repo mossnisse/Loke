@@ -108,6 +108,7 @@ impl Checker {
 		node := self.here.body.node(made);
 		if (node.type == target || self.program.takes(target, node.type)) { return made; }
 		if (self.is_constant_procedure_for(made, target)) { return self.here.body.wrap(made, target, .weaken(made)); }
+		if (purpose == .Initialise || purpose == .Assign) { self.note_unheld(id); }
 		return .err(self.mismatch(made, target, purpose));
 	}
 

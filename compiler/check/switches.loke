@@ -33,6 +33,11 @@ Coverage :: struct {
 @(private)
 Pattern :: struct { value: syntax.Expr_Id, names: [dynamic]Payload_Name }
 
+/// What a switch is over, where its cases bind what that carries. They read a place that `is_lent` where it is, and
+/// it may be in the field `packed` of a packed record.
+@(private)
+Subject :: struct { is_lent: bool, packed: program.Name_Id }
+
 impl Checker {
 	// The switch over the `subject`. Where a syntax error is in it, which is `mistaken`, it may be of a case.
 	choice :: proc(self: inout, span: source.Span, initial: program.Statement_Id, subject: syntax.Expr_Id, cases: syntax.Range, mistaken: bool, flow: inout Flow) -> Checked(program.Statement) {
@@ -219,11 +224,11 @@ impl Checker {
 			for_each = read or_return;
 		}
 		patterns: [dynamic]Pattern = {};
-		binds, writes := false, false;
+		writes := false;
 		foreach (one, at in cases.indexed()) {
 			pattern := for_each.payload.clone() if each == .some(at) else Pattern{};
 			if (one.values.count == 1 && each != .some(at)) { pattern = self.pattern_of(self.tree().expr_list(one.values)[0]); }
-			foreach (name in pattern.names) { binds, writes = true, writes || name.mutable; }
+			foreach (name in pattern.names) { writes = writes || name.mutable; }
 			patterns.append(move(pattern));
 		}
 		if (self.program.type(held).as(.dyn) != .none) {
@@ -231,17 +236,17 @@ impl Checker {
 				"`", self.program.type_name(held), "` is a borrowed view and cannot be matched by type; add a slot for the behavior, or hold the alternatives in a union",
 			)));
 		}
-		lent := self.is_place(of);
+		subject := Subject{is_lent = self.is_place(of)};
+		if (subject.is_lent) { subject.packed = self.packed_field(of); }
 		if (writes && !self.is_assignable(of)) { return .err(self.refuse_write(of, "switched with a mutable payload binding")); }
-		if (binds && lent && self.packed_field(of) != "") { return .err(self.lacks(self.here.body.node(of).span, "a binding of what a packed record holds")); }
 		defaults := self.check_defaults(cases);
 		seen := Coverage{unnamed = mistaken};
 		foreach (one, at in cases.indexed()) {
-			if (each == .some(at)) { self.case_of_each(held, one, &for_each, lent, inout seen, inout made, inout flow); continue; }
+			if (each == .some(at)) { self.case_of_each(held, one, &for_each, subject, inout seen, inout made, inout flow); continue; }
 			pattern := [1]syntax.Expr_Id{patterns[at].value};
 			nodes := self.variants_named(held, pattern[:] if patterns[at].names.len() > 0 else self.tree().expr_list(one.values), inout seen);
 			outer := self.enter();
-			bound := self.bind_case(held, &patterns[at], nodes[:], lent) or_else {};
+			bound := self.bind_case(held, &patterns[at], nodes[:], subject) or_else {};
 			inside := FLOWS;
 			body := self.statements(one.statements, one.span, inout inside);
 			self.leave(outer);
@@ -387,21 +392,27 @@ impl Checker {
 	// Declares the names of a case, in the scope that is open for it. Where it names no variant, or its
 	// fields cannot be bound, that is said, and they have no type.
 	@(private)
-	bind_case :: proc(self: inout, held: program.Type_Id, pattern: ^Pattern, nodes: []program.Node_Id, lent: bool) -> Checked((locals, fields: program.Range)) {
+	bind_case :: proc(self: inout, held: program.Type_Id, pattern: ^Pattern, nodes: []program.Node_Id, subject: Subject) -> Checked((locals, fields: program.Range)) {
 		count := pattern.names.len();
 		if (count == 0) { return .ok({{}, {}}); }
 		types: [dynamic]program.Type_Id = {};
 		fields: [dynamic]u32 = {};
+		// A field that may be misaligned is bound as a copy (design.md "`@(packed)`").
+		packed: [dynamic]program.Name_Id = {};
 		if (nodes.len() == 1) {
 			index := self.here.body.node(nodes[0]).form.as(.variant) or_else return .err({});
 			payload := self.payload_of(held, index);
 			if (payload == program.VOID) {
 				_ = self.refuse(pattern.names[0].span, "L0426", source.say("the payloadless variant `.", self.variant_name(held, index), "` has nothing to bind"));
-			} else if (count == 1) { types.append(payload); } else {
+			} else if (count == 1) {
+				types.append(payload);
+				packed.append(subject.packed);
+			} else {
 				switch (self.fields_of(payload, pattern.names[0].span, count, "L0426", "bound by a case")) {
 				case .ok(taken):
 					foreach (field in taken) {
 						types.append(self.program.type_of(field));
+						packed.append(self.program.symbol(field).name if subject.is_lent && subject.packed == program.Name_Id(0) && self.is_packed(payload) else subject.packed);
 						fields.append((self.program.symbol(field).meaning.as(.field) or_else return .err({})).index);
 					}
 				case .err:
@@ -411,10 +422,14 @@ impl Checker {
 		locals: [dynamic]program.Symbol_Id = {};
 		foreach (name, at in pattern.names.indexed()) {
 			meaning := program.Meaning.refused;
-			if (at < types.len()) { meaning = .variable(types[at]) if !lent else .binding({types[at], .Payload_Place if name.mutable else .Payload}); }
+			if (at < types.len()) {
+				if (name.mutable && packed[at] != program.Name_Id(0)) { _ = self.refuse_packed_binding(name.span, exchange(inout packed[at], program.Name_Id(0))); }
+				meaning = .variable(types[at]) if !subject.is_lent else .binding({types[at], .Payload_Place if name.mutable else .Payload, packed[at]});
+			}
 			symbol := self.bind_local(name.span, meaning);
+			if (symbol != program.Symbol_Id(0)) { self.here.locals[self.here.locals.len() - 1].lent = subject.is_lent && !name.mutable; }
 			locals.append(symbol);
-			if (at < types.len() && !lent) { self.copies(types[at]); }
+			if (at < types.len() && !subject.is_lent) { self.copies(types[at]); }
 		}
 		if (types.len() < count) { return .err({}); }
 		listed := program.listed(inout self.here.body.locals, locals[:]);

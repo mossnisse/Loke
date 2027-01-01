@@ -40,17 +40,12 @@ impl Checker {
 		found := self.program.field_named(record, name);
 		known := self.program.symbol(found).meaning.as(.field) or_else return .err(self.refuse_selection(node, of, member));
 		self.require_visible(node.span, held, found, "L0471", "used") or_return;
+		if (known.type == program.Type_Id(0)) { return .err({}); }
 		if (record != own) { of = self.reached(of, through.to, .Selected); }
 		constant, value := self.here.body.node(of).value, program.Value_Id(0);
 		if (constant != program.Value_Id(0)) { value = self.part_of(constant, record, int(known.index)); }
 		made := self.add(node, known.type, .field({of, found}), value);
-		if (known.synchronized && self.program.symbol(found).package != self.here.package) {
-			// Something else may write it meanwhile, unless nothing else leads to it.
-			access := self.access(made);
-			if (!access.assignable && access.bar != .Constant && access.bar != .Temporary && access.bar != .Read_Only) {
-				return .err(self.lacks(node.span, "a synchronized field that is reached without exclusive access"));
-			}
-		}
+		if (known.synchronized) { self.require_exclusive(made, found); }
 		return made;
 	}
 

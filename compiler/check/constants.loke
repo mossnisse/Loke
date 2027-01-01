@@ -30,6 +30,13 @@ impl Checker {
 
 	is_refused :: proc(self: ^, id: program.Value_Id) -> bool { return self.program.values[int(id)].as(.refused) != .none; }
 
+	// The constant that is made of `parts`, which is refused where one of them is.
+	made_of :: proc(self: inout, parts: []program.Value_Id) -> program.Value_Id {
+		foreach (part in parts) { if (self.is_refused(part)) { return part; } }
+		listed := program.listed(inout self.program.value_lists, parts);
+		return self.program.add_value(.aggregate(listed));
+	}
+
 	is_zero :: proc(self: ^, id: program.Node_Id) -> bool {
 		if (case .integer(known) = self.program.values[int(self.here.body.node(id).value)]) { return known.is_zero(); }
 		return false;

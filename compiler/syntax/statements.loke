@@ -610,7 +610,10 @@ impl Parser {
 		if (mutable && !self.accept(.Mut)) {
 			self.report(self.span(at, at + 1), "L0247", "a writable binding is written `&mut name`");
 		}
-		return {self.expect(.Ident, "L0247", "a binding name"), expanded, mutable, {}};
+		// What is said of a binding without a name is said where that would be.
+		unnamed := self.here();
+		name := self.expect(.Ident, "L0247", "a binding name");
+		return {name if name.is_some() else self.span(unnamed, unnamed), expanded, mutable, {}};
 	}
 
 	switch_statement :: proc(self: inout) -> Stmt_Id {

@@ -1,0 +1,13 @@
+package main;
+
+// A constant with an error in a part of it has no value, and so no storage that is read.
+Pair :: struct { numbers: [2]int, count: int }
+HALF : Pair : {.};
+ROWS : [2][2]int : {.first, {1, 2}};
+
+main :: proc() {
+	part := HALF.numbers[:];
+	row := ROWS[1][:];
+	pointer := &ROWS;
+	whole := HALF;
+}

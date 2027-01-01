@@ -1,0 +1,58 @@
+package main;
+
+// What a loop or a case binds of a packed record is a copy of a field that may be misaligned, which is not
+// lent. It is read and copied like any other (design.md "`@(packed)`").
+
+@(packed) Packet :: struct { kind: u8, size: i32, parts: [2]i32, name: string }
+@(packed) Frame :: struct { pad: u8, body: Body, packets: [2]Packet }
+Body :: union { packet: Packet, size: i32, two: Two, none }
+Two :: struct { x, y: i32 }
+
+read :: proc(size: ^i32) {}
+change :: proc(size: inout i32) {}
+
+of_an_array :: proc(packet: Packet, frame: Frame) {
+	foreach (part in packet.parts) { read(&part); copied := part; read(&copied); }
+	foreach (part in packet.parts.indexed()) { }
+	foreach (part in packet.parts.reversed()) { }
+	foreach (_, size, parts, name in frame.packets) {
+		read(&size);
+		_ = &name;
+		foreach (part in parts) { read(&part); }
+		_ = name.len();
+	}
+}
+
+of_its_fields :: proc(packets: [2]Packet, table: map[int]Packet) {
+	foreach ((_, size, parts, _), i in packets.indexed()) { read(&size); _ = &i; _ = parts[:]; }
+	foreach (key, (_, size, _, _) in table) { read(&size); _ = &key; }
+	foreach (key, packet in table) { _ = &packet; read(&packet.size); }
+	foreach ((_, &mut size, _, _), i in packets.indexed()) { }
+}
+
+written :: proc(packet: inout Packet, packets: inout [2]Packet) {
+	foreach (&mut part in packet.parts) { part = 1; }
+	foreach (_, &mut size, _, _ in packets) { size = 1; }
+}
+
+of_a_case :: proc(frame: Frame, body: Body) {
+	switch (frame.body) {
+	case .packet(packet): read(&packet.size);
+	case .size(size): read(&size); size = 1;
+	case .two(x, y): read(&x);
+	case .none:
+	}
+	switch (body) {
+	case .packet(_, size, _, _): read(&size); change(inout size);
+	case .size(size): read(&size);
+	default:
+	}
+}
+
+written_in_a_case :: proc(frame: inout Frame, body: inout Body) {
+	switch (frame.body) { case .size(&mut size): size = 1; case .two(&mut x, y): read(&x); default: }
+	switch (body) { case .packet(_, &mut size, _, _): size = 1; case .size(&mut size): size = 1; default: }
+	switch (frame.body) { case .$variant(carried): _ = &carried; case .none: }
+}
+
+main :: proc() {}

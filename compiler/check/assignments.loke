@@ -47,6 +47,7 @@ impl Checker {
 		if (case .err = found) {
 			// The value may have errors of its own, and `lokec` still says what a copy of it costs.
 			given := self.effect(value) or_return;
+			self.note_unheld(given);
 			self.here.owns = self.here.owns || self.is_place(given) && self.program.clone_may_allocate(self.here.body.node(given).type);
 		}
 		place := found or_return;

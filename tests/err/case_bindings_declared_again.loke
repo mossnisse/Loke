@@ -1,0 +1,23 @@
+package main;
+
+@(zero=pair)
+Shape :: union { pair: (first: int, second: int), count: int }
+
+// What a `case` binds by reference is given a new value, and what it only reads is not.
+main :: proc() {
+	shape: Shape = {};
+	switch (shape) {
+	case .pair(first, &mut second):
+		first := 1;
+		second := 2;
+	case .count(&mut count): count := 3;
+	}
+	// So it is where the case is wrong.
+	switch (shape) {
+	case .pair(first, &mut second, third):
+		first := 1;
+		second := 2;
+	case .missing(&mut value): value := 3;
+	default:
+	}
+}

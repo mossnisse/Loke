@@ -21,12 +21,24 @@ impl Checker {
 		}
 		self.is_usable(target, node.span) or_return;
 		if (arguments.count != 1 || !is_plain(syntax.part(self.tree().arguments[:], arguments)[0])) {
+			// A union that is spread would make a conversion of each of its variants.
+			written := self.written_arguments(arguments);
+			self.check_spread(inout written) or_return;
+			foreach (argument in written) {
+				if (self.program.is_union(self.here.body.node(argument.node).type)) { return .err(self.lacks(node.span, "a conversion of each variant of a union")); }
+			}
 			refused := self.refuse(node.span, "L0410", source.say("a conversion to `", name, "` takes exactly one plain value argument"));
 			if (self.program.is_record(target)) { self.reports.note({}, source.say("a value of its fields is written `", name, "{...}`")); }
 			return .err(refused);
 		}
 		// The conversion has the type, and not what it is of.
-		of := self.expression(syntax.part(self.tree().arguments[:], arguments)[0].value) or_return;
+		written, addressed := syntax.part(self.tree().arguments[:], arguments)[0].value, self.here.addressed;
+		if (case .unary(op, _, operand) = self.tree().expr(written)) {
+			if (op == .Amp && self.program.underlying(target) == program.RAWPTR) { self.here.addressed = operand; }
+		}
+		made := self.expression(written);
+		self.here.addressed = addressed;
+		of := made or_return;
 		return .err({}) if self.is_typeless(of) else self.converted(node, target, of);
 	}
 

@@ -1435,6 +1435,10 @@ checklist.
 
 ### Fixed
 
+- A declaration of several names with `---`, as `first, second: int = ---;`, is the `L0308` that it has too few
+  initialisers. It made the compiler, and the language server, crash.
+- What is wrong with a by-reference `foreach` whose binding has no name, as in `foreach (&mut , i in
+  values[:].indexed())`, is reported where the name would be. It was at the first line of `base:runtime`.
 - A static `foreach` with a binding whose name is missing, as `foreach (, $a in values)`, reports only that
   syntax error. It also reported an `L0454` about a binding without a name, at a place in `base:runtime`.
 - A `switch` with a constant as a case whose declaration has an error, as `SHADE: Shade : 1;`, no longer has

@@ -76,7 +76,7 @@ impl Checker {
 	@(private)
 	refuse_cycle :: proc(self: inout, id: program.Symbol_Id, site: ^Site, span: source.Span) -> Refused {
 		name := self.program.name_of(id);
-		if (self.procedure_literal(id) != .none) { return self.refuse(span, "L0324", source.say("the signature of `", name, "` depends on itself")); }
+		if (self.procedure_literal(id) != .none && self.is_constant(id)) { return self.refuse(span, "L0324", source.say("the signature of `", name, "` depends on itself")); }
 		declaration := self.trees[int(site.tree)].stmt(site.statement).as(.declaration) or_else return self.lacks(span, "a declaration in terms of itself");
 		return self.refuse(span, "L0324", source.say("constant" if declaration.constant else "global", " initialisation cycle involving `", name, "`"));
 	}
@@ -107,7 +107,7 @@ impl Checker {
 	settle_declaration :: proc(self: inout, id: program.Symbol_Id, site: Site) -> Status(Refused) {
 		if (site.literal != syntax.Expr_Id(0)) { return self.settle_procedure(id, self.tree().expr(site.literal).as(.procedure) or_else return .err({})); }
 		span := self.tree().stmt_span(site.statement);
-		if (self.here.subject == program.Type_Id(0) && site.block != syntax.Stmt_Id(0)) { self.settle_foreign(id, &site) or_return; }
+		if (self.tree().stmt(site.block).as(.foreign) != .none) { self.settle_foreign(id, &site) or_return; }
 		if (self.program.symbol(id).meaning != .unsettled) { return; }
 		if (case .static_assert(call) = self.tree().stmt(site.statement)) { return self.settle_assertion(id, span, call); }
 		declaration := self.tree().stmt(site.statement).as(.declaration) or_else return .err(self.lacks(span, "an item that is no declaration"));
@@ -122,6 +122,8 @@ impl Checker {
 		}
 		if (declaration.values.count != declaration.names.count) {
 			if (declaration.values.count == 1) { return self.settle_parts(&site, declaration); }
+			// A type with an error is all that is said of it.
+			if (declaration.type != syntax.Expr_Id(0)) { self.written_with(&declaration, span) or_return; }
 			if (site.name == 0) { self.refuse_count(span, &declaration, self.tree().is_mistaken_stmt(site.statement)); }
 			if (site.name >= declaration.values.count) { return .err({}); }
 		}
@@ -154,6 +156,8 @@ impl Checker {
 		}
 		wanted := program.Type_Id(0);
 		if (declaration.type != syntax.Expr_Id(0)) { wanted = self.written_with(&declaration, span) or_return; }
+		// The type of a constant is laid out, which one that is being settled cannot be.
+		if (declaration.constant && wanted != program.Type_Id(0)) { _ = self.can_be_measured(wanted, span); }
 		if (site.name == 0) { self.check_surplus(id, span, declaration, wanted); }
 		outcome := self.settle_value(id, declaration.constant, value, wanted);
 		if (outcome != .ok({})) { self.refused_as(id, wanted, declaration.constant); }
@@ -179,7 +183,9 @@ impl Checker {
 		supplied := self.program.symbol(found).meaning.as(.builtin) or_else return .err(self.refuse(named, "L0387", "a file-scope `static_assert` must name the predeclared built-in"));
 		if (supplied.which != .Static_Assert) { return .err(self.lacks(named, "another built-in procedure as a `static_assert`")); }
 		self.here.body = program.new_body(id, span);
+		reported := self.reports.entries.len();
 		self.here.body.value = self.effect(written) or_return;
+		if (self.has_reported(reported)) { return .err({}); }
 		self.program.settle(id, .variable(program.VOID));
 		self.keep_body(id);
 		return;
@@ -197,7 +203,9 @@ impl Checker {
 		self.here.body = program.new_body(id, self.tree().stmt_span(self.sites[id].statement));
 		what := file_scope_value(constant);
 		if (constant && wanted == program.Type_Id(0) && self.names_type(value)) {
+			reported := self.reports.entries.len();
 			named := self.named_type(value) or_return;
+			if (self.has_reported(reported)) { return .err({}); }
 			denoted := self.program.add_value(.type(named));
 			self.program.settle(id, .constant({program.TYPE, denoted}));
 		} else {

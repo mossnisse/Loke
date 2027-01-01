@@ -430,7 +430,7 @@ impl Checker {
 			_ = self.refuse(span, "L0304", source.say("`", text, "` is already declared in this scope"));
 			if (found == program.Symbol_Id(0)) { return false; }
 			self.note_declared(found, text);
-			if (self.is_written_to(found)) { self.reports.note({}, source.say("a new value is given by `", text, " = value;`")); }
+			if (!self.here.locals[at].lent && self.is_written_to(found)) { self.reports.note({}, source.say("a new value is given by `", text, " = value;`")); }
 			return false;
 		}
 		_ = self.refuse(span, "L0305", source.say("`", text, "` shadows an outer declaration"));
@@ -448,6 +448,7 @@ impl Checker {
 	is_written_to :: proc(self: ^, id: program.Symbol_Id) -> bool {
 		switch (self.program.symbol(id).meaning) {
 		case .variable:            return true;
+		case .binding(known):      return known.how == .Element_Place || known.how == .Payload_Place;
 		case .unsettled, .refused: return self.site(id) == .none;
 		case:                      return false;
 		}
@@ -470,6 +471,10 @@ impl Checker {
 			self.here.owns = true;
 		}
 	}
+
+	// Notes that `lokec` asks of the result `value` whether it is used, though what it was to be put in cannot
+	// hold it.
+	note_unheld :: proc(self: inout, value: program.Node_Id) { self.here.owns = self.here.owns || self.owed_for(value) != .none; }
 
 	// The procedure that says that its result, which `value` is, has to be used, or zero where the type
 	// of it does, or none.
