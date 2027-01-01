@@ -241,14 +241,17 @@ below :: proc(directory, root: string_view) -> Option(string_view) {
 	return strings.cut_prefix(rest, "/");
 }
 
-// The way from `root` to `directory`, with `..` for each step up.
+// The way from `root` to `directory`, with `..` for each step up. There is none to another drive,
+// where it is the name of the directory with a digest of its path.
 @(private)
 relative :: proc(root, directory: string_view) -> string {
 	from, up := root, "";
 	for (;;) {
 		if (case .some(rest) = below(directory, from)) { return source.say(up, "/", rest) if up != "" && rest != "" else source.say(up, rest); }
 		up = source.say(up, "/.." if up != "" else "..");
-		from = path.directory(from);
+		above := path.directory(from);
+		if (above == from) { return source.say(path.base(directory), ".", source.hexadecimal(source.fnv_1a(strings.to_lower(directory).bytes()))); }
+		from = above;
 	}
 }
 

@@ -102,6 +102,13 @@ a_module_lacks_what_its_types_do :: proc() {
 	}
 }
 
+// `lokec` has the same digest (`root_relative_key`), so that a symbol is called the same.
+@(test)
+a_package_on_another_drive_has_a_name :: proc() {
+	assert(relative("C:/work/app", "C:/work/app") == "" && relative("C:/work/app", "C:/work/lib/a") == "../lib/a");
+	if (LOKE_OS == .Windows) { assert(relative("C:/work/app", "D:/Lib/a") == source.say("a.", source.hexadecimal(source.fnv_1a("d:/lib/a".bytes())))); }
+}
+
 checked :: proc(input: string_view, runs: bool) -> Session {
 	compilation := Session{program = program.empty()};
 	compilation.register_collections([]string{"base=base", "core=core"});

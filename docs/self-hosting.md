@@ -38,7 +38,7 @@ milestone has shipped.
 | 0 | [Groundwork](#0-groundwork) | | Built, and its check passes on Windows and Linux; to pass in CI on both |
 | 1 | [Thin slice](#1-thin-slice) | | [Built](#built-so-far) and [measured](#what-the-slice-measured), and its check passes on Windows and Linux; to pass in CI on both |
 | 2 | [Source and syntax](#2-source-and-syntax) | 9,800 | [Built](#what-was-ported), and its check passes on Windows; to pass in CI on both |
-| 3 | [Checking, generics, and evaluation](#3-checking-generics-and-evaluation) | 39,600 | Not started |
+| 3 | [Checking, generics, and evaluation](#3-checking-generics-and-evaluation) | 39,600 | [Steps 1 and 2](#steps-1-and-2) of 6 built, compared on Windows |
 | 4 | [Ownership](#4-ownership) | 5,300 | Not started |
 | 5 | [Emission and the first self-build](#5-emission-and-the-first-self-build) | 13,900 | Not started |
 | 6 | [Borrow analysis](#6-borrow-analysis) | 27,500 | Not started |
@@ -757,9 +757,6 @@ Measured with other work on the machine, so as ratios to `lokec`: parsing `core/
 131,000 lines 0.77, `-fmt-check` of `core/` 0.88, and `-fmt` of 71,900 badly laid out lines 0.92. The lexer
 alone takes twice as long as Odin's, which the parser makes up for. Checking `syntax` costs 36 µs a line.
 
-A source with a syntax error is not checked yet, except where only the `;` at a line's end is missing. That
-belongs to [milestone 3](#3-checking-generics-and-evaluation).
-
 ### 3. Checking, generics, and evaluation
 
 The largest milestone, in this order, each compared by the dump, over what it
@@ -780,6 +777,48 @@ The largest milestone, in this order, each compared by the dump, over what it
 Add a variant of [the `where` predicate](../tests/err/where_predicate_keeps_body_errors.loke)
 with only the `bad: int` line removed. The use after a move (`L0500`) must
 prevent the compile-time call (`L0344`) even though that branch never runs.
+
+#### Steps 1 and 2
+
+Built, and compared on Windows. Over the corpus of 6,023 cases nothing differs. 183 of its 2,741 runs of
+`check` are answered completely, and 72,286 of the 983,708 entries of the checked dumps have a mark.
+
+- **A mark is of a declaration, a body, or a package.** Each is settled as a unit. Where that needs
+  something not ported, its reports are withdrawn, and what depends on it gets a mark as well, so nothing is
+  said that a later step would take back.
+- **A type may wait** for the layout of one that is being settled, and is completed when that is.
+- **What a syntax error leaves is checked too.** A type with a syntax error in it gets a mark where a part
+  of it is refused, as `lokec` then says only some of what is wrong.
+- **What stands beside a refused part has to be checked as well.** An operand, an argument, or a field after
+  a refused one was passed over at first, and its errors were missing without a mark. The corpus did not
+  show that, as its programs have one mistake each. Small generators did, of types and of statements
+  with several wrong parts, and so did their programs with tokens changed at random. Write one for each later
+  step.
+- **Where the order of declarations decided what `lokec` says, `lokec` was changed.** An error in a declaration
+  settled on demand counted as one of its user. Such an error is now `elsewhere` (`Diagnostic` in
+  [source.odin](../src/source.odin)).
+
+These still have a mark:
+
+- private names, and the hints for unknown ones;
+- a type that contains itself;
+- operators, hooks, requirements of interfaces, `dyn proc`, and `where`;
+- `@(intrinsic)`, `@(fieldwise_copy)`, and the value of `@(stack_size)`;
+- C-variadic calls, and attributes on parameters of generic procedures;
+- the entry checks of `main`;
+- [defaults in a written procedure type](open-questions.md#a-default-in-a-written-procedure-type);
+- calls of a procedure whose own declaration has an error, and some types with several errors;
+- foreign and exported declarations in a build, which the emitter does not write yet.
+
+Checking `check` costs `lokec` 56 µs a line, of the 60 allowed, and all packages 45. Step 3 adds to
+`check`, so it has to split the package or find what is slow. A line more costs the compiler in Loke 13 µs to a
+checked dump, 0.92 to 0.98 of what it costs `lokec`. That ratio was 1.7 while each import asked the file system
+again for the true path of its directory, which takes most of a millisecond. Measure it after each part, with
+many files.
+
+One difference is known and left. A package on another Windows drive than the program, in no collection, is
+called by a digest of its path. Where that has a small letter outside ASCII the two digests differ, as `lokec`
+folds case by the table of Windows (`dir_key` in [paths.odin](../src/paths.odin)).
 
 ### 4. Ownership
 
