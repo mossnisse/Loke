@@ -29,7 +29,7 @@ ANSWERED_AT_LEAST := [?]struct { run: string, programs: int } {
 @(private = "file")
 ENTRIES_NOT_PORTED_AT_MOST :: 91_876
 
-// Builds the program at `source`, a directory, and answers where it is.
+// Builds the program at `source`, a directory, and answers where it is, to be launched.
 @(private = "file")
 build_compare_program :: proc(t: ^testing.T, source, name: string) -> (path: string, ok: bool) {
 	os.make_directory(TMP)
@@ -40,7 +40,7 @@ build_compare_program :: proc(t: ^testing.T, source, name: string) -> (path: str
 		context.temp_allocator,
 	)
 	ok = testing.expectf(t, err == nil && state.exit_code == 0, "%s does not build: %v\n%s", source, err, string(stderr))
-	return path, ok
+	return launch_path(path), ok
 }
 
 @(private = "file")
@@ -48,7 +48,7 @@ compare :: proc(t: ^testing.T, driver, other, scratch: string, options: []string
 	directory := fmt.tprintf("%s/%s", COMPARE_DIR, scratch)
 	os.make_directory(directory)
 	command := make([dynamic]string, context.temp_allocator)
-	append(&command, launch_path(driver), compiler_path(), other, directory)
+	append(&command, driver, compiler_path(), other, directory)
 	append(&command, ..options)
 	state, stdout, stderr, err := exec(os.Process_Desc{command = command[:], env = env}, context.temp_allocator, 60 * time.Minute)
 	testing.expectf(t, err == nil, "cannot run %s: %v\n%s", driver, err, string(stderr))
@@ -96,6 +96,54 @@ refuses_to_replace_its_input :: proc(t: ^testing.T, other: string) {
 	testing.expect(t, len(given) > 0 && string(kept) == string(given), "the input was replaced")
 }
 
+// Which sources `-fmt` and `-fmt-check` find by a file, a directory, and a tree, and which
+// inputs they refuse.
+@(private = "file")
+takes_inputs_to_format_as_lokec :: proc(t: ^testing.T, other: string) {
+	ROOT :: COMPARE_DIR + "/inputs"
+	remove_tree(ROOT)
+	sources := [?]struct { name, text: string } {
+		{"a.loke", "package a;\nx :: 1;\n"},
+		{"b.LOKE", "package a;\ny  ::1;"},
+		{"c.loke", "package a;\nx ::1\ny ::2;\n"}, // not formatted, as its `;` is missing
+		{"d.txt", "package a;\nx ::1;"},
+		{"empty/note.txt", ""},
+		{"in/in/e.loke", "package e;\n\n\n\nx ::1;\r\n"},
+		{"in/bom.loke", "\xef\xbb\xbfpackage a;"},
+		{"_in/f.loke", "package f;\nx ::1;"},
+		{".in/g.loke", "package g;\nx ::1;"},
+	}
+	command_lines := [][]string {
+		{ROOT, "-fmt-check"}, {ROOT + "/", "-fmt-check"}, {ROOT + "/...", "-fmt-check"}, {ROOT + "/_in/...", "-fmt-check"},
+		{ROOT + "/b.LOKE", "-fmt-check"}, {ROOT + "/a.loke", "-fmt-check"}, {ROOT + "/d.txt", "-fmt-check"}, {ROOT + "/empty", "-fmt"},
+		{ROOT + "/empty/...", "-fmt"}, {ROOT + "/none/...", "-fmt"}, {ROOT + "/a", "-fmt"}, {ROOT + "/none", "-fmt"}, {"-fmt"},
+		{ROOT + "/a.loke/...", "-fmt"}, {ROOT + "/...", "-emit-ll"}, {ROOT, "-fmt", "-fmt-check"},
+		{ROOT + "/a.loke", ROOT + "/c.loke", "-fmt"}, {"fmt", ROOT}, {"run", ROOT}, {ROOT, "other"},
+		{ROOT + "/...", "-fmt"},
+	}
+	for arguments in command_lines {
+		said: [2]string
+		for compiler, at in ([2]string{compiler_path(), other}) {
+			for source in sources {
+				path := fmt.tprintf("%s/%s", ROOT, source.name)
+				os.make_directory_all(filepath.dir(path))
+				ensure(os.write_entire_file(path, transmute([]u8)source.text) == nil, path)
+			}
+			command := make([dynamic]string, context.temp_allocator)
+			append(&command, compiler)
+			append(&command, ..arguments)
+			state, printed, errors, err := exec(os.Process_Desc{command = command[:]}, context.temp_allocator)
+			testing.expectf(t, err == nil, "%v cannot be run", command)
+			said[at] = fmt.tprintf("exits %d and prints:\n%s\n%s", state.exit_code, string(printed), string(errors))
+			for source in sources {
+				left, _ := os.read_entire_file(fmt.tprintf("%s/%s", ROOT, source.name), context.temp_allocator)
+				said[at] = fmt.tprintf("%s%s holds %q\n", said[at], source.name, string(left))
+			}
+		}
+		testing.expectf(t, said[0] == said[1], "%v %s\nand not as `lokec`, which %s", arguments, said[1], said[0])
+	}
+}
+
 // Two runs of one compiler agree: on a sample of the corpus, or with
 // LOKE_TEST_FULL on all of it, the mutation fuzzer's programs included. The
 // settings multiply the emission, so even then they take a sample.
@@ -127,14 +175,14 @@ the_compiler_in_loke_agrees :: proc(t: ^testing.T) {
 	if !built || !other_built { return }
 	builds_as_lokec(t, other)
 	refuses_to_replace_its_input(t, other)
+	takes_inputs_to_format_as_lokec(t, other)
 
 	agrees :: proc(t: ^testing.T, driver, other: string, options: []string) -> (output: string) {
 		exit_code: int
-		exit_code, output = compare(t, driver, launch_path(other), "loke", options)
+		exit_code, output = compare(t, driver, other, "loke", options)
 		testing.expectf(t, exit_code == 0 && strings.contains(output, " 0 differences"), "%v:\n%s", options, output)
 		return
 	}
-	// `-fmt` is not ported, and is compared from the day that it is.
 	PHASES :: "-phases=syntax,format,check,emit"
 	if os.get_env("LOKE_TEST_FULL", context.temp_allocator) == "" {
 		agrees(t, driver, other, {PHASES, "-sample=60", "-also=thin_slice"})
@@ -161,7 +209,7 @@ the_compiler_in_loke_agrees :: proc(t: ^testing.T) {
 both_record_the_same_of_every_broken_source :: proc(t: ^testing.T) {
 	ours, built := build_compare_program(t, "tests/syntax_record", "record-loke")
 	if !built { return }
-	theirs := COMPARE_DIR + "/record-odin.exe"
+	theirs := launch_path(COMPARE_DIR + "/record-odin.exe")
 	state, _, stderr, err := exec(
 		os.Process_Desc{command = []string{"odin", "build", "tests/syntax_record", "-out:" + COMPARE_DIR + "/record-odin.exe"}}, context.temp_allocator,
 	)
@@ -186,7 +234,7 @@ both_record_the_same_of_every_broken_source :: proc(t: ^testing.T) {
 	ensure(os.write_entire_file(LIST, listed.buf[:]) == nil)
 	recorded: [2]string
 	for program, at in ([2]string{theirs, ours}) {
-		ran, stdout, said, run_err := exec(os.Process_Desc{command = []string{launch_path(program), LIST}}, context.temp_allocator)
+		ran, stdout, said, run_err := exec(os.Process_Desc{command = []string{program, LIST}}, context.temp_allocator)
 		testing.expectf(t, run_err == nil && ran.exit_code == 0, "%s exits %d\n%s", program, ran.exit_code, string(said))
 		recorded[at] = string(stdout)
 	}
@@ -305,11 +353,11 @@ comparison_catches_each_change :: proc(t: ^testing.T) {
 	append(&env, ..inherited)
 	append(&env, fmt.tprintf("LOKE_ALTERED_COMPILER=%s", absolute(compiler_path())))
 	exit_code, output := compare(
-		t, driver, launch_path(altered), "altered-runs",
+		t, driver, altered, "altered-runs",
 		{"-phases=syntax,format,check,emit,settings", "-only=tests/run/m3_eval.loke"}, env[:],
 	)
 	testing.expectf(t, exit_code == 1, "exited %d", exit_code)
-	kinds := []string{"tokens stdout", "tree stderr", "parse status", "format .loke", "check stdout", "emit .ll", "emit -g files", "emit combined files"}
+	kinds := []string{"tokens stdout", "tree stderr", "parse status", "format .loke", "format check stdout", "check stdout", "emit .ll", "emit -g files", "emit combined files"}
 	for kind in kinds {
 		testing.expectf(t, strings.contains(output, fmt.tprintf("%s differs for 1 cases", kind)), "no difference in %q", kind)
 	}
@@ -326,7 +374,7 @@ comparison_catches_each_change :: proc(t: ^testing.T) {
 	append(&env, "")
 	for run in lacking {
 		env[len(env) - 1] = fmt.tprintf("LOKE_ALTERED_LACKS=%s", run.what)
-		exit_code, output = compare(t, driver, launch_path(altered), "altered-runs", run.options, env[:])
+		exit_code, output = compare(t, driver, altered, "altered-runs", run.options, env[:])
 		testing.expectf(t, exit_code == run.exit_code && strings.contains(output, run.summary), "%v:\n%s", run.options, output)
 	}
 }

@@ -4790,7 +4790,8 @@ with it, so a call to it is as unlikely through the dispatch as without one.
   brackets, before `,`, `;`, `)`, and `]`, or after a prefix operator. An
   arithmetic or bitwise operator written with no space on either side stays
   tight, because `core/` writes `a*b + c*d` by precedence; one written with a
-  space on either side gets one on both.
+  space on either side gets one on both, as does the `|` of `(none: | some: T)`,
+  which has one from the `:`.
 - **Extra spaces inside a line are kept.** `core/` aligns field types and
   trailing comments with them. Only the leading indentation is recomputed. The
   gap after an inline comment is left as written, and a comment gets a space

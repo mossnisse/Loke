@@ -3,6 +3,7 @@ package session;
 
 import "../source";
 import "core:fs";
+import "core:io";
 import "core:os";
 import "core:path";
 import "core:slice";
@@ -251,4 +252,48 @@ is_directory :: proc(name: string_view) -> bool {
 is_file :: proc(name: string_view) -> bool {
 	information := fs.metadata(name) or_else return false;
 	return information.kind == .File;
+}
+
+// What a directory holds: the names of its sources, and of the directories in it, each sorted.
+@(private)
+Listing :: struct { sources, directories: [dynamic]string }
+
+@(private)
+list :: proc(directory: string_view) -> Result(Listing, io.Error) {
+	found := Listing{};
+	real := fs.canonicalize(directory) or_return;
+	reader := fs.read_directory(directory) or_return;
+	for (;;) {
+		switch (reader.next() or_return) {
+		case .some(entry):
+			is_source := entry.kind != .Directory && strings.to_lower(path.extension(entry.name)) == ".loke";
+			if ((entry.kind != .Directory && !is_source) || is_link(real, entry.name)) { continue; }
+			if (is_source) { found.sources.append(entry.name.copy()); } else { found.directories.append(entry.name.copy()); }
+		case .none:
+			slice.sort(found.sources[mut :]);
+			slice.sort(found.directories[mut :]);
+			return .ok(found);
+		}
+	}
+}
+
+// Whether the entry `name` of the directory whose real path is `directory` is a link, which
+// neither a package nor a tree has as its own. One that cannot be opened to say so is none,
+// so that reading it reports why.
+@(private)
+is_link :: proc(directory, name: string_view) -> bool {
+	entry := path.join([]string_view{directory, name});
+	return (fs.canonicalize(entry) or_else return false) != entry;
+}
+
+// `directory` by its absolute path. On Windows that is as written, with its links and its case.
+@(private)
+absolute :: proc(directory: string_view) -> string {
+	if (LOKE_OS == .Windows) {
+		if (path.is_absolute(directory)) { return path.clean(directory); }
+		if (path.volume(directory).len() == 0 && !path.is_separator(directory.bytes()[0])) {
+			return path.join([]string_view{os.working_directory() or_else ".", directory});
+		}
+	}
+	return fs.canonicalize(directory, .Keep if LOKE_OS == .Windows else .Follow) or_else directory.copy();
 }

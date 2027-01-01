@@ -1,0 +1,137 @@
+@(public)
+package session;
+
+import "../source";
+import "../syntax";
+import "core:fs";
+import "core:io";
+import "core:path";
+import "core:strings";
+
+/// The packages of a tree. `failures` says why each part of it that could not be read
+/// was left out, or why there is none.
+Package_Tree :: struct { directories, failures: [dynamic]string }
+
+/**
+	The directory whose tree `input` names: the one before a final `/...`, or `...` alone,
+	which is the working directory's (compiler-guide.md "Trees"). `.none` for any other input.
+*/
+tree_root :: proc(input: string_view) -> Option(string_view) {
+	if (input == "...") { return .some("."); }
+	root := strings.cut_suffix(input, "/...") or_else (strings.cut_suffix(input, `\...`) or_else return .none);
+	// `/...` and `C:\...` keep the separator that makes their directory a root.
+	if (root.len() == 0 || root == path.volume(input)) { root = input[:root.len() + 1]; }
+	return .some(root);
+}
+
+impl Session {
+	/// The directories with a source at `root` and below it, each before those in it.
+	tree_packages :: proc(self: inout, root: string_view) -> Package_Tree {
+		found := Package_Tree{};
+		if (!is_directory(root)) {
+			found.failures.append(source.say("`", root, "` is not a directory"));
+			return found;
+		}
+		self.collect_packages(root, inout found);
+		if (found.directories.len() == 0 && found.failures.len() == 0) { found.failures.append(source.say("no package in `", root, "` or below it")); }
+		return found;
+	}
+
+	// A directory whose name begins with `.` or `_` is passed over, and a link is not followed.
+	@(private)
+	collect_packages :: proc(self: inout, directory: string_view, found: inout Package_Tree) {
+		listing := Listing{};
+		switch (list(directory)) {
+		case .ok(listed): listing = listed;
+		case .err(error):
+			reason := self.reason(error, "Permission_Denied", "Not_Exist");
+			found.failures.append(source.say("cannot read `", source.display_path(directory), "`: ", reason));
+			return;
+		}
+		if (listing.sources.len() > 0) { found.directories.append(directory.copy()); }
+		foreach (name in listing.directories) {
+			if (!strings.starts_with(name, ".") && !strings.starts_with(name, "_")) { self.collect_packages(path.join([]string_view{directory, name}), inout found); }
+		}
+	}
+
+	// Why a directory cannot be read, as `lokec` says it, which has words of its own for each reason.
+	@(private)
+	reason :: proc(self: inout, error: io.Error, denied, missing: string) -> string {
+		switch (io.code_of(error)) {
+		case .Permission_Denied: return denied;
+		case .Not_Found: return missing;
+		case:
+			self.reports.not_ported({}, source.say("a directory that cannot be read: ", error));
+			return "";
+		}
+	}
+
+	/**
+		Lays out each source of `input`, a file or a directory, and answers the names of those
+		that this changes, which it writes unless it only `checks`. What is wrong with the
+		others is reported.
+	*/
+	lay_out :: proc(self: inout, input: string_view, checks: bool) -> [dynamic]string {
+		changed: [dynamic]string = {};
+		foreach (name in self.input_sources(input)) {
+			file := self.load(name) or_else continue;
+			formatted := self.formatted(file) or_else continue;
+			before := self.sources.get(file).text;
+			if (formatted == before) { continue; }
+			if (!checks && overwrite(name, formatted, before) != .ok) {
+				self.reports.error({}, "L0401", source.say("cannot write `", name, "`"));
+				continue;
+			}
+			changed.append(name);
+		}
+		return changed;
+	}
+
+	@(private)
+	input_sources :: proc(self: inout, input: string_view) -> [dynamic]string {
+		if (!is_directory(input)) { return {input.copy()}; }
+		switch (list(input)) {
+		case .ok(listing):
+			names := listing.sources.clone();
+			foreach (&mut name in names[mut :]) { name = path.join([]string_view{absolute(input), name}); }
+			return names;
+		case .err(error):
+			self.cannot_list(input, error);
+			return {};
+		}
+	}
+
+	@(private)
+	cannot_list :: proc(self: inout, directory: string_view, error: io.Error) {
+		reason := self.reason(error, "permission denied", "file does not exist");
+		self.reports.error({}, "L0001", source.say("cannot read directory `", directory, "`: ", reason));
+	}
+
+	// The text of `file` as it should be, or none where it has an error.
+	@(private)
+	formatted :: proc(self: inout, file: source.Source_Id) -> Option(string) {
+		// Neither the lexer nor the parser warns.
+		reported := self.reports.entries.len();
+		tokens := self.tokens(file);
+		_ = syntax.parse(file, self.sources.get(file).text, inout tokens, inout self.reports);
+		if (self.reports.entries.len() > reported || self.reports.missing != .none) { return .none; }
+		return syntax.format(file, self.sources.get(file), tokens[:], inout self.reports);
+	}
+}
+
+// Writes `text` over `before`, which is what the file at `name` holds. It is written in
+// place, so that the file keeps its permissions and a link to it stays one, and gets its
+// text back where that fails.
+@(private)
+overwrite :: proc(name, text, before: string_view) -> Status(io.Error) {
+	file := fs.open(name, {access = .Write, disposition = .Open_Existing, append = false}) or_return;
+	written := replace(inout file, text);
+	if (written == .ok) { written = file.close(); } else { _ = replace(inout file, before); }
+	return written;
+}
+
+@(private)
+replace :: proc(file: inout fs.File, text: string_view) -> Status(io.Error) {
+	file.write_all_at(text.bytes(), 0) or_return;
+	return file.set_size(u64(text.len()));
+}

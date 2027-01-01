@@ -2,9 +2,7 @@
 package session;
 
 import "../source";
-import "core:fs";
 import "core:path";
-import "core:slice";
 import "core:strings";
 
 impl Session {
@@ -62,7 +60,8 @@ impl Session {
 		tail = strings.cut_prefix(tail, "./") or_else tail;
 		foreach (above in []string_view{"./", "../", "../../"}) {
 			candidate := source.say(above, tail);
-			if (sources_in(path.join([]string_view{directory_of(self.sources.get(at.file).path), candidate})).len() > 0) { return candidate; }
+			listing := list(path.join([]string_view{directory_of(self.sources.get(at.file).path), candidate})) or_else continue;
+			if (listing.sources.len() > 0) { return candidate; }
 		}
 		return "";
 	}
@@ -72,10 +71,11 @@ impl Session {
 	bundled_packages :: proc(self: ^) -> [dynamic]string {
 		root := self.collection("core") or_else return {};
 		found: [dynamic]string = {};
-		foreach (name in directories_in(root)) { found.append(source.say("core:", name)); }
+		foreach (name in (list(root) or_else return {}).directories) { found.append(source.say("core:", name)); }
 		direct := found.len();
 		foreach (at in 0 ..< direct) {
-			foreach (name in directories_in(source.say(root, "/", last_name(found[at])))) { found.append(source.say(found[at], "/", name)); }
+			listing := list(source.say(root, "/", last_name(found[at]))) or_else continue;
+			foreach (name in listing.directories) { found.append(source.say(found[at], "/", name)); }
 		}
 		return found;
 	}
@@ -86,30 +86,4 @@ last_name :: proc(written: string_view) -> string_view {
 	from := 0;
 	foreach (byte, at in written.bytes().indexed()) { if (byte == '/' || byte == ':') { from = at + 1; } }
 	return written[from:];
-}
-
-// The names of the directories in `directory`, sorted.
-@(private)
-directories_in :: proc(directory: string_view) -> [dynamic]string {
-	names: [dynamic]string = {};
-	reader := fs.read_directory(directory) or_else return names;
-	for (;;) {
-		entry := (reader.next() or_else break) or_else break;
-		if (entry.kind == .Directory) { names.append(entry.name.copy()); }
-	}
-	slice.sort(names[mut :]);
-	return names;
-}
-
-// The names of the source files in `directory`, sorted, and none where it cannot be read.
-@(private)
-sources_in :: proc(directory: string_view) -> [dynamic]string {
-	names: [dynamic]string = {};
-	reader := fs.read_directory(directory) or_else return names;
-	for (;;) {
-		entry := (reader.next() or_else break) or_else break;
-		if (entry.kind != .Directory && strings.to_lower(path.extension(entry.name)) == ".loke") { names.append(entry.name.copy()); }
-	}
-	slice.sort(names[mut :]);
-	return names;
 }

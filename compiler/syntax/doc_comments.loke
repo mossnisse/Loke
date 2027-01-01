@@ -1,0 +1,161 @@
+@(public)
+package syntax;
+
+import "../source";
+import "core:math";
+import "core:slice";
+import "core:strings";
+
+// Doc comments (design.md "Doc comments"). The tree has no comments: a file keeps their
+// spans in source order, and which of them belong to an item is asked by where that begins.
+
+/// Whether the comment `written` is one: `///` but not `////`, or `/**` but neither `/***` nor
+/// the empty `/**/`.
+is_doc_comment :: proc(written: string_view) -> bool {
+	if (strings.starts_with(written, "/**")) { return !strings.starts_with(written, "/***") && written != "/**/"; }
+	return strings.starts_with(written, "///") && !strings.starts_with(written, "////");
+}
+
+/// The comments directly above what begins at `offset`, as a range of `file.comments`: each on a
+/// line of its own, with no blank line between them or after the last.
+comment_block :: proc(file: ^source.Source, offset: u32) -> (first, last: int) {
+	low, high := 0, file.comments.len();
+	for (low < high) {
+		middle := (low + high) / 2;
+		if (file.comments[middle].hi <= offset) { low = middle + 1; } else { high = middle; }
+	}
+	first, below := low, int(offset);
+	for (; first > 0; first -= 1) {
+		comment := file.comments[first - 1];
+		gap := file.text[int(comment.hi):below];
+		before := file.text[file.line_start(file.line_of(comment.lo)):int(comment.lo)];
+		if (strings.count(gap, "\n") != 1 || !is_blank_text(gap) || !is_blank_text(before)) { break; }
+		below = int(comment.lo);
+	}
+	return {first, low};
+}
+
+/// The text of the doc comments in the block above what begins at `offset`, without their
+/// marks and indentation.
+doc_comment :: proc(file: ^source.Source, offset: u32) -> string {
+	first, last := comment_block(file, offset);
+	lines: [dynamic]string_view = {};
+	foreach (comment in file.comments[first:last]) {
+		written := file.text[int(comment.lo):int(comment.hi)];
+		if (!is_doc_comment(written)) { continue; }
+		if (case .some(line) = strings.cut_prefix(written, "///")) {
+			lines.append(strings.cut_prefix(line, " ") or_else line);
+		} else {
+			lines.append(..block_lines(written)[:]);
+		}
+	}
+	return strings.join(lines[:], "\n");
+}
+
+/// Warns of each doc comment of `file` that is above nothing it could document. Both branches
+/// of a `when` count, so that this does not depend on the target.
+check_doc_comments :: proc(file: ^source.Source, tree: ^Tree, reports: inout source.Diagnostics) {
+	documents := make([dynamic]bool, file.comments.len());
+	found := false;
+	foreach (comment, at in file.comments.indexed()) {
+		documents[at] = !is_doc_comment(file.text[int(comment.lo):int(comment.hi)]);
+		found = found || !documents[at];
+	}
+	if (!found) { return; }
+	foreach (offset in documentable_items(file, tree)) {
+		first, last := comment_block(file, offset);
+		foreach (at in first ..< last) { documents[at] = true; }
+	}
+	foreach (comment, at in file.comments.indexed()) {
+		if (documents[at]) { continue; }
+		reports.warning(comment, "L0260",
+			"this doc comment documents nothing: it must be directly above a declaration, field, variant, member, or `package` clause, with no blank line between");
+	}
+}
+
+/**
+	Where each item begins that a doc comment can document, in order: the `package` clause, the
+	declarations, and the members of the types written anywhere but in a procedure's body.
+*/
+documentable_items :: proc(file: ^source.Source, tree: ^Tree) -> [dynamic]u32 {
+	found: [dynamic]u32 = {};
+	// What holds no item, though a type may be written in it.
+	without: [dynamic]source.Span = {};
+	if (tree.package_name.is_some()) { found.append(first_token(file)); }
+	foreach (statement, at in tree.stmts.indexed()) {
+		declaration := statement.as(.declaration) or_else continue;
+		found.append(tree.stmt_spans[at].lo);
+		if (declaration.via != Expr_Id(0)) { without.append(tree.expr_span(declaration.via)); }
+	}
+	foreach (attribute in tree.attribute_lists) { without.append(attribute.span); }
+	foreach (form in tree.exprs) {
+		switch (form) {
+		case .procedure(procedure): if (procedure.body != Stmt_Id(0)) { without.append(tree.stmt_span(procedure.body)); }
+		case .struct(definition): foreach (field in part(tree.fields[:], definition.members)) { found.append(field.span.lo); }
+		case .record(fields): foreach (field in part(tree.fields[:], fields)) { found.append(field.span.lo); }
+		case .union(definition): foreach (variant in part(tree.variants[:], definition.members)) { found.append(variant.span.lo); }
+		case .anonymous_union(variants): foreach (variant in part(tree.variants[:], variants)) { found.append(variant.span.lo); }
+		case .enum(_, members): foreach (member in part(tree.variants[:], members)) { found.append(member.span.lo); }
+		case .interface(definition): foreach (requirement in part(tree.requirements[:], definition.members)) { found.append(requirement.span.lo); }
+		case:
+		}
+	}
+	slice.sort(found[mut :]);
+	slice.sort_by(without[mut :], proc(a, b: source.Span) -> bool { return a.lo < b.lo; });
+	kept: [dynamic]u32 = {};
+	next := 0;
+	end: u32 = 0;
+	foreach (offset in found) {
+		for (; next < without.len() && without[next].lo <= offset; next += 1) { end = math.max(end, without[next].hi); }
+		if (offset >= end) { kept.append(offset); }
+	}
+	return kept;
+}
+
+// Where the file's first token begins, which is where its `package` clause does.
+@(private)
+first_token :: proc(file: ^source.Source) -> u32 {
+	end := 0;
+	foreach (comment in file.comments) {
+		if (!is_blank_text(file.text[end:int(comment.lo)])) { break; }
+		end = int(comment.hi);
+	}
+	return u32(file.text.len() - strings.trim_left_space(file.text[end:]).len());
+}
+
+// The lines of a block doc comment.
+@(private)
+block_lines :: proc(written: string_view) -> [dynamic]string_view {
+	BLANKS :: " \t";
+	body := strings.cut_prefix(written, "/**") or_else written;
+	lines: [dynamic]string_view = {};
+	// The blanks that begin every line but the first, which are its margin.
+	margin: Option(string_view) = .none;
+	foreach (line in strings.split(strings.cut_suffix(body, "*/") or_else body, "\n")) {
+		text := strings.trim_right_space(line);
+		if (lines.len() == 0) {
+			lines.append(strings.trim(text, BLANKS));
+			continue;
+		}
+		lines.append(text);
+		if (text.len() == 0) { continue; }
+		blanks := text[:text.len() - strings.trim(text, BLANKS).len()];
+		margin = .some(shared_start(margin or_else blanks, blanks));
+	}
+	width := (margin or_else "").len();
+	foreach (&mut line, at in lines[mut :].indexed()) { if (at > 0 && line.len() > 0) { line = line[width:]; } }
+	from, to := 0, lines.len();
+	for (from < to && lines[from].len() == 0) { from += 1; }
+	for (to > from && lines[to - 1].len() == 0) { to -= 1; }
+	return slice.clone(lines[from:to]);
+}
+
+@(private)
+shared_start :: proc(left, right: string_view) -> string_view {
+	shared := 0;
+	for (shared < math.min(left.len(), right.len()) && left.bytes()[shared] == right.bytes()[shared]) { shared += 1; }
+	return left[:shared];
+}
+
+@(private)
+is_blank_text :: proc(text: string_view) -> bool { return strings.trim_left_space(text).len() == 0; }

@@ -1,0 +1,405 @@
+@(public)
+package syntax;
+
+import "../source";
+import "core:math";
+import "core:strings";
+
+// The canonical layout of a source (comments.md "Formatting"). It is made from the tokens,
+// so that it changes whitespace only, and keeps the author's line breaks.
+
+/**
+	The text of `file`, which is `id`, as `lokec -fmt` writes it. Its `tokens` are of the kinds
+	that `parse` read them as, which found no error. `.none` where the layout would change how the file reads, which is reported.
+*/
+format :: proc(id: source.Source_Id, file: ^source.Source, tokens: []Token, reports: inout source.Diagnostics) -> Option(string) {
+	formatted := lay_out(file.text, tokens, file.comments[:]);
+	if (reads_alike(id, file.text, tokens, formatted)) { return .some(formatted); }
+	reports.error({file = id, lo = 0, hi = 0}, "L0405", "internal formatter error: formatting would change how this file reads");
+	return .none;
+}
+
+// The guarantee, checked rather than assumed: `formatted` holds the same tokens in the same
+// order and still parses, which whitespace between two tokens can decide (grammar.md
+// "Resolved ambiguities").
+@(private)
+reads_alike :: proc(file: source.Source_Id, text: string_view, tokens: []Token, formatted: string_view) -> bool {
+	found := source.Diagnostics{};
+	again, _ := lex(file, formatted, inout found);
+	if (again.len() != tokens.len()) { return false; }
+	// By their text, which decides the kind that a token has to the lexer.
+	foreach (token, at in tokens.indexed()) {
+		if (text[int(token.lo):int(token.hi)] != formatted[int(again[at].lo):int(again[at].hi)]) { return false; }
+	}
+	_ = parse(file, formatted, inout again, inout found);
+	return found.entries.len() == 0 && found.missing == .none;
+}
+
+// What a line may be in the middle of: a comma leaves a `where` clause unfinished, and the
+// header of a `case` ends at its colon.
+@(private)
+Clause :: enum { None, Where, Case }
+
+// An open bracket, and the indentation of what it encloses.
+@(private)
+Open :: struct {
+	kind:       Kind,
+	// The token before it, or for a `{` after a parenthesized header, the one before the
+	// header: `.When` for both braces of `when (a) {} else when (b) {`.
+	follows:    Kind,
+	inner:      int,
+	line:       int,
+	// The indentation of the line that its statement began on.
+	from:       int,
+	// Of `@(...)`, whose arguments keep their written spacing.
+	attribute:  bool,
+	// A `{` that holds statements rather than the items of a list.
+	statements: bool,
+	// The clause that it opened in, which goes on when it closes.
+	clause:     Clause,
+}
+
+// The file itself, as a block that was opened before its first line.
+@(private)
+FILE :: Open{.Lbrace, .EOF, 0, -1, 0, false, true, .None};
+
+@(private)
+Layout :: struct {
+	out:           strings.String_Builder,
+	text:          string_view,
+	newline:       string_view,
+	opens:         [dynamic]Open,
+	line:          int,
+	// The token written last, and its line; an `EOF` before the first.
+	last:          Token,
+	last_line:     int,
+	// Recognizes the operator spelled `[]=`.
+	before_last:   Kind,
+	// Whether `last` is a `^` after an operand, and whether it is an operator
+	// between two, written without spaces.
+	postfix:       bool,
+	last_binary:   bool,
+	last_tight:    bool,
+	// Whether `last` ends the header of a `case` or an attribute, after which a line starts afresh.
+	last_finishes: bool,
+	// The clause in the innermost bracket.
+	clause:        Clause,
+	// The tabs that the line started with, and whether it continues an unfinished one.
+	indentation:   int,
+	continued:     bool,
+	// The indentation of the statement whose bracket, opened on an earlier line, this line
+	// closed, or -1. A `{` after it indents from there, as after `if (a &&` and `b) {`, or
+	// a list of results after `b: int) -> (`.
+	resumed:       int,
+	// The bracket that `last` closed, where it did.
+	closed:        Open,
+}
+
+@(private)
+lay_out :: proc(text: string_view, tokens: []Token, comments: []source.Span) -> string {
+	EMPTY :: Token{.EOF, 0, 0};
+	layout := Layout{
+		text = text, newline = "\r\n" if strings.contains(text, "\r\n") else "\n", opens = {FILE},
+		last = EMPTY, before_last = .EOF, clause = .None, resumed = -1, closed = FILE,
+	};
+	layout.out.reserve(text.len() + 1);
+	statements := holding_statements(tokens);
+	end, next := 0, 0;
+	foreach (token, at in tokens.indexed()) {
+		for (; next < comments.len() && comments[next].lo < token.lo; next += 1) {
+			comment := comments[next];
+			gap := text[end:int(comment.lo)];
+			if (layout.out.len() == 0 || layout.breaks_line(gap)) {
+				layout.indent(token, before_comment = true);
+			} else {
+				// One at the end of a line stays where it was aligned.
+				tight := layout.last.kind == .Lparen || layout.last.kind == .Lbracket || layout.last_tight;
+				layout.out.append(gap if gap.len() > 0 || tight else " ");
+			}
+			end = int(comment.hi);
+			layout.out.append(strings.trim(text[int(comment.lo):end], " \t"));
+		}
+		if (token.kind == .EOF) { break; }
+		gap := text[end:int(token.lo)];
+		if (layout.out.len() == 0) {
+		} else if (layout.breaks_line(gap)) {
+			layout.indent(token);
+		} else {
+			layout.out.append(layout.spacing(token, gap) if end == int(layout.last.hi) else gap);
+		}
+		layout.write(token, statements[at]);
+		end = int(token.hi);
+	}
+	layout.out.append(layout.newline);
+	return layout.out.finish();
+}
+
+// Marks each bracket with a `;` directly in it. A `{` with one is a block or the body of a
+// declaration, as the items of a struct, an enum, or a literal stand between commas
+// (grammar.md "Records"), and a block without one has no statement that a comma could
+// continue.
+@(private)
+holding_statements :: proc(tokens: []Token) -> [dynamic]bool {
+	marks := make([dynamic]bool, tokens.len());
+	opens: [dynamic]int = {};
+	foreach (token, at in tokens.indexed()) {
+		switch (token.kind) {
+		case .Lparen, .Lbracket, .Lbrace: opens.append(at);
+		case .Rparen, .Rbracket, .Rbrace: _ = opens.pop();
+		case .Semicolon:
+			if (opens.len() > 0) { marks[opens[opens.len() - 1]] = true; }
+		case:
+		}
+	}
+	return marks;
+}
+
+impl Layout {
+	top :: proc(self: ^) -> Open { return self.opens[self.opens.len() - 1]; }
+
+	// Starts a new line where `gap` has one, and leaves one blank line at most.
+	breaks_line :: proc(self: inout, gap: string_view) -> bool {
+		breaks := strings.count(gap, "\n");
+		if (breaks == 0) { return false; }
+		self.out.append(self.newline);
+		if (breaks > 1) { self.out.append(self.newline); }
+		self.line += 1;
+		self.continued = false;
+		self.resumed = -1;
+		return true;
+	}
+
+	// The tabs of a line that begins with `first`, or with a comment before it.
+	indent :: proc(self: inout, first: Token, before_comment := false) {
+		top := self.top();
+		self.indentation = top.inner;
+		switch (first.kind) {
+		case .Rparen, .Rbracket, .Rbrace:
+			if (!before_comment) { self.indentation -= 1; } else { self.continue_line(top); }
+		case .Case, .Default:
+			if (top.kind == .Lbrace) { self.indentation -= 1; } else { self.continue_line(top); }
+		case .Lbrace:
+		case: self.continue_line(top);
+		}
+		// Less than none for the `}` of a flat body.
+		self.indentation = math.max(self.indentation, 0);
+		foreach (_ in 0 ..< self.indentation) { self.out.append_byte_ascii('\t'); }
+	}
+
+	// One tab more, where the last line with a token left its statement unfinished outside
+	// any `(` or `[`, whose own indentation is enough.
+	continue_line :: proc(self: inout, top: Open) {
+		switch (self.last.kind) {
+		case .EOF, .Semicolon, .Lbrace, .Rbrace, .Lparen, .Lbracket: return;
+		case .Comma:
+			// It ends an item or a label of a `case`, but neither a condition nor a part of
+			// a statement as `x, y := 1, 2;`.
+			if (self.clause != .Where && !(self.clause == .None && top.statements)) { return; }
+		case:
+		}
+		if (self.last_finishes || top.kind != .Lbrace || top.line >= self.last_line) { return; }
+		self.indentation += 1;
+		self.continued = true;
+	}
+
+	write :: proc(self: inout, token: Token, statements: bool) {
+		finishes := false;
+		switch (token.kind) {
+		case .Where: self.clause = .Where;
+		case .Case, .Default: self.clause = .Case;
+		case .Colon:
+			if (self.clause == .Case) {
+				finishes = true;
+				self.clause = .None;
+			}
+		case .Semicolon: self.clause = .None;
+		case .Lparen, .Lbracket, .Lbrace: self.open(token, statements);
+		case .Rparen, .Rbracket, .Rbrace:
+			self.closed = self.opens.pop() or_else FILE;
+			finishes = self.closed.attribute;
+			self.clause = self.closed.clause;
+			if (self.closed.line < self.line && (self.resumed < 0 || self.closed.from < self.resumed)) { self.resumed = self.closed.from; }
+		case:
+		}
+		operand := self.ends_operand();
+		self.postfix = operand && token.kind == .Caret;
+		self.last_binary = is_binary(token.kind, operand);
+		self.last_tight = self.last_binary && self.is_tight(token);
+		self.out.append(self.text[int(token.lo):int(token.hi)]);
+		self.before_last = self.last.kind;
+		self.last = token;
+		self.last_line = self.line;
+		self.last_finishes = finishes;
+	}
+
+	open :: proc(self: inout, token: Token, statements: bool) {
+		top := self.top();
+		together := top.line == self.line;
+		// The statement began on the line that this one continues or closed a bracket of, or in
+		// a block opened earlier on this line, as the inner `if` of `if (a) { if (b &&`.
+		from := self.indentation - 1 if self.continued else self.indentation;
+		if (self.resumed >= 0) { from = self.resumed; }
+		if (together) { from = top.inner if top.kind == .Lbrace else top.from; }
+		is_brace := token.kind == .Lbrace;
+		// Brackets opened together indent once. A block does from the line that its statement
+		// began on, which those of a `where` clause's `{` and of a header's `b) {` are not.
+		// A literal, like a `(`, does from its own.
+		is_block := is_brace && (statements || self.clause == .Where || self.resumed >= 0);
+		inner := top.inner if together else (from + 1 if is_block else self.indentation + 1);
+		follows := self.closed.follows if is_brace && self.last.kind == .Rparen else self.last.kind;
+		if (is_brace && self.opens.len() == 1 && (follows == .When || follows == .Else) && self.has_flat_body(token)) { inner = 0; }
+		self.opens.append({
+			kind = token.kind, follows = follows, inner = inner, line = self.line, from = from, attribute = self.last.kind == .At,
+			// The `{` after a `where` clause ends it.
+			statements = statements, clause = .None if is_brace && self.clause == .Where else self.clause,
+		});
+		self.clause = .None;
+	}
+
+	// Whether the first line after `brace` is written at column zero, as in the long `when`
+	// bodies of `core/` at file scope, which stay there.
+	has_flat_body :: proc(self: ^, brace: Token) -> bool {
+		at := int(brace.hi);
+		for (self.is_blank(at)) { at += 1; }
+		return at < self.text.len() && self.text.bytes()[at - 1] == '\n';
+	}
+
+	is_blank :: proc(self: ^, at: int) -> bool {
+		if (at >= self.text.len()) { return false; }
+		byte := self.text.bytes()[at];
+		return byte == ' ' || byte == '\t' || byte == '\n' || byte == '\r';
+	}
+
+	// Whether `last` ends an operand, after which `-`, `&`, and `^` are no prefixes.
+	ends_operand :: proc(self: ^) -> bool {
+		switch (self.last.kind) {
+		// A bare `or_return` does as well (grammar.md "Expressions").
+		case .Ident ..= .Rune, .Rparen, .Rbracket, .Rbrace, .Uninit, .Or_Return: return true;
+		case .Caret: return self.postfix;
+		case: return false;
+		}
+	}
+
+	// Whether an arithmetic or bitwise operator is written with no space on either side, as in
+	// `a*b + c*d`. It stays so, and one with a space on one side gets both, as does the `|`
+	// after a `:`, which has a space after it.
+	is_tight :: proc(self: ^, token: Token) -> bool {
+		switch (token.kind) {
+		case .Plus ..= .Shr: return self.last.kind != .Colon && !self.is_blank(int(token.lo) - 1) && !self.is_blank(int(token.hi));
+		case: return false;
+		}
+	}
+
+	// What goes between `last` and `next` on one line. `written` is what stands there, and
+	// stays where no rule decides.
+	spacing :: proc(self: ^, next: Token, written: string_view) -> string_view {
+		last := self.last.kind;
+		top := self.top();
+		if (top.attribute) { return written; }
+		spaced := written if written.len() > 0 else " ";
+		in_brackets := top.kind == .Lbracket;
+		operand := self.ends_operand();
+		// `::` and `:=` are two tokens with nothing between them.
+		if (last == .Colon && (next.kind == .Colon || next.kind == .Assign) && written.len() == 0) { return ""; }
+		switch (next.kind) {
+		case .Rparen, .Semicolon: return written if last == .Semicolon else ""; // `for (; ok; )`
+		case .Comma, .Rbracket: return "";
+		case .Rbrace: return written;
+		case .Lbrace:
+			// `Point{1, 2}`, `proc{a, b}`, and `if (x) {` alike, but `f(a, {1, 2})`.
+			if (last != .Comma && !self.last_binary) { return written; }
+		case .Period:
+			// In `f() or_return .io` it begins an operand.
+			if (operand && last != .Or_Return) { return ""; }
+		case .Colon:
+			// `x :: 1` and `x := 1`
+			after := self.text.bytes()[int(next.hi)];
+			if (after == ':' || after == '=') { return spaced; }
+			// In `a[mut :hi]` the keyword is no bound.
+			if (last == .Mut) { return " "; }
+			// `x: int`, and `HEIGHT : int : 5` as written.
+			return "" if in_brackets else written;
+		case .Assign:
+			// The operator spelled `[]=`.
+			if (last == .Rbracket && self.before_last == .Lbracket && written.len() == 0) { return ""; }
+		case .Lparen, .Lbracket:
+			// A `(` right after the `}` of a `parallel` block would call a literal (grammar.md
+			// "Resolved ambiguities").
+			if (last == .Rbrace && self.closed.follows == .Parallel) { return written; }
+			// A string before a `(` is a calling convention: `proc "c" (`.
+			if (takes_space(last) || next.kind == .Lparen && (last == .String || last == .Raw_String)) { return spaced; }
+			switch (last) {
+			// `inout (^mut T)(p)^` has a parenthesized operand, and every other keyword
+			// hugs its bracket: `proc(`, `move(x)`, `map[K]V`.
+			case .Inout, .Mut, .Distinct, .Or_Return: return written;
+			case: if (operand || is_written_word(last) && (next.kind == .Lparen || last == .Map)) { return ""; }
+			}
+			if (is_written_word(last)) { return spaced; } // `impl []int`
+		case .Caret: if (operand) { return ""; }
+		case:
+		}
+
+		switch (last) {
+		case .Lparen, .Lbracket, .Period, .At, .Dollar: return "";
+		case .Comma, .Semicolon: return spaced;
+		case .Colon: return "" if in_brackets else spaced;
+		case:
+		}
+		if (may_prefix(last) && !self.postfix && !self.last_binary && starts_operand(next.kind)) {
+			// It hugs its operand, unless the two would be one token: `& &x` is not `&&x`.
+			merges := last == .Amp && (next.kind == .Amp || next.kind == .Tilde) || last == .Minus && next.kind == .Minus;
+			return " " if merges && written.len() > 0 else "";
+		}
+		if (is_binary(next.kind, operand)) { return "" if self.is_tight(next) else spaced; }
+		if (self.last_tight) { return ""; }
+		return spaced if is_operator(last) || is_written_word(last) else written;
+	}
+}
+
+// A keyword, also one that the lexer takes for a name.
+@(private)
+is_written_word :: proc(kind: Kind) -> bool { return is_keyword(kind) || kind == .Where || kind == .Via || kind == .Parallel; }
+
+// An operator that stands between two operands, or may.
+@(private)
+is_operator :: proc(kind: Kind) -> bool {
+	switch (kind) {
+	case .Not: return false;
+	case .Plus ..= .Shr_Eq, .Range_Incl, .Range_Excl, .Arrow, .In, .Or_Else, .Via: return true;
+	case: return false;
+	}
+}
+
+// Whether `kind` is such an operator where it stands after an operand, or after none.
+@(private)
+is_binary :: proc(kind: Kind, after_operand: bool) -> bool { return is_operator(kind) && (after_operand || !may_prefix(kind)); }
+
+// Operators that stand before their operand where none comes before them.
+@(private)
+may_prefix :: proc(kind: Kind) -> bool {
+	switch (kind) {
+	case .Minus, .Plus, .Not, .Tilde, .Amp, .Caret, .Range, .Dollar: return true;
+	case: return false;
+	}
+}
+
+// Whether `kind` can begin what a prefix applies to. In `-> !` before `---` or `{`, the
+// `!` is a result and no prefix.
+@(private)
+starts_operand :: proc(kind: Kind) -> bool {
+	switch (kind) {
+	case .Ident ..= .Rune, .Lparen, .Lbracket, .Period, .Proc, .Struct, .Union, .Map, .Distinct, .Dyn, .Mut, .Move, .Inout: return true;
+	case: return may_prefix(kind);
+	}
+}
+
+// Keywords with a space before a `(` or `[`: those of control, and the storage of
+// `x: static [256]u8`.
+@(private)
+takes_space :: proc(kind: Kind) -> bool {
+	switch (kind) {
+	case .If, .For, .Foreach, .Switch, .When, .Return, .Case, .In, .Else, .Or_Else, .Via, .Where, .Defer, .Errdefer, .Parallel,
+		.Static, .Thread_Local: return true;
+	case: return false;
+	}
+}
