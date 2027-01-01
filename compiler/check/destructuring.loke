@@ -39,10 +39,7 @@ impl Checker {
 		if (typed) {
 			return .err(self.refuse_written_parts(span));
 		}
-		if (what != "" && self.here.body.node(value).value == program.Value_Id(0)) {
-			computed := self.computed(value, what) or_return;
-			self.here.body.nodes[int(value)].value = computed;
-		}
+		if (what != "") { self.require_value(value, what) or_return; }
 		fields := self.fields_taken(value, symbols.len(), "L0308", "bound by a destructuring declaration") or_return;
 		refused := false;
 		foreach (symbol, at in symbols.indexed()) {
@@ -82,12 +79,19 @@ impl Checker {
 	// The assignment of one value to several places, whose fields go there, or none where it is no record.
 	parts_assigned :: proc(self: inout, left: syntax.Range, right: syntax.Expr_Id, span: source.Span) -> Checked(program.Statement) {
 		count := int(left.count);
-		value := self.expression(right) or_return;
-		if (!self.program.is_record(self.here.body.node(value).type)) {
-			_ = self.refuse(span, "L0360", source.say(count, " destinations but 1 value"));
-			return .err(self.note_replacement(value));
+		reported := self.reports.entries.len();
+		value := self.expression(right);
+		if (value.as(.err) != .none && self.has_reported(reported)) {
+			// A value with an error is no record either.
+			_ = self.refuse_destinations(span, count);
+			if (self.tree().expr(right).as(.index) != .none) { _ = self.lacks(span, "the note on an element with an error"); }
 		}
-		fields := self.fields_taken(value, count, "L0360", "bound by a destructuring assignment") or_return;
+		given := value or_return;
+		if (!self.program.is_record(self.here.body.node(given).type)) {
+			_ = self.refuse_destinations(span, count);
+			return .err(self.note_replacement(given));
+		}
+		fields := self.fields_taken(given, count, "L0360", "bound by a destructuring assignment") or_return;
 		targets: [dynamic]program.Node_Id = {};
 		refused := false;
 		foreach (at in 0 ..< count) {
@@ -96,12 +100,17 @@ impl Checker {
 			discards := self.is_discard(target);
 			made := self.part_target(target, held, discards);
 			targets.append(or_no_node(made, inout refused));
-			refused = self.copied_field(value, fields[at], !discards, .Assignment).as(.err) != .none || refused;
+			refused = self.copied_field(given, fields[at], !discards, .Assignment).as(.err) != .none || refused;
 		}
 		if (refused) { return .err({}); }
 		self.check_replaced(targets[:]);
 		places := program.listed(inout self.here.body.node_lists, targets[:]);
-		return .ok(.assign_parts({places, value}));
+		return .ok(.assign_parts({places, given}));
+	}
+
+	@(private)
+	refuse_destinations :: proc(self: inout, span: source.Span, count: int) -> Refused {
+		return self.refuse(span, "L0360", source.say(count, " destinations but 1 value"));
 	}
 
 	// The place `target` that a field of type `held` is put in.

@@ -185,12 +185,10 @@ impl Checker {
 			made := self.initial_node(value, wanted, what, constant);
 			if (wanted == program.Type_Id(0)) { made = self.stored(made, self.here.body.span, constant); }
 			node := made or_return;
-			if (self.here.body.node(node).value == program.Value_Id(0)) {
-				// Not settled until then, as a body that runs may ask for it.
-				computed := self.computed(node, what);
-				if (computed.as(.err) != .none) { self.refused_as(id, self.here.body.node(node).type, constant); }
-				self.here.body.nodes[int(node)].value = computed or_return;
-			}
+			// Not settled until then, as a body that runs may ask for it.
+			valued := self.require_value(node, what);
+			if (valued.as(.err) != .none) { self.refused_as(id, self.here.body.node(node).type, constant); }
+			valued or_return;
 			known := self.here.body.node(node);
 			switch (self.program.values[int(known.value)]) {
 			case .refused:

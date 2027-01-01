@@ -881,3 +881,17 @@ exact_mod_matches_the_c_library :: proc(t: ^testing.T) {
 		check32(t, transmute(f32)u32(x >> 32), transmute(f32)u32(y >> 32))
 	}
 }
+
+// core:math/big writes some negative integers with a zero before the digits.
+@(test)
+negative_integers_are_written_without_a_leading_zero :: proc(t: ^testing.T) {
+	c: Compiler
+	defer destroy_compilation(&c)
+	for count in 1 ..= 200 {
+		text := strings.concatenate({"-", strings.repeat("9", count, context.temp_allocator)}, context.temp_allocator)
+		magnitude, ok := bi_parse_int_literal(&c, text[1:])
+		testing.expect(t, ok)
+		testing.expect_value(t, bi_text(&c, bi_neg(&c, magnitude)), text)
+		testing.expect_value(t, bi_text(&c, magnitude), text[1:])
+	}
+}

@@ -1,0 +1,15 @@
+package main;
+
+// How many destinations there are is said beside the errors of the one value, which is no record.
+Pair :: struct { x, y: int }
+
+pair :: proc(x: int) -> Pair { return {x, x}; }
+
+main :: proc() {
+	a, b := 1, 2;
+	a, b = Pair{"s", 1};
+	a, b = pair("s");
+	a, b = missing;
+	a, b = .Name;
+	a, b = {1, 2};
+}

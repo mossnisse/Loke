@@ -206,12 +206,13 @@ bi_atoi :: proc(c: Value_Storage, digits: string, radix: int) -> (Big_Int, bool)
 }
 
 bi_text :: proc(c: Value_Storage, v: Big_Int) -> string {
-	v := v
-	text, err := big.int_itoa_string(&v, 10, false, storage_allocator(c))
+	// core:math/big leaves a zero before the digits of some negative integers.
+	magnitude := bi_abs(c, v)
+	text, err := big.int_itoa_string(&magnitude, 10, false, storage_allocator(c))
 	if err != nil {
 		return "<big>"
 	}
-	return text
+	return strings.concatenate({"-", text}, storage_allocator(c)) if bi_sign(v) < 0 else text
 }
 
 // -1, 0, or 1.
