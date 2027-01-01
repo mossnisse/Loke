@@ -2912,6 +2912,20 @@ nested_arguments_past_the_depth_limit_parse_linearly :: proc(t: ^testing.T) {
 	}
 }
 
+// Where parentheses reach the depth limit at a type in them, that a type may stand there
+// does not hold for the statement after: `[]int;` is no expression at any depth before it.
+@(test)
+a_type_after_the_depth_limit_is_no_expression :: proc(t: ^testing.T) {
+	for levels in 2040 ..< 2050 {
+		opened, closed := strings.repeat("(", levels, context.temp_allocator), strings.repeat(")", levels, context.temp_allocator)
+		p: Checked
+		defer destroy_checked(&p)
+		parse_source(&p, fmt.tprintf("package p; f :: proc() {{ x = %s[1]int{{}}%s; []int; }}", opened, closed))
+		last := p.c.diagnostics[len(p.c.diagnostics) - 1]
+		testing.expectf(t, last.code == "L0220", "%d levels: %s", levels, last.message)
+	}
+}
+
 // A folded array literal's unwritten elements share one zero value, as
 // `zero_const`'s elements do, rather than each building its own.
 @(test)
