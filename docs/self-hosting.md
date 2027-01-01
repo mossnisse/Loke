@@ -322,7 +322,7 @@ In the Odin compiler and `core:`, useful whether or not the rest follows:
    stops after per-body checking. The driver runs cases in parallel and reports
    the first difference of each kind.
 2. **LLVM type names.** Their numbers count the types from the first the module
-   uses. No text the compiler writes shows an id of its own, which
+   uses, and since [milestone 5's change](#5-emission-and-the-first-self-build) those of constants do so too. No text the compiler writes shows an id of its own, which
    `no_output_shows_the_compilers_ids` checks with every id shifted.
 3. **Reproducible linking.** The Windows linker is passed `/Brepro`
    ([Reproducible builds](compiler-guide.md#reproducible-builds)). Two outputs do
@@ -372,7 +372,8 @@ through a `^`, and types, facts, and diagnostics in tables of its own. It costs
 
 Some orders of the Odin compiler do still reach the IR, and a second compiler has
 to take them over: that of the witnesses, the compiler-made procedures, the
-instances in a package, and the procedures hoisted out of a body.
+instances in a package, the procedures hoisted out of a body, the `static` locals, and the
+values of `typeid`s.
 
 **Check:** the driver finds no difference between two Odin runs and catches a
 deliberate change to one run's output. Build hello twice in separate clean
@@ -470,8 +471,8 @@ loads and orders, and `lokec` takes the options.
   the way it first comes by each, up to 64. Past that they are not ported.
 
 - [The IR](../compiler/llvm/module.loke) is written as text, a function at a time, from the first
-  that the entry names on. What nothing reaches is cut out of the finished text, and types get
-  their numbers in the order that the text names them. It is that of `lokec` byte for byte, so it
+  that the entry names on. What nothing reaches is cut out of the finished text, and types
+  and constants get their numbers, and what follows the procedures its order, as the text first names them. It is that of `lokec` byte for byte, so it
   is compared as it stands. How each type lies in memory is
   [settled for all of them](../compiler/llvm/shapes.loke) before the first function.
 - A function that owes a drop or a `defer` [records what it
@@ -699,9 +700,9 @@ None [holds](#risks-and-when-to-stop):
 - **The borrow checker** asked for a local where one method that changes `self` takes what another returns, and for ids in place of
   pointers in what is moved. No code needs `core:unsafe`, the solver's included.
 - **Checking** and **speed** are within their limits, as above.
-- **Identical IR** forced one piece of code whose only purpose is a number. `lokec` numbers the values and texts of a module
-  also in functions that nothing reaches, which it then cuts out. So `count_format_thunks` in
-  [module.loke](../compiler/llvm/module.loke) counts those without writing any. [Milestone 5](#5-emission-and-the-first-self-build) changes the Odin emitter instead.
+- **Identical IR** forced one piece of code whose only purpose was a number. `lokec` numbered the values and texts of a module
+  also in functions that nothing reaches, which it then cut out, so the new emitter had to count those. The Odin emitter was
+  [changed instead](#5-emission-and-the-first-self-build), and that code is gone.
 - **The language** did not move while the slice was written, which says nothing of a longer port.
 
 So nothing measured here speaks against going on with [milestone 2](#2-source-and-syntax), which needs no hold.
@@ -756,8 +757,14 @@ including the predicate above, with cleanup enabled.
 
 Port the emitter and the toolchain driver. A small builder that takes typed values
 writes each instruction, where some 540 `sbprint` calls with positional formats do
-now. The text stays the same, but for one change that is made in the Odin emitter first: number
-the values and texts in the finished module, as [types](#0-groundwork) are, so that what is cut out of it leaves no gap to count.
+now. The text stays the same.
+
+The one change that this needed is made in the Odin emitter: what is written and then cut out of the
+module leaves no trace in it. Constants get their numbers in the finished text, as [types](#0-groundwork)
+do, values and labels count within their function, and thunks, constants, and the declarations of intrinsics stand in
+the order in which the module first names them. Numbers alone were not enough, as the order of writing showed too.
+So an emitter may write functions in any order, and what it writes for nothing does not matter. It costs no
+measurable time, and the IR of a program of 64,000 lines is 14% smaller.
 
 For the first self-build, stage 0 is the Odin `lokec` from the same checkout.
 It builds stage 1, and stage 1 builds stage 2. Use the checkout's libraries and
