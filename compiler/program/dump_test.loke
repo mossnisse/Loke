@@ -1,0 +1,20 @@
+package program;
+
+import "core:strings";
+
+// A package is written after those it imports, which declare what it names instances of.
+@(test)
+an_instance_is_listed_where_its_type_is_declared :: proc() {
+	made := empty();
+	before, after := made.add_package({key = "a"}), made.add_package({key = "b"});
+	name := made.names.intern("Tag");
+	template := made.add_symbol({name = name, package = before, meaning = .template});
+	instance := made.instance_type(.Struct, template, []Type_Id{INT}).type;
+	field := made.add_symbol({name = name, meaning = .field({U8, 0, false})});
+	made.settle_members(instance, []Symbol_Id{field});
+	use := made.add_symbol({name = name, package = after, meaning = .variable(instance)});
+	made.packages[int(before)].declared.append(template);
+	made.packages[int(after)].declared.append(use);
+	text := dump(&made);
+	assert(strings.contains(text, "generic a:Tag\n  type instance:a:Tag:t{predeclared:int} struct size=1 align=1 Tag@0:u8\npackage"), "the dump is:", text);
+}

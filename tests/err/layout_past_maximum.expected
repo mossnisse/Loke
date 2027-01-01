@@ -16,3 +16,12 @@ the layout of `[9223372036854775807]u32` exceeds the maximum
 L0364
 @16:1
 the layout of `[9223372036854775807]i32` exceeds the maximum
+L0364
+@27:1
+the layout of `Filled` exceeds the maximum
+L0364
+@30:1
+the layout of `Pair([9223372036854775807]u8)` exceeds the maximum
+L0364
+@31:1
+the layout of `(a: [9223372036854775807]u8, b: [9223372036854775807]u8)` exceeds the maximum

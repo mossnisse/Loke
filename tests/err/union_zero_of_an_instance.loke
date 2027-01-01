@@ -1,0 +1,9 @@
+// design.md "Zero values and @(zero=)": what the designated payload of a generic union is
+// comes with the instance, which the report names.
+package main;
+
+@(zero=a) First :: union($T: type) { a: T, b }
+fine :: proc(x: First(int)) {}
+of_pointer :: proc(x: First(^int)) {}
+
+main :: proc() {}

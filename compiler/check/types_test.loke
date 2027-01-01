@@ -1,0 +1,51 @@
+package check;
+
+import "../program";
+import "../source";
+
+Settled :: struct { program, answer: string }
+
+HOLDS_ITSELF :: "a type that holds itself";
+
+// What a type turns out to be only once all its parts are there, each of which once ended this compiler
+// or had a wrong answer.
+@(test)
+what_is_asked_later_is_of_types_that_are_there :: proc() {
+	cases := []Settled{
+		// Only the candidate that is not chosen names an instance of `Maybe`.
+		{`@(zero=some) Maybe :: union($T: type) { some: T, none }
+g :: proc(x: $T, y: Maybe(T)) {}
+h :: proc(x: int) {}
+f :: proc{g, h}
+call :: proc() { f(1); }`, ""},
+		{"@(zero=a) U :: union { a: U, b }", HOLDS_ITSELF},
+		{"@(zero=a) U :: union { a: U, b } @(zero=a) V :: union { a: [2]U, b } f :: proc() { v: V; u: [2]U; }", HOLDS_ITSELF},
+		{"G :: struct($T: type) { a: G(T) } f :: proc(x: G(int)) {}", HOLDS_ITSELF},
+		{"@(zero=a) U :: union { a: ^int, b }", "L0423"},
+		{"@(zero=a) U :: union { a: []U, b }", ""},
+		{"@(zero=a) G :: union($T: type) { a: T, b } f :: proc(x: G(^int)) {}", INSTANCE_ERROR},
+		{"Uninit :: struct($T: type) { value: T } @(zero=a) U :: union { a: Uninit(^int), b }", ""},
+		{"Uninit :: struct($T: type) { value: T } M :: struct { m: ^map[Uninit(int)]int }", "a map with such a key"},
+	};
+	foreach (one in cases) {
+		said := answer(source.say(one.program, "\nmain :: proc() {}"));
+		assert(said == one.answer, "not as expected:", one.program, "is answered by", said);
+	}
+}
+
+@(test)
+a_type_past_the_maximum_is_not_ported :: proc() {
+	most :: "[9223372036854775807]u8";
+	foreach (text in []string{
+		source.say("S :: struct { a: ", most, ", b: u8 }"),
+		source.say("S :: struct { a: ", most, ", b: u8 } T :: struct { a, b: S }"),
+		source.say("U :: union { a: ", most, ", b } T :: struct { a: [2]U }"),
+		source.say("@(align=16) S :: struct { a: ", most, " }"),
+		source.say("G :: struct($T: type) { a, b: T } f :: proc(x: G(", most, ")) {}"),
+		source.say("f :: proc(x: (a, b: ", most, ")) {}"),
+	}) {
+		said := answer(source.say(text, "\nmain :: proc() {}"));
+		assert(said == TOO_LARGE, "not as expected:", text, "is answered by", said);
+	}
+	assert(answer(source.say("S :: struct { a: ", most, " } f :: proc(s: ^S) {} main :: proc() {}")) == "");
+}

@@ -785,8 +785,8 @@ prevent the compile-time call (`L0344`) even though that branch never runs.
 
 #### Steps 1 and 2
 
-Built, and compared on Windows. Over the corpus of 6,023 cases nothing differs. 183 of its 2,741 runs of
-`check` are answered completely, and 72,286 of the 983,708 entries of the checked dumps have a mark.
+Built, and compared on Windows. Over the corpus of 6,035 cases nothing differs. 183 of its 2,745 runs of
+`check` are answered completely, and 71,934 of the 984,445 entries of the checked dumps have a mark.
 
 - **A mark is of a declaration, a body, or a package.** Each is settled as a unit. Where that needs
   something not ported, its reports are withdrawn, and what depends on it gets a mark as well, so nothing is
@@ -802,6 +802,15 @@ Built, and compared on Windows. Over the corpus of 6,023 cases nothing differs. 
 - **Where the order of declarations decided what `lokec` says, `lokec` was changed.** An error in a declaration
   settled on demand counted as one of its user. Such an error is now `elsewhere` (`Diagnostic` in
   [source.odin](../src/source.odin)).
+- **What can only be asked later has one list.** Whether the zero of a union has one, or a parameter borrows,
+  is asked once every type is there. A trial took back two such lists and missed a third, which a review
+  found to stop the compiler. So there is one list (`Later` in
+  [check.loke](../compiler/check/check.loke)), and a trial takes that back.
+- **A fact of a type is kept when it is completed, and not searched for.** What holds one type many times over
+  was walked once for each way to it. `complete` in [types.loke](../compiler/program/types.loke) makes each
+  fact of those of the parts, so a question costs one look.
+- **A list that is open hides what it lacks.** The dump did not list an instance that only a later package
+  names, and the mark of an open list let that pass. What the dump makes has unit tests for that reason.
 - **The corpus says little of step 1,** as it has few options, manifests, and roots in a collection. A review
   found by hand that a `-define` outside ASCII stopped the compiler, that `build_config` took arguments
   that it may not have, and that an import without an alias did not hide a build constant.

@@ -86,6 +86,8 @@ impl Checker {
 		_ = program.listed(inout self.here.body.elements, []program.Element{{value = node}});
 		_ = program.listed(inout self.here.body.orders, []u32{0});
 		self.mention({}, record.type, length);
+		self.ask_later(.borrows(record.type), {});
+		self.incomplete.append(record.type);
 		_ = self.refuse({}, "L0310", "only tried");
 
 		// Every table has to grow, or its rollback is not tested. What has a key is there
@@ -111,6 +113,7 @@ impl Checker {
 		assert(self.program.mark() == other.program.mark());
 		assert(self.here.body.mark() == other.here.body.mark());
 		assert(!self.here.failed && self.trials == 0 && self.demands.len() == 0);
+		assert(self.later.len() == other.later.len() && self.incomplete.len() == other.incomplete.len());
 		assert(self.lacking == program.Name_Id(0) && self.reports.entries.len() == other.reports.entries.len());
 		assert(program.dump(&self.program) == program.dump(&other.program));
 		// The keys are gone with what they found.
@@ -245,9 +248,15 @@ chain :: proc(length: int) -> string {
 }
 
 // Whether something in the program `text` is not ported.
-is_lacking :: proc(text: string) -> bool {
+is_lacking :: proc(text: string) -> bool { return answer(text) != ""; }
+
+// What is not ported of the program `text`, or the code of its first error, or nothing. It has the
+// declarations of `base:runtime` itself that it needs.
+answer :: proc(text: string) -> string {
 	files := fixture(source.say("package main;\n", text));
+	files.program.runtime = HOME;
 	reports := source.Diagnostics{};
 	check_program(&files.sources, files.trees[:], inout files.program, inout reports);
-	return reports.missing != .none;
+	if (case .some(missing) = reports.missing) { return missing.message; }
+	return reports.entries[0].code if reports.failed() else "";
 }

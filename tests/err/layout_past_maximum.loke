@@ -22,3 +22,10 @@ pick :: proc{gen, plain};
 main :: proc() {
 	fmt.println(pick(1));
 }
+
+// Records and unions whose parts are each within the maximum, alone and in another.
+Filled :: struct { a: [0x7fffffffffffffff]u8, b: u8 }
+Twice :: struct { a, b: Filled }
+Pair :: struct($T: type) { a, b: T }
+of_pair :: proc(x: Pair([0x7fffffffffffffff]u8)) {}
+of_record :: proc(x: (a, b: [0x7fffffffffffffff]u8)) {}

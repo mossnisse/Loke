@@ -1,0 +1,11 @@
+// A union that holds itself has no payload to ask for a zero, and neither has one that
+// holds that, or an instance.
+package main;
+
+@(zero=a) Loop :: union { a: Loop, b }
+@(zero=a) Around :: union { a: [2]Loop, b }
+
+Chain :: struct($T: type) { next: Chain(T) }
+of_chain :: proc(x: Chain(int)) {}
+
+main :: proc() {}

@@ -1,0 +1,63 @@
+// What is known of a type once its parts are: that it has a zero value, and that a
+// map may have it as a key. Neither takes longer where many parts are one type, and
+// nothing of a type stays that only a candidate that is not chosen names.
+package main;
+
+import "core:fmt";
+
+// design.md "Uninitialized capacity": the storage holds no value, so it has a zero.
+@(zero=a) Room :: union { a: Uninit(^int), b }
+
+// There are 2^32 ways from the last of these to the first, which has no bytes.
+S00 :: struct { x: [0]u8 }
+S01 :: struct { a, b: S00 }
+S02 :: struct { a, b: S01 }
+S03 :: struct { a, b: S02 }
+S04 :: struct { a, b: S03 }
+S05 :: struct { a, b: S04 }
+S06 :: struct { a, b: S05 }
+S07 :: struct { a, b: S06 }
+S08 :: struct { a, b: S07 }
+S09 :: struct { a, b: S08 }
+S10 :: struct { a, b: S09 }
+S11 :: struct { a, b: S10 }
+S12 :: struct { a, b: S11 }
+S13 :: struct { a, b: S12 }
+S14 :: struct { a, b: S13 }
+S15 :: struct { a, b: S14 }
+S16 :: struct { a, b: S15 }
+S17 :: struct { a, b: S16 }
+S18 :: struct { a, b: S17 }
+S19 :: struct { a, b: S18 }
+S20 :: struct { a, b: S19 }
+S21 :: struct { a, b: S20 }
+S22 :: struct { a, b: S21 }
+S23 :: struct { a, b: S22 }
+S24 :: struct { a, b: S23 }
+S25 :: struct { a, b: S24 }
+S26 :: struct { a, b: S25 }
+S27 :: struct { a, b: S26 }
+S28 :: struct { a, b: S27 }
+S29 :: struct { a, b: S28 }
+S30 :: struct { a, b: S29 }
+S31 :: struct { a, b: S30 }
+S32 :: struct { a, b: S31 }
+Keyed :: struct { counts: ^map[S32]int }
+@(zero=a) Shared_Parts :: union { a: S32, b }
+
+// The candidate that needs a `y` makes a `Maybe(int)`, whose zero is then nobody's.
+@(zero=none) Maybe :: union($T: type) { none, some: T }
+@(zero=a) Either :: union($T: type) { a: T, b: T }
+with_maybe :: proc(x: $T, y: Maybe(T)) -> int { return 1; }
+with_either :: proc(x: $T, y: Either(T)) -> int { return 2; }
+alone :: proc(x: int) -> int { return 3; }
+chosen :: proc{with_maybe, with_either, alone}
+
+// Nothing else here names this instance.
+unused :: proc(x: Option(i16)) {}
+
+main :: proc() {
+	room: Room;
+	parts: Shared_Parts;
+	fmt.println(chosen(1), size_of(room), size_of(parts));
+}

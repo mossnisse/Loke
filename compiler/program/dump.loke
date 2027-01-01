@@ -22,9 +22,23 @@ dump :: proc(program: ^Program) -> string {
 	dump := Dump{program = program, keys = {program = program}, partial = program.first_gap(.All) != .none};
 	dump.named.resize(program.types.len());
 	if (program.unloaded != Name_Id(0)) { dump.out.append(source.say("unported packages\t", program.names.text(program.unloaded), "\n")); }
-	foreach (id in program.order()) { dump.package(id); }
+	// Anything may name an instance of a type that a package before it declares, so the text of all
+	// is made before any is written.
+	order := program.order();
+	texts: [dynamic]Package_Text = {};
+	foreach (id in order) { texts.append(dump.package(id)); }
+	instances := dump.instances();
+	foreach (id, at in order.indexed()) { dump.write(id, &texts[at], instances[:]); }
 	return dump.out.finish();
 }
+
+/// The line of an instance of what `template` declares.
+@(private)
+Instance :: struct { template: Symbol_Id, text: string }
+
+/// What a package declares, in source order, and the bodies there.
+@(private)
+Package_Text :: struct { declarations, bodies: [dynamic]string }
 
 /// `at` is its place among those written, which tells lines about one span apart.
 @(private)
@@ -35,9 +49,8 @@ Dump :: struct {
 	program:   ^Program,
 	keys:      Keys,
 	out:       strings.String_Builder,
-	/// The records that a declaration or a body names, each once, and by type whether it
-	/// is one of them or says so where it is declared.
-	instances: [dynamic]Type_Id,
+	/// The instances of types that something names, each once, and by type whether it was named.
+	applied:   [dynamic]Type_Id,
 	named:     [dynamic]bool,
 	/// Something has a mark.
 	partial:   bool,
@@ -50,12 +63,7 @@ Dump :: struct {
 Around :: struct { to: Type_Id, copied: bool }
 
 impl Dump {
-	package :: proc(self: inout, id: Package_Id) {
-		known := self.program.package(id);
-		self.out.append(source.say("package ", self.program.names.text(known.name), " ", syntax.quoted(known.key), "\n"));
-		if (known.unported != Name_Id(0)) { self.out.append(source.say("unported checks\t", self.program.names.text(known.unported), "\n")); }
-
-		// A body names more instances, so it is written before the declarations.
+	package :: proc(self: inout, id: Package_Id) -> Package_Text {
 		bodies: [dynamic](span: source.Span, text: string) = {};
 		// The values of several names are one body, which is the first one's.
 		together: map[source.Span][dynamic]int = {};
@@ -77,29 +85,42 @@ impl Dump {
 		slice.sort_by(bodies[mut :], proc(a, b: (span: source.Span, text: string)) -> bool {
 			return a.span.file < b.span.file if a.span.file != b.span.file else a.span.lo < b.span.lo if a.span.lo != b.span.lo else a.text < b.text;
 		});
-		declarations: [dynamic]string = {};
-		foreach (symbol in known.declared) { declarations.append(self.declaration(symbol)); }
-		instances: [dynamic](template: Symbol_Id, text: string) = {};
-		foreach (symbol, at in self.program.symbols.indexed()) {
-			if (case .applied(made) = symbol.place) { instances.append({made.template, self.declaration(Symbol_Id(at))}); }
-		}
-		// Writing one instance may name another.
-		for (at := 0; at < self.instances.len(); at += 1) {
-			named := self.program.nominal(self.instances[at]) or_else continue;
-			// One without its fields is among those that are not ported.
-			if (named.unported == Name_Id(0)) { instances.append({named.template, self.nominal(self.instances[at])}); }
-		}
+		text := Package_Text{};
+		foreach (body in bodies) { text.bodies.append(body.text); }
+		foreach (symbol in self.program.package(id).declared) { text.declarations.append(self.declaration(symbol)); }
+		return text;
+	}
 
+	// All instances, by what they are of and then by their text, once everything else is named.
+	instances :: proc(self: inout) -> [dynamic]Instance {
+		made: [dynamic]Instance = {};
+		foreach (symbol, at in self.program.symbols.indexed()) {
+			if (case .applied(known) = symbol.place) { made.append({known.template, self.declaration(Symbol_Id(at))}); }
+		}
+		// The text of one may name another.
+		for (at := 0; at < self.applied.len(); at += 1) {
+			known := self.program.nominal(self.applied[at]) or_else continue;
+			// One without its fields is among those that are not ported.
+			if (known.unported == Name_Id(0)) { made.append({known.template, self.nominal(self.applied[at])}); }
+		}
+		slice.sort_by(made[mut :], proc(a, b: Instance) -> bool {
+			return u32(a.template) < u32(b.template) if a.template != b.template else a.text < b.text;
+		});
+		return made;
+	}
+
+	write :: proc(self: inout, id: Package_Id, text: ^Package_Text, instances: []Instance) {
+		known := self.program.package(id);
+		self.out.append(source.say("package ", self.program.names.text(known.name), " ", syntax.quoted(known.key), "\n"));
+		if (known.unported != Name_Id(0)) { self.out.append(source.say("unported checks\t", self.program.names.text(known.unported), "\n")); }
 		foreach (symbol, at in known.declared.indexed()) {
-			self.out.append(declarations[at]);
-			own: [dynamic]string_view = {};
-			foreach (instance in instances) { if (instance.template == symbol) { own.append(instance.text); } }
-			slice.sort(own[mut :]);
-			foreach (text in own) { self.out.append(source.say("  ", text)); }
-			if (self.partial && self.program.symbol(symbol).meaning == .template) { self.out.append("  unported instances\n"); }
+			self.out.append(text.declarations[at]);
+			if (self.program.symbol(symbol).meaning != .template) { continue; }
+			foreach (instance in instances) { if (instance.template == symbol) { self.out.append(source.say("  ", instance.text)); } }
+			if (self.partial) { self.out.append("  unported instances\n"); }
 		}
 		if (self.partial) { self.out.append("  unported instances\n"); }
-		foreach (body in bodies) { self.out.append(body.text); }
+		foreach (body in text.bodies) { self.out.append(body); }
 		if (self.partial) { self.out.append("unported bodies\n"); }
 	}
 
@@ -190,7 +211,7 @@ impl Dump {
 			self.name(value);
 		case .struct, .union, .enum, .distinct:
 			known := self.program.nominal(id) or_else return;
-			if (known.template != Symbol_Id(0)) { self.instances.append(id); }
+			if (known.template != Symbol_Id(0)) { self.applied.append(id); }
 			foreach (member in self.program.members(id)) { self.name(self.program.type_of(member)); }
 			self.name(known.element);
 		case .procedure(signature):

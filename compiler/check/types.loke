@@ -24,6 +24,9 @@ UNORDERED :: "which of the errors in a type `lokec` says";
 @(private)
 LARGEST_ALIGNMENT :: 16;
 
+@(private)
+TOO_LARGE :: "a type of more bytes than there are";
+
 /// Whether the size of a type is known, will be once what is being settled is, or is not ported.
 @(private)
 Room :: enum { Known, Waits, Lacking }
@@ -111,7 +114,7 @@ impl Checker {
 			if (length == syntax.Expr_Id(0)) { return .err(self.refuse(span, "L0384", "`[?]T` takes its length from a composite literal, so it is not a type on its own")); }
 			count := self.count(length, "an array length", "L0384") or_return;
 			made := self.shaped(span, .array({held, count})) or_return;
-			if (self.program.layout(made).size > program.LARGEST_LAYOUT) { return .err(self.lacks(span, "a type of more bytes than there are")); }
+			if (self.program.layout(made).size > program.LARGEST_LAYOUT) { return .err(self.lacks(span, TOO_LARGE)); }
 			return made;
 		case .map(key, value):
 			found := self.written_type(key);
@@ -121,7 +124,7 @@ impl Checker {
 				if (self.has_reported(reported)) { _ = self.lacks(span, UNORDERED); }
 			}
 			keys, values := found or_return, self.written_type(value) or_return;
-			if (!self.is_key(keys)) { return .err(self.lacks(span, "a map with such a key")); }
+			if (!self.program.is_key(keys)) { return .err(self.lacks(span, "a map with such a key")); }
 			made := self.shaped(span, .map({keys, values})) or_return;
 			if (!self.is_plain_key(keys)) { self.program.leave_map(made, "a value with a map of such keys"); }
 			return made;
@@ -233,32 +236,6 @@ impl Checker {
 		return .err(self.refuse(span, code, source.say(what, " must be a constant integer")));
 	}
 
-	// Whether a map may have keys of the type `id`, as far as that is known (design.md "Maps"). What
-	// has an `==` or a `hash` of its own needs both, and a float has no hash.
-	is_key :: proc(self: ^, id: program.Type_Id) -> bool {
-		switch (self.program.type(id)) {
-		case .basic(basic): return self.is_plain_key(id) || basic.class == .Typeid;
-		case .pointer, .c_pointer: return true;
-		case .array(of, _): return self.is_key(of);
-		case:
-		}
-		known := self.program.nominal(id) or_else return false;
-		if (!known.settled || known.unported != program.Name_Id(0) || known.traits.packed) { return false; }
-		declared := known.template if known.template != program.Symbol_Id(0) else known.symbol;
-		if (self.operated.find(declared) != .none) { return false; }
-		switch (self.program.type(id)) {
-		case .enum:     return true;
-		case .distinct: return self.is_key(known.element);
-		case:
-		}
-		if (self.program.name_of(declared) == "Uninit" && self.program.symbol(declared).package == self.program.runtime) { return false; }
-		foreach (member in self.program.members(id)) {
-			held := self.program.type_of(member);
-			if (held != program.VOID && !self.is_key(held)) { return false; }
-		}
-		return true;
-	}
-
 	// Whether it is known here too how such keys are compared and copied.
 	is_plain_key :: proc(self: ^, id: program.Type_Id) -> bool {
 		switch (self.program.type(id)) {
@@ -267,8 +244,8 @@ impl Checker {
 			case .Bool, .Integer, .Rune, .Raw_Pointer, .String, .String_View: return true;
 			case:                                                             return false;
 			}
-		case .enum(known):     return self.operated.find(known.symbol) == .none;
-		case .distinct(known): return self.operated.find(known.symbol) == .none && self.is_plain_key(known.element);
+		case .enum(known):     return !known.traits.operated;
+		case .distinct(known): return !known.traits.operated && self.is_plain_key(known.element);
 		case:                  return false;
 		}
 	}
@@ -521,16 +498,33 @@ impl Checker {
 			return;
 		}
 		if (definition.conditions.count > 0) { self.leave_unchecked("a `where` clause"); }
-		// Settled before its members, which may name it.
-		made := self.program.declared_type(form, id);
-		self.program.settle(id, .type(made));
+		made := self.declared_type(form, id);
 		self.here.body = program.new_body(id, self.program.symbol(id).span);
-		if (self.hooked.find(id) != .none) { self.program.leave_lifecycle(made, HOOKED); }
 		self.forming += 1;
 		outcome := self.settle_members(made, form, definition);
 		self.finish_forming();
 		return outcome;
 	}
+
+	// The type that the declaration `id` makes, which is settled before its members, as they may name it.
+	@(private)
+	declared_type :: proc(self: inout, form: program.Form_Of_Type, id: program.Symbol_Id) -> program.Type_Id {
+		made := self.program.declared_type(form, id);
+		self.program.settle(id, .type(made));
+		self.note_impls(made, id);
+		return made;
+	}
+
+	// Notes what the `impl` blocks of `declared`, which the type `made` is of, may give it.
+	@(private)
+	note_impls :: proc(self: inout, made: program.Type_Id, declared: program.Symbol_Id) {
+		if (self.hooked.find(declared) != .none) { self.program.leave_lifecycle(made, HOOKED); }
+		if (self.operated.find(declared) != .none) { self.program.note_traits(made, {operated = true}); }
+	}
+
+	// What is known already of what the declaration of `owner` says.
+	@(private)
+	traits_of :: proc(self: ^, owner: program.Type_Id) -> program.Traits { return (self.program.nominal(owner) or_else {}).traits; }
 
 	// Gives a record or a union its members, with the names in reach that `here` has.
 	settle_members :: proc(self: inout, owner: program.Type_Id, form: program.Form_Of_Type, definition: syntax.Definition) -> Status(Refused) {
@@ -621,7 +615,23 @@ impl Checker {
 	// Completes the type `id`, whose members are there, now or where one `waits` after that.
 	@(private)
 	complete :: proc(self: inout, id: program.Type_Id, waits: bool) {
-		if (waits) { self.incomplete.append(id); } else { self.program.complete(id); }
+		if (waits) { self.incomplete.append(id); } else { self.finish(id); }
+	}
+
+	@(private)
+	finish :: proc(self: inout, id: program.Type_Id) {
+		self.program.complete(id);
+		if (self.program.layout(id).size <= program.LARGEST_LAYOUT) { return; }
+		reason := self.program.names.intern(TOO_LARGE);
+		self.leave_members(id, reason);
+	}
+
+	// Says why the type `id` has no members. That of one that no declaration shows is of the package here.
+	@(private)
+	leave_members :: proc(self: inout, id: program.Type_Id, why: program.Name_Id) {
+		self.program.leave_members(id, why);
+		known := self.program.nominal(id) or_else return;
+		if (known.symbol == program.Symbol_Id(0) || known.template != program.Symbol_Id(0)) { self.leave_package(why); }
 	}
 
 	// Completes the type `id`, or says why one of its members has none to have, unless one waits.
@@ -634,11 +644,11 @@ impl Checker {
 			case .Waits:   waits = true;
 			case .Lacking:
 				why := (self.program.nominal(self.element_of(held)) or_else {}).unported;
-				self.program.leave_members(id, why);
+				self.leave_members(id, why);
 				return true;
 			}
 		}
-		if (!waits) { self.program.complete(id); }
+		if (!waits) { self.finish(id); }
 		return !waits;
 	}
 
@@ -657,7 +667,7 @@ impl Checker {
 			waiting = move(left);
 		}
 		reason := self.program.names.intern("a type that holds itself");
-		foreach (id in waiting) { self.program.leave_members(id, reason); }
+		foreach (id in waiting) { self.leave_members(id, reason); }
 		self.program.complete_all();
 	}
 
@@ -666,9 +676,9 @@ impl Checker {
 		attributes := self.attributes_of(owner);
 		if (attributes.count == 0) { return; }
 		tree := self.tree();
-		traits := program.Traits{
-			packed = tree.has_attribute(self.sources, attributes, "packed"), required = tree.has_attribute(self.sources, attributes, "require_results"),
-		};
+		traits := self.traits_of(owner);
+		traits.packed = tree.has_attribute(self.sources, attributes, "packed");
+		traits.required = tree.has_attribute(self.sources, attributes, "require_results");
 		if (tree.has_attribute(self.sources, attributes, "move_only")) { self.program.leave_lifecycle(owner, "a type that is only moved"); }
 		if (tree.has_attribute(self.sources, attributes, "fieldwise_copy")) { self.leave_unchecked("whether a record may be copied field by field"); }
 		if (tree.has_attribute(self.sources, attributes, "thread_affine") || tree.has_attribute(self.sources, attributes, "wakes_on_drop")) {
@@ -706,15 +716,15 @@ impl Checker {
 			if (index != 0) {
 				_ = self.refuse(span, "L0423", source.say("`@(zero=", self.program.names.text(variants[index].name), ")` must name the first variant, so the zero value stays all-zero"));
 			} else {
-				traits := (self.program.nominal(owner) or_else return).traits;
+				traits := self.traits_of(owner);
 				traits.zero = true;
 				self.program.note_traits(owner, traits);
-				self.zeros.append({owner, span});
+				self.ask_later(.zero_of(owner), span);
 			}
 		}
 		if (case .some(index) = self.designated(attributes, "failure", variants)) {
 			if (variants.len() == 2) {
-				traits := (self.program.nominal(owner) or_else return).traits;
+				traits := self.traits_of(owner);
 				traits.failure = .some(u32(index));
 				self.program.note_traits(owner, traits);
 			} else {
@@ -739,29 +749,32 @@ impl Checker {
 		return .none;
 	}
 
-	// Asked once every record has its fields, as the zero of a union may be of one that holds it.
-	check_zeros :: proc(self: inout) {
-		foreach (one in exchange(inout self.zeros, {})) {
-			variant := self.program.members(one.of)[0];
-			held := self.program.type_of(variant);
-			if (self.program.gap_in(held) != program.Name_Id(0)) { self.leave_unchecked("the zero of a union"); }
-			if (self.program.has_zero(held)) { continue; }
-			_ = self.refuse(one.span, "L0423", source.say(
-				"`@(zero=", self.program.name_of(variant), ")` needs an all-zero payload, and `", self.program.type_name(held), "` has no zero value",
-			));
+	// Asks whether the variant that the union `of` says is its zero has one itself.
+	check_zero :: proc(self: inout, of: program.Type_Id, span: source.Span) {
+		known := self.program.nominal(of) or_else return;
+		// Where it has no members there is a mark.
+		if (known.unported != program.Name_Id(0) || self.program.has_zero(of)) { return; }
+		if (known.template != program.Symbol_Id(0)) {
+			self.leave_unchecked(INSTANCE_ERROR);
+			return;
 		}
+		variant := self.program.members(of)[0];
+		_ = self.refuse(span, "L0423", source.say(
+			"`@(zero=", self.program.name_of(variant), ")` needs an all-zero payload, and `", self.program.type_name(self.program.type_of(variant)), "` has no zero value",
+		));
 	}
 
 	// ------------------------------------------------- enums and others --
 
 	// design.md "Enumerations".
 	settle_enum :: proc(self: inout, id: program.Symbol_Id, span: source.Span, backing: syntax.Expr_Id, written: syntax.Range) -> Status(Refused) {
-		made := self.program.declared_type(.Enum, id);
-		self.program.settle(id, .type(made));
+		made := self.declared_type(.Enum, id);
 		self.here.body = program.new_body(id, self.tree().stmt_span(self.sites[id].statement));
 		holds := program.INT;
 		if (backing != syntax.Expr_Id(0)) {
-			self.program.note_traits(made, {backed = true});
+			traits := self.traits_of(made);
+			traits.backed = true;
+			self.program.note_traits(made, traits);
 			holds = self.type_of_declaration(backing) or_return;
 			if (!self.program.is_class(self.program.underlying(holds), .Integer)) {
 				_ = self.refuse(self.tree().expr_span(backing), "L0380", "an enum's backing type must be an integer type");
@@ -829,10 +842,8 @@ impl Checker {
 	}
 
 	settle_distinct :: proc(self: inout, id: program.Symbol_Id, span: source.Span, of: syntax.Expr_Id) -> Status(Refused) {
-		made := self.program.declared_type(.Distinct, id);
-		self.program.settle(id, .type(made));
+		made := self.declared_type(.Distinct, id);
 		self.here.body = program.new_body(id, self.tree().stmt_span(self.sites[id].statement));
-		if (self.hooked.find(id) != .none) { self.program.leave_lifecycle(made, HOOKED); }
 		self.forming += 1;
 		held := self.wrapped(span, of);
 		if (case .ok(element) = held) { self.wrap_element(made, element); }
@@ -1018,7 +1029,7 @@ impl Checker {
 		if (case .some(declared) = self.site(template)) {
 			self.program.symbols[int(of)].span = self.trees[int(declared.tree)].stmt_span(declared.statement);
 		}
-		if (self.hooked.find(template) != .none) { self.program.leave_lifecycle(made.type, HOOKED); }
+		self.note_impls(made.type, template);
 		self.instances += 1;
 		self.move_to(template);
 		self.bind_types(names[:], arguments);
@@ -1031,10 +1042,7 @@ impl Checker {
 		lacked := self.end_unit(unit);
 		_ = self.settling.pop();
 		self.move_back();
-		if (lacked != program.Name_Id(0)) {
-			self.program.leave_members(made.type, lacked);
-			self.leave_package(lacked);
-		}
+		if (lacked != program.Name_Id(0)) { self.leave_members(made.type, lacked); }
 		self.finish_forming();
 		if (lacked != program.Name_Id(0)) { return made.type; }
 		outcome or_return;

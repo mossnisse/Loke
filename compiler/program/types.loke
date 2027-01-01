@@ -62,8 +62,8 @@ Nominal :: struct {
 	unhandled: Name_Id,
 	traits:    Traits,
 	layout:    Layout,
-	/// See `is_managed`, `clone_may_allocate`, and `carries_borrow`.
-	managed, allocates, borrows: bool,
+	/// See `is_managed`, `clone_may_allocate`, `carries_borrow`, `has_zero`, and `is_key`.
+	managed, allocates, borrows, zeroed, keyed: bool,
 }
 
 /// What the declaration of a type says beside its members, mostly by attributes.
@@ -79,6 +79,8 @@ Traits :: struct {
 	required: bool,
 	/// An enum says which integers hold it.
 	backed:   bool,
+	/// An `impl` block may give it an `==` or a `hash`.
+	operated: bool,
 }
 
 /// `contract` is the procedure whose result the type says more of (design.md "Procedure result
@@ -276,11 +278,14 @@ impl Program {
 		settled.settled = true;
 		self.replace(id, settled);
 		settled.layout = self.layout_of_members(id);
+		settled.zeroed = self.may_be_zeros(id);
+		settled.keyed = !settled.traits.operated && !settled.traits.packed && !self.is_uninit(id);
 		waits := false;
 		foreach (held in self.parts(id)) {
 			settled.managed = settled.managed || self.is_managed(held);
 			settled.allocates = settled.allocates || self.clone_may_allocate(held);
 			settled.borrows = settled.borrows || self.carries_borrow(held);
+			settled.keyed = settled.keyed && (held == VOID || self.is_key(held));
 			if (settled.unhandled == Name_Id(0)) { settled.unhandled = self.gap_in(held); }
 			waits = waits || self.waits(held);
 		}
@@ -297,8 +302,10 @@ impl Program {
 	/// a list of its values, but what can be done with a value of such a one is not known either.
 	leave_members :: proc(self: inout, id: Type_Id, why: Name_Id) {
 		known := self.nominal(id) or_else return;
-		// Nothing that walks through what it holds comes back to it.
-		known.unported, known.members, known.element = why, {}, Type_Id(0);
+		known.unported = why;
+		// Nothing that walks through what it holds comes back to it. Nothing does to an anonymous one
+		// but through a type with a name, and its members are its key.
+		if (known.symbol != Symbol_Id(0)) { known.members, known.element = {}, Type_Id(0); }
 		self.replace(id, known);
 	}
 
@@ -508,7 +515,23 @@ impl Program {
 	has_zero :: proc(self: ^, id: Type_Id) -> bool {
 		switch (self.type(id)) {
 		case .pointer, .dyn, .procedure, .missing, .box, .interface: return false;
+		case .struct(known):   return known.zeroed;
+		case .union(known):    return known.zeroed;
+		case .enum(known):     return known.zeroed;
+		case .distinct(known): return known.zeroed;
+		case .array(of, count): return count == 0 || self.has_zero(of);
+		case .basic(basic): return basic.class != .Cstring_View;
+		case .map, .slice, .dynamic_array, .c_pointer, .simd: return true;
+		}
+	}
+
+	// Whether all that the type `id` is made of has a zero, which is complete.
+	@(private)
+	may_be_zeros :: proc(self: ^, id: Type_Id) -> bool {
+		switch (self.type(id)) {
 		case .struct:
+			// Its storage holds no value (design.md "Uninitialized capacity").
+			if (self.is_uninit(id)) { return true; }
 			foreach (field in self.fields(id)) {
 				known := self.symbol(field).meaning.as(.field) or_else continue;
 				if (known.required || !self.has_zero(known.type)) { return false; }
@@ -522,21 +545,49 @@ impl Program {
 			}
 			return false;
 		case .distinct(known): return self.has_zero(known.element);
-		case .array(of, count): return count == 0 || self.has_zero(of);
-		case .basic(basic): return basic.class != .Cstring_View;
-		case .map, .slice, .dynamic_array, .c_pointer, .simd: return true;
+		case: return false;
 		}
+	}
+
+	/// Whether a map may have keys of the type `id`, as far as that is known (design.md "Maps"). What
+	/// has an `==` or a `hash` of its own needs both, and a float has no hash.
+	is_key :: proc(self: ^, id: Type_Id) -> bool {
+		switch (self.type(id)) {
+		case .basic(basic):
+			switch (basic.class) {
+			case .Bool, .Integer, .Rune, .Raw_Pointer, .String, .String_View, .Typeid: return true;
+			case:                                                                      return false;
+			}
+		case .pointer, .c_pointer: return true;
+		case .array(of, _):    return self.is_key(of);
+		case .struct(known):   return known.keyed;
+		case .union(known):    return known.keyed;
+		case .enum(known):     return known.keyed;
+		case .distinct(known): return known.keyed;
+		case:                  return false;
+		}
+	}
+
+	// Whether `id` is an `Uninit(T)`.
+	@(private)
+	is_uninit :: proc(self: ^, id: Type_Id) -> bool { return self.is_runtime_record(id, "Uninit"); }
+
+	// Whether `id` is an instance of the generic record that `base:runtime` has by this name.
+	@(private)
+	is_runtime_record :: proc(self: ^, id: Type_Id, name: string_view) -> bool {
+		known := self.type(id).as(.struct) or_else return false;
+		return known.template != Symbol_Id(0) && known.template == self.of_runtime(name);
 	}
 
 	/// Whether every value begins with an address that is not null, so that a union can tell its
 	/// other variant by that (design.md "Representation").
 	@(private)
 	is_non_null :: proc(self: ^, id: Type_Id) -> bool {
-		switch (self.type(self.underlying(id))) {
+		own := self.underlying(id);
+		switch (self.type(own)) {
 		case .pointer, .procedure, .dyn, .box: return true;
 		case .basic(basic): return basic.class == .Cstring_View;
-		case .struct(known): return known.template != Symbol_Id(0) && known.template == self.of_runtime("Shared");
-		case: return false;
+		case: return self.is_runtime_record(own, "Shared");
 		}
 	}
 
@@ -805,7 +856,7 @@ impl Layout {
 	/// Puts `part` after what is there and answers where it begins.
 	add :: proc(self: inout, part: Layout) -> u64 {
 		offset := align_up(self.size, part.align);
-		self.size = math.min(offset + part.size, LARGEST_LAYOUT + 1);
+		self.size = offset + part.size if offset <= LARGEST_LAYOUT && part.size <= LARGEST_LAYOUT - offset else LARGEST_LAYOUT + 1;
 		if (part.align > self.align) { self.align = part.align; }
 		return offset;
 	}

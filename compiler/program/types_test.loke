@@ -48,3 +48,37 @@ records_that_lead_to_each_other_have_what_either_has :: proc() {
 		foreach (one in []Type_Id{views, others, of_views, of_others}) { assert(made.carries_borrow(one) && made.is_managed(one)); }
 	}
 }
+
+// Two records that are each past the maximum are past what a `u64` counts together.
+@(test)
+a_record_past_the_maximum_stays_so_in_another :: proc() {
+	made := empty();
+	most := made.shaped(.array({U8, LARGEST_LAYOUT}));
+	held := most;
+	foreach (round in 0 ..< 3) {
+		fields := []Symbol_Id{made.add_symbol({meaning = .field({held, 0, false})}), made.add_symbol({meaning = .field({held, 1, false})})};
+		record := made.declared_type(.Struct, Symbol_Id(0));
+		made.settle_members(record, fields[:1]);
+		assert(made.layout(record).size == (LARGEST_LAYOUT if round == 0 else LARGEST_LAYOUT + 1));
+		made.settle_members(record, fields[:]);
+		assert(made.layout(record) == Layout{LARGEST_LAYOUT + 1, 1});
+		held = record;
+	}
+}
+
+// Each record holds the last twice, so there are 2^50 ways to the first.
+@(test)
+what_a_record_may_be_is_known_from_its_fields :: proc() {
+	made := empty();
+	pointer := made.shaped(.pointer({false, INT}));
+	foreach (first in []Type_Id{INT, pointer}) {
+		held := first;
+		foreach (_ in 0 ..< 50) {
+			fields := []Symbol_Id{made.add_symbol({meaning = .field({held, 0, false})}), made.add_symbol({meaning = .field({held, 1, false})})};
+			record := made.declared_type(.Struct, Symbol_Id(0));
+			made.settle_members(record, fields[:]);
+			held = record;
+		}
+		assert(made.is_key(held) && made.has_zero(held) == (first == INT));
+	}
+}

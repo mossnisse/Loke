@@ -1,0 +1,6 @@
+L0364
+@5:1
+`Loop` contains itself by value: Loop -> Loop
+L0364
+@8:1
+`Chain(int)` contains itself by value: Chain(int) -> Chain(int)

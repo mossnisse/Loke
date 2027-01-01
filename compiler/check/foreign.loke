@@ -14,10 +14,6 @@ import "core:strings";
 @(private)
 DAMAGED_BLOCK :: "what a syntax error leaves of a `foreign` block";
 
-/// What C takes or returns at `span`, which is asked about once every record has its fields.
-@(private)
-Foreign_Part :: struct { type: program.Type_Id, what: string, span: source.Span, package: program.Package_Id }
-
 impl Checker {
 	// What is wrong with the foreign imports and blocks of the package `id`.
 	check_foreign :: proc(self: inout, id: program.Package_Id) {
@@ -144,21 +140,16 @@ impl Checker {
 
 	@(private)
 	foreign_part :: proc(self: inout, held: program.Type_Id, what: string, span: source.Span) {
-		if (held == program.Type_Id(0)) { return; }
-		self.foreign_parts.append({held, what, span, self.here.package});
+		if (held != program.Type_Id(0)) { self.ask_later(.foreign_part({held, what}), span); }
 	}
 
-	// Asked once every record has its fields.
-	check_foreign_parts :: proc(self: inout) {
-		foreach (part in exchange(inout self.foreign_parts, {})) {
-			self.here.package = part.package;
-			if (self.program.gap_in(part.type) != program.Name_Id(0)) {
-				self.leave_unchecked("whether C can hold a value of a type");
-				continue;
-			}
-			reason := self.program.unsafe_in_c(part.type) or_else continue;
-			_ = self.refuse(part.span, "L0619", source.say("a foreign ", part.what, " is not ABI-safe: ", reason));
+	check_foreign_part :: proc(self: inout, held: program.Type_Id, what: string, span: source.Span) {
+		if (self.program.gap_in(held) != program.Name_Id(0)) {
+			self.leave_unchecked("whether C can hold a value of a type");
+			return;
 		}
+		reason := self.program.unsafe_in_c(held) or_else return;
+		_ = self.refuse(span, "L0619", source.say("a foreign ", what, " is not ABI-safe: ", reason));
 	}
 
 	// Notes the names that the linker sees of what the package `id` declares.

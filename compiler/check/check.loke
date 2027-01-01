@@ -98,6 +98,17 @@ Local :: struct { name: program.Name_Id, symbol: program.Symbol_Id }
 @(private)
 Unit :: struct { lacking: program.Name_Id, reporting: u32, reported: int }
 
+@(private)
+INSTANCE_ERROR :: "the notes on an error in an instance";
+
+/// What has to be so of a type: that the variant which its union says is its zero has one, that it holds
+/// a borrow, or that C can hold it as the parameter or the result that it is.
+@(private)
+Asked :: union { zero_of: program.Type_Id, borrows: program.Type_Id, foreign_part: (held: program.Type_Id, what: string) }
+
+@(private)
+Later :: struct { asked: Asked, span: source.Span, package: program.Package_Id }
+
 /// Where the checker is: what names mean there, and the body it is in.
 @(private)
 Location :: struct {
@@ -160,11 +171,8 @@ Checker :: struct {
 	hooked:   map[program.Symbol_Id]bool,
 	/// The types whose `==` or `hash` an `impl` block may give.
 	operated: map[program.Symbol_Id]bool,
-	/// The unions that say which variant is their zero, with where they do, and the types that have
-	/// to hold a borrow. Both are asked about once every record has its fields.
-	zeros:    [dynamic](of: program.Type_Id, span: source.Span),
-	borrowers: [dynamic](type: program.Type_Id, span: source.Span, package: program.Package_Id),
-	foreign_parts: [dynamic]Foreign_Part,
+	/// What is asked once every record has its fields.
+	later:    [dynamic]Later,
 	/// Where the procedure types are written that were looked at, which are settled at each use.
 	signed:   map[source.Span]bool,
 	/// The types that hold one that is being settled.
@@ -241,7 +249,7 @@ impl Checker {
 
 	// An error in an instance has notes on what asks for that, which are not ported.
 	only_plain_errors :: proc(self: inout, unit: Unit) {
-		if (self.reports.entries.len() > unit.reported) { _ = self.lacks({}, "the notes on an error in an instance"); }
+		if (self.reports.entries.len() > unit.reported) { _ = self.lacks({}, INSTANCE_ERROR); }
 	}
 
 	// Goes to where the declaration `id` is written, until `move_back`.
@@ -285,9 +293,21 @@ impl Checker {
 		}
 		self.here.package = id;
 		foreach (symbol in declared) { self.note_unmet_defaults(symbol); }
-		self.check_zeros();
-		self.check_borrowers();
-		self.check_foreign_parts();
+		self.answer_later();
+	}
+
+	// Asks `asked` of what is written at `span` here once every record has its fields.
+	ask_later :: proc(self: inout, asked: Asked, span: source.Span) { self.later.append({asked, span, self.here.package}); }
+
+	answer_later :: proc(self: inout) {
+		foreach (one in exchange(inout self.later, {})) {
+			self.here.package = one.package;
+			switch (one.asked) {
+			case .zero_of(owner):           self.check_zero(owner, one.span);
+			case .borrows(held):            self.check_borrower(held, one.span);
+			case .foreign_part(held, what): self.check_foreign_part(held, what, one.span);
+			}
+		}
 	}
 
 	// The program begins in the `main` of the package `id`.

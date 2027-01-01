@@ -262,7 +262,7 @@ impl Checker {
 				if (self.is_shared()) {
 					if (!(self.can_hold(written) or_return)) { return .err(self.lacks(parameter.span, "whether a type that is being settled borrows")); }
 					if (!self.program.carries_borrow(written)) { made.escape = .Result; }
-				} else { self.borrowers.append({written, parameter.span, self.here.package}); }
+				} else { self.ask_later(.borrows(written), parameter.span); }
 			}
 		}
 		crosses := tree.has_attribute(self.sources, parameter.attributes, "cross_thread");
@@ -298,19 +298,16 @@ impl Checker {
 		return false;
 	}
 
-	// Asked once every record has its fields (design.md "`@(escape=<level>)`").
-	check_borrowers :: proc(self: inout) {
-		foreach (one in exchange(inout self.borrowers, {})) {
-			if (self.program.carries_borrow(one.type)) { continue; }
-			self.here.package = one.package;
-			if (self.program.gap_in(one.type) != program.Name_Id(0)) {
-				self.leave_unchecked("whether a parameter borrows");
-				continue;
-			}
-			_ = self.refuse(one.span, "L0648", source.say(
-				"`@(escape=...)` describes what a call may keep of a borrow, and `", self.program.type_name(one.type), "` carries none",
-			));
+	// Asks whether a parameter that says how long it may be kept borrows (design.md "`@(escape=<level>)`").
+	check_borrower :: proc(self: inout, held: program.Type_Id, span: source.Span) {
+		if (self.program.carries_borrow(held)) { return; }
+		if (self.program.gap_in(held) != program.Name_Id(0)) {
+			self.leave_unchecked("whether a parameter borrows");
+			return;
 		}
+		_ = self.refuse(span, "L0648", source.say(
+			"`@(escape=...)` describes what a call may keep of a borrow, and `", self.program.type_name(held), "` carries none",
+		));
 	}
 
 	// What an argument that is left out is, of the type `wanted` where that is written. One that this
