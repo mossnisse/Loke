@@ -2033,9 +2033,21 @@ for now ([Thin slice](self-hosting.md#1-thin-slice)). Such a run is counted as n
 not compared. One that exits 3 without saying so has panicked, and is compared. Where the first compiler accepts the source and `PORTED` in
 [compare.loke](../tests/compare/compare.loke) lists the run, it is a difference: there the
 second may lack only what the first refuses. Any other such run is not given to the first
-at all. A checked dump may end a package's line with `not ported`, and that package is compared
-by its name alone and counted. The driver prints how many runs of each kind are not ported,
-and `the_compiler_in_loke_agrees` holds limits for them.
+at all.
+
+A checked dump is compared in part. In place of each declaration and body that the second
+lacks, it has a mark that ends in the reason, as `unported :name` or `unported body :name`, which
+also says where that is,
+and `perhaps` in place of `unported` where an undecided `when` holds it
+([dump.loke](../compiler/program/dump.loke) writes them, and
+[the driver's](../tests/compare/dump.loke) reads them). Every entry without a mark has to be the
+first's, in its order, and every entry of the first has to be there or have a mark that
+covers it, so that none is missing in silence; the run then exits 3 and ends with
+`not ported in part: `. Which generic instances there are only a dump without any mark says. Of such a
+program each diagnostic the second gives has to be the first's too, in its order, with all that come of
+loading and declaring packages, and where the program's own packages have no mark, it has to give
+all. The driver prints how many runs of each kind are not ported, and how many entries of checked
+dumps, those of a bundled package once; `the_compiler_in_loke_agrees` holds limits for them.
 
 The whole corpus takes one to two minutes for each of the phases `syntax`
 with `format`, `check` with `api`, and `emit` on six cores, and `settings`, which repeats the

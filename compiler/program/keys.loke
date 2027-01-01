@@ -26,7 +26,10 @@ impl Keys {
 	/// The identity of a declaration.
 	symbol :: proc(self: inout, id: Symbol_Id) -> string {
 		key := self.declared(id);
-		if (case .member(owner) = self.program.symbol(id).place) { key = source.say(key, ":o{", self.type(owner), "}"); }
+		if (case .member(owner) = self.program.symbol(id).place) {
+			// Cut off where the owner is not known.
+			key = source.say(key, ":o{", source.say(self.type(owner), "}") if owner != Type_Id(0) else "");
+		}
 		return bounded_key(key);
 	}
 
@@ -62,6 +65,8 @@ impl Keys {
 		key := source.say(self.program.package(symbol.package).key, ":", self.program.names.text(symbol.name));
 		switch (symbol.place) {
 		case .file, .member: return key;
+		case .assertion:     return "static_assert";
+		case .discarded:     return "_";
 		case .body:          return source.say(key, self.site(symbol));
 		case .instance(owner):
 			known := self.program.struct_type(owner) or_else return key;
@@ -74,8 +79,7 @@ impl Keys {
 	// Where in its package a symbol is declared: which file that is, and which byte.
 	@(private)
 	site :: proc(self: ^, symbol: Symbol) -> string {
-		at := 0;
-		foreach (file, index in self.program.package(symbol.package).files.indexed()) { if (file.source == symbol.span.file) { at = index; } }
+		at := self.program.file_index(symbol.package, symbol.span.file);
 		return source.say("@", padded(u32(at), 6), ":", padded(symbol.span.lo, 10));
 	}
 

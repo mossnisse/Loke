@@ -26,21 +26,20 @@ Trial :: struct {
 	body:    program.Body_Mark,
 	failed:  bool,
 	reports: int,
-	/// Something was not ported already.
-	missing: bool,
+	lacking: program.Name_Id,
 }
 
-/// Whether a procedure's body is checked, and had no error. Then it is there among the
-/// program's. It is `skipped` where the signature has an error.
+/// Whether a body is checked, and had no error. Then it is there among the program's. It is
+/// `skipped` where the signature has an error.
 @(private)
-Body_State :: union { checking, clean: int, failed, skipped }
+Body_State :: union { checking, clean: int, failed, skipped, unported: program.Name_Id }
 
 impl Checker {
 	begin :: proc(self: inout) -> Trial {
 		self.trials += 1;
 		return {
 			program = self.program.mark(), body = self.here.body.mark(), failed = self.here.failed,
-			reports = self.reports.entries.len(), missing = self.reports.missing != .none,
+			reports = self.reports.entries.len(), lacking = self.lacking,
 		};
 	}
 
@@ -54,8 +53,8 @@ impl Checker {
 		self.here.failed = trial.failed;
 		self.trials -= 1;
 		if (self.demands.len() == 0) { return false; }
-		// What the slice seemed to lack may be only what was not settled.
-		if (!trial.missing) { self.reports.missing = .none; }
+		// What it seemed to lack may be only what was not settled.
+		self.lacking = trial.lacking;
 		if (self.trials > 0) { return false; }
 		foreach (demand in exchange(inout self.demands, {})) {
 			switch (demand) {
@@ -71,8 +70,16 @@ impl Checker {
 		if (self.bodies.find(id) != .none || self.program.symbol(id).meaning.as(.procedure) == .none) { return; }
 		self.bodies[id] = .checking;
 		outer := exchange(inout self.here, Location{});
-		self.body_of(id);
-		self.bodies[id] = .failed if self.here.failed else .clean(self.program.bodies.len() - 1);
+		unit := self.begin_unit();
+		found := self.body_of(id);
+		if (self.applied.find(id) != .none) { self.only_plain_errors(unit); }
+		lacked := self.end_unit(unit);
+		if (lacked != program.Name_Id(0)) {
+			self.leave_body(id, self.here.body.span, lacked);
+		} else if (found) {
+			self.program.add_body(exchange(inout self.here.body, {}));
+			self.bodies[id] = .failed if self.here.failed else .clean(self.program.bodies.len() - 1);
+		}
 		self.here = move(outer);
 	}
 

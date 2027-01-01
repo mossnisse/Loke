@@ -24,6 +24,8 @@ Diagnostic :: struct {
 	/// Printed after the carets; may be empty.
 	label:    string,
 	notes:    [dynamic]Note,
+	/// What `Diagnostics.unit` was.
+	unit:     u32,
 }
 
 /// The text of `parts`, back to back.
@@ -35,6 +37,8 @@ say :: proc(parts: ..dyn fmt.Formattable) -> string { return fmt.concat(mem.defa
 */
 Diagnostics :: struct {
 	entries: [dynamic]Diagnostic,
+	/// A number for what is being looked at, whose reports `withdraw` takes back.
+	unit:    u32,
 	/// What the program needs that this compiler does not have yet, where it was
 	/// first met. Such a program is neither accepted nor refused.
 	missing: Option(Note),
@@ -42,10 +46,10 @@ Diagnostics :: struct {
 
 impl Diagnostics {
 	error :: proc(self: inout, span: Span, code: string, message: string, label: string = "") {
-		self.entries.append({.Error, code, span, message, label, {}});
+		self.entries.append({.Error, code, span, message, label, {}, self.unit});
 	}
 
-	warning :: proc(self: inout, span: Span, code: string, message: string) { self.entries.append({.Warning, code, span, message, "", {}}); }
+	warning :: proc(self: inout, span: Span, code: string, message: string) { self.entries.append({.Warning, code, span, message, "", {}, self.unit}); }
 
 	/// Adds to the diagnostic reported last.
 	note :: proc(self: inout, span: Span, message: string) {
@@ -63,6 +67,13 @@ impl Diagnostics {
 	/// (self-hosting.md "Thin slice"). The first one met stands.
 	not_ported :: proc(self: inout, span: Span, what: string) {
 		if (case .none = self.missing) { self.missing = .some({span, what}); }
+	}
+
+	/// Drops what the unit there is now has reported since there were `from` entries.
+	withdraw :: proc(self: inout, from: int) {
+		for (at := self.entries.len() - 1; at >= from; at -= 1) {
+			if (self.entries[at].unit == self.unit) { _ = self.entries.remove(at); }
+		}
 	}
 
 	failed :: proc(self: ^) -> bool {

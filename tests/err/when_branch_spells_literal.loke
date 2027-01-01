@@ -1,0 +1,8 @@
+package main;
+
+// design.md "Predeclared names": no declaration can change what a literal means, so a
+// condition that has one does not wait for a branch that tries.
+when (true) { true :: 1; }
+when (!false) { false :: 1; }
+
+main :: proc() {}

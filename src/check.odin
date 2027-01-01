@@ -1737,9 +1737,9 @@ check_decl_inner :: proc(k: ^Checker, d: ^Decl) {
 		// An operator group's members are checked as their own declarations.
 		case ^Expr_Operator:
 			return
-		// A type declaration whose name was rejected, as a redeclaration, has no
-		// type to fill; its value is not an expression to check instead.
-		case ^Type_Record, ^Type_Enum, ^Type_Distinct, ^Type_Interface:
+		// A type or group declaration whose name was rejected, as a redeclaration, has
+		// nothing to fill; its value is not an expression to check instead.
+		case ^Type_Record, ^Type_Enum, ^Type_Distinct, ^Type_Interface, ^Expr_Proc_Group:
 			if only == INVALID_SYMBOL && len(d.names) == 1 && d.names[0].text != "_" {
 				return
 			}

@@ -2322,6 +2322,12 @@ checklist.
   parameters, an interface's `where` clause and requirements, and the body of a parametric alias.
   References left these uses out, hover and go-to-definition had nothing for them, and a rename of
   what they name was refused.
+- A procedure group whose name is already declared is reported as that alone. `a :: 1; a :: proc{main};`
+  also reported the compiler defect `L0350`.
+- `-dump-checked` lists the generic members of generic instances in the package they are declared in. They
+  were below the first `_ ::` of any package.
+- A `when` condition that has `true`, `false`, or `nil` no longer waits for a branch that declares that
+  name, which is an error of its own, `L0700`. `when (true) { true :: 1; }` was `L0389`.
 
 ## [0.11.0] - 2026-12-06
 

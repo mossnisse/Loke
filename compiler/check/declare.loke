@@ -1,0 +1,474 @@
+@(public)
+package check;
+
+import "../program";
+import "../source";
+import "../syntax";
+import "core:math";
+import "core:slice";
+
+// What each package declares, in source order, before any of it has a meaning (design.md
+// "Packages"): the names at file scope, and the members of `impl` and `foreign` blocks.
+
+/// The declaration that a symbol comes from, and `name` its index among the names there. `block` is
+/// the `impl` or `foreign` block that it is in, or none.
+@(private)
+Site :: struct { tree: u32, statement, block: syntax.Stmt_Id, name: u32, public: bool, attributes: Weight }
+
+/// What the attributes of a declaration matter to, but for who may name it: nothing, only what the
+/// backend makes of it, or what a use of it means.
+@(private)
+Weight :: enum { None, Build, Use }
+
+/// A name that a package may have of its own, as an undecided `when` holds a declaration of it.
+@(private)
+Possible :: struct { package: program.Package_Id, name: program.Name_Id }
+
+@(private)
+HOOKED :: "a record with lifecycle hooks";
+
+// The attributes that only the backend, or a build of the tests, reads.
+@(private)
+OF_THE_BUILD :: [?]string_view{"cold", "export", "link_name", "test"};
+
+// What `base:runtime` declares and every package has.
+@(private)
+RUNTIME_NAMES :: [?]string_view{"Unit", "Option", "Result", "Status", "Shared", "Weak", "shared", "try_shared", "Uninit"};
+
+@(private)
+UNDECIDED :: "a `when` that asks for a declaration";
+
+impl Checker {
+	// Gives each declaration at file scope its symbol, so that they may come in any order.
+	declare_package :: proc(self: inout, id: program.Package_Id) {
+		items, imports := self.program.package(id).items.clone(), self.program.package(id).imports.clone();
+		self.here = {package = id};
+		// Names first, which tell what the subject of an `impl` block is. Of two alike the one that was
+		// there in an earlier round stands, and a declaration before an import.
+		last: u32 = 0;
+		possible: [dynamic][dynamic]program.Symbol_Id = {};
+		possible.resize(items.len());
+		foreach (item, at in items.indexed()) {
+			last = math.max(last, item.round);
+			if (!item.undecided) { continue; }
+			self.here = {package = id, tree = item.tree};
+			under: [dynamic]syntax.Stmt_Id = {};
+			self.tree().items_under(item.statement, inout under);
+			foreach (inner in under) { self.declare_possible(inner, inout possible[at]); }
+		}
+		named: [dynamic][dynamic]program.Symbol_Id = {};
+		named.resize(items.len());
+		foreach (round in 0 ..= last) {
+			foreach (item, at in items.indexed()) {
+				if (item.undecided || item.round != round) { continue; }
+				self.here = {package = id, tree = item.tree};
+				made: [dynamic]program.Symbol_Id = {};
+				switch (self.tree().stmt(item.statement)) {
+				case .declaration:    self.declare_item(item.statement, syntax.Stmt_Id(0), inout made);
+				case .foreign(block): foreach (member in self.tree().stmt_list(block.members).clone()) { self.declare_item(member, item.statement, inout made); }
+				case:
+				}
+				named[at] = move(made);
+			}
+			foreach (edge in imports) { if (edge.alias != program.Name_Id(0) && edge.round == round) { self.declare_alias(id, edge); } }
+		}
+
+		declared: [dynamic]program.Symbol_Id = {};
+		foreach (item, at in items.indexed()) {
+			self.here = {package = id, tree = item.tree};
+			if (item.undecided) {
+				declared.append(..possible[at][:]);
+				continue;
+			}
+			switch (self.tree().stmt(item.statement)) {
+			case .declaration, .foreign: declared.append(..named[at][:]);
+			case .impl(block):
+				members := self.tree().stmt_list(block.members).clone();
+				self.note_hooks(block.subject, members[:]);
+				if (self.applies_template(block.subject)) { continue; }
+				foreach (member in members) { self.declare_item(member, item.statement, inout declared); }
+			case .static_assert:
+				self.declare_assertion(item.statement, .unsettled, inout declared);
+			case:
+			}
+		}
+		self.program.packages[int(id)].declared = move(declared);
+	}
+
+	// Puts what the two packages that every program has give each other package in reach of them
+	// (design.md "Predeclared names").
+	predeclare :: proc(self: inout, id: program.Package_Id) {
+		known := self.program.package(id);
+		given: [dynamic]Local = {};
+		if (known.key == "base:runtime") {
+			foreach (name in RUNTIME_NAMES) {
+				interned := self.program.names.intern(name);
+				given.append({interned, self.program.declared(id, interned)});
+			}
+		} else if (known.key == "base:interfaces") {
+			foreach (symbol in known.declared) {
+				site := self.site(symbol) or_else continue;
+				if (site.public && self.declared_value(&site).as(.interface) != .none) { given.append({self.program.symbol(symbol).name, symbol}); }
+			}
+		}
+		foreach (one in given) { self.program.packages[0].scope[one.name] = one.symbol; }
+	}
+
+	// Adds the symbols that the declaration `item` makes, one for each name and zero for one that
+	// declares nothing. Those of an `impl` block are no names at file scope.
+	@(private)
+	declare_item :: proc(self: inout, item, block: syntax.Stmt_Id, declared: inout [dynamic]program.Symbol_Id) {
+		declaration := self.tree().stmt(item).as(.declaration) or_else return;
+		is_member := self.tree().stmt(block).as(.impl) != .none;
+		if (!declaration.constant) { self.refuse_public_variable(item); }
+		foreach (at in 0 ..< int(declaration.names.count)) {
+			span := self.tree().names(declaration.names)[at];
+			site := self.site_of(item, block, at);
+			if (self.text(span) == "_") {
+				// What no name reaches is checked like any other.
+				value := self.declared_value(&site);
+				unnamed := declaration.constant && (value.as(.procedure) != .none || value.as(.procedure_group) != .none);
+				place: program.Place = .file if unnamed else .discarded;
+				declared.append(self.place_symbol(site, {span = span, package = self.here.package, place = place}) if block == syntax.Stmt_Id(0) else program.Symbol_Id(0));
+				continue;
+			}
+			name := self.name(span);
+			symbol := program.Symbol{name = name, span = span, package = self.here.package};
+			if (is_member) {
+				symbol.place = .member(program.Type_Id(0));
+			} else if (!self.is_free(span)) {
+				// What it is given is checked all the same where that is a value.
+				declared.append(program.Symbol_Id(0) if self.is_definition(&site) else self.place_symbol(site, symbol));
+				continue;
+			}
+			id := self.place_symbol(site, symbol);
+			if (!is_member) { self.program.packages[int(self.here.package)].scope[name] = id; }
+			declared.append(id);
+		}
+	}
+
+	// Whether the declaration at `site` is of a procedure, a group, or a type of its own.
+	@(private)
+	is_definition :: proc(self: ^, site: ^Site) -> bool {
+		switch (self.declared_value(site)) {
+		case .procedure: return self.is_constant_at(site);
+		case .procedure_group, .struct, .union, .enum, .distinct, .interface, .operator, .hook: return true;
+		case: return false;
+		}
+	}
+
+	// Adds what `item` may declare, which is in a branch of an undecided `when`.
+	@(private)
+	declare_possible :: proc(self: inout, item: syntax.Stmt_Id, declared: inout [dynamic]program.Symbol_Id) {
+		undecided := self.program.names.intern(UNDECIDED);
+		meaning := program.Meaning.unported({undecided, true});
+		members: [dynamic]syntax.Stmt_Id = {};
+		block := item;
+		switch (self.tree().stmt(item)) {
+		case .declaration:
+			members.append(item);
+			block = syntax.Stmt_Id(0);
+		case .impl(known):
+			members.append(..self.tree().stmt_list(known.members));
+			self.note_hooks(known.subject, members[:]);
+		case .foreign(known): members.append(..self.tree().stmt_list(known.members));
+		case .static_assert:
+			self.declare_assertion(item, meaning, inout declared);
+			return;
+		case .import(alias, _):
+			name := self.name(alias);
+			self.possible[{self.here.package, name}] = true;
+			return;
+		case: return;
+		}
+		is_member := self.tree().stmt(block).as(.impl) != .none;
+		foreach (member in members) {
+			declaration := self.tree().stmt(member).as(.declaration) or_else continue;
+			foreach (at in 0 ..< int(declaration.names.count)) {
+				span := self.tree().names(declaration.names)[at];
+				name := self.name(span);
+				symbol := program.Symbol{name = name, span = span, package = self.here.package, meaning = meaning};
+				if (is_member) { symbol.place = .member(program.Type_Id(0)); } else { self.possible[{self.here.package, name}] = true; }
+				declared.append(self.place_symbol(self.site_of(member, block, at), symbol));
+			}
+		}
+	}
+
+	@(private)
+	declare_assertion :: proc(self: inout, item: syntax.Stmt_Id, meaning: program.Meaning, declared: inout [dynamic]program.Symbol_Id) {
+		span := self.tree().stmt_span(item);
+		site := self.site_of(item, syntax.Stmt_Id(0), 0);
+		declared.append(self.place_symbol(site, {span = span, package = self.here.package, place = .assertion, meaning = meaning}));
+	}
+
+	@(private)
+	site_of :: proc(self: ^, item, block: syntax.Stmt_Id, at: int) -> Site {
+		tree := self.tree();
+		// A `foreign` block says what its members are unless they do, and the file what others are.
+		around := tree.attributes;
+		if (tree.stmt(block).as(.foreign) != .none) { around = tree.stmt_attributes[int(block)]; }
+		seen := visibility(tree, self.sources, tree.stmt_attributes[int(item)], visibility(tree, self.sources, around, false).public);
+		return {tree = self.here.tree, statement = item, block = block, name = u32(at), public = seen.public, attributes = seen.weight};
+	}
+
+	// Notes the record that the `impl` block here is of, where that has a lifecycle hook.
+	@(private)
+	note_hooks :: proc(self: inout, subject: syntax.Expr_Id, members: []syntax.Stmt_Id) {
+		tree := self.tree();
+		has_hook := false;
+		foreach (member in members) {
+			declaration := tree.stmt(member).as(.declaration) or_else continue;
+			if (declaration.values.count != 1) { continue; }
+			has_hook = has_hook || tree.expr(tree.expr_list(declaration.values)[0]).as(.hook) != .none;
+		}
+		if (!has_hook) { return; }
+		named := subject;
+		if (case .call(callee, _) = tree.expr(subject)) { named = callee; }
+		if (tree.expr(named).as(.name) == .none) { return; }
+		name := self.name(tree.expr_span(named));
+		self.hooked[self.program.declared(self.here.package, name)] = true;
+	}
+
+	@(private)
+	place_symbol :: proc(self: inout, site: Site, symbol: program.Symbol) -> program.Symbol_Id {
+		id := self.program.add_symbol(symbol);
+		self.program.symbols[int(id)].marked = site.attributes == .Use;
+		self.sites[id] = site;
+		return id;
+	}
+
+	// Whether the name at `span` may be given at file scope here, or an error that says why not.
+	@(private)
+	is_free :: proc(self: inout, span: source.Span) -> bool {
+		text := self.text(span).copy();
+		name := self.name(span);
+		known := self.program.declared(self.here.package, name);
+		if (known != program.Symbol_Id(0)) {
+			if (self.is_unsure(name)) { return false; }
+			_ = self.refuse(span, "L0304", source.say("`", text, "` is already declared in this scope"));
+			self.reports.note(self.program.symbol(known).span, source.say("`", text, "` is declared here"));
+			if (!self.is_constant(known)) { self.reports.note({}, source.say("a new value is given by `", text, " = value;`")); }
+			return false;
+		}
+		return !self.refuse_literal(span, span);
+	}
+
+	// Whether an undecided `when` may give the name here too, so that of those which do, this is not
+	// known to be too many. The package then has a mark.
+	@(private)
+	is_unsure :: proc(self: inout, name: program.Name_Id) -> bool {
+		if (self.possible.find({self.here.package, name}) == .none) { return false; }
+		undecided := self.program.names.intern(UNDECIDED);
+		self.program.packages[int(self.here.package)].unported = undecided;
+		return true;
+	}
+
+	@(private)
+	is_constant :: proc(self: ^, id: program.Symbol_Id) -> bool {
+		site := self.site(id) or_else return true;
+		return self.is_constant_at(&site);
+	}
+
+	@(private)
+	is_constant_at :: proc(self: ^, site: ^Site) -> bool {
+		declaration := self.trees[int(site.tree)].stmt(site.statement).as(.declaration) or_else return true;
+		return declaration.constant;
+	}
+
+	// Refuses at `at` the name at `span` where it spells a literal (design.md "Predeclared names").
+	@(private)
+	refuse_literal :: proc(self: inout, span, at: source.Span) -> bool {
+		if (!self.is_reserved(span) || self.text(span) == "_") { return false; }
+		_ = self.refuse(at, "L0700", source.say("`", self.text(span), "` spells a literal, so it cannot be declared"));
+		return true;
+	}
+
+	// The name that an import gives the package it is of.
+	@(private)
+	declare_alias :: proc(self: inout, id: program.Package_Id, edge: program.Import) {
+		text := self.program.names.text(edge.alias).copy();
+		if (text == "true" || text == "false" || text == "nil") {
+			_ = self.refuse(edge.span, "L0700", source.say("`", text, "` spells a literal, so it cannot be declared"));
+			return;
+		}
+		known := self.program.declared(id, edge.alias);
+		if (known != program.Symbol_Id(0)) {
+			// The same package under the same name, from another file.
+			if (self.program.symbol(known).meaning == .package(edge.target)) { return; }
+			if (self.is_unsure(edge.alias)) { return; }
+			_ = self.refuse(edge.span, "L0331", source.say("`", text, "` is already declared in this package"));
+			return;
+		}
+		// Its key names the package it stands for.
+		symbol := self.program.add_symbol({name = edge.alias, span = edge.named, package = edge.target, meaning = .package(edge.target)});
+		self.program.packages[int(id)].scope[edge.alias] = symbol;
+	}
+
+	// design.md "`@(public)`".
+	@(private)
+	refuse_public_variable :: proc(self: inout, item: syntax.Stmt_Id) {
+		attributes := self.tree().stmt_attributes[int(item)];
+		public := self.tree().attribute(self.sources, attributes, "public") or_else return;
+		if (self.tree().has_attribute(self.sources, attributes, "private")) { return; }
+		_ = self.refuse(public.span, "L0338", "a variable cannot be `@(public)`; export a procedure that reads it or returns a borrow of it");
+	}
+
+	// Whether the subject of an `impl` block applies a generic declaration, or names an alias of such
+	// an application, so that the members are those of its instances.
+	@(private)
+	applies_template :: proc(self: inout, subject: syntax.Expr_Id) -> bool {
+		home, at, tree := self.here.package, subject, self.here.tree;
+		// An alias may lead to another, and a wrong one to itself.
+		for (steps := 0; steps < 64; steps += 1) {
+			if (has_generic(&self.trees[int(tree)], at)) { return true; }
+			called := false;
+			if (case .call(callee, _) = self.trees[int(tree)].expr(at)) {
+				at = callee;
+				called = true;
+			}
+			named := self.site_named(home, &self.trees[int(tree)], at) or_else return false;
+			if (called) { return self.is_generic(&named.site); }
+			declaration := self.trees[int(named.site.tree)].stmt(named.site.statement).as(.declaration) or_else return false;
+			if (!declaration.constant || declaration.names.count != 1 || declaration.type != syntax.Expr_Id(0) || declaration.values.count != 1) { return false; }
+			home, tree = named.package, named.site.tree;
+			at = self.trees[int(tree)].expr_list(declaration.values)[0];
+		}
+		return false;
+	}
+
+	// Where what `id` names in the package `at` is declared, which another package has to export.
+	@(private)
+	site_named :: proc(self: inout, at: program.Package_Id, tree: ^syntax.Tree, id: syntax.Expr_Id) -> Option((package: program.Package_Id, site: Site)) {
+		home, from := at, tree.expr_span(id);
+		if (case .selector(operand, member) = tree.expr(id)) {
+			if (tree.expr(operand).as(.name) == .none) { return .none; }
+			alias := self.name(tree.expr_span(operand));
+			home = self.program.symbol(self.program.declared(at, alias)).meaning.as(.package) or_return;
+			from = member;
+		} else if (tree.expr(id).as(.name) == .none) { return .none; }
+		name := self.name(from);
+		found := self.program.declared(home, name);
+		if (found == program.Symbol_Id(0) && home == at) { found = self.program.declared(program.Package_Id(0), name); }
+		site := self.site(found) or_return;
+		return .some({self.program.symbol(found).package, site}) if home == at || site.public else .none;
+	}
+
+	// ----------------------------------------------------------- bodies --
+
+	// Whether the declaration at `site` is generic, which its syntax alone says.
+	is_generic :: proc(self: ^, site: ^Site) -> bool {
+		tree := &self.trees[int(site.tree)];
+		switch (self.declared_value(site)) {
+		case .procedure(literal):   return has_generic_parameter(tree, literal.signature);
+		case .operator(_, value):   return is_generic_procedure(tree, value);
+		case .hook(_, value):       return is_generic_procedure(tree, value);
+		case .struct(definition):   return definition.generics.count > 0;
+		case .union(definition):    return definition.generics.count > 0;
+		case .missing, .procedure_group, .interface, .enum: return false;
+		case:
+			declaration := tree.stmt(site.statement).as(.declaration) or_else return false;
+			return declaration.constant && has_generic(tree, tree.expr_list(declaration.values)[int(site.name)]);
+		}
+	}
+
+	// Marks the body that the declaration `id` has, unless it was checked, with why where that is
+	// known.
+	mark_missing_body :: proc(self: inout, id: program.Symbol_Id, why: program.Name_Id) {
+		site := self.site(id) or_else return;
+		if (self.bodies.find(id) != .none) { return; }
+		// A definition has no `_` for a name, and its error is in place of a body.
+		unnamed := self.trees[int(site.tree)].stmt_span(site.statement);
+		span := unnamed if self.program.symbol(id).place == .discarded else self.body_span(&site) or_else return;
+		unsaid := self.program.names.intern("a body like this");
+		self.leave_body(id, span, why if why != program.Name_Id(0) else unsaid);
+	}
+
+	leave_body :: proc(self: inout, id: program.Symbol_Id, span: source.Span, why: program.Name_Id) {
+		self.bodies[id] = .unported(why);
+		self.program.add_body({owner = id, span = span, unported = why});
+	}
+
+	// Where the body is that belongs to the declaration at `site`: what a procedure runs, or the
+	// initialisers of others.
+	@(private)
+	body_span :: proc(self: ^, site: ^Site) -> Option(source.Span) {
+		tree := &self.trees[int(site.tree)];
+		whole := tree.stmt_span(site.statement);
+		declaration := tree.stmt(site.statement).as(.declaration) or_else return .some(whole);
+		if (self.is_generic(site)) { return .none; }
+		value := syntax.Expr_Id(0);
+		if (site.name < declaration.values.count) { value = tree.expr_list(declaration.values)[int(site.name)]; }
+		switch (tree.expr(value)) {
+		case .operator(_, wrapped): value = wrapped;
+		case .hook(_, wrapped):     value = wrapped;
+		case .procedure_group, .struct, .union, .interface: return .none;
+		case .procedure:
+		case: return .some(whole) if site.block == syntax.Stmt_Id(0) else .none;
+		}
+		literal := tree.expr(value).as(.procedure) or_else return .none;
+		return .some(tree.expr_span(value)) if literal.body != syntax.Stmt_Id(0) else .none;
+	}
+}
+
+// Whether the type that `id` writes binds a `$` name.
+@(private)
+has_generic :: proc(tree: ^syntax.Tree, id: syntax.Expr_Id) -> bool {
+	switch (tree.expr(id)) {
+	case .generic:                 return true;
+	case .pointer(_, to):          return has_generic(tree, to);
+	case .c_pointer(to):           return has_generic(tree, to);
+	case .slice_type(_, element):  return has_generic(tree, element);
+	case .dynamic_array(element):  return has_generic(tree, element);
+	case .array(length, element):  return has_generic(tree, length) || has_generic(tree, element);
+	case .map(key, value):         return has_generic(tree, key) || has_generic(tree, value);
+	case .distinct(of):            return has_generic(tree, of);
+	case .dyn(_, viewed):          return has_generic(tree, viewed);
+	case .call(callee, arguments):
+		if (has_generic(tree, callee)) { return true; }
+		foreach (argument in syntax.part(tree.arguments[:], arguments)) { if (has_generic(tree, argument.value)) { return true; } }
+		return false;
+	case .signature(signature):
+		if (signature.result != 0 && has_generic(tree, tree.results[int(signature.result)].type)) { return true; }
+		return has_generic_parameter(tree, id);
+	case .record(fields):
+		foreach (field in syntax.part(tree.fields[:], fields)) { if (has_generic(tree, field.type)) { return true; } }
+		return false;
+	case .anonymous_union(variants):
+		foreach (variant in syntax.part(tree.variants[:], variants)) { if (has_generic(tree, variant.value)) { return true; } }
+		return false;
+	case: return false;
+	}
+}
+
+@(private)
+has_generic_parameter :: proc(tree: ^syntax.Tree, id: syntax.Expr_Id) -> bool {
+	signature := tree.expr(id).as(.signature) or_else return false;
+	foreach (parameter in syntax.part(tree.parameters[:], signature.parameters)) {
+		if (has_generic(tree, parameter.type)) { return true; }
+		foreach (name in syntax.part(tree.parameter_names[:], parameter.names)) { if (name.inferred) { return true; } }
+	}
+	return false;
+}
+
+@(private)
+is_generic_procedure :: proc(tree: ^syntax.Tree, id: syntax.Expr_Id) -> bool {
+	literal := tree.expr(id).as(.procedure) or_else return false;
+	return has_generic_parameter(tree, literal.signature);
+}
+
+/// Whether what has the `attributes` is exported, being so without them where `otherwise`
+/// says, and what else they matter to.
+@(private)
+visibility :: proc(tree: ^syntax.Tree, sources: ^source.Sources, attributes: syntax.Range, otherwise: bool) -> (public: bool, weight: Weight) {
+	public, weight := otherwise, Weight.None;
+	foreach (attribute in syntax.part(tree.attribute_lists[:], attributes)) {
+		path := tree.names(attribute.path);
+		name := sources.text(path[0]) if path.len() == 1 else "";
+		if (name == "public" || name == "private") {
+			public = name == "public";
+		} else if (!slice.contains(OF_THE_BUILD[:], name)) {
+			weight = .Use;
+		} else if (weight == .None) { weight = .Build; }
+	}
+	return {public, weight};
+}

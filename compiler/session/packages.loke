@@ -6,48 +6,57 @@ import "../check";
 import "../program";
 import "../source";
 import "../syntax";
-import "core:fs";
-import "core:io";
 import "core:path";
 import "core:slice";
 import "core:strings";
 
-/// Where the packages that imports name by `name:` are.
-Collection :: struct { name, directory: string }
+// Every package that a program reaches, each once, with its imports in the order that they are
+// found (compiler-architecture.md "Package preparation and source selection").
 
 /// What a use of one implies, that no source names: a `parallel` block, a `sort` member,
-/// and a float that a panic or a failed `main` may print
-/// (compiler-architecture.md "Package preparation and source selection").
+/// and a float that a panic or a failed `main` may print.
 @(private)
 IMPLIED :: [?]string_view{"core:thread", "core:slice", "core:strconv/decimal"};
 
+/// A file of a package, and what its package has from it already.
+@(private)
+Loaded :: struct {
+	package: program.Package_Id,
+	file:    program.File,
+	/// Where the source first uses each of the `IMPLIED` packages and wherever it does after
+	/// that, and whether it has led to that package.
+	implied: [IMPLIED.len()][dynamic]source.Span,
+	bound:   [IMPLIED.len()]bool,
+	imports: [dynamic]syntax.Stmt_Id,
+}
+
 impl Session {
-	/// Loads the program that `input`, a file or a directory, is the root of, with every
-	/// package it imports, and checks the root (self-hosting.md "Thin slice"), and where the
-	/// program `runs` all that it calls and what every body borrows.
+	/// Loads the program that `input`, a file or a directory, is the root of, with every package it
+	/// imports, and settles all of it, or where it `runs` the program's own packages, all that
+	/// they call, and what every body borrows.
 	check :: proc(self: inout, input: string_view, runs: bool) {
-		if (in_project(input)) {
-			self.reports.not_ported({}, "a `loke.project`");
-			return;
-		}
-		self.program = program.empty();
+		if (self.reports.failed() || !self.register_project(input)) { return; }
 		// Its types are there before any other package asks for them.
-		_ = self.import_package("base:runtime", {});
+		if (case .some(root) = self.collection("base")) { _ = self.load_package(source.say(root, "/runtime"), "base:runtime", {}, false); }
 		root := self.load_root(input) or_else return;
-		for (at := 1; at < self.program.packages.len(); at += 1) { self.load_imports(program.Package_Id(at)); }
-		if (self.reports.missing != .none) { return; }
+		self.load_providers(root);
+		if (!self.discover() || self.reports.missing != .none) { return; }
 		// What a syntax error leaves of a source is checked as well.
-		check.check_package(&self.sources, self.trees[:], inout self.program, root, inout self.reports, runs);
+		check.check_program(&self.sources, self.trees[:], inout self.program, inout self.reports, root if runs else program.Package_Id(0));
 		if (runs && self.reports.missing == .none) { borrow.check_borrows(&self.program, inout self.reports); }
+		self.outcome = .Checked;
 	}
 
 	@(private)
 	load_root :: proc(self: inout, input: string_view) -> Option(program.Package_Id) {
-		if (is_directory(input)) { return self.load_directory(input, {}); }
-		directory := fs.canonicalize(path.directory(input), .Keep) or_else "";
+		if (is_directory(input)) {
+			self.root = canonical(input);
+			return self.load_package(input, "", {}, false);
+		}
+		self.root = canonical(directory_of(input));
 		files: [dynamic]program.File = {};
 		files.append(self.load_file(input) or_else return .none);
-		return .some(self.add_package(directory, "", move(files)));
+		return .some(self.add_package(self.root.clone(), "", move(files)));
 	}
 
 	@(private)
@@ -56,161 +65,312 @@ impl Session {
 		return .some({source = id, tree = u32(self.parse(id))});
 	}
 
+	// The package in `directory`, which is loaded once. `written` is what an import at `at` calls it,
+	// for what is wrong with it. An `optional` one may be missing.
 	@(private)
-	add_package :: proc(self: inout, directory: string, key: string, @(escape=stored) files: move [dynamic]program.File) -> program.Package_Id {
-		tree := &self.trees[int(files[0].tree)];
-		name := self.program.names.intern(self.sources.text(tree.package_name));
-		foreach (file in files) {
-			other := self.trees[int(file.tree)].package_name;
-			if (self.sources.text(other) != self.program.names.text(name)) { self.reports.not_ported(other, "a package of two names"); }
-		}
-		id := self.program.add_package({name = name, key = key, files = move(files)});
-		self.by_directory[directory] = id;
-		return id;
-	}
-
-	// The package in `directory`, which is loaded once.
-	@(private)
-	load_directory :: proc(self: inout, directory: string_view, at: source.Span) -> Option(program.Package_Id) {
-		canonical := fs.canonicalize(directory, .Keep) or_else "";
-		if (case .some(known) = self.by_directory.find(canonical)) { return .some(known^); }
-		names := sources_in(directory) or_else [dynamic]string{};
+	load_package :: proc(self: inout, directory: string_view, written: string_view, at: source.Span, optional: bool) -> Option(program.Package_Id) {
+		where := canonical(directory);
+		if (case .some(known) = self.by_directory.find(where)) { return .some(known^); }
+		names := sources_in(where);
 		if (names.len() == 0) {
-			self.reports.not_ported(at, source.say("a package that is not there, or has no sources: `", directory, "`"));
+			if (optional) { return .none; }
+			shown := written if written != "" else directory;
+			if (is_directory(where)) {
+				self.reports.error(at, "L0327", source.say("package `", shown, "` holds no `.loke` files"));
+			} else {
+				self.reports.error(at, "L0327", source.say("cannot find package `", shown, "`"));
+				self.note_missing_import(written, at);
+			}
 			return .none;
 		}
 		files: [dynamic]program.File = {};
-		foreach (name in names) { files.append(self.load_file(path.join([]string_view{directory, name})) or_else return .none); }
-		return .some(self.add_package(canonical, self.key_of(canonical), move(files)));
-	}
-
-	// `core:fmt` for a directory in a collection, and nothing for one that is the root.
-	@(private)
-	key_of :: proc(self: ^, canonical: string_view) -> string {
-		foreach (collection in self.collections) {
-			root := fs.canonicalize(collection.directory, .Keep) or_else continue;
-			below := strings.cut_prefix(canonical, root) or_else continue;
-			if (below.len() > 1 && path.is_separator(below.bytes()[0])) { return source.say(collection.name, ":", strings.replace(below[1:], "\\", "/")); }
+		reported := self.reports.entries.len();
+		foreach (name in names) { files.append(self.load_file(path.join([]string_view{spelled(directory), name})) or_else continue); }
+		if (files.len() == 0) {
+			// Each file's own error is enough, however many imports lead here.
+			if (slice.contains(self.unreadable[:], where)) { self.reports.entries.resize(reported); } else { self.unreadable.append(where); }
+			return .none;
 		}
-		return "";
+		key := self.key_of(where);
+		return .some(self.add_package(move(where), move(key), move(files)));
 	}
 
-	// The package that an import of `written` names, or none, which is reported.
 	@(private)
-	import_package :: proc(self: inout, written: string_view, at: source.Span) -> Option(program.Package_Id) {
-		if (case .some(parts) = strings.cut(written, ":")) {
-			foreach (collection in self.collections) {
-				if (collection.name == parts.before && !strings.contains(parts.after, "\\") && !strings.contains(parts.after, "..")) {
-					return self.load_directory(path.join([]string_view{collection.directory, parts.after}), at);
+	add_package :: proc(self: inout, @(escape=stored) directory, key: move string, @(escape=stored) files: move [dynamic]program.File) -> program.Package_Id {
+		// A file without a `package` clause names nothing, and its error is a syntax error.
+		first := self.trees[int(files[0].tree)].package_name;
+		foreach (file in files) {
+			named := self.trees[int(file.tree)].package_name;
+			if (!first.is_some()) { first = named; }
+			if (!named.is_some() || self.sources.text(named) == self.sources.text(first)) { continue; }
+			self.reports.error(named, "L0328", source.say("package `", self.sources.text(named), "` does not match `", self.sources.text(first), "`"));
+			self.reports.note(first, "the package was established here");
+		}
+		name := self.program.names.intern(self.sources.text(first));
+		id := self.program.add_package({name = name, key = move(key), files = files.clone()});
+		self.by_directory[move(directory)] = id;
+		foreach (file in files) {
+			self.loaded.append({package = id, file = file, implied = implied(&self.trees[int(file.tree)], &self.sources)});
+		}
+		self.settle_items(id);
+		if (self.undecided_dependency(id) != .none) { for (self.choose(id, at_once = true)) { } }
+		return id;
+	}
+
+	// The packages that the root's `package` clauses take an allocator and a logger from, which the
+	// program depends on without an import (design.md "Selecting a provider").
+	@(private)
+	load_providers :: proc(self: inout, root: program.Package_Id) {
+		files := self.program.package(root).files.clone();
+		foreach (slot in []string_view{"allocator", "logger"}) {
+			first: source.Span = {};
+			written := "";
+			from := source.Source_Id(0);
+			foreach (file in files) {
+				tree := &self.trees[int(file.tree)];
+				attribute := tree.attribute(&self.sources, tree.attributes, source.say("default_", slot)) or_else continue;
+				text := tree.string_value(&self.sources, attribute.value) or_else continue;
+				if (first.is_some()) {
+					self.reports.error(attribute.span, "L0657", source.say("the source default for the ", slot, " provider is selected more than once"));
+					self.reports.note(first, "the first source default is here");
+					continue;
+				}
+				// An import path may have a colon, so the declaration follows the last one.
+				at := strings.last_index(text, ":") or_else 0;
+				if (at == 0 || at == text.len() - 1) {
+					self.reports.error(attribute.span, "L0656", source.say("the ", slot, " provider `", text, "` needs the form <package>:<name>"));
+					continue;
+				}
+				first, from, written = attribute.span, file.source, text[:at].copy();
+			}
+			if (!first.is_some()) { continue; }
+			switch (self.directory_named(written, .some(from))) {
+			case .ok(directory): _ = self.load_package(directory, written, first, false);
+			case .err(why):
+				problem := self.misnamed(written, why);
+				self.reports.error(first, "L0658", source.say("the ", slot, " provider names no package: ", problem));
+			}
+		}
+	}
+
+	// Loads what the packages import, and chooses the branches of their `when`s, until neither
+	// finds more. Whether no package imports itself in the end.
+	@(private)
+	discover :: proc(self: inout) -> bool {
+		_ = self.bind_imports();
+		if (!self.is_acyclic()) { return false; }
+		for (;;) {
+			self.round += 1;
+			chosen := false;
+			foreach (at in 1 ..< self.program.packages.len()) { chosen = self.choose(program.Package_Id(at), at_once = false) || chosen; }
+			known := self.program.packages.len() - 1;
+			found := self.bind_imports();
+			if (found && !self.is_acyclic()) {
+				// What was declared before that is reported too.
+				check.declare_program(&self.sources, self.trees[:], known, self.round, inout self.program, inout self.reports);
+				self.outcome = .Checked;
+				return false;
+			}
+			if (!found && !chosen) { break; }
+		}
+		foreach (at in 1 ..< self.program.packages.len()) {
+			if (self.undecided_dependency(program.Package_Id(at)) != .none) {
+				self.program.unloaded = self.program.names.intern("a `when` that holds an import and asks for a declaration");
+			}
+		}
+		return true;
+	}
+
+	// Follows the imports that are part of the program so far, and whether there were more.
+	@(private)
+	bind_imports :: proc(self: inout) -> bool {
+		more := false;
+		for (at := 1; at < self.program.packages.len(); at += 1) {
+			id := program.Package_Id(at);
+			files := self.program.package(id).files.clone();
+			foreach (file in files) {
+				loaded := 0;
+				foreach (known, index in self.loaded.indexed()) { if (known.file == file) { loaded = index; } }
+				items := self.program.package(id).items.clone();
+				foreach (key, which in IMPLIED[:].indexed()) {
+					if (self.loaded[loaded].bound[which]) { continue; }
+					use := self.first_use(loaded, which, items[:]) or_else continue;
+					self.loaded[loaded].bound[which] = true;
+					more = true;
+					directory := self.directory_named(key, .none) or_else continue;
+					target := self.load_package(directory, key, {}, true) or_else continue;
+					if (target != id) { self.program.packages[at].imports.append({alias = program.Name_Id(0), span = use, named = use, target = target, implied = true}); }
+				}
+				foreach (item in items) {
+					if (item.undecided || item.tree != file.tree || slice.contains(self.loaded[loaded].imports[:], item.statement)) { continue; }
+					imported := self.trees[int(item.tree)].stmt(item.statement).as(.import) or_else continue;
+					self.loaded[loaded].imports.append(item.statement);
+					more = true;
+					self.bind_import(id, item.round, self.trees[int(item.tree)].stmt_span(item.statement), imported.alias, imported.path);
 				}
 			}
 		}
-		self.reports.not_ported(at, source.say("the import of `", written, "`, which is in no collection given"));
+		return more;
+	}
+
+	@(private)
+	bind_import :: proc(self: inout, id: program.Package_Id, round: u32, at, alias, literal: source.Span) {
+		if (!literal.is_some()) { return; }
+		decoded := syntax.decode_string(self.sources.text(literal));
+		written := "";
+		if (case .some(text) = string.from_utf8(decoded[:])) { written = text; } else {
+			self.reports.error(at, "L0329", "this import path is not a string");
+			return;
+		}
+		if (written == "") {
+			self.reports.error(at, "L0329", "an import path cannot be empty");
+			return;
+		}
+		directory := "";
+		switch (self.directory_named(written, .some(at.file))) {
+		case .ok(named): directory = named;
+		case .err(why):
+			problem := self.misnamed(written, why);
+			self.reports.error(at, "L0329", problem);
+			return;
+		}
+		target := self.load_package(directory, written, at, false) or_else return;
+		if (self.program.names.text(self.program.package(target).name) == "main") {
+			self.reports.error(at, "L0719", source.say("`", written, "` is a `package main`, which cannot be imported"));
+			self.reports.note({}, "move what both programs share into a package of its own");
+			return;
+		}
+		name := self.sources.text(alias) if alias.is_some() else default_name(written);
+		bound := self.program.names.intern(name) if name != "" && name != "_" else program.Name_Id(0);
+		self.program.packages[int(id)].imports.append({alias = bound, span = at, named = alias if alias.is_some() else at, target = target, round = round});
+	}
+
+	// Where the items of the program that are in this file first use the `IMPLIED` package.
+	@(private)
+	first_use :: proc(self: ^, loaded, which: int, items: []program.Item) -> Option(source.Span) {
+		file := &self.loaded[loaded];
+		if (file.implied[which].len() == 0) { return .none; }
+		foreach (item in items) {
+			if (item.undecided || item.tree != file.file.tree) { continue; }
+			around := self.trees[int(item.tree)].stmt_span(item.statement);
+			foreach (use in file.implied[which]) { if (around.lo <= use.lo && use.lo < around.hi) { return .some(use); } }
+		}
 		return .none;
 	}
 
+	// An undecided `when` of the package that holds an import, or a use of an `IMPLIED` package.
 	@(private)
-	load_imports :: proc(self: inout, id: program.Package_Id) {
-		files := self.program.package(id).files.clone();
-		foreach (file in files) {
-			at := int(file.tree);
-			foreach (uses, index in implied(&self.trees[at], &self.sources).indexed()) {
-				use := uses or_else continue;
-				if (self.in_condition(at, use)) { self.reports.not_ported(use, "a file-scope `when` around what needs a package"); }
-				target := self.import_package(IMPLIED[index], use) or_else continue;
-				if (target != id) { self.program.packages[int(id)].imports.append({alias = program.Name_Id(0), span = use, target = target}); }
-			}
-			foreach (statement in self.trees[at].stmts.clone()) {
-				imported := statement.as(.import) or_else continue;
-				if (self.in_condition(at, imported.path)) { self.reports.not_ported(imported.path, "an import in a file-scope `when`"); }
-				decoded := syntax.decode_string(self.sources.text(imported.path));
-				written := string.from_utf8(decoded[:]) or_else "";
-				target := self.import_package(written, imported.path) or_else continue;
-				alias := self.sources.text(imported.alias) if imported.alias.is_some() else default_name(written);
-				name := self.program.names.intern(alias) if alias != "" && alias != "_" else program.Name_Id(0);
-				span := imported.alias if imported.alias.is_some() else imported.path;
-				self.program.packages[int(id)].imports.append({alias = name, span = span, target = target});
+	undecided_dependency :: proc(self: ^, id: program.Package_Id) -> Option(source.Span) {
+		foreach (item in self.program.package(id).items) {
+			if (!item.undecided) { continue; }
+			tree := &self.trees[int(item.tree)];
+			around := tree.stmt_span(item.statement);
+			under: [dynamic]syntax.Stmt_Id = {};
+			tree.items_under(item.statement, inout under);
+			foreach (inner in under) { if (tree.stmt(inner).as(.import) != .none) { return .some(around); } }
+			foreach (file in self.loaded[:]) {
+				if (file.file.tree != item.tree) { continue; }
+				foreach (uses in file.implied) { foreach (use in uses) { if (around.lo <= use.lo && use.lo < around.hi) { return .some(around); } } }
 			}
 		}
+		return .none;
 	}
 
-	// Whether `span` is in a file-scope `when`, whose branch is not chosen yet.
+	// ----------------------------------------------------------- cycles --
+
+	// Whether no package imports itself by way of others, or else the first that does is reported
+	// (design.md "Import cycles").
 	@(private)
-	in_condition :: proc(self: ^, at: int, span: source.Span) -> bool {
-		tree := &self.trees[at];
-		foreach (item in tree.stmt_list(tree.items)) {
-			around := tree.stmt_span(item);
-			if (tree.stmt(item).as(.when) != .none && around.lo <= span.lo && span.hi <= around.hi) { return true; }
+	is_acyclic :: proc(self: inout) -> bool {
+		states: [dynamic]Visit = {};
+		states.resize(self.program.packages.len());
+		foreach (at in 1 ..< self.program.packages.len()) {
+			way: [dynamic]program.Import = {};
+			if (self.closes_cycle(program.Package_Id(at), inout states, inout way)) {
+				self.report_cycle(way[:]);
+				return false;
+			}
 		}
+		return true;
+	}
+
+	// Whether the way on from `id` leads back to a package it came by, and then `way` has that.
+	@(private)
+	closes_cycle :: proc(self: ^, id: program.Package_Id, states: inout [dynamic]Visit, way: inout [dynamic]program.Import) -> bool {
+		switch (states[int(id)]) {
+		case .Open: return true;
+		case .Done: return false;
+		case .New:
+		}
+		states[int(id)] = .Open;
+		foreach (edge in self.program.package(id).imports) {
+			way.append(edge);
+			if (self.closes_cycle(edge.target, inout states, inout way)) { return true; }
+			_ = way.pop();
+		}
+		states[int(id)] = .Done;
 		return false;
+	}
+
+	@(private)
+	report_cycle :: proc(self: inout, way: []program.Import) {
+		last := way[way.len() - 1];
+		self.reports.error(last.span, "L0330", "import cycle");
+		// What led to the cycle is no part of it.
+		from := 0;
+		foreach (edge, at in way[:way.len() - 1].indexed()) { if (from == 0 && edge.target == last.target) { from = at + 1; } }
+		importer := last.target;
+		foreach (edge in way[from:]) {
+			does := "may call" if edge.implied else "imports";
+			why := " here, as a `sort` member, a `parallel` block, and a float a panic prints do" if edge.implied else " here";
+			name := self.program.names.text(self.program.package(importer).name);
+			self.reports.note(edge.span, source.say("`", name, "` ", does, " `", self.program.names.text(self.program.package(edge.target).name), "`", why));
+			importer = edge.target;
+		}
 	}
 }
 
-// The first use in `tree` of each of the `IMPLIED` packages.
 @(private)
-implied :: proc(tree: ^syntax.Tree, sources: ^source.Sources) -> [IMPLIED.len()]Option(source.Span) {
-	first: [IMPLIED.len()]Option(source.Span) = {.none, .none, .none};
+Visit :: enum { New, Open, Done }
+
+// Every use in `tree` of each of the `IMPLIED` packages, in source order.
+@(private)
+implied :: proc(tree: ^syntax.Tree, sources: ^source.Sources) -> [IMPLIED.len()][dynamic]source.Span {
+	uses: [IMPLIED.len()][dynamic]source.Span = {{}, {}, {}};
 	foreach (statement, at in tree.stmts.indexed()) {
-		if (case .parallel = statement) { if (first[0] == .none) { first[0] = .some(tree.stmt_spans[at]); } }
+		if (case .parallel = statement) {
+			span := tree.stmt_spans[at];
+			uses[0].append({file = span.file, lo = span.lo, hi = span.lo + u32("parallel".len())});
+		}
 		if (case .declaration(declaration) = statement) {
-			if (declaration.names.count != 1 || declaration.values.count != 1 || sources.text(tree.names(declaration.names)[0]) != "main") { continue; }
+			if (!declaration.constant || declaration.names.count != 1 || declaration.values.count != 1 || sources.text(tree.names(declaration.names)[0]) != "main") { continue; }
 			literal := tree.expr(tree.expr_list(declaration.values)[0]).as(.procedure) or_else continue;
 			signature := tree.expr(literal.signature).as(.signature) or_else continue;
-			if (signature.result != 0 && first[2] == .none) { first[2] = .some(tree.names(declaration.names)[0]); }
+			if (signature.result != 0) { uses[2].append(tree.names(declaration.names)[0]); }
 		}
 	}
 	foreach (expression in tree.exprs) {
-		if (case .selector(_, member) = expression) {
+		if (case .selector(operand, member) = expression) {
 			name := sources.text(member);
-			if ((name == "sort" || name == "reverse_sort") && first[1] == .none) { first[1] = .some(member); }
+			if (operand != syntax.Expr_Id(0) && (name == "sort" || name == "reverse_sort")) { uses[1].append(member); }
 		}
 		if (case .call(callee, arguments) = expression) {
 			if (tree.expr(callee).as(.name) == .none) { continue; }
 			name := sources.text(tree.expr_span(callee));
-			prints := name == "panic" && arguments.count > 1 || name == "assert" && arguments.count > 2;
-			if (prints && first[2] == .none) { first[2] = .some(tree.expr_span(callee)); }
+			if (name == "panic" && arguments.count > 1 || name == "assert" && arguments.count > 2) { uses[2].append(tree.expr_span(callee)); }
 		}
 	}
-	return first;
+	// A node is made after those in it.
+	foreach (&mut found in uses[mut :]) { slice.sort_by(found[mut :], proc(a, b: source.Span) -> bool { return a.lo < b.lo; }); }
+	return uses;
 }
 
-// The name an import has without an alias: the last element of its path.
+// The name an import has without an alias: the last element of its path, or "" where that is no
+// name that a program can write.
 @(private)
 default_name :: proc(written: string_view) -> string_view {
-	from := 0;
-	foreach (byte, at in written.bytes().indexed()) { if (byte == '/' || byte == ':') { from = at + 1; } }
-	return written[from:];
-}
-
-// Whether the directory of `input`, or one around it, has a `loke.project`.
-@(private)
-in_project :: proc(input: string_view) -> bool {
-	at := fs.canonicalize(input if is_directory(input) else path.directory(input), .Keep) or_else return false;
-	for (;;) {
-		if (fs.exists(path.join([]string_view{at, "loke.project"})) or_else false) { return true; }
-		above := path.directory(at).copy();
-		if (above == at || above.len() == 0) { return false; }
-		at = above;
-	}
-}
-
-@(private)
-is_directory :: proc(name: string_view) -> bool {
-	information := fs.metadata(name) or_else return false;
-	return information.kind == .Directory;
-}
-
-// The names of the source files in `directory`, sorted.
-@(private)
-sources_in :: proc(directory: string_view) -> Result([dynamic]string, io.Error) {
-	names: [dynamic]string = {};
-	reader := fs.read_directory(directory) or_return;
-	for (;;) {
-		switch (reader.next() or_return) {
-		case .some(entry): if (entry.kind != .Directory && path.extension(entry.name) == ".loke") { names.append(entry.name.copy()); }
-		case .none:
-			slice.sort(names[mut :]);
-			return .ok(names);
-		}
-	}
+	end := written.len();
+	for (end > 0 && written.bytes()[end - 1] == '/') { end -= 1; }
+	name := last_name(written[:end]);
+	return name if syntax.word(name) == .some(.Ident) else "";
 }

@@ -34,7 +34,9 @@ work :: proc(job: move Job) {
 		}
 		guard := job.board.get().lock();
 		foreach (tally in comparison.tallies) { count(inout guard.get().tallies, tally); }
-		guard.get().marks += comparison.marks;
+		guard.get().entries += comparison.entries;
+		guard.get().lacking += comparison.lacking;
+		foreach (entry in comparison.unsettled) { guard.get().unsettled[entry] = true; }
 		foreach (difference in comparison.differences) { guard.get().differences.append(difference); }
 	}
 }
@@ -43,7 +45,9 @@ work :: proc(job: move Job) {
 Comparison :: struct {
 	at:          int,
 	tallies:     [dynamic]Tally,
-	marks:       int,
+	entries:     int,
+	lacking:     int,
+	unsettled:   [dynamic]string,
 	differences: [dynamic]Difference,
 }
 
@@ -123,6 +127,12 @@ impl Comparison {
 		foreach (side in options.sides) { fs.create_directories(path.join([]string_view{options.scratch, side, output})) or_return; }
 		right := answer(options, 1, words[:]) or_return;
 		unported := right.is_unported();
+		if (unported && name == "check") {
+			left := answer(options, 0, words[:]) or_return;
+			self.compare_part(&left, &right);
+			remove_outputs(options, output) or_return;
+			return .ok(left.status);
+		}
 		count(inout self.tallies, {name.copy(), 1, 1 if unported else 0});
 		// The first is asked only where its answer matters, as most of the time goes to it.
 		if (unported && !slice.contains(PORTED[:], name)) {
@@ -138,11 +148,6 @@ impl Comparison {
 		if (left.status != right.status) {
 			self.differ(strings.join([]string_view{name, "status"}, " "), fmt.to_string(mem.default_allocator(), "  exits with", left.status, "and", right.status));
 		}
-		if (name == "check") {
-			settled := without_marked(left.stdout, right.stdout);
-			self.marks += settled.marks;
-			left.stdout, right.stdout = settled.left, settled.right;
-		}
 		self.compare_text(strings.join([]string_view{name, "stdout"}, " "), left.stdout, right.stdout);
 		self.compare_text(strings.join([]string_view{name, "stderr"}, " "), left.stderr, right.stderr);
 		self.compare_trees(options, name, output, interfaces_only = false) or_return;
@@ -150,6 +155,26 @@ impl Comparison {
 		if (entry.kind == .Interface) { self.compare_trees(options, name, entry.path, interfaces_only = true) or_return; }
 		remove_outputs(options, output) or_return;
 		return .ok(left.status);
+	}
+
+	// Two checked dumps of which the second's compiler lacks a part, as it says with a mark or
+	// instead of a dump, and the diagnostics beside them.
+	compare_part :: proc(self: inout, left, right: ^Answer) {
+		// One that did not load the packages has no dump, and neither has one that found an error.
+		partial := right.stdout.len() == 0 || is_partial(right.stdout);
+		if (!partial) {
+			if (left.status != 0) { self.differ("check status", "  only the first refuses it"); }
+			self.compare_text("check stderr", strings.join(reports_in(left.stderr)[:], "\n"), strings.join(reports_in(right.stderr)[:], "\n"));
+		} else if (strings.contains(right.stderr, "not ported in part: ")) {
+			if (case .some(difference) = missing_report(left.stderr, right.stderr)) { self.differ("check stderr", difference); }
+		}
+		count(inout self.tallies, {"check", 1, 1 if partial else 0});
+		if (left.status != 0) { return; }
+		dumps := compare_dumps(left.stdout, right.stdout if right.stdout.len() > 0 else NOTHING);
+		if (dumps.difference != "") { self.differ("check dump", dumps.difference.clone()); }
+		self.entries += dumps.entries;
+		self.lacking += dumps.lacking;
+		self.unsettled.append(..dumps.unsettled[:]);
 	}
 
 	// The names and contents of the files each side has in `directory` and below.
@@ -221,7 +246,7 @@ impl Answer {
 	// may exit with the same status.
 	is_unported :: proc(self: ^) -> bool {
 		said := strings.trim_space(self.stderr);
-		return self.status == NOT_PORTED && strings.starts_with(said[(strings.last_index(said, "\n") or_else -1) + 1:], "not ported: ");
+		return self.status == NOT_PORTED && strings.starts_with(said[(strings.last_index(said, "\n") or_else -1) + 1:], "not ported");
 	}
 }
 
@@ -233,31 +258,11 @@ plain :: proc(options: ^Options, side: int, bytes: [dynamic]u8) -> string {
 	case .some(written):
 		named := strings.replace(written, options.sides[side], "compare");
 		if (options.versions[0] == options.versions[1]) { return named; }
-		return strings.replace(named, options.versions[side], "<version>");
+		// Either, as the source of one of them may be what is compared.
+		return strings.replace(strings.replace(named, options.versions[0], "<version>"), options.versions[1], "<version>");
 	case .none:
 		return fmt.to_string(mem.default_allocator(), bytes);
 	}
-}
-
-// Two checked dumps, of the packages that the right one marks as not ported only the
-// first line, and how many those are (self-hosting.md "How a phase is shown to be right").
-without_marked :: proc(left: string_view, right: string_view) -> (left: string, right: string, marks: int) {
-	MARK :: " not ported";
-	marked: [dynamic]string_view = {};
-	theirs, ours: [dynamic]string_view = {}, {};
-	foreach (line in strings.lines(right)) {
-		header := strings.cut_suffix(line, MARK) or_else line;
-		if (header.len() < line.len() && strings.starts_with(line, "package ")) { marked.append(header); }
-		theirs.append(header);
-	}
-	if (marked.len() == 0) { return {left.copy(), right.copy(), 0}; }
-	left_out := false;
-	foreach (line in strings.lines(left)) {
-		is_header := strings.starts_with(line, "package ");
-		if (is_header) { left_out = slice.contains(marked[:], line); }
-		if (is_header || !left_out) { ours.append(line); }
-	}
-	return {strings.join(ours[:], "\n"), strings.join(theirs[:], "\n"), marked.len()};
 }
 
 keep_interfaces :: proc(files: inout [dynamic]string) {

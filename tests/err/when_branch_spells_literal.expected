@@ -1,0 +1,6 @@
+L0700
+@5:15
+`true` spells a literal, so it cannot be declared
+L0700
+@6:17
+`false` spells a literal, so it cannot be declared

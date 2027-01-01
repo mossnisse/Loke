@@ -1,0 +1,399 @@
+@(public)
+package check;
+
+import "../program";
+import "../source";
+import "../syntax";
+import "core:slice";
+import "core:strings";
+
+// What may be wrong in an attribute list as it is written (design.md "Attributes", "Layout and ABI
+// attributes"). What an attribute means is where the declaration is settled.
+
+/// What an attribute list is on.
+@(private)
+Position :: enum {
+	Package_Clause, Import, Procedure, Group, Variable, Constant, Type, Field, Parameter, Generic_Parameter, C_Variadic,
+	Struct, Union, Foreign_Block, Assertion, Delegate, Impl, Statement,
+}
+
+/// Where that is: at file scope, in a body, or in a `foreign` or an `impl` block there.
+@(private)
+Scope :: enum { Global, Local, Foreign, Member }
+
+/// What an attribute has for a value: nothing, a string, or what its use checks.
+@(private)
+Shape :: enum { None, Text, Other }
+
+@(private)
+Rule :: struct { name: string_view, shape: Shape, positions: u32, barred: u32 }
+
+@(private)
+RULES :: [?]Rule{
+	{"align", .Other, on(.Struct, .Union), 0},
+	{"allocator_reset", .None, on(.Parameter), 0},
+	{"by_ptr", .None, on(.Parameter), 0},
+	{"c_vararg", .None, on(.Parameter, .C_Variadic), 0},
+	{"cold", .None, on(.Procedure), within(.Foreign)},
+	{"concurrent_regions", .None, on(.Parameter), 0},
+	{"cpu_dispatch", .Text, on(.Procedure), within(.Local, .Foreign, .Member)},
+	{"cross_thread", .None, on(.Parameter), 0},
+	{"default_allocator", .Text, on(.Package_Clause), 0},
+	{"default_calling_convention", .Text, on(.Foreign_Block), 0},
+	{"default_logger", .Text, on(.Package_Clause), 0},
+	{"deprecated", .Text, on(.Procedure), 0},
+	{"escape", .Other, on(.Parameter), 0},
+	{"export", .None, on(.Procedure, .Variable), within(.Local, .Foreign)},
+	{"failure", .Other, on(.Union), 0},
+	{"fieldwise_copy", .None, on(.Struct), 0},
+	{"intrinsic", .None, on(.Procedure, .Type, .Struct, .Union), 0},
+	{"link_name", .Text, on(.Procedure, .Variable), within(.Local)},
+	{"move_only", .None, on(.Struct, .Union), 0},
+	{"packed", .None, on(.Struct), 0},
+	{"positional", .None, on(.Struct), 0},
+	{"private", .None, on(.Procedure, .Group, .Variable, .Constant, .Type, .Struct, .Union, .Field, .Foreign_Block), within(.Local)},
+	{"public", .None, on(.Package_Clause, .Procedure, .Group, .Variable, .Constant, .Type, .Struct, .Union, .Field, .Foreign_Block), within(.Local)},
+	{"require_results", .None, on(.Procedure, .Group, .Foreign_Block, .Type, .Struct, .Union), 0},
+	{"required", .None, on(.Field), 0},
+	{"stack_size", .Other, on(.Package_Clause), 0},
+	{"subsystem", .Text, on(.Package_Clause), 0},
+	{"synchronized", .None, on(.Field, .Variable), 0},
+	{"test", .Other, on(.Procedure), within(.Local, .Foreign, .Member)},
+	{"thread_affine", .None, on(.Struct, .Union), 0},
+	{"wakes_on_drop", .None, on(.Struct, .Union), 0},
+	{"zero", .Other, on(.Union), 0},
+};
+
+@(private)
+on :: proc(positions: ..Position) -> u32 {
+	set: u32 = 0;
+	foreach (position in positions) { set |= 1 << u32(position); }
+	return set;
+}
+
+@(private)
+within :: proc(scopes: ..Scope) -> u32 {
+	set: u32 = 0;
+	foreach (scope in scopes) { set |= 1 << u32(scope); }
+	return set;
+}
+
+// A root package's `package` clause alone may have these.
+@(private)
+OF_THE_ROOT :: [?]string_view{"default_allocator", "default_logger", "subsystem", "stack_size"};
+
+impl Checker {
+	// Reports each misuse in the lists of the package `id`, but for those in the types and bodies that
+	// its declarations have in them.
+	check_attributes :: proc(self: inout, id: program.Package_Id) {
+		known := self.program.package(id);
+		is_root, files, items := known.key == "", known.files.clone(), known.items.clone();
+		foreach (file in files) {
+			self.here = {package = id, tree = file.tree};
+			tree := self.tree();
+			self.check_list(tree.attributes, .Package_Clause);
+			foreach (attribute in syntax.part(tree.attribute_lists[:], tree.attributes).clone()) {
+				name := self.attribute_name(&attribute);
+				if (!is_root && slice.contains(OF_THE_ROOT[:], name)) {
+					_ = self.refuse(attribute.span, "L0613", source.say("`@(", name, "=...)` is only allowed on the root package clause"));
+				}
+			}
+			foreach (item in tree.stmt_list(tree.items).clone()) { self.check_loading_attributes(item); }
+		}
+		foreach (item in items) {
+			if (item.undecided) { continue; }
+			self.here = {package = id, tree = item.tree};
+			attributes := self.tree().stmt_attributes[int(item.statement)];
+			switch (self.tree().stmt(item.statement)) {
+			case .declaration:   self.check_declared_attributes(item.statement, .Global);
+			case .static_assert: self.check_list(attributes, .Assertion);
+			case .impl(block):
+				self.check_list(attributes, .Impl);
+				foreach (member in self.tree().stmt_list(block.members).clone()) {
+					switch (self.tree().stmt(member)) {
+					case .declaration: self.check_declared_attributes(member, .Member);
+					case .delegate:    self.check_list(self.tree().stmt_attributes[int(member)], .Delegate);
+					case:
+					}
+				}
+			case .foreign(block):
+				self.check_list(attributes, .Foreign_Block);
+				foreach (member in self.tree().stmt_list(block.members).clone()) { self.check_declared_attributes(member, .Foreign); }
+			case:
+			}
+		}
+		if (is_root) { self.check_link_attributes(files[:]); }
+	}
+
+	// Neither an import nor a `when` takes an attribute, in any branch.
+	@(private)
+	check_loading_attributes :: proc(self: inout, item: syntax.Stmt_Id) {
+		attributes := self.tree().stmt_attributes[int(item)];
+		switch (self.tree().stmt(item)) {
+		case .import, .foreign_import: self.check_list(attributes, .Import);
+		case .items(members):
+			self.check_list(attributes, .Statement);
+			foreach (member in self.tree().stmt_list(members).clone()) { self.check_loading_attributes(member); }
+		case .when(choice):
+			self.check_list(attributes, .Statement);
+			self.check_loading_attributes(choice.then);
+			self.check_loading_attributes(choice.otherwise);
+		case:
+		}
+	}
+
+	@(private)
+	check_declared_attributes :: proc(self: inout, item: syntax.Stmt_Id, scope: Scope) {
+		declaration := self.tree().stmt(item).as(.declaration) or_else return;
+		attributes := self.tree().stmt_attributes[int(item)];
+		values := self.tree().expr_list(declaration.values).clone();
+		value := self.tree().expr(values[0]) if declaration.constant && values.len() == 1 else syntax.Expr.missing;
+		switch (value) {
+		case .operator(_, wrapped): value = self.tree().expr(wrapped);
+		case .hook(_, wrapped):     value = self.tree().expr(wrapped);
+		case:
+		}
+		position := position_of(&declaration, value);
+		self.check_list(attributes, position, scope, declaration.storage);
+		if (scope == .Global && position == .Procedure) { self.check_dispatch(attributes, value); }
+		if (values.len() == 1 && self.tree().expr(values[0]).as(.interface) != .none) {
+			// It is a property of a value's type, and no value has an interface's.
+			if (case .some(results) = self.tree().attribute(self.sources, attributes, "require_results")) {
+				_ = self.refuse(results.span, "L0607", "`@(require_results)` cannot appear on an interface");
+			}
+		}
+		switch (value) {
+		case .procedure(literal): self.check_parameter_attributes(literal.signature, scope);
+		case .struct(definition): self.check_field_attributes(definition.members);
+		case:
+		}
+	}
+
+	@(private)
+	check_parameter_attributes :: proc(self: inout, id: syntax.Expr_Id, scope: Scope) {
+		signature := self.tree().expr(id).as(.signature) or_else return;
+		foreach (at in 0 ..< int(signature.parameters.count)) {
+			tree := self.tree();
+			parameter := syntax.part(tree.parameters[:], signature.parameters)[at];
+			generic := false;
+			foreach (name in syntax.part(tree.parameter_names[:], parameter.names)) { generic = generic || name.inferred; }
+			variadic := scope == .Foreign && tree.has_attribute(self.sources, parameter.attributes, "c_vararg");
+			self.check_list(parameter.attributes, .Generic_Parameter if generic else .C_Variadic if variadic else .Parameter, scope);
+		}
+	}
+
+	@(private)
+	check_field_attributes :: proc(self: inout, fields: syntax.Range) {
+		foreach (at in 0 ..< int(fields.count)) {
+			attributes := syntax.part(self.tree().fields[:], fields)[at].attributes;
+			self.check_list(attributes, .Field);
+		}
+	}
+
+	@(private)
+	attribute_name :: proc(self: ^, attribute: ^syntax.Attribute) -> string_view {
+		path := self.trees[int(self.here.tree)].names(attribute.path);
+		return self.sources.text(path[0]) if path.len() == 1 else "";
+	}
+
+	// The text that an attribute has for a value, if that is a string.
+	@(private)
+	attribute_text :: proc(self: ^, attribute: ^syntax.Attribute) -> Option(string) { return self.tree().string_value(self.sources, attribute.value); }
+
+	@(private)
+	check_list :: proc(self: inout, attributes: syntax.Range, position: Position, scope: Scope = .Global, storage: syntax.Storage = .Automatic) {
+		list := syntax.part(self.tree().attribute_lists[:], attributes).clone();
+		seen: [dynamic]string = {};
+		foreach (attribute in list) { self.check_one(&attribute, position, scope, storage, inout seen); }
+		// design.md "Exported names".
+		if (slice.contains(seen[:], "public") && slice.contains(seen[:], "private")) {
+			span := (self.tree().attribute(self.sources, attributes, "private") or_else return).span;
+			_ = self.refuse(span, "L0332", source.say(described(position), " cannot be both `@(public)` and `@(private)`"));
+		}
+		// design.md "`@(link_name=<string>)`": it names an exported or foreign symbol.
+		if ((scope == .Global || scope == .Member) && (position == .Procedure || position == .Variable) && !slice.contains(seen[:], "export")) {
+			named := self.tree().attribute(self.sources, attributes, "link_name") or_else return;
+			_ = self.refuse(named.span, "L0607", "`@(link_name)` names a linked symbol, so it needs `@(export)` outside a foreign block");
+		}
+	}
+
+	@(private)
+	check_one :: proc(self: inout, attribute: ^syntax.Attribute, position: Position, scope: Scope, storage: syntax.Storage, seen: inout [dynamic]string) {
+		path := self.tree().names(attribute.path).clone();
+		if (path.len() == 0) { return; }
+		if (path.len() > 1) {
+			written: [dynamic]string_view = {};
+			foreach (part in path) { written.append(self.text(part)); }
+			space := written[0];
+			_ = self.refuse(attribute.span, "L0610", source.say("`@(", strings.join(written[:], "."), ")` is an extension attribute; its `", space, "` namespace is not enabled"));
+			return;
+		}
+		name := self.text(path[0]).copy();
+		marked := source.say("`@(", name, ")`");
+		found := rule_of(name);
+		if (found == .none) {
+			_ = self.refuse(attribute.span, "L0606", source.say("unknown attribute ", marked));
+			near := source.near_name(name);
+			foreach (known in RULES) { if (known.positions & on(position) != 0) { near.consider(known.name); } }
+			if (near.best != "") { self.reports.note({}, source.say("did you mean `", near.best, "`?")); }
+			return;
+		}
+		rule := found or_else return;
+		if (slice.contains(seen[:], name)) {
+			_ = self.refuse(attribute.span, "L0609", source.say(marked, " is written more than once here"));
+			return;
+		}
+		seen.append(name.clone());
+		if (name == "intrinsic") {
+			_ = self.refuse(attribute.span, "L0734", "`@(intrinsic)` describes a name the compiler supplies, so it belongs at file scope, outside `when`, in a bundled package");
+			return;
+		}
+		if (rule.positions & on(position) == 0 || rule.barred & within(scope) != 0) {
+			where := described(position) if rule.positions & on(position) == 0 else PLACES[int(scope)];
+			_ = self.refuse(attribute.span, "L0607", source.say(marked, " cannot appear on ", where));
+			return;
+		}
+		if (position == .Parameter && scope != .Foreign && (name == "by_ptr" || name == "c_vararg")) {
+			_ = self.refuse(attribute.span, "L0626" if name == "by_ptr" else "L0627", source.say(marked, " is only allowed on a foreign procedure parameter"));
+			return;
+		}
+		wrong := self.wrong_value(attribute, &rule, marked);
+		if (wrong != "") { _ = self.refuse(attribute.span, "L0648" if name == "escape" else "L0608", wrong); }
+		if (name == "synchronized" && position == .Variable) { self.check_synchronized(attribute.span, scope, storage); }
+	}
+
+	// What is wrong with the value of an attribute, which is called `marked`, or "".
+	@(private)
+	wrong_value :: proc(self: ^, attribute: ^syntax.Attribute, rule: ^Rule, marked: string_view) -> string {
+		has_value := attribute.value != syntax.Expr_Id(0);
+		written := "";
+		if (case .name = self.tree().expr(attribute.value)) { written = self.text(self.tree().expr_span(attribute.value)).copy(); }
+		switch (rule.shape) {
+		case .None: if (has_value) { return source.say(marked, " takes no value"); }
+		case .Text:
+			if (!has_value) { return source.say(marked, " needs a value: `@(", rule.name, "=...)`"); }
+			text := self.attribute_text(attribute) or_else return source.say(marked, " needs a string value");
+			if (rule.name != "link_name") { return ""; }
+			// No linker symbol holds a NUL.
+			if (text == "") { return "`@(link_name)` needs a symbol name, not an empty string"; }
+			if (strings.contains(text, "\x00")) { return "`@(link_name)` needs a symbol name, which holds no NUL character"; }
+		case .Other:
+			if (rule.name == "escape" && !slice.contains([]string_view{"none", "result", "stored", "static"}, written)) {
+				return "`@(escape=...)` takes one of `none`, `result`, `stored`, or `static`";
+			}
+			if (rule.name == "test" && has_value && written != "alone") { return "`@(test)` takes no value but `alone`: `@(test=alone)`"; }
+		}
+		return "";
+	}
+
+	// design.md "`@(synchronized)`".
+	@(private)
+	check_synchronized :: proc(self: inout, span: source.Span, scope: Scope, storage: syntax.Storage) {
+		reason := "";
+		if (scope == .Foreign) {
+			reason = "a foreign variable, whose accesses no package synchronizes";
+		} else if (storage == .Thread_Local) {
+			reason = "a `thread_local` variable, which each thread has its own of";
+		} else if (scope == .Local && storage != .Static) {
+			reason = "a local variable, which only its own frame reaches";
+		} else { return; }
+		_ = self.refuse(span, "L0721", source.say("`@(synchronized)` marks storage every thread shares, and this is ", reason));
+	}
+
+	// design.md "`@(cpu_dispatch=<string>)`".
+	@(private)
+	check_dispatch :: proc(self: inout, attributes: syntax.Range, value: syntax.Expr) {
+		attribute := self.tree().attribute(self.sources, attributes, "cpu_dispatch") or_else return;
+		literal := value.as(.procedure) or_else return;
+		signature := self.tree().expr(literal.signature).as(.signature) or_else return;
+		convention := strings.trim(self.text(signature.convention), "\"") if signature.convention.is_some() else "";
+		reason := "";
+		if (has_generic_parameter(self.tree(), literal.signature)) {
+			reason = "a generic procedure";
+		} else if (convention != "" && convention != "loke") { reason = "a procedure with a foreign calling convention"; }
+		if (reason != "") {
+			_ = self.refuse(attribute.span, "L0739", source.say("`@(cpu_dispatch)` cannot mark ", reason));
+			return;
+		}
+		level := self.attribute_text(&attribute) or_else return;
+		if (level != "x86-64-v2" && level != "x86-64-v3") {
+			_ = self.refuse(attribute.span, "L0739", source.say("`@(cpu_dispatch)` names a CPU level above baseline, `x86-64-v2` or `x86-64-v3`; found `", level, "`"));
+		}
+	}
+
+	// What the root package says of the link, which it may only once (design.md "`@(subsystem=<string>)`",
+	// "`@(stack_size=N)`").
+	@(private)
+	check_link_attributes :: proc(self: inout, files: []program.File) {
+		foreach (name in []string_view{"subsystem", "stack_size"}) {
+			first: source.Span = {};
+			foreach (file in files) {
+				self.here.tree = file.tree;
+				attribute := self.tree().attribute(self.sources, self.tree().attributes, name) or_else continue;
+				if (first.is_some()) {
+					_ = self.refuse(attribute.span, "L0753", source.say("`@(", name, ")` is written on more than one file of the root package"));
+					self.reports.note(first, "the first is here");
+					continue;
+				}
+				first = attribute.span;
+				// A size is a constant, which is not ported.
+				if (name != "subsystem") { continue; }
+				text := self.attribute_text(&attribute) or_else continue;
+				if (text != "console" && text != "windows") {
+					_ = self.refuse(attribute.span, "L0754", source.say("`@(subsystem)` is `\"console\"` or `\"windows\"`, not `", syntax.quoted(text), "`"));
+				}
+			}
+		}
+	}
+}
+
+@(private)
+rule_of :: proc(name: string_view) -> Option(Rule) {
+	foreach (rule in RULES) { if (rule.name == name) { return .some(rule); } }
+	return .none;
+}
+
+@(private)
+PLACES :: [?]string_view{"a file-scope declaration", "a local declaration", "a foreign declaration", "an `impl` member"};
+
+@(private)
+described :: proc(position: Position) -> string_view {
+	switch (position) {
+	case .Package_Clause:    return "a package clause";
+	case .Import:            return "an import";
+	case .Procedure:         return "a procedure declaration";
+	case .Group:             return "a procedure group";
+	case .Variable:          return "a variable declaration";
+	case .Constant:          return "a constant declaration";
+	case .Type:              return "a type declaration";
+	case .Field:             return "a struct field";
+	case .Parameter:         return "a parameter";
+	case .Generic_Parameter: return "a compile-time parameter";
+	case .C_Variadic:        return "a C variadic parameter";
+	case .Struct:            return "a struct declaration";
+	case .Union:             return "a union declaration";
+	case .Foreign_Block:     return "a foreign block";
+	case .Assertion:         return "a `static_assert`";
+	case .Delegate:          return "a `delegate`";
+	case .Impl:              return "an `impl` block";
+	case .Statement:         return "a statement";
+	}
+}
+
+// What a declaration whose one value is `value` is, as its syntax says: a name alone is a constant,
+// whatever it names. No value is a type that the compiler supplies.
+@(private)
+position_of :: proc(declaration: ^syntax.Declaration, value: syntax.Expr) -> Position {
+	switch (value) {
+	case .struct:          return .Struct;
+	case .union:           return .Union;
+	case .procedure:       return .Procedure;
+	case .procedure_group: return .Group;
+	case:
+	}
+	if (!declaration.constant) { return .Variable; }
+	switch (value) {
+	case .missing, .enum, .distinct, .interface: return .Type;
+	case:                                        return .Constant;
+	}
+}

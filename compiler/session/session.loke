@@ -16,16 +16,33 @@ import "core:io";
 @(private)
 MAX_SOURCE :: 0xffff_ffff;
 
+/// How far a program got: all its packages were loaded, and then checked.
+Outcome :: enum { Unloaded, Checked }
+
 Session :: struct {
-	/// Set before anything is loaded.
 	collections:  [dynamic]Collection,
 	sources:      source.Sources,
 	reports:      source.Diagnostics,
 	trees:        [dynamic]syntax.Tree,
+	/// Empty at first, and its `build` is set before anything is loaded.
 	program:      program.Program,
-	/// By their canonical directories.
+	outcome:      Outcome,
+	/// The directory of the program's own package, and the packages by theirs, all canonical.
+	@(private)
+	root:         string,
 	@(private)
 	by_directory: map[string]program.Package_Id,
+	/// Directories of which no file could be read.
+	@(private)
+	unreadable:   [dynamic]string,
+	@(private)
+	loaded:       [dynamic]Loaded,
+	/// Of each `when` at file scope that is decided, whether its first branch is part of the
+	/// program, and from which round on.
+	@(private)
+	choices:      map[When](first: bool, round: u32),
+	@(private)
+	round:        u32,
 }
 
 impl Session {
@@ -42,6 +59,8 @@ impl Session {
 			}
 			reason := "" if (fs.exists(path) or_else false) else ": it does not exist";
 			self.reports.error({}, "L0001", source.say("cannot read file `", path, "`", reason));
+			extended := source.say(path, ".loke");
+			if (is_file(extended)) { self.reports.note({}, source.say("did you mean `", extended, "`?")); }
 			return .none;
 		}
 		if (bytes.len() >= 3 && bytes[0] == 0xef && bytes[1] == 0xbb && bytes[2] == 0xbf) {

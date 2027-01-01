@@ -1,0 +1,171 @@
+package main;
+
+import "core:strings";
+
+// A checked dump of each kind of entry, and what the other compiler may write in place of a part of
+// it: a comparison that overlooks a difference makes all that follows it worthless.
+
+@(private)
+WHOLE :: `package runtime "base:runtime"
+type nominal:base:runtime:Unit struct size=0 align=1
+package main ""
+const :LIMIT: int = 7
+type nominal::Point struct size=16 align=8 x@0:int y@8:int
+proc :size:o{nominal::Point}: proc(Point) -> int
+generic :twice
+  proc :twice:t{predeclared:int}: proc(int) -> int
+_
+proc :main: proc()
+  type nominal::Local@000000:0000000310 struct size=8 align=8 n@0:int
+body :LIMIT
+  20 21 int = 7
+body :size:o{nominal::Point}
+  100 110 int
+  100 101 Point is :self
+body :twice:t{predeclared:int}
+  200 205 int
+body :main
+  300 400 () is :run call
+body :main step 350:0
+  360 361 int
+body :inner@000000:0000000320
+  330 331 int = 1
+`;
+
+// The comparison of `WHOLE` with itself after each `old` in it became the `new` beside it.
+@(private)
+compared :: proc(changes: ..[2]string_view) -> Dump_Comparison {
+	changed := WHOLE.copy();
+	foreach (change in changes) {
+		assert(strings.contains(changed, change[0]), "nothing to change");
+		changed = strings.replace(changed, change[0], change[1]);
+	}
+	return compare_dumps(WHOLE, changed);
+}
+
+@(private)
+LIMIT :: "const :LIMIT: int = 7\n";
+@(private)
+MAIN_BODY :: "body :main\n  300 400 () is :run call\n";
+@(private)
+STEP_BODY :: "body :main step 350:0\n  360 361 int\n";
+@(private)
+INNER_BODY :: "body :inner@000000:0000000320\n  330 331 int = 1\n";
+@(private)
+INSTANCE :: "  proc :twice:t{predeclared:int}: proc(int) -> int\n";
+@(private)
+INSTANCE_BODY :: "body :twice:t{predeclared:int}\n  200 205 int\n";
+@(private)
+LOCAL_TYPE :: "  type nominal::Local@000000:0000000310 struct size=8 align=8 n@0:int\n";
+
+@(test)
+each_entry_is_compared :: proc() {
+	same := compared();
+	assert(same.difference == "" && same.entries == 15 && same.lacking == 0);
+	// A change to any, one that is not there, and one too many.
+	foreach (change in [][2]string_view{
+		{"int = 7\nt", "int = 8\nt"}, {"y@8:int", "y@8:i64"}, {"(Point) -> int\ng", "(Point)\ng"}, {"generic :twice", "generic :thrice"},
+		{"proc(int) -> int", "proc(int) -> i64"}, {"n@0:int", "n@0:i8"}, {"int = 7\nb", "int = 9\nb"}, {"100 101", "100 102"}, {"361 int", "361 i8"},
+		{"330 331 int = 1", "330 331 int"}, {"Unit struct size=0", "Unit struct size=1"}, {"package main", "package other"},
+		{LIMIT, ""}, {"_\n", ""}, {INSTANCE, ""}, {LOCAL_TYPE, ""}, {MAIN_BODY, ""}, {STEP_BODY, ""}, {INNER_BODY, ""}, {INSTANCE_BODY, ""},
+		{"  100 101 Point is :self\n", ""},
+		{LIMIT, LIMIT + LIMIT}, {"_\n", "_\n_\n"}, {LOCAL_TYPE, LOCAL_TYPE + LOCAL_TYPE}, {INNER_BODY, INNER_BODY + INNER_BODY},
+		{INNER_BODY, INNER_BODY + "package more \"\"\n"},
+	}) {
+		assert(compared(change).difference != "", "one is overlooked:", change[1]);
+	}
+	assert(compare_dumps(WHOLE, "").difference != "");
+}
+
+@(test)
+a_mark_covers_its_entry_and_no_other :: proc() {
+	declared := compared({LIMIT, "unported :LIMIT\twhy\n"});
+	assert(declared.difference == "" && declared.lacking == 1 && declared.entries == 15);
+	// The owner of a member need not be known, and the instances of a generic declaration are not
+	// without it.
+	member := compared({"proc :size:o{nominal::Point}: proc(Point) -> int\n", "unported :size:o{\twhy\n"});
+	assert(member.difference == "" && member.lacking == 1);
+	generic := compared({"generic :twice\n" + INSTANCE, "unported :twice\twhy\n"});
+	assert(generic.difference == "" && generic.lacking == 2);
+
+	foreach (wrong in []string_view{"unported :LIMI\twhy\n", "unported :LIMITS\twhy\n", "unported :main\twhy\n", "perhaps :LIMITS\twhy\n"}) {
+		assert(compared({LIMIT, wrong}).difference != "", "it covers:", wrong);
+	}
+	// One more mark than there are declarations, unless it says that it may be.
+	assert(compared({LIMIT, LIMIT + "unported :OTHER\twhy\n"}).difference != "");
+	assert(compared({LIMIT, LIMIT + "perhaps :OTHER\twhy\n"}).difference == "");
+	assert(compared({LIMIT, "perhaps :LIMIT\twhy\n"}).lacking == 1);
+	// Not for another of the name that is there.
+	both := compared({LIMIT, "perhaps :LIMIT\twhy\n" + LIMIT}, {"body :LIMIT\n", "perhaps body :LIMIT\t0 3 9\twhy\nbody :LIMIT\n"});
+	assert(both.difference == "" && both.lacking == 0);
+	// It does not hide what is wrong beside it.
+	assert(compared({LIMIT, "unported :LIMIT\twhy\n"}, {"y@8:int", "y@8:i8"}).difference != "");
+	assert(compared({LIMIT, "unported :LIMIT\twhy\n"}, {INSTANCE, ""}).difference != "");
+}
+
+@(test)
+missing_instances_need_a_mark :: proc() {
+	open :: "  unported instances\n";
+	assert(compared({INSTANCE, open}).lacking == 1 && compared({INSTANCE, open}).difference == "");
+	assert(compared({INSTANCE, INSTANCE + open}).difference == "");
+	assert(compared({LOCAL_TYPE, open}).difference == "");
+	// Of another declaration, and one that the first compiler does not have.
+	assert(compared({INSTANCE, ""}, {LOCAL_TYPE, LOCAL_TYPE + open}).difference != "");
+	assert(compared({INSTANCE, "  proc :twice:t{predeclared:i8}: proc(i8) -> i8\n" + open}).difference != "");
+}
+
+@(test)
+missing_bodies_need_a_mark :: proc() {
+	marked :: "unported body :main\t0 300 400\twhy\n";
+	// It covers what is inside: the step of a loop, and what is declared there.
+	inside := compared({MAIN_BODY, marked}, {STEP_BODY, ""}, {INNER_BODY, ""});
+	assert(inside.difference == "" && inside.lacking == 3);
+	assert(compared({MAIN_BODY, marked}).lacking == 1);
+	elsewhere :: "unported body :main\t0 300 320\twhy\n";
+	assert(compared({MAIN_BODY, elsewhere}, {INNER_BODY, ""}).difference != "");
+	assert(compared({MAIN_BODY, "unported body :main\t1 300 400\twhy\n"}, {INNER_BODY, ""}).difference != "");
+	assert(compared({MAIN_BODY, "unported body :mai\t0 300 400\twhy\n"}).difference != "");
+	assert(compared({MAIN_BODY, marked + marked}).difference != "");
+	assert(compared({MAIN_BODY, MAIN_BODY + "perhaps body :other\t0 300 400\twhy\n"}).difference == "");
+
+	// Those of instances, which only a mark for all of them covers.
+	open :: "unported bodies\n";
+	assert(compared({INSTANCE_BODY, ""}, {INNER_BODY, INNER_BODY + open}).lacking == 1);
+	assert(compared({INSTANCE_BODY, ""}, {INNER_BODY, INNER_BODY + open}).difference == "");
+	assert(compared({MAIN_BODY, ""}, {INNER_BODY, INNER_BODY + open}).difference != "");
+	assert(compared({INSTANCE_BODY, "body :twice:t{predeclared:int}\n  200 205 i8\n"}, {INNER_BODY, INNER_BODY + open}).difference != "");
+}
+
+@(test)
+missing_packages_need_a_mark :: proc() {
+	main := WHOLE[strings.index(WHOLE, "package main") or_else 0:];
+	assert(compare_dumps(WHOLE, main).difference != "");
+	known := compare_dumps(WHOLE, "unported packages\twhy\n" + main);
+	assert(known.difference == "" && known.lacking == 0 && known.unsettled.len() == 1);
+	assert(compare_dumps(main, "unported packages\twhy\n" + WHOLE).difference != "");
+	nothing := compare_dumps(WHOLE, NOTHING);
+	assert(nothing.difference == "" && nothing.lacking == 14 && nothing.unsettled.len() == 1);
+}
+
+@(test)
+own_marks_make_it_partial :: proc() {
+	assert(!is_partial(WHOLE));
+	assert(!is_partial("package runtime \"base:runtime\"\nunported checks\twhy\nunported base:runtime:f\twhy\npackage main \"\"\n  unported instances\nunported bodies\n"));
+	foreach (mark in []string_view{"unported checks\twhy\n", "unported :f\twhy\n", "perhaps :f\twhy\n", "unported body :f\t0 1 2\twhy\n"}) {
+		assert(is_partial("package main \"\"\n" + mark), "it is not partial:", mark);
+	}
+	assert(is_partial("unported packages\twhy\npackage main \"\"\n"));
+}
+
+@(test)
+a_partial_program_keeps_its_diagnostics :: proc() {
+	all :: "error[L0304]: one\n  --> a.loke:1:1\nwarning[L0260]: two\nerror[L0001]: three\n";
+	assert(missing_report(all, all) == .none);
+	// What a marked body would have reported may be missing, and what loading reports may not.
+	assert(missing_report(all, "error[L0304]: one\n  --> a.loke:1:1\nerror[L0001]: three\nnot ported in part: why\n") == .none);
+	assert(missing_report(all, "error[L0304]: one\n  --> a.loke:1:1\nnot ported in part: why\n") != .none);
+	// None may be another, or in another order.
+	assert(missing_report(all, "error[L0304]: one\n  --> a.loke:1:2\nerror[L0001]: three\n") != .none);
+	assert(missing_report(all, "error[L0001]: three\nerror[L0304]: one\n  --> a.loke:1:1\n") != .none);
+	assert(missing_report("", "error[L0304]: one\n") != .none);
+}

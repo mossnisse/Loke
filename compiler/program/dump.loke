@@ -11,12 +11,17 @@ import "core:strings";
 	declarations in source order, each generic one's instances below it, and then the nodes
 	of each body in source order. No id shows.
 
-	A package of which only what others use is settled has its name and `not ported`
-	(self-hosting.md "How a phase is shown to be right").
+	What this compiler lacks has a mark in its place, which a tab and the reason end
+	(self-hosting.md "How a phase is shown to be right"): `unported` and the key of a
+	declaration, or `body`, its key, and where it is, of a body; `perhaps` in place of
+	`unported` where it may not be part of the program; `unported checks` of a package, and
+	`unported packages` where there may be more of those. Which instances there are, only a
+	program without marks can say, so each list of them has a mark where there is another.
 */
 dump :: proc(program: ^Program) -> string {
-	dump := Dump{program = program, keys = {program = program}};
+	dump := Dump{program = program, keys = {program = program}, partial = program.first_gap(.All) != .none};
 	dump.named.resize(program.types.len());
+	if (program.unloaded != Name_Id(0)) { dump.out.append(source.say("unported packages\t", program.names.text(program.unloaded), "\n")); }
 	foreach (id in program.order()) { dump.package(id); }
 	return dump.out.finish();
 }
@@ -34,6 +39,8 @@ Dump :: struct {
 	/// is one of them or says so where it is declared.
 	instances: [dynamic]Type_Id,
 	named:     [dynamic]bool,
+	/// Something has a mark.
+	partial:   bool,
 	/// The nodes of the body being written.
 	lines:     [dynamic]Line,
 }
@@ -45,17 +52,26 @@ Around :: struct { to: Type_Id, copied: bool }
 impl Dump {
 	package :: proc(self: inout, id: Package_Id) {
 		known := self.program.package(id);
-		self.out.append(source.say("package ", self.program.names.text(known.name), " ", syntax.quoted(known.key)));
-		if (!known.checked) {
-			self.out.append(" not ported\n");
-			return;
-		}
-		self.out.append("\n");
+		self.out.append(source.say("package ", self.program.names.text(known.name), " ", syntax.quoted(known.key), "\n"));
+		if (known.unported != Name_Id(0)) { self.out.append(source.say("unported checks\t", self.program.names.text(known.unported), "\n")); }
 
 		// A body names more instances, so it is written before the declarations.
 		bodies: [dynamic](span: source.Span, text: string) = {};
-		foreach (body in self.program.bodies) {
-			if (self.program.symbol(body.owner).package == id && body.owner != Symbol_Id(0)) { bodies.append({body.span, self.body(&body)}); }
+		// The values of several names are one body, which is the first one's.
+		together: map[source.Span][dynamic]int = {};
+		foreach (body, at in self.program.bodies.indexed()) {
+			if (self.program.symbol(body.owner).package != id || body.owner == Symbol_Id(0) || !self.is_initial(&body)) { continue; }
+			if (together.find(body.span) == .none) { together[body.span] = {}; }
+			parts := &mut together[body.span];
+			before := 0;
+			for (before < parts.len() && self.name_of(parts[before]).lo < self.name_of(at).lo) { before += 1; }
+			parts.insert(before, at);
+		}
+		foreach (body, at in self.program.bodies.indexed()) {
+			if (self.program.symbol(body.owner).package != id || body.owner == Symbol_Id(0)) { continue; }
+			parts := [dynamic]int{at};
+			if (self.is_initial(&body)) { parts = together[body.span].clone(); }
+			if (parts[0] == at) { bodies.append({body.span, self.body(id, parts[:])}); }
 		}
 		// They were settled as they were asked for.
 		slice.sort_by(bodies[mut :], proc(a, b: (span: source.Span, text: string)) -> bool {
@@ -69,8 +85,9 @@ impl Dump {
 		}
 		// Writing one instance may name another.
 		for (at := 0; at < self.instances.len(); at += 1) {
-			text := self.record(self.instances[at]);
-			instances.append({self.template_of(self.instances[at]), text});
+			named := self.program.struct_type(self.instances[at]) or_else continue;
+			// One without its fields is among those that are not ported.
+			if (named.unported == Name_Id(0)) { instances.append({named.template, self.record(self.instances[at])}); }
 		}
 
 		foreach (symbol, at in known.declared.indexed()) {
@@ -79,24 +96,37 @@ impl Dump {
 			foreach (instance in instances) { if (instance.template == symbol) { own.append(instance.text); } }
 			slice.sort(own[mut :]);
 			foreach (text in own) { self.out.append(source.say("  ", text)); }
+			if (self.partial && self.program.symbol(symbol).meaning == .template) { self.out.append("  unported instances\n"); }
 		}
+		if (self.partial) { self.out.append("  unported instances\n"); }
 		foreach (body in bodies) { self.out.append(body.text); }
+		if (self.partial) { self.out.append("unported bodies\n"); }
 	}
 
-	template_of :: proc(self: ^, id: Type_Id) -> Symbol_Id {
-		known := self.program.struct_type(id) or_else return Symbol_Id(0);
-		return known.template;
+	// Whether `body` is the value of a name at file scope, and none that runs.
+	is_initial :: proc(self: ^, body: ^Body) -> bool {
+		owner := self.program.symbol(body.owner);
+		return owner.place.as(.applied) == .none && owner.meaning.as(.procedure) == .none;
 	}
+
+	name_of :: proc(self: ^, body: int) -> source.Span { return self.program.symbol(self.program.bodies[body].owner).span; }
 
 	// ----------------------------------------------------- declarations --
 
 	declaration :: proc(self: inout, id: Symbol_Id) -> string {
+		if (id == Symbol_Id(0)) { return "_\n"; }
+		if (self.program.symbol(id).place == .assertion) { return ""; }
+		if (self.program.symbol(id).place == .discarded) { return "_\n"; }
 		key := self.keys.symbol(id);
+		gap := self.program.gap_of(id);
+		if (gap != Name_Id(0)) {
+			return source.say("perhaps " if self.program.is_possible(id) else "unported ", key, "\t", self.program.names.text(gap), "\n");
+		}
 		switch (self.program.symbol(id).meaning) {
-		case .unsettled, .refused, .package, .parameter, .field: return "";
+		case .unsettled, .refused, .unported, .package, .parameter, .field: return "";
 		case .template:        return source.say("generic ", key, "\n");
 		case .type(record):    return self.record(record);
-		case .constant(known): return source.say("const ", key, ": ", self.type(known.type), " = ", self.constant(known.value), "\n");
+		case .constant(known): return source.say("const ", key, ": ", self.type(known.type), " = ", self.declared_constant(known.value), "\n");
 		case .variable(known): return source.say("var ", key, ": ", self.type(known), "\n");
 		case .procedure(known): return source.say("proc ", key, ": ", self.type(known.type), "\n");
 		case .group(members):
@@ -153,10 +183,57 @@ impl Dump {
 		}
 	}
 
+	// A constant as its declaration shows it: of a record, each field with its length, and before
+	// them which variant of a union it is.
+	declared_constant :: proc(self: inout, id: Value_Id) -> string {
+		switch (self.program.values[int(id)]) {
+		case .aggregate: return bounded_key(self.value_key(id));
+		case:            return self.constant(id);
+		}
+	}
+
+	value_key :: proc(self: inout, id: Value_Id) -> string {
+		switch (self.program.values[int(id)]) {
+		case .aggregate(parts):
+			text := "{0";
+			foreach (at in 0 ..< int(parts.count)) { text = source.say(text, ",", self.value_key(syntax.part(self.program.value_lists[:], parts)[at])); }
+			return source.say(text, "}");
+		case .type(known): return source.say("t{", self.keys.type(known), "}");
+		case .text(known): return source.say(known.len(), ":", known);
+		case:
+			text := self.constant(id);
+			return source.say(text.len(), ":", text);
+		}
+	}
+
 	// ----------------------------------------------------------- bodies --
 
-	body :: proc(self: inout, body: ^Body) -> string {
+	// What the bodies in `parts` have together, which is the first one's.
+	body :: proc(self: inout, id: Package_Id, parts: []int) -> string {
+		first := &self.program.bodies[parts[0]];
+		foreach (at in parts) {
+			body := &self.program.bodies[at];
+			if (body.unported == Name_Id(0)) { continue; }
+			// The program has no such instance where what asks for it is wrong, and has a mark too.
+			perhaps := self.program.is_possible(body.owner) || self.program.symbol(body.owner).place.as(.applied) != .none;
+			return source.say(
+				"perhaps body " if perhaps else "unported body ", self.keys.symbol(first.owner), "\t", self.program.file_index(id, body.span.file), " ",
+				body.span.lo, " ", body.span.hi, "\t", self.program.names.text(body.unported), "\n",
+			);
+		}
 		self.lines = {};
+		foreach (at in parts) { self.lines_of(&self.program.bodies[at]); }
+		// The outermost first where several begin at one byte.
+		slice.sort_by(self.lines[mut :], proc(a, b: Line) -> bool {
+			return a.lo < b.lo if a.lo != b.lo else a.hi > b.hi if a.hi != b.hi else a.at < b.at;
+		});
+		text: strings.String_Builder = {};
+		text.append(source.say("body ", self.keys.symbol(first.owner), "\n"));
+		foreach (line in self.lines) { text.append(source.say("  ", line.lo, " ", line.hi, " ", line.text, "\n")); }
+		return text.finish();
+	}
+
+	lines_of :: proc(self: inout, body: ^Body) {
 		foreach (mention in body.mentions) { self.mention(mention); }
 		if (case .procedure(owner) = self.program.symbol(body.owner).meaning) {
 			foreach (parameter in syntax.part(self.program.symbol_lists[:], owner.parameters)) {
@@ -165,21 +242,13 @@ impl Dump {
 		}
 		self.statement(body, body.root);
 		self.node(body, body.value);
-		// The outermost first where several begin at one byte.
-		slice.sort_by(self.lines[mut :], proc(a, b: Line) -> bool {
-			return a.lo < b.lo if a.lo != b.lo else a.hi > b.hi if a.hi != b.hi else a.at < b.at;
-		});
-		text: strings.String_Builder = {};
-		text.append(source.say("body ", self.keys.symbol(body.owner), "\n"));
-		foreach (line in self.lines) { text.append(source.say("  ", line.lo, " ", line.hi, " ", line.text, "\n")); }
-		return text.finish();
 	}
 
 	line :: proc(self: inout, span: source.Span, text: string) { self.lines.append({span.lo, span.hi, self.lines.len(), text}); }
 
 	mention :: proc(self: inout, mention: Mention) {
-		text := self.type(mention.type);
-		names_type := true;
+		text := self.type(mention.type) if mention.type != Type_Id(0) else "_";
+		names_type := mention.type != Type_Id(0);
 		if (mention.symbol != Symbol_Id(0)) {
 			switch (self.program.symbol(mention.symbol).meaning) {
 			case .package, .procedure: names_type = false;
@@ -229,7 +298,12 @@ impl Dump {
 			self.statement(body, post);
 			self.statement(body, looped);
 		case .defer(statement): self.statement(body, statement);
-		case .foreach(over, _, _, looped):
+		case .foreach(over, element, ordinal, looped):
+			held := self.type(self.program.type_of(element));
+			bound := held if ordinal == Symbol_Id(0) else source.say("(value: ", held, ", index: int)");
+			self.line(body.statement_spans[int(id)], source.say("foreach ", bound, " lent"));
+			self.local(body, element);
+			if (ordinal != Symbol_Id(0)) { self.local(body, ordinal); }
 			self.node(body, over);
 			self.statement(body, looped);
 		case .return(value):    self.stored(body, value);
@@ -274,17 +348,28 @@ impl Dump {
 		case .symbol(symbol):  text = source.say(text, " is ", self.keys.symbol(symbol));
 		case .field(selected): text = source.say(text, " is ", self.keys.symbol(selected.field));
 		case .text_copy:       text = source.say(text, " text Copy");
+		case .slot(called):    text = source.say(text, " slot ", called.index);
+		case .intrinsic(called): text = source.say(text, " is ", self.keys.symbol(called.procedure), " builtin");
 		case .call(procedure, arguments, order):
 			text = source.say(text, " is ", self.keys.symbol(procedure), " call");
 			foreach (step, at in syntax.part(body.orders[:], order).indexed()) { text = source.say(text, " order:[" if at == 0 else ", ", step); }
 			if (order.count > 0) { text = source.say(text, "]"); }
-			foreach (argument in body.nodes_in(arguments)) {
-				if (case .pack(values) = body.node(argument).form) { text = source.say(text, " pack:", values.count); }
+			if (self.is_variadic(procedure)) {
+				text += " pack:";
+				switch (body.node(body.nodes_in(arguments)[int(arguments.count) - 1]).form) {
+				case .pack(values): text = source.say(text, values.count);
+				case:               text += "-1"; // one that the caller has is passed on
+				}
 			}
 		case:
 		}
 		self.line(node.span, text);
 		self.operands(body, node.form);
+	}
+
+	is_variadic :: proc(self: ^, procedure: Symbol_Id) -> bool {
+		parameters := self.program.parameters_of(self.program.type_of(procedure));
+		return parameters.len() > 0 && parameters[parameters.len() - 1].mode == .Variadic;
 	}
 
 	operands :: proc(self: inout, body: ^Body, form: Form) {

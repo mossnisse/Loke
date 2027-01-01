@@ -57,13 +57,13 @@ impl Checker {
 			return .not_ported("a body that only a trial needs");
 		}
 		self.check_body(id);
-		if (self.reports.missing != .none) { return .not_ported("a call at compile time of what is not ported"); }
 		if (case .some(state) = self.bodies.find(id)) {
 			switch (state^) {
 			case .checking:  return .unfinished;
 			case .clean(at): return .ready(at);
 			case .failed:    return .failed;
 			case .skipped:   return .not_ported("a call at compile time of a procedure whose signature has an error");
+			case .unported(why): return .not_ported(self.program.names.text(why).copy());
 			}
 		}
 		return .not_ported("a call at compile time of what is no procedure");

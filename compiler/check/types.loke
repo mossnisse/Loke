@@ -46,8 +46,10 @@ impl Checker {
 				return .err(self.refuse(interface_span, "L0463", source.say("`dyn` needs an interface, and `", self.text(interface_span), "` is not one")));
 			}
 			made := self.program.shaped(.dyn({mutable, symbol}));
+			self.mention(span, made, program.Symbol_Id(0));
+			self.mention(interface_span, program.Type_Id(0), symbol);
 			// One of its own is reported as not ported where it is declared.
-			if (!site.plain) { return .err(self.lacks(span, "an interface with attributes")); }
+			if (self.program.symbol(symbol).marked) { return .err(self.lacks(span, "an interface with attributes")); }
 			return made;
 		case .generic(name):
 			// What it stands for in an instance.
@@ -112,6 +114,8 @@ impl Checker {
 		// Settled before its fields, which may name it.
 		made := self.program.declared_struct(id);
 		self.program.settle(id, .type(made));
+		if (self.hooked.find(id) != .none) { self.program.leave_lifecycle(made, HOOKED); }
+		if (self.program.symbol(id).marked) { return .err(self.lacks(self.program.symbol(id).span, "an attribute of a type")); }
 		return self.settle_fields(made, definition);
 	}
 
@@ -123,6 +127,8 @@ impl Checker {
 			if (group.attributes.count > 0) { return .err(self.lacks(group.span, "an attribute of a field")); }
 			held := self.written_type(group.type) or_return;
 			// What it holds itself, or holds what does, is still without fields.
+			unknown := (self.program.struct_type(held) or_else {}).unported;
+			if (unknown != program.Name_Id(0)) { return .err(self.depends(unknown)); }
 			if (case .struct(known) = self.program.type(held)) { if (!known.settled) { return .err(self.lacks(group.span, "a record that holds itself")); } }
 			foreach (index in 0 ..< int(group.names.count)) {
 				span := self.tree().names(group.names)[index];
@@ -196,6 +202,12 @@ impl Checker {
 		self.room(span) or_return;
 		made := self.program.instance_type(template, arguments);
 		if (!made.made) { return made.type; }
+		// It is where the whole declaration is, and not the name as the generic one.
+		of := (self.program.struct_type(made.type) or_else return .err({})).symbol;
+		if (case .some(declared) = self.site(template)) {
+			self.program.symbols[int(of)].span = self.trees[int(declared.tree)].stmt_span(declared.statement);
+		}
+		if (self.hooked.find(template) != .none) { self.program.leave_lifecycle(made.type, HOOKED); }
 		self.instances += 1;
 		outer := exchange(inout self.here, self.location_of(template));
 		foreach (name, at in names.indexed()) {
@@ -204,9 +216,16 @@ impl Checker {
 			self.here.locals.append({bound, symbol});
 		}
 		self.settling.append(template);
+		unit := self.begin_unit();
 		outcome := self.settle_fields(made.type, definition);
+		self.only_plain_errors(unit);
+		lacked := self.end_unit(unit);
 		_ = self.settling.pop();
 		self.here = move(outer);
+		if (lacked != program.Name_Id(0)) {
+			self.program.leave_fields(made.type, lacked);
+			return made.type;
+		}
 		outcome or_return;
 		return made.type;
 	}

@@ -39,7 +39,7 @@ impl Checker {
 		called := program.Symbol_Id(0);
 		switch (self.tree().expr(callee)) {
 		case .name:
-			if (case .some(which) = self.intrinsic_at(span)) { return self.intrinsic(node, which, written[:]); }
+			if (case .some(which) = self.intrinsic_at(span)) { return self.intrinsic(node, span, which, written[:]); }
 			called = self.lookup(span) or_return;
 		case .selector(operand, member):
 			if (case .some(alias) = self.package_at(operand)) {
@@ -70,13 +70,7 @@ impl Checker {
 		held := self.here.body.node(of).type;
 		name := self.name(member);
 		if (written.len() == 0 && self.text(member) == "len" && self.program.type(held).as(.map) != .none) {
-			// The compiler's own, one for each type.
-			length := program.Symbol_Id(0);
-			if (case .some(known) = self.program.lengths.find(held)) { length = known^; } else {
-				signature := self.program.procedure_type([]program.Parameter_Type{{mode = .Borrow, type = held}}, program.INT, program.Symbol_Id(0));
-				length = self.program.add_symbol({name = name, place = .member(held), meaning = .procedure({type = signature})});
-				self.program.lengths[held] = length;
-			}
+			length := self.program.provide(held, name, []program.Parameter_Type{{mode = .Borrow, type = held}}, program.INT);
 			if (self.trials == 0) {
 				self.copies(held);
 				_ = self.program.contribute(held, .Length);
@@ -92,8 +86,12 @@ impl Checker {
 		if (case .dyn(_, viewed) = self.program.type(held)) {
 			if (self.text(member) == "format" && self.is_formattable(viewed) && written.len() == 2) {
 				self.only_in_fmt(span, "a call through a borrowed interface value") or_return;
-				writer := self.passed(written[0], {.Value, self.program.printing.writer, program.Value_Id(0)}) or_return;
-				options := self.passed(written[1], {.Value, self.program.printing.options, program.Value_Id(0)}) or_return;
+				printing := self.program.printing;
+				parameters := [3]program.Parameter_Type{{mode = .Borrow, type = held}, {type = printing.writer}, {type = printing.options}};
+				format := self.program.provide(held, name, parameters[:], program.Type_Id(0));
+				self.mention(span, self.program.type_of(format), format);
+				writer := self.passed(written[0], {.Value, printing.writer, program.Value_Id(0)}) or_return;
+				options := self.passed(written[1], {.Value, printing.options, program.Value_Id(0)}) or_return;
 				arguments := program.listed(inout self.here.body.node_lists, []program.Node_Id{writer, options});
 				return self.add(node, program.VOID, .slot({of, 0, arguments}));
 			}
@@ -112,8 +110,11 @@ impl Checker {
 		}
 	}
 
-	intrinsic :: proc(self: inout, node: program.Node, which: program.Intrinsic, written: []Written) -> Checked(program.Node_Id) {
+	intrinsic :: proc(self: inout, node: program.Node, callee: source.Span, which: program.Intrinsic, written: []Written) -> Checked(program.Node_Id) {
 		self.printing(self.here.package, node.span) or_return;
+		name := self.name(callee);
+		called := self.program.provide(program.Type_Id(0), name, {}, program.Type_Id(0));
+		self.mention(callee, self.program.type_of(called), called);
 		writer := self.program.printing.writer;
 		arguments: [dynamic]program.Node_Id = {};
 		if (which == .Write_Bytes) {
@@ -122,7 +123,7 @@ impl Checker {
 			arguments.append(self.passed(written[1], {.Value, program.STRING_VIEW, program.Value_Id(0)}) or_return);
 		}
 		listed := program.listed(inout self.here.body.node_lists, arguments[:]);
-		return self.add(node, program.VOID if which == .Write_Bytes else writer, .intrinsic({which, listed}));
+		return self.add(node, program.VOID if which == .Write_Bytes else writer, .intrinsic({called, which, listed}));
 	}
 
 	is_formattable :: proc(self: ^, id: program.Symbol_Id) -> bool {

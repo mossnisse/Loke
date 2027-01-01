@@ -50,6 +50,8 @@ impl Checker {
 
 	add :: proc(self: inout, node: program.Node, of: program.Type_Id, form: program.Form, value := program.Value_Id(0)) -> program.Node_Id {
 		made := node;
+		gap := self.program.gap_in(of);
+		if (gap != program.Name_Id(0)) { _ = self.depends(gap); }
 		made.type = of;
 		made.form = form;
 		made.value = value;
@@ -417,10 +419,12 @@ impl Checker {
 		if (!self.is_place(id)) { return id; }
 		node := self.here.body.node(id);
 		allocates := self.program.clone_may_allocate(node.type);
-		if (!allocates && self.program.layout(node.type).size >= COSTLY_COPY) { return .err(self.lacks(node.span, "a copy of this many bytes")); }
+		if (case .some(costly) = self.program.build.copy_cost) {
+			if (!allocates && node.type != program.STRING && self.program.layout(node.type).size >= u64(costly)) { return .err(self.lacks(node.span, "the warning of a copy of this many bytes")); }
+		}
 		self.copies(node.type);
 		copy := self.here.body.wrap(id, node.type, .copy({id, self.program.is_managed(node.type)}));
-		if (allocates && self.trials == 0) {
+		if (allocates && self.trials == 0 && self.program.build.copy_cost != .none) {
 			named := self.here.body.named(id);
 			once := self.program.is_owned(named) && self.is_returned_once(named);
 			self.here.copies.append({copy, site, self.here.loops > 0, once});
@@ -585,11 +589,6 @@ impl Checker {
 		return self.program.add_value(.zero);
 	}
 }
-
-/// The bytes from which on a copy is warned of (compiler-guide.md "Copy-cost
-/// diagnostics").
-@(private)
-COSTLY_COPY :: 512;
 
 @(private)
 is_comparison :: proc(op: syntax.Kind) -> bool {

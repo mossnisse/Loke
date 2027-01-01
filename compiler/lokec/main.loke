@@ -14,8 +14,7 @@ import "core:strings";
 // options of `src/main.odin` that it has. What it cannot do yet it says is not ported,
 // and exits 3, so that no answer of its own is taken for the Odin compiler's.
 
-// Joined, as tests/compare replaces a compiler's version in all it compares, this text too.
-VERSION :: "0.0.0-" + "loke";
+VERSION :: "0.0.0-loke";
 NOT_PORTED :: 3;
 
 // Of a command line that is wrong, or an executable that could not be made though its program
@@ -25,10 +24,10 @@ NOT_BUILT :: 2;
 Action :: enum { Build, Emit_Ll, Parse_Only, Dump_Ast, Dump_Checked, Dump_Tokens }
 
 // `flag` is the option that chose the action, if one did.
-Options :: struct { action: Action, flag: string, input: string, artifact: build.Options, collections: [dynamic]session.Collection }
+Options :: struct { action: Action, flag: string, input: string, artifact: build.Options, collections: [dynamic]string, settings: Settings }
 
 main :: proc() -> i32 {
-	options := Options{};
+	options := Options{settings = {build = program.default_build()}};
 	for (at := 1; at < os.args.len(); at += 1) {
 		argument := os.args[at];
 		if (case .some(action) = action_of(argument)) {
@@ -49,16 +48,21 @@ main :: proc() -> i32 {
 		case "-collection":
 			at += 1;
 			if (at == os.args.len()) { return misused("-collection needs name=path"); }
-			named := os.args[at];
-			parts := strings.cut(named, "=") or_else return not_ported("a collection without a directory");
-			if (parts.before != "base" && parts.before != "core") { return not_ported("a collection of the program's own"); }
-			foreach (known in options.collections) { if (known.name == parts.before) { return not_ported("a collection named twice"); } }
-			options.collections.append({name = parts.before.copy(), directory = parts.after.copy()});
+			options.collections.append(os.args[at].copy());
 		case:
 			if (case .some(directory) = strings.cut_prefix(argument, "-runtime=")) {
 				if (directory.len() == 0) { return misused("-runtime needs a directory"); }
 				options.artifact.runtime = directory.copy();
 				continue;
+			}
+			if (case .some(written) = strings.cut_prefix(argument, "-collection:")) {
+				options.collections.append(written.copy());
+				continue;
+			}
+			switch (options.settings.take(argument)) {
+			case .Yes:   continue;
+			case .No:
+			case .Wrong: return NOT_BUILT;
 			}
 			if (strings.starts_with(argument, "-")) {
 				return not_ported(source.say("the option ", argument));
@@ -67,11 +71,20 @@ main :: proc() -> i32 {
 			options.input = argument.copy();
 		}
 	}
+	if (!options.settings.finish()) { return NOT_BUILT; }
 	if (options.input.len() == 0) { return not_ported("a command line without an input"); }
-	compilation := session.Session{collections = exchange(inout options.collections, {})};
+	makes := options.action == .Build || options.action == .Emit_Ll;
+	if (makes && options.settings.lacks != "") { return not_ported(options.settings.lacks); }
+	compilation := session.Session{program = program.empty()};
+	compilation.program.build = options.settings.build.clone();
+	compilation.program.build.define(options.settings.defines[:], inout compilation.reports);
+	compilation.register_collections(options.collections[:]);
 	status := run(inout compilation, inout options);
 	fmt.eprint(compilation.report());
-	if (case .some(missing) = compilation.reports.missing) { return not_ported(missing.message); }
+	if (case .some(missing) = compilation.reports.missing) {
+		fmt.eprintln("not ported in part:" if compilation.outcome == .Checked else "not ported:", missing.message);
+		return NOT_PORTED;
+	}
 	return status;
 }
 
@@ -104,11 +117,12 @@ run :: proc(compilation: inout session.Session, options: inout Options) -> i32 {
 	case .Build, .Emit_Ll, .Dump_Checked:
 		compilation.check(options.input, runs = options.action != .Dump_Checked);
 		if (compilation.reports.failed()) { return 1; }
-		// A dump is of a program that has one meaning.
-		if (compilation.reports.missing != .none) { return NOT_PORTED; }
-		if (options.action != .Dump_Checked) { return make(inout compilation, inout options); }
-		fmt.print(program.dump(&compilation.program));
-		return 0;
+		// A dump has a mark where something is missing.
+		if (options.action == .Dump_Checked && compilation.outcome == .Checked) {
+			fmt.print(program.dump(&compilation.program));
+			return 0;
+		}
+		return make(inout compilation, inout options) if compilation.reports.missing == .none else NOT_PORTED;
 	case .Parse_Only, .Dump_Ast, .Dump_Tokens:
 		file := compilation.load(options.input) or_else return 1;
 		if (options.action == .Dump_Tokens) {

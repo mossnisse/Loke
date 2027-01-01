@@ -24,7 +24,8 @@ import "core:time";
 // The other compiler may be the one written in Loke, which exits `NOT_PORTED` where it
 // lacks a part and ends with a line `not ported: ` and which. Such a run is counted and not
 // compared, and is a difference only where `PORTED` says that it has the part. A checked dump
-// may mark a package, which is counted too, and compared by its name alone.
+// has a mark for each declaration and body that it lacks (dump.loke): the rest is compared, and
+// those are counted. The run counts as not ported where the program's own diagnostics may lack some.
 //
 // Usage: compare <compiler> <other compiler> <scratch directory>
 //                [-phases=syntax,format,check,emit,settings,api] [-only=<text>]
@@ -98,7 +99,11 @@ Tally :: struct { name: string, runs, not_ported: int }
 Board :: struct {
 	next:        int,
 	tallies:     [dynamic]Tally,
-	marks:       int, // packages that a dump marks
+	// Of the first compiler's checked dumps, and how many of them the other's have a mark for. An entry
+	// of a package that comes with the compiler is in many dumps, and counted once.
+	entries:     int,
+	lacking:     int,
+	unsettled:   map[string]bool,
 	differences: [dynamic]Difference,
 }
 
@@ -137,7 +142,7 @@ main :: proc() -> Status(io.Error) {
 	} // dropping a worker joins it
 
 	guard := board.get().lock();
-	marks := guard.get().marks;
+	entries, lacking := guard.get().entries, guard.get().lacking + guard.get().unsettled.len();
 	runs, not_ported := 0, 0;
 	tallies := exchange(inout guard.get().tallies, {});
 	slice.sort_by(tallies[mut :], proc(a, b: Tally) -> bool { return a.name < b.name; });
@@ -149,7 +154,7 @@ main :: proc() -> Status(io.Error) {
 		not_ported += tally.not_ported;
 		if (tally.not_ported > 0) { fmt.println(strings.join([]string_view{tally.name, ":"}, ""), tally.not_ported, "of", tally.runs, "not ported"); }
 	}
-	if (marks > 0) { fmt.println(marks, "packages of checked dumps not ported"); }
+	if (lacking > 0) { fmt.println("checked dumps:", lacking, "of", entries, "entries not ported"); }
 	fmt.println(cases.get().len(), "cases,", runs, "runs of each compiler,", not_ported, "not ported,", differences.len(), "differences");
 	fmt.eprintln("took", started.elapsed());
 	if (differences.len() > 0) { os.exit(1); }

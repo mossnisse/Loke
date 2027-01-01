@@ -37,7 +37,7 @@ f :: proc() -> f32 { r := R{}; return r.part; }`, NO_ZERO},
 		checker := checker_of(inout files);
 		run := checker.declared("X");
 		_ = checker.settled(run, {});
-		missing := checker.reports.missing or_else source.Note{};
-		assert(missing.message == unanswered.lacks, "not as expected:", unanswered.program, "says", missing.message);
+		lacks := checker.program.names.text(checker.program.gap_of(run));
+		assert(lacks == unanswered.lacks, "not as expected:", unanswered.program, "says", lacks);
 	}
 }

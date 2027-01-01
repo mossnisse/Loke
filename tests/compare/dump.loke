@@ -1,0 +1,353 @@
+package main;
+
+import "core:math";
+import "core:slice";
+import "core:strings";
+
+// Two checked dumps of which the second has a mark wherever its compiler lacks something
+// (compiler/program/dump.loke). Every entry without one is as the first dump has it, in the same
+// order, and every entry of the first is among those or has a mark that covers it, so that
+// nothing is left out in silence (self-hosting.md "How a phase is shown to be right").
+
+Kind :: enum { Packages, Package, Checks, Declaration, Instance, Body }
+
+/// `Open` is that there may be more entries of the kind than there are.
+Mark :: enum { None, Unported, Perhaps, Open }
+
+/// `text` is all of it, whatever lines that takes, without its kind and its mark. `place` is where
+/// a body with a mark is: its file, and from and to which byte.
+Entry :: struct { kind: Kind, mark: Mark, text: string_view, line: string_view, place: [3]int }
+
+Dump_Comparison :: struct {
+	/// What is wrong, or "".
+	difference: string,
+	/// Entries of the first dump, and how many of them have a mark, but for those of the packages
+	/// that come with the compiler, which are in `unsettled` instead, by package and name.
+	entries:    int,
+	lacking:    int,
+	unsettled:  [dynamic]string,
+}
+
+// How a line begins that is not part of the entry before it.
+STARTS :: [?](start: string_view, kind: Kind, mark: Mark){
+	{"package ", .Package, .None}, {"unported packages\t", .Packages, .Open}, {"unported checks\t", .Checks, .Unported},
+	{"unported bodies", .Body, .Open}, {"unported body ", .Body, .Unported}, {"perhaps body ", .Body, .Perhaps}, {"body ", .Body, .None},
+	{"  unported instances", .Instance, .Open}, {"  type ", .Instance, .None}, {"  proc ", .Instance, .None}, {"  generic ", .Instance, .None},
+	{"unported ", .Declaration, .Unported}, {"perhaps ", .Declaration, .Perhaps},
+	{"type ", .Declaration, .None}, {"proc ", .Declaration, .None}, {"generic ", .Declaration, .None}, {"group ", .Declaration, .None},
+	{"alias ", .Declaration, .None}, {"var ", .Declaration, .None}, {"const ", .Declaration, .None}, {"_\n", .Declaration, .None},
+};
+
+entries_of :: proc(dump: string_view) -> [dynamic]Entry {
+	entries: [dynamic]Entry = {};
+	from, begins := 0, 0;
+	for (begins < dump.len()) {
+		ends := begins + (strings.index_byte(dump[begins:], '\n') or_else dump.len() - begins - 1) + 1;
+		if (begins == from) {
+			// The first line of an entry; the rest are looked for from the next on.
+			begins = ends;
+			if (begins < dump.len() && start_of(dump[begins:]) == .none) { continue; }
+		} else if (ends < dump.len() && start_of(dump[ends:]) == .none) {
+			begins = ends;
+			continue;
+		} else { begins = ends; }
+		entries.append(entry_of(dump[from:begins]));
+		from = begins;
+	}
+	return entries;
+}
+
+start_of :: proc(text: string_view) -> Option(int) {
+	foreach (start, at in STARTS[:].indexed()) { if (strings.starts_with(text, start.start)) { return .some(at); } }
+	return .none;
+}
+
+entry_of :: proc(line: string_view) -> Entry {
+	at := start_of(line) or_else return {.Declaration, .None, line, line, {0, 0, 0}};
+	start := STARTS[at];
+	made := Entry{start.kind, start.mark, line[start.start.len():], line, {0, 0, 0}};
+	if (start.start == "  type " || start.start == "type ") {
+		made.text = strings.cut_prefix(made.text, "nominal:") or_else strings.cut_prefix(made.text, "instance:") or_else made.text;
+	}
+	if (made.mark == .Unported || made.mark == .Perhaps) {
+		parts := strings.cut(made.text, "\t") or_else return made;
+		made.text = parts.before;
+		if (made.kind == .Body) {
+			index := 0;
+			foreach (word in strings.fields((strings.cut(parts.after, "\t") or_else return made).before)) {
+				if (index < 3) { made.place[index] = number(word); }
+				index += 1;
+			}
+		}
+	}
+	return made;
+}
+
+number :: proc(digits: string_view) -> int {
+	value := 0;
+	foreach (byte in digits.bytes()) { value = value * 10 + int(byte - '0'); }
+	return value;
+}
+
+impl Entry {
+	// Whether this entry of the first dump is the one that the mark `other` stands for. A key that
+	// ends within the braces of a member's owner is of one that is not known.
+	is_named :: proc(self: ^, other: ^Entry) -> bool {
+		rest := strings.cut_prefix(self.text, other.text) or_else return false;
+		return strings.ends_with(other.text, ":o{") || strings.starts_with(rest, "\n") || strings.starts_with(rest, " ") || strings.starts_with(rest, ": ");
+	}
+
+	// Whether this is a mark for what may be there, and that is not: the package has another of the
+	// name, and may not have two.
+	is_taken :: proc(self: ^, others: []Entry) -> bool {
+		if (self.mark != .Perhaps || strings.ends_with(self.text, ":o{")) { return false; }
+		foreach (other in others) { if (other.kind == self.kind && other.mark != .Perhaps && other.is_named(self)) { return true; } }
+		return false;
+	}
+
+	// Whether the body with this mark has in it the body `other` of the first dump: a step of a loop,
+	// a case, or an arm of it, or of what is declared in it.
+	holds :: proc(self: ^, other: ^Entry) -> bool {
+		// A procedure without a name of its own that no body has in it is an initialiser's, and its
+		// key does not say where that is.
+		if (strings.ends_with(other.text[:strings.index_byte(other.text, '\n') or_else other.text.len()], ":proc$literal")) { return true; }
+		if (case .some(rest) = strings.cut_prefix(other.text, self.text)) {
+			foreach (part in []string_view{" step ", " case ", " arm "}) { if (strings.starts_with(rest, part)) { return true; } }
+		}
+		// `name@000001:0000000123`, which is in the package's file 1 at byte 123.
+		at := strings.index_byte(other.text, '@') or_else return false;
+		site := other.text[at + 1:];
+		if (site.len() < 17) { return false; }
+		lo := number(site[7:17]);
+		return number(site[:6]) == self.place[0] && self.place[1] <= lo && lo < self.place[2];
+	}
+
+	// Whether it is a body that only an instance of a generic declaration has, as its key says.
+	is_of_instance :: proc(self: ^) -> bool {
+		foreach (part in []string_view{":t{", ":v{", ":in{", "instance:"}) { if (strings.contains(self.text, part)) { return true; } }
+		return strings.starts_with(self.text, "digest:");
+	}
+}
+
+// Consecutive entries of one of the two dumps.
+Part :: struct { from, to: int }
+
+// What stands for the dump of a compiler that did not load the packages.
+NOTHING :: "unported packages\t\n";
+
+compare_dumps :: proc(left, right: string_view) -> Dump_Comparison {
+	ours, theirs := entries_of(left), entries_of(right);
+	result := Dump_Comparison{entries = ours.len() - packages_in(ours[:]).len()};
+	first, second := packages_in(ours[:]), packages_in(theirs[:]);
+	if (theirs.len() > 0 && theirs[0].kind == .Packages) {
+		// Their order is that of loading them, which takes them all.
+		foreach (part in second) {
+			header := theirs[part.from].line;
+			if (!any_of(first[:], ours[:], header)) { result.difference = differs("", header); return result; }
+		}
+		foreach (part in first) {
+			header := ours[part.from].line;
+			at := 0;
+			for (at < second.len() && theirs[second[at].from].line != header) { at += 1; }
+			if (at < second.len()) {
+				compare_package(ours[part.from + 1:part.to], theirs[second[at].from + 1:second[at].to], header, inout result);
+				if (result.difference != "") { return result; }
+			} else { foreach (entry in ours[part.from + 1:part.to]) { result.lack(header, &entry); } }
+		}
+		return result;
+	}
+	foreach (at in 0 ..< math.max(first.len(), second.len())) {
+		header := ours[first[at].from].line if at < first.len() else "";
+		other := theirs[second[at].from].line if at < second.len() else "";
+		if (header != other) { result.difference = differs(header, other); return result; }
+		compare_package(ours[first[at].from + 1:first[at].to], theirs[second[at].from + 1:second[at].to], header, inout result);
+		if (result.difference != "") { return result; }
+	}
+	return result;
+}
+
+any_of :: proc(parts: []Part, entries: []Entry, header: string_view) -> bool {
+	foreach (part in parts) { if (entries[part.from].line == header) { return true; } }
+	return false;
+}
+
+// Whether the diagnostics beside the dump may not be all, as a package of the program's own has a
+// mark, or may be missing. Those that come with the compiler are taken to be right.
+is_partial :: proc(dump: string_view) -> bool {
+	own := true;
+	foreach (entry in entries_of(dump)) {
+		if (entry.kind == .Package) { own = is_own(entry.line); }
+		if (own && entry.mark != .None && entry.mark != .Open || entry.kind == .Packages) { return true; }
+	}
+	return false;
+}
+
+is_own :: proc(header: string_view) -> bool { return !strings.contains(header, "\"base:") && !strings.contains(header, "\"core:"); }
+
+impl Dump_Comparison {
+	lack :: proc(self: inout, header: string_view, entry: ^Entry) {
+		if (is_own(header)) { self.lacking += 1; } else {
+			self.unsettled.append(strings.join([]string_view{header, entry.line[:strings.index_byte(entry.line, '\n') or_else entry.line.len()]}, ""));
+		}
+	}
+}
+
+packages_in :: proc(entries: []Entry) -> [dynamic]Part {
+	found: [dynamic]Part = {};
+	foreach (entry, at in entries.indexed()) {
+		if (entry.kind == .Package) { found.append({at, at}); }
+		if (found.len() > 0) { found[found.len() - 1].to = at + 1; }
+	}
+	return found;
+}
+
+differs :: proc(left, right: string_view) -> string {
+	return strings.join([]string_view{"  left:  ", left if left != "" else "<nothing>\n", "  right: ", right if right != "" else "<nothing>\n"}, "");
+}
+
+compare_package :: proc(left, right: []Entry, header: string_view, result: inout Dump_Comparison) {
+	mine, other := 0, 0;
+	for (other < right.len() && right[other].kind == .Checks) { other += 1; }
+	// Each declaration, with the instances below it.
+	for (;;) {
+		marked := false;
+		if (other < right.len() && right[other].kind == .Declaration) {
+			entry := &right[other];
+			here := mine < left.len() && left[mine].kind == .Declaration;
+			other += 1;
+			if (entry.is_taken(right)) { continue; }
+			if (entry.mark == .None) {
+				if (!here || left[mine].line != entry.line) {
+					result.difference = differs(left[mine].line if mine < left.len() else "", entry.line);
+					return;
+				}
+			} else {
+				if (!here || !left[mine].is_named(entry)) {
+					if (entry.mark == .Perhaps) { continue; }
+					result.difference = differs(left[mine].line if mine < left.len() else "", entry.line);
+					return;
+				}
+				result.lack(header, &left[mine]);
+				marked = true;
+			}
+			mine += 1;
+		} else if (mine < left.len() && left[mine].kind == .Declaration) {
+			result.difference = differs(left[mine].line, right[other].line if other < right.len() else "");
+			return;
+		} else if (mine > 0 || other >= right.len() || right[other].kind != .Instance && (mine >= left.len() || left[mine].kind != .Instance)) {
+			break;
+		}
+		open := marked;
+		for (at := other; at < right.len() && right[at].kind == .Instance; at += 1) { open = open || right[at].mark == .Open; }
+		for (; other < right.len() && right[other].kind == .Instance; other += 1) {
+			if (right[other].mark == .Open) { continue; }
+			for (open && mine < left.len() && left[mine].kind == .Instance && left[mine].line != right[other].line) {
+				result.lack(header, &left[mine]);
+				mine += 1;
+			}
+			if (mine >= left.len() || left[mine].line != right[other].line) {
+				result.difference = differs(left[mine].line if mine < left.len() else "", right[other].line);
+				return;
+			}
+			mine += 1;
+		}
+		for (; mine < left.len() && left[mine].kind == .Instance; mine += 1) {
+			if (!open) {
+				result.difference = differs(left[mine].line, "");
+				return;
+			}
+			result.lack(header, &left[mine]);
+		}
+		if (mine == 0) { break; }
+	}
+	// The bodies.
+	bodies := right[other:];
+	open := bodies.len() > 0 && bodies[bodies.len() - 1].mark == .Open;
+	foreach (entry in bodies) {
+		if (entry.mark == .Open || entry.is_taken(bodies)) { continue; }
+		found := mine;
+		for (found < left.len() && !(left[found].line == entry.line if entry.mark == .None else left[found].is_named(&entry))) { found += 1; }
+		if (found >= left.len()) {
+			if (entry.mark == .Perhaps) { continue; }
+			// The body of that name, if there is one, shows where the two part.
+			name := Entry{text = entry.text[:strings.index_byte(entry.text, '\n') or_else entry.text.len()]};
+			for (at := mine; at < left.len(); at += 1) { if (left[at].is_named(&name)) { found = at; break; } }
+			result.difference = parting(left[found].line, entry.line) if found < left.len() else differs("", entry.line);
+			return;
+		}
+		for (; mine < found; mine += 1) {
+			if (!is_covered(&left[mine], bodies, open)) {
+				result.difference = differs(left[mine].line, entry.line);
+				return;
+			}
+			result.lack(header, &left[mine]);
+		}
+		if (entry.mark != .None) { result.lack(header, &left[mine]); }
+		mine += 1;
+	}
+	for (; mine < left.len(); mine += 1) {
+		if (!is_covered(&left[mine], bodies, open)) {
+			result.difference = differs(left[mine].line, "");
+			return;
+		}
+		result.lack(header, &left[mine]);
+	}
+}
+
+is_covered :: proc(body: ^Entry, others: []Entry, open: bool) -> bool {
+	if (open && body.is_of_instance()) { return true; }
+	foreach (other in others) { if ((other.mark == .Unported || other.mark == .Perhaps) && other.holds(body)) { return true; } }
+	return false;
+}
+
+// The first lines that two entries of one name differ in, after the name.
+parting :: proc(left, right: string_view) -> string {
+	ours, theirs := strings.lines(left), strings.lines(right);
+	name := ours.next() or_else "";
+	_ = theirs.next();
+	for (;;) {
+		mine, other := ours.next(), theirs.next();
+		if (mine != other || mine == .none) {
+			return strings.join([]string_view{"  in ", name, "\n  left: ", mine or_else "<end>", "\n  right:", other or_else "<end>", "\n"}, "");
+		}
+	}
+}
+
+// ------------------------------------------------------------- diagnostics --
+
+// Those that loading the packages and declaring what they have give, and nothing else does, so that
+// a compiler that got past that has them all.
+LOADING :: [?]string_view{
+	"L0001", "L0002", "L0004", "L0327", "L0328", "L0329", "L0330", "L0331", "L0333", "L0338", "L0398", "L0399", "L0613", "L0656", "L0657", "L0658", "L0719", "L0739", "L0753", "L0754",
+};
+
+// What is wrong with the diagnostics `right` of a program whose packages a compiler has loaded and
+// of which it lacks a part: each has to be among those of `left`, in the same order, with all of
+// `LOADING`.
+missing_report :: proc(left, right: string_view) -> Option(string) {
+	ours, theirs := reports_in(left), reports_in(right);
+	at := 0;
+	foreach (report in ours) {
+		if (at < theirs.len() && theirs[at] == report) { at += 1; } else if (is_of_loading(report)) { return .some(differs(report, "")); }
+	}
+	return .some(differs("", theirs[at])) if at < theirs.len() else .none;
+}
+
+is_of_loading :: proc(report: string_view) -> bool {
+	foreach (code in LOADING) { if (strings.starts_with(report["error[".len():], code)) { return true; } }
+	return false;
+}
+
+reports_in :: proc(text: string_view) -> [dynamic]string_view {
+	found: [dynamic]string_view = {};
+	from := 0;
+	for (at := 0; at < text.len();) {
+		end := at + (strings.index_byte(text[at:], '\n') or_else text.len() - at - 1) + 1;
+		if (end == text.len() || strings.starts_with(text[end:], "error[") || strings.starts_with(text[end:], "warning[") || strings.starts_with(text[end:], "not ported")) {
+			if (!strings.starts_with(text[from:], "not ported")) { found.append(strings.trim_space(text[from:end])); }
+			from = end;
+		}
+		at = end;
+	}
+	return found;
+}

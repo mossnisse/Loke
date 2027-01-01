@@ -1,0 +1,110 @@
+package main;
+
+import "../program";
+import "../source";
+import "core:math";
+import "core:strconv";
+import "core:strings";
+
+// The options that say which build it is. Of those that change only what the backend makes, a dump
+// needs nothing, and the rest lacks all but the defaults.
+
+Settings :: struct {
+	build:        program.Build,
+	defines:      [dynamic]string,
+	test:         bool,
+	test_jobs:    bool,
+	mode_written: bool,
+	/// The first option that only the backend could follow, or "".
+	lacks:        string,
+}
+
+Panic :: enum { Unwind, Abort }
+
+Taken :: enum { Yes, No, Wrong }
+
+impl Settings {
+	// Whether `argument` is one of these options; where its value is wrong it says so.
+	take :: proc(self: inout, argument: string_view) -> Taken {
+		switch (argument) {
+		case "-debug":
+			self.build.debug = true;
+			return .Yes;
+		case "-test", "-g":
+			self.test = self.test || argument == "-test";
+			self.lack(argument);
+			return .Yes;
+		case:
+		}
+		if (case .some(define) = strings.cut_prefix(argument, "-define:")) {
+			self.defines.append(define.copy());
+			return .Yes;
+		}
+		ends := strings.index_byte(argument, '=') or_else return .No;
+		flag, value := argument[:ends], argument[ends + 1:];
+		switch (flag) {
+		case "-panic":
+			if ((member(flag, value, Panic) or_else return .Wrong) != .Unwind) { self.lack(argument); }
+		case "-cpu":
+			if ((choice(flag, value, []string_view{"x86-64", "x86-64-v2", "x86-64-v3"}) or_else return .Wrong) > 0) { self.lack(argument); }
+		case "-opt":
+			self.build.optimization = member(flag, value, program.Optimization) or_else return .Wrong;
+			if (self.build.optimization != .None) { self.lack(argument); }
+		case "-log-level": self.build.log_level = member(flag, value, program.Log_Level) or_else return .Wrong;
+		case "-build-mode":
+			self.build.mode = member(flag, value, program.Build_Mode) or_else return .Wrong;
+			self.mode_written = true;
+			if (self.build.mode != .Exe) { self.lack(argument); }
+		case "-test-jobs":
+			jobs := strconv.parse_u64(value, 10) or_else 0;
+			if (jobs == 0 || jobs > 0x7fff_ffff) { return wrong("-test-jobs needs a count of at least 1"); }
+			self.test_jobs = true;
+		case "-copy-cost":
+			if (value == "off") { self.build.copy_cost = .none; } else {
+				bytes := strconv.parse_u64(value) or_else return wrong("-copy-cost needs a byte count or `off`");
+				self.build.copy_cost = .some(int(math.min(bytes, 0x7fff_ffff_ffff_ffff)));
+			}
+		case: return .No;
+		}
+		return .Yes;
+	}
+
+	// Settles what the options say together, or says why they cannot.
+	finish :: proc(self: inout) -> bool {
+		if (self.test_jobs && !self.test) { return wrong("-test-jobs is for a run of tests, so it needs -test") == .Yes; }
+		if (!self.test) { return true; }
+		if (self.mode_written && self.build.mode != .Test) { return wrong("-test builds a test executable, so it takes no other -build-mode") == .Yes; }
+		self.build.mode = .Test;
+		return true;
+	}
+
+	lack :: proc(self: inout, argument: string_view) { if (self.lacks == "") { self.lacks = source.say("the option ", argument); } }
+}
+
+wrong :: proc(what: string_view) -> Taken {
+	_ = misused(what);
+	return .Wrong;
+}
+
+// The member of `E` that `value` is the name of in small letters, or none after saying what the
+// option `flag` takes.
+member :: proc(flag, value: string_view, $E: type) -> Option(E) {
+	names: [dynamic]string = {};
+	foreach ($known in enum_values_of(E)) { names.append(strings.to_lower(known.name)); }
+	spelled: [dynamic]string_view = {};
+	foreach (name in names) { spelled.append(name); }
+	// Each has the values from zero on.
+	return E.from_int(choice(flag, value, spelled[:]) or_return);
+}
+
+// Which of the `names` the `value` of the option `flag` is, or none after saying what it takes.
+choice :: proc(flag, value: string_view, names: []string_view) -> Option(int) {
+	message := source.say(flag, " needs ");
+	foreach (name, at in names.indexed()) {
+		if (name == value) { return .some(at); }
+		last := at == names.len() - 1;
+		message = source.say(message, "or " if last else "", "`", name, "`", "" if last else " " if names.len() == 2 else ", ");
+	}
+	_ = misused(message);
+	return .none;
+}

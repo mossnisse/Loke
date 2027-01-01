@@ -1,0 +1,61 @@
+@(public)
+package program;
+
+import "../source";
+import "../syntax";
+import "core:strings";
+
+/// What a build is, as far as its source may ask (design.md "Build constants") or what is
+/// reported of it depends on that.
+Build :: struct {
+	windows:        bool,
+	mode:           Build_Mode,
+	optimization:   Optimization,
+	log_level:      Log_Level,
+	debug:          bool,
+	/// What `-define:NAME=VALUE` gave, as written.
+	defines:        [dynamic](name, value: string),
+	/// From how many bytes on a copy is warned of beside one that may allocate, or none where
+	/// neither is (compiler-guide.md "Copy-cost diagnostics").
+	copy_cost:      Option(int),
+}
+
+Build_Mode :: enum { Exe, Obj, Test }
+
+Optimization :: enum { None, Minimal, Size, Speed, Aggressive }
+
+Log_Level :: enum { Debug, Info, Warning, Error, Off }
+
+/// A build for this system without any option.
+default_build :: proc() -> Build { return {windows = source.host().is_windows, copy_cost = .some(512)}; }
+
+impl Build {
+	/// Adds the values that the options `-define:` gave, each `written` as `NAME=VALUE`.
+	define :: proc(self: inout, written: []string, reports: inout source.Diagnostics) {
+		foreach (entry in written) {
+			ends := strings.index_byte(entry, '=') or_else 0;
+			name := entry[:ends];
+			problem := "";
+			if (name.len() == 0) {
+				problem = source.say("`-define:", entry, "` needs the form NAME=VALUE");
+			} else {
+				switch (syntax.word(name)) {
+				case .none: problem = source.say("`", name, "` is not a valid configuration name");
+				case .some(kind):
+					if (kind != .Ident) {
+						problem = source.say("`", name, "` is a keyword, so it cannot name a configuration value");
+					} else if (self.defined(name) != .none) {
+						problem = source.say("`", name, "` is defined more than once");
+					}
+				}
+			}
+			if (problem == "") { self.defines.append({name.copy(), entry[ends + 1:].copy()}); } else { reports.error({}, "L0388", problem); }
+		}
+	}
+
+	/// The value that an option gave `name`, as it was written there.
+	defined :: proc(self: ^, name: string_view) -> Option(string_view) {
+		foreach (define in self.defines) { if (define.name == name) { return .some(define.value); } }
+		return .none;
+	}
+}

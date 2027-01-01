@@ -103,8 +103,8 @@ a_module_lacks_what_its_types_do :: proc() {
 }
 
 checked :: proc(input: string_view, runs: bool) -> Session {
-	compilation := Session{};
-	foreach (name in []string_view{"base", "core"}) { compilation.collections.append({name = name.copy(), directory = name.copy()}); }
+	compilation := Session{program = program.empty()};
+	compilation.register_collections([]string{"base=base", "core=core"});
 	compilation.check(input, runs);
 	return compilation;
 }

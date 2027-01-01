@@ -10,3 +10,6 @@ L0304
 L0304
 @14:1
 `D` is already declared in this scope
+L0304
+@16:1
+`E` is already declared in this scope

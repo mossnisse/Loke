@@ -31,9 +31,14 @@ NOT_PORTED_AT_MOST := [?]struct { run: string, corpus, mutants: int } {
 // `emit`, as nearly all reach what the thin slice lacks. Raise them as it grows.
 @(private = "file")
 ANSWERED_AT_LEAST := [?]struct { run: string, programs: int } {
-	{"check", 43},
-	{"emit", 37},
+	{"check", 118},
+	{"emit", 74},
 }
+
+// How many declarations, instances, and bodies of the corpus it may mark in place of what
+// `lokec` prints, those of a bundled package counted once. Lower it as it grows.
+@(private = "file")
+ENTRIES_NOT_PORTED_AT_MOST :: 91_876
 
 // Builds the program at `source`, a directory, and answers where it is.
 @(private = "file")
@@ -160,6 +165,11 @@ the_compiler_in_loke_agrees :: proc(t: ^testing.T) {
 		not_ported, programs := unanswered(corpus, limit.run)
 		testing.expectf(t, programs - not_ported >= limit.programs, "%s: %d programs are answered, of at least %d", limit.run, programs - not_ported, limit.programs)
 	}
+	marked, written := unanswered(corpus, "checked dumps")
+	testing.expectf(
+		t, written > 0 && marked <= ENTRIES_NOT_PORTED_AT_MOST, "%d entries of checked dumps are not ported, of %d and at most %d",
+		marked, written, ENTRIES_NOT_PORTED_AT_MOST,
+	)
 }
 
 // The compiler at `built` makes the executable that `lokec` does, of each program of the thin
@@ -237,7 +247,8 @@ builds_as_lokec :: proc(t: ^testing.T, built: string) {
 	}
 }
 
-// The driver's line `tokens: 3 of 120 not ported`, which it leaves out where that is none.
+// The driver's line `tokens: 3 of 120 not ported`, which it leaves out where that is none, or
+// `checked dumps: 3 of 120 entries not ported`.
 @(private = "file")
 unanswered :: proc(output, run: string) -> (not_ported, runs: int) {
 	rest := output
@@ -277,7 +288,8 @@ comparison_catches_each_change :: proc(t: ^testing.T) {
 		{"run", {"-phases=syntax", "-only=tests/run/m3_eval.loke"}, 1, " 3 not ported, 3 differences"},
 		// A panic may exit with the status of a run that is not ported.
 		{"crash", {"-phases=check", "-only=tests/run/m3_eval.loke"}, 1, " 0 not ported, 3 differences"},
-		{"package", {"-phases=check", "-only=tests/run/m3_eval.loke"}, 0, "1 packages of checked dumps not ported"},
+		{"declaration", {"-phases=check", "-only=tests/run/m3_eval.loke"}, 0, "checked dumps: 1 of "},
+		{"silently", {"-phases=check", "-only=tests/run/m3_eval.loke"}, 1, " 0 not ported, 1 differences"},
 	}
 	append(&env, "")
 	for run in lacking {

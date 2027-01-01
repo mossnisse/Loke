@@ -27,7 +27,9 @@ fixture :: proc(text: string = PROGRAM) -> Fixture {
 	made.trees.append(syntax.parse(file, made.sources.get(file).text, tokens, inout reports));
 	assert(!reports.failed() && reports.missing == .none);
 	name := made.program.names.intern("main");
-	_ = made.program.add_package({name = name, files = {{source = file, tree = 0}}});
+	items: [dynamic]program.Item = {};
+	foreach (item in made.trees[0].stmt_list(made.trees[0].items)) { items.append({statement = item}); }
+	_ = made.program.add_package({name = name, files = {{source = file, tree = 0}}, items = move(items)});
 	return made;
 }
 
@@ -67,10 +69,11 @@ impl Checker {
 		assert(record.made == (at == 0));
 		applied := self.program.instance_procedure(template, []program.Type_Id{record.type});
 		assert(applied.made == (at == 0));
-		signature := self.program.procedure_type([]program.Parameter_Type{{type = record.type}}, record.type, applied.procedure);
-		assert(at > 0 || int(signature) == self.program.types.len() - 1);
-		length := self.program.add_symbol({place = .member(record.type), meaning = .procedure({type = signature})});
-		self.program.lengths[record.type] = length;
+		signatures := self.program.types.len();
+		name := self.program.names.intern("len");
+		length := self.program.provide(record.type, name, []program.Parameter_Type{{type = record.type}}, record.type);
+		assert(at > 0 || int(self.program.type_of(length)) == signatures);
+		_ = self.program.add_symbol({name = name, place = .body});
 		assert(self.program.contribute(record.type, .Copy) == (at == 0));
 		_ = program.listed(inout self.program.value_lists, []program.Value_Id{value});
 		_ = program.listed(inout self.program.symbol_lists, []program.Symbol_Id{length});
@@ -107,9 +110,8 @@ impl Checker {
 	assert_same :: proc(self: inout, other: inout Checker) {
 		assert(self.program.mark() == other.program.mark());
 		assert(self.here.body.mark() == other.here.body.mark());
-		assert(self.program.lengths.len() == 0);
 		assert(!self.here.failed && self.trials == 0 && self.demands.len() == 0);
-		assert(self.reports.missing == .none && self.reports.entries.len() == other.reports.entries.len());
+		assert(self.lacking == program.Name_Id(0) && self.reports.entries.len() == other.reports.entries.len());
 		assert(program.dump(&self.program) == program.dump(&other.program));
 		// The keys are gone with what they found.
 		trial := self.begin();
@@ -246,6 +248,6 @@ chain :: proc(length: int) -> string {
 is_lacking :: proc(text: string) -> bool {
 	files := fixture(source.say("package main;\n", text));
 	reports := source.Diagnostics{};
-	check_package(&files.sources, files.trees[:], inout files.program, HOME, inout reports, runs = false);
+	check_program(&files.sources, files.trees[:], inout files.program, inout reports);
 	return reports.missing != .none;
 }

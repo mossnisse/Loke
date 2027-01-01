@@ -6,8 +6,9 @@
 	The thin slice is here so far (self-hosting.md "Thin slice"): integers, `bool` and
 	text, records, maps, procedures and groups of them, the instances of records and of
 	procedures over types, and the statements of a body without `foreach` and `switch`.
-	The rest is reported as not ported. A few things more are here for the bodies of
-	`core:fmt` alone, as the checked dump cannot show them yet.
+	The rest is not ported, which marks the declaration or body that needs it, and
+	whatever depends on that (self-hosting.md "How a phase is shown to be right"). A few
+	things more are here for the bodies of `core:fmt` alone.
 */
 @(public)
 package check;
@@ -25,33 +26,73 @@ Refused :: struct {}
 Checked :: Result($T, Refused);
 
 /**
-	Settles every declaration and body of the package `id`, and of the others what those
-	use, whose bodies are among that where the program `runs`. `trees` is what the packages'
-	files index.
+	Settles every declaration and body of the program, or where it `runs`, from the package
+	`root` on, those of its own packages and of the compiler's what they use. `trees` is what the
+	packages' files index. What is not ported is missing of the reports too, where that matters:
+	nothing that only a package of the compiler's has can be wrong, and a program with an error
+	has no dump.
 */
-check_package :: proc(
-	sources: ^source.Sources, trees: []syntax.Tree, settled: inout program.Program, id: program.Package_Id, reports: inout source.Diagnostics,
-	runs: bool,
+check_program :: proc(
+	sources: ^source.Sources, trees: []syntax.Tree, settled: inout program.Program, reports: inout source.Diagnostics, root := program.Package_Id(0),
 ) {
 	checker := Checker{sources = sources, trees = trees, program = exchange(inout settled, program.empty()), reports = exchange(inout reports, {})};
-	foreach (index in 1 ..< checker.program.packages.len()) { checker.declare_package(program.Package_Id(index)); }
-	checker.package(id);
+	runs := root != program.Package_Id(0);
+	order := checker.program.order();
+	checker.declare(order[:]);
+	foreach (id in order) { if (!runs || !checker.program.is_bundled(id)) { checker.package(id); } }
 	// A program with an error needs nothing of the library's bodies.
 	if (runs && !checker.reports.failed()) {
-		checker.check_entry(id);
+		checker.check_entry(root);
 		checker.check_called();
+		checker.check_built_attributes();
+	}
+	if (checker.reports.missing == .none) {
+		checker.reports.missing = checker.program.first_gap(.Run if runs else .Own if checker.reports.failed() else .All);
 	}
 	settled = exchange(inout checker.program, program.empty());
 	reports = exchange(inout checker.reports, {});
 }
 
-/// The declaration that a symbol at file scope comes from, and `name` its index among the
-/// names there. It is `plain` without attributes but for whether it is `public`.
-@(private)
-Site :: struct { tree: u32, statement: syntax.Stmt_Id, name: u32, public, plain: bool }
+/**
+	Only declares what the first `count` packages have that was there before the `round`, where a
+	`when` that was decided in that leads to an import cycle.
+*/
+declare_program :: proc(
+	sources: ^source.Sources, trees: []syntax.Tree, count: int, round: u32, declared: inout program.Program, reports: inout source.Diagnostics,
+) {
+	checker := Checker{sources = sources, trees = trees, program = exchange(inout declared, program.empty()), reports = exchange(inout reports, {})};
+	packages: [dynamic]program.Package_Id = {};
+	foreach (at in 1 ..= count) {
+		id := program.Package_Id(at);
+		packages.append(id);
+		known := checker.program.package(id);
+		kept: [dynamic]program.Item = {};
+		foreach (item in known.items) { if (item.round < round) { kept.append(item); } }
+		imports: [dynamic]program.Import = {};
+		foreach (edge in known.imports) { if (edge.round < round) { imports.append(edge); } }
+		checker.program.packages[at].items = move(kept);
+		checker.program.packages[at].imports = move(imports);
+	}
+	checker.declare(packages[:]);
+	foreach (id in packages) {
+		foreach (item in checker.program.package(id).items.clone()) {
+			if (trees[int(item.tree)].stmt(item.statement).as(.impl) == .none) { continue; }
+			unsaid := checker.program.names.intern("the members of an `impl` block");
+			checker.program.packages[int(id)].unported = unsaid;
+		}
+	}
+	checker.reports.missing = checker.program.first_gap(.Own);
+	declared = exchange(inout checker.program, program.empty());
+	reports = exchange(inout checker.reports, {});
+}
 
 @(private)
 Local :: struct { name: program.Name_Id, symbol: program.Symbol_Id }
+
+/// What is settled by itself, a declaration or a body, while another waits for it. What it lacks
+/// marks it alone, and then nothing stands of what it reported. It is numbers, as a `Trial` is.
+@(private)
+Unit :: struct { lacking: program.Name_Id, reporting: u32, reported: int }
 
 /// Where the checker is: what names mean there, and the body it is in.
 @(private)
@@ -96,11 +137,14 @@ Checker :: struct {
 	trees:    []syntax.Tree,
 	program:  program.Program,
 	reports:  source.Diagnostics,
-	/// Of each symbol at file scope.
+	/// Of each symbol at file scope, or in a block there.
 	sites:    map[program.Symbol_Id]Site,
+	possible: map[Possible]bool,
+	/// The records that an `impl` block gives a lifecycle hook.
+	hooked:   map[program.Symbol_Id]bool,
 	/// Those being settled now, from the outermost, or whose signature is tried.
 	settling: [dynamic]program.Symbol_Id,
-	/// Of each procedure whose body was asked for.
+	/// Of each procedure whose body was asked for, and of what else has one.
 	bodies:   map[program.Symbol_Id]Body_State,
 	/// How many instances were made.
 	instances: int,
@@ -109,6 +153,9 @@ Checker :: struct {
 	/// How many trials are being made, each in the one before, and what they need.
 	trials:   int,
 	demands:  [dynamic]Demand,
+	/// What the unit being settled lacks, or zero, and how many units there were.
+	lacking:  program.Name_Id,
+	units:    u32,
 	here:     Location,
 }
 
@@ -119,16 +166,40 @@ impl Checker {
 
 	name :: proc(self: inout, span: source.Span) -> program.Name_Id { return self.program.names.intern(self.sources.text(span)); }
 
-	// Reports what the slice lacks.
-	lacks :: proc(self: inout, span: source.Span, what: string) -> Refused {
-		self.reports.not_ported(span, what);
+	// Says that what is being settled needs `what`, which this compiler lacks. The first reason stands.
+	lacks :: proc(self: inout, _: source.Span, what: string_view) -> Refused {
+		reason := self.program.names.intern(what);
+		return self.depends(reason);
+	}
+
+	// Says that what is being settled depends on something that is not, for the same `reason`.
+	depends :: proc(self: inout, reason: program.Name_Id) -> Refused {
+		if (self.lacking == program.Name_Id(0)) { self.lacking = reason; }
 		return {};
+	}
+
+	begin_unit :: proc(self: inout) -> Unit {
+		self.units += 1;
+		return {exchange(inout self.lacking, program.Name_Id(0)), exchange(inout self.reports.unit, self.units), self.reports.entries.len()};
+	}
+
+	// What the unit that `begin_unit` began lacks, or zero where it is settled.
+	end_unit :: proc(self: inout, unit: Unit) -> program.Name_Id {
+		lacked := exchange(inout self.lacking, unit.lacking);
+		if (lacked != program.Name_Id(0)) { self.reports.withdraw(unit.reported); }
+		self.reports.unit = unit.reporting;
+		return lacked;
 	}
 
 	// Refuses, as not ported, what only the bodies of `core:fmt` may have.
 	only_in_fmt :: proc(self: inout, span: source.Span, what: string) -> Status(Refused) {
 		if (self.program.package(self.here.package).key != "core:fmt") { return .err(self.lacks(span, what)); }
 		return;
+	}
+
+	// An error in an instance has notes on what asks for that, which are not ported.
+	only_plain_errors :: proc(self: inout, unit: Unit) {
+		if (self.reports.entries.len() > unit.reported) { _ = self.lacks({}, "the notes on an error in an instance"); }
 	}
 
 	refuse :: proc(self: inout, span: source.Span, code: string, message: string) -> Refused {
@@ -139,66 +210,26 @@ impl Checker {
 
 	// ----------------------------------------------------- declarations --
 
-	// Gives each declaration at file scope its symbol, so that they may come in any order.
-	declare_package :: proc(self: inout, id: program.Package_Id) {
-		files := self.program.package(id).files.clone();
-		foreach (file in files) {
-			self.here = {package = id, tree = file.tree};
-			public := visibility(self.tree(), self.sources, self.tree().attributes, false).public;
-			items := self.tree().items;
-			foreach (at in 0 ..< int(items.count)) {
-				self.declare_item(self.tree().stmt_list(items)[at], public);
-			}
+	declare :: proc(self: inout, packages: []program.Package_Id) {
+		foreach (id in packages) {
+			self.declare_package(id);
+			self.predeclare(id);
 		}
-		imports := self.program.package(id).imports.clone();
-		foreach (edge in imports) {
-			if (edge.alias == program.Name_Id(0)) { continue; }
-			known := self.program.declared(id, edge.alias);
-			if (known != program.Symbol_Id(0)) {
-				if (case .package(same) = self.program.symbol(known).meaning) { if (same == edge.target) { continue; } }
-				_ = self.lacks(edge.span, "an import named as a declaration is");
-				continue;
-			}
-			// Its key names the package it stands for.
-			self.enter_name(id, edge.alias, {name = edge.alias, span = edge.span, package = edge.target, meaning = .package(edge.target)});
-		}
-	}
-
-	declare_item :: proc(self: inout, item: syntax.Stmt_Id, public: bool) {
-		if (case .declaration(declaration) = self.tree().stmt(item)) {
-			seen := visibility(self.tree(), self.sources, self.tree().stmt_attributes[int(item)], public);
-			foreach (at in 0 ..< int(declaration.names.count)) {
-				span := self.tree().names(declaration.names)[at];
-				name := self.name(span);
-				id := self.enter_name(self.here.package, name, {name = name, span = span, package = self.here.package});
-				self.sites[id] = {self.here.tree, item, u32(at), seen.public, seen.plain};
-				self.program.packages[int(self.here.package)].declared.append(id);
-			}
-		}
-	}
-
-	enter_name :: proc(self: inout, to: program.Package_Id, name: program.Name_Id, symbol: program.Symbol) -> program.Symbol_Id {
-		if (self.program.declared(to, name) != program.Symbol_Id(0) || self.is_reserved(symbol.span)) {
-			_ = self.lacks(symbol.span, "a name declared twice, or a reserved one");
-		}
-		id := self.program.add_symbol(symbol);
-		self.program.packages[int(to)].scope[name] = id;
-		return id;
 	}
 
 	package :: proc(self: inout, id: program.Package_Id) {
-		self.program.packages[int(id)].checked = true;
-		files := self.program.package(id).files.clone();
-		foreach (file in files) {
-			self.here = {package = id, tree = file.tree};
-			self.only_ported_items();
-		}
+		self.note_unported_checks(id);
+		self.check_attributes(id);
 		declared := self.program.package(id).declared.clone();
 		foreach (symbol in declared) {
+			if (symbol == program.Symbol_Id(0)) { continue; }
 			_ = self.known(symbol, self.program.symbol(symbol).span);
 			self.check_body(symbol);
 		}
-		foreach (symbol in declared) { self.only_shown_defaults(symbol); }
+		foreach (symbol in declared) {
+			self.only_shown_defaults(symbol);
+			self.mark_missing_body(symbol, self.program.gap_of(symbol));
+		}
 	}
 
 	// The program begins in the `main` of the package `id`.
@@ -212,7 +243,7 @@ impl Checker {
 			starts = starts && known.parameters.count == 0 && (signature.result == program.Type_Id(0) || signature.result == program.I32);
 		case: starts = false;
 		}
-		if (!starts) { _ = self.lacks({}, "a program without a plain `main`"); }
+		if (!starts) { self.reports.not_ported({}, "a program without a plain `main`"); }
 		self.program.main = main;
 	}
 
@@ -228,23 +259,67 @@ impl Checker {
 		}
 	}
 
-	// What a file has beside declarations and imports, or on them.
-	only_ported_items :: proc(self: inout) {
-		tree := self.tree();
-		if (tree.attributes.count > 0) { _ = self.lacks(tree.package_name, "an attribute of a package"); }
-		foreach (item in tree.stmt_list(tree.items)) {
-			if (tree.stmt_attributes[int(item)].count > 0) { _ = self.lacks(tree.stmt_span(item), "an attribute"); }
-			switch (tree.stmt(item)) {
-			case .import, .declaration:
-			case: _ = self.lacks(tree.stmt_span(item), "an item that is no declaration");
+	// A build lacks what the attributes of its declarations say to the backend.
+	check_built_attributes :: proc(self: inout) {
+		foreach (body in self.program.bodies) {
+			made := self.program.symbol(body.owner).place.as(.applied);
+			site := self.site((made or_else {template = body.owner}).template) or_else continue;
+			if (site.attributes != .None) { self.reports.not_ported(body.span, "a declaration with this attribute in a build"); }
+		}
+		foreach (id in self.program.order()) {
+			foreach (file in self.program.package(id).files) {
+				tree := &self.trees[int(file.tree)];
+				foreach (name in OF_THE_ROOT) {
+					if (tree.has_attribute(self.sources, tree.attributes, name)) { self.reports.not_ported(tree.package_name, source.say("`@(", name, "=...)` in a build")); }
+				}
 			}
 		}
+	}
+
+	// Marks the package for what of it is not looked at, and that no declaration shows.
+	note_unported_checks :: proc(self: inout, id: program.Package_Id) {
+		unit := self.begin_unit();
+		foreach (file in self.program.package(id).files.clone()) {
+			self.here = {package = id, tree = file.tree};
+			tree := self.tree();
+			if (tree.has_attribute(self.sources, tree.attributes, "stack_size")) { _ = self.lacks(tree.package_name, "the value of `@(stack_size)`"); }
+			under: [dynamic]syntax.Stmt_Id = {};
+			foreach (item in tree.stmt_list(tree.items)) { tree.items_under(item, inout under); }
+			foreach (item in under) {
+				attributes := tree.stmt_attributes[int(item)];
+				if (tree.has_attribute(self.sources, attributes, "intrinsic")) { _ = self.lacks(tree.stmt_span(item), "an `@(intrinsic)` declaration"); }
+				if (tree.has_attribute(self.sources, attributes, "test")) { _ = self.lacks(tree.stmt_span(item), "the signature of a test"); }
+				switch (tree.stmt(item)) {
+				case .foreign_import: _ = self.lacks(tree.stmt_span(item), "a foreign import");
+				case .foreign:        _ = self.lacks(tree.stmt_span(item), "a `foreign` block");
+				case .impl:           _ = self.lacks(tree.stmt_span(item), "an `impl` block");
+				case:
+				}
+			}
+		}
+		if (self.may_expose(id)) { _ = self.lacks({}, "the check of private names in public declarations"); }
+		lacked := self.end_unit(unit);
+		if (lacked != program.Name_Id(0)) { self.program.packages[int(id)].unported = lacked; }
+	}
+
+	// Whether a public declaration of the package could name a private one (design.md "Private names
+	// in public declarations"). Nothing imports a `main`.
+	may_expose :: proc(self: ^, id: program.Package_Id) -> bool {
+		known := self.program.package(id);
+		if (self.program.names.text(known.name) == "main") { return false; }
+		public, private := false, false;
+		foreach (symbol in known.declared) {
+			site := self.site(symbol) or_else continue;
+			if (site.public) { public = true; } else { private = true; }
+		}
+		return public && private;
 	}
 
 	// What `id`, which is used at `span`, is, and an error where it has one of its own.
 	settled :: proc(self: inout, id: program.Symbol_Id, span: source.Span) -> Checked(program.Meaning) {
 		meaning := self.known(id, span) or_return;
 		if (meaning == .refused) { return .err({}); }
+		if (self.program.symbol(id).marked) { return .err(self.lacks(span, "a use of a name with this attribute")); }
 		return meaning;
 	}
 
@@ -252,6 +327,7 @@ impl Checker {
 	// first asked for.
 	known :: proc(self: inout, id: program.Symbol_Id, span: source.Span) -> Checked(program.Meaning) {
 		meaning := self.program.symbol(id).meaning;
+		if (case .unported(mark) = meaning) { return .err(self.depends(mark.why)); }
 		if (meaning != .unsettled) { return meaning; }
 		site := self.site(id) or_else return .err(self.lacks(span, source.say("the name `", self.program.name_of(id), "`")));
 		foreach (outer in self.settling) { if (outer == id) { return .err(self.lacks(span, "a declaration in terms of itself")); } }
@@ -261,11 +337,29 @@ impl Checker {
 		}
 		outer := exchange(inout self.here, self.location_of(id));
 		self.settling.append(id);
+		unit := self.begin_unit();
 		outcome := self.settle_declaration(id, site);
+		lacked := self.end_unit(unit);
 		_ = self.settling.pop();
 		self.here = move(outer);
+		if (lacked != program.Name_Id(0)) {
+			self.leave_unported(id, lacked);
+		} else if (outcome != .ok({}) && self.bodies.find(id) == .none) {
+			// Its error is there, and its body is none that could be dumped.
+			self.bodies[id] = .skipped;
+		}
 		if (outcome != .ok({}) && self.program.symbol(id).meaning == .unsettled) { self.program.settle(id, .refused); }
-		return self.program.symbol(id).meaning;
+		return self.known(id, span);
+	}
+
+	// Marks the declaration `id`. That a name is of a type is so whatever that has, as is the type
+	// that a variable is written with.
+	leave_unported :: proc(self: inout, id: program.Symbol_Id, why: program.Name_Id) {
+		switch (self.program.symbol(id).meaning) {
+		case .type(made): self.program.leave_fields(made, why);
+		case .variable:   self.mark_missing_body(id, why);
+		case:             self.program.settle(id, .unported({why, false}));
+		}
 	}
 
 	// Says that `id` has an error, unless that is known. Where it was to be of type `held` it
@@ -283,11 +377,13 @@ impl Checker {
 
 	settle_declaration :: proc(self: inout, id: program.Symbol_Id, site: Site) -> Status(Refused) {
 		span := self.tree().stmt_span(site.statement);
+		if (site.block != syntax.Stmt_Id(0)) { return .err(self.lacks(span, "a member of an `impl` or `foreign` block")); }
 		declaration := self.tree().stmt(site.statement).as(.declaration) or_else return .err(self.lacks(span, "an item that is no declaration"));
 		if (declaration.values.count != declaration.names.count || declaration.via != syntax.Expr_Id(0)) {
 			return .err(self.lacks(span, "a declaration without a value for each name, or with `via`"));
 		}
 		value := self.tree().expr_list(declaration.values)[int(site.name)];
+		if (self.program.symbol(id).place == .discarded && self.is_definition(&site)) { return .err(self.lacks(span, "a definition that is called `_`")); }
 		if (declaration.constant) {
 			switch (self.tree().expr(value)) {
 			case .procedure(literal):    return self.settle_procedure(id, literal);
@@ -338,7 +434,9 @@ impl Checker {
 			self.here.body.value = node;
 			self.program.settle(id, .constant({known.type, known.value}) if constant else .variable(known.type));
 		}
+		if (self.lacking != program.Name_Id(0)) { return .err({}); }
 		self.program.add_body(exchange(inout self.here.body, {}));
+		self.bodies[id] = .clean(self.program.bodies.len() - 1);
 		return;
 	}
 
@@ -470,29 +568,33 @@ impl Checker {
 	needs_contract :: proc(self: ^, id: program.Type_Id) -> bool {
 		switch (self.program.type(id)) {
 		case .missing:      return false;
-		case .basic(basic): return basic.class == .String || basic.class == .String_View || basic.class == .Cstring_View;
+		case .basic(basic): return basic.class == .String || self.program.carries_borrow(id);
 		case:               return true;
 		}
 	}
 
-	// Checks the body of `id`, where that is a procedure.
-	body_of :: proc(self: inout, id: program.Symbol_Id) {
+	// Checks what the procedure `id` runs, which is then the body here. Whether it has any.
+	body_of :: proc(self: inout, id: program.Symbol_Id) -> bool {
 		if (case .procedure(procedure) = self.program.symbol(id).meaning) {
-			site := self.site(id) or_else return;
+			site := self.site(id) or_else return false;
 			self.here = {package = self.program.symbol(id).package, tree = site.tree};
 			if (case .some(names) = self.applied.find(id)) {
 				self.here.within = id;
 				foreach (local in names^) { self.here.locals.append(local); }
 			}
-			declaration := self.tree().stmt(site.statement).as(.declaration) or_else return;
+			declaration := self.tree().stmt(site.statement).as(.declaration) or_else return false;
 			value := self.tree().expr_list(declaration.values)[int(site.name)];
-			literal := self.tree().expr(value).as(.procedure) or_else return;
+			literal := self.tree().expr(value).as(.procedure) or_else return false;
 			span := self.tree().expr_span(value);
 			self.here.body = program.new_body(id, span);
 			if (case .procedure(signature) = self.program.type(procedure.type)) { self.here.result = signature.result; }
+			unknown := program.Name_Id(0);
 			foreach (parameter in syntax.part(self.program.symbol_lists[:], procedure.parameters)) {
 				self.here.locals.append({self.program.symbol(parameter).name, parameter});
+				// It drops one that it owns, whether or not it has a name for that.
+				if (unknown == program.Name_Id(0) && self.program.is_owned(parameter)) { unknown = self.program.gap_in(self.program.type_of(parameter)); }
 			}
+			if (unknown != program.Name_Id(0)) { _ = self.depends(unknown); }
 			flow := Flow{passes = false};
 			self.here.body.root = self.statement_list(literal.body, inout flow);
 			errors := self.here.failed;
@@ -503,8 +605,9 @@ impl Checker {
 				_ = self.refuse(span, "L0365", "this procedure can end without returning a value");
 				if (self.ends_in_endless_loop()) { _ = self.lacks(span, "the note on a loop with a condition that always holds"); }
 			}
-			self.program.add_body(exchange(inout self.here.body, {}));
+			return true;
 		}
+		return false;
 	}
 
 	// Settles what the finished body does with what its locals own. One with an error is not
@@ -557,7 +660,10 @@ impl Checker {
 			if (self.here.locals[at].name == name) { return self.here.locals[at].symbol; }
 		}
 		found := self.program.declared(self.here.package, name);
-		if (found == program.Symbol_Id(0)) { found = self.program.declared(program.Package_Id(0), name); }
+		if (found == program.Symbol_Id(0)) {
+			if (self.possible.find({self.here.package, name}) != .none) { return .err(self.lacks(span, UNDECIDED)); }
+			found = self.program.declared(program.Package_Id(0), name);
+		}
 		if (found == program.Symbol_Id(0)) { return .err(self.lacks(span, source.say("the name `", self.text(span), "`"))); }
 		return found;
 	}
@@ -579,7 +685,7 @@ impl Checker {
 		name := self.name(member);
 		if (case .package(target) = self.program.symbol(alias).meaning) { found = self.program.declared(target, name); }
 		site := self.site(found) or_else return .err(self.lacks(member, "this name of another package"));
-		if (!site.public || !site.plain) { return .err(self.lacks(member, "a name with attributes, or that its package does not export")); }
+		if (!site.public) { return .err(self.lacks(member, "a name that its package does not export")); }
 		return found;
 	}
 
@@ -594,17 +700,4 @@ impl Checker {
 	mention :: proc(self: inout, span: source.Span, denoted: program.Type_Id, symbol: program.Symbol_Id) {
 		self.here.body.mentions.append({span = span, type = denoted, symbol = symbol});
 	}
-}
-
-/// Whether what has the `attributes` is exported, being so without them where `otherwise`
-/// says, and whether they say no more than that.
-@(private)
-visibility :: proc(tree: ^syntax.Tree, sources: ^source.Sources, attributes: syntax.Range, otherwise: bool) -> (public: bool, plain: bool) {
-	public, plain := otherwise, true;
-	foreach (attribute in syntax.part(tree.attribute_lists[:], attributes)) {
-		path := tree.names(attribute.path);
-		name := sources.text(path[0]) if path.len() == 1 else "";
-		if (name == "public") { public = true; } else if (name == "private") { public = false; } else { plain = false; }
-	}
-	return {public, plain};
 }

@@ -10,6 +10,7 @@ package program;
 import "../number";
 import "../source";
 import "../syntax";
+import "core:strings";
 
 /// Zero is no symbol.
 Symbol_Id :: distinct u32;
@@ -48,7 +49,11 @@ Place :: union {
 	within: Symbol_Id,
 	/// It is the instance of the generic procedure `template` for `arguments`.
 	applied: (template: Symbol_Id, arguments: Range),
-	/// Among the members of this type.
+	/// It is a `static_assert` at file scope, which has a body and no name.
+	assertion,
+	/// It is a `_` at file scope, for a value that nothing reaches.
+	discarded,
+	/// Among the members of this type, or of one that is not known where that is zero.
 	member: Type_Id,
 }
 
@@ -59,6 +64,8 @@ Symbol :: struct {
 	package: Package_Id,
 	place:   Place,
 	meaning: Meaning,
+	/// An attribute changes what a use of it means.
+	marked:  bool,
 }
 
 @(zero=unsettled)
@@ -80,12 +87,24 @@ Meaning :: union {
 	group: Range,
 	/// A generic declaration, which only its instances give a meaning.
 	template,
+	/// This compiler lacks what it takes to settle it, which `why` says (self-hosting.md "How a
+	/// phase is shown to be right"). `perhaps` is of one in a branch of a `when` that is not
+	/// decided, so that it may not be part of the program.
+	unported: (why: Name_Id, perhaps: bool),
 }
 
 /// `tree` is the index of its syntax among the session's.
 File :: struct { source: source.Source_Id, tree: u32 }
 
-Import :: struct { alias: Name_Id, span: source.Span, target: Package_Id }
+/// `span` is the whole of it, or the use of what an `implied` one is for, and `named` the alias
+/// where one is written. `round` is that of its item.
+Import :: struct { alias: Name_Id, span, named: source.Span, target: Package_Id, implied: bool, round: u32 }
+
+/// A statement at file scope that is part of the program, in the tree of that index. One that is
+/// `undecided` is a `when` whose condition this compiler cannot answer, with both its branches. In a
+/// `when` it is there from the `round` on after the one in which that was decided, since a later
+/// condition may ask for what an earlier one brought.
+Item :: struct { tree: u32, statement: syntax.Stmt_Id, undecided: bool, round: u32 }
 
 Package :: struct {
 	name:     Name_Id,
@@ -94,11 +113,15 @@ Package :: struct {
 	/// In the order of their names.
 	files:    [dynamic]File,
 	imports:  [dynamic]Import,
-	/// What is declared at file scope, by name and in source order.
+	/// In source order.
+	items:    [dynamic]Item,
+	/// What is declared at file scope, by name.
 	scope:    map[Name_Id]Symbol_Id,
+	/// The same in source order, with the members of `impl` and `foreign` blocks, and with each
+	/// `static_assert`. Zero stands for a name that declares nothing.
 	declared: [dynamic]Symbol_Id,
-	/// Every declaration and body in it is settled, and not only what others asked for.
-	checked:  bool,
+	/// What was not checked of it that no declaration and no body shows, and is not ported, or zero.
+	unported: Name_Id,
 }
 
 /// Entry zero of each table is missing, but for `packages`.
@@ -125,8 +148,8 @@ Program :: struct {
 	instances:       map[string]Type_Id,
 	@(private)
 	applications:    map[string]Symbol_Id,
-	/// The `len` of each type of map.
-	lengths:         map[Type_Id]Symbol_Id,
+	@(private)
+	provided:        map[(of: Type_Id, name: Name_Id)]Symbol_Id,
 	/// Those that something asks for, each once and in the order of that.
 	contributions:   [dynamic]Contribution,
 	/// The records that borrow nothing by what was known when their fields were settled, but hold
@@ -138,6 +161,9 @@ Program :: struct {
 	main:            Symbol_Id,
 	/// The `Writer` and the `Options` of `core:fmt`, once something prints.
 	printing:        (writer, options: Type_Id),
+	build:           Build,
+	/// Why it may have more packages than there are, or zero.
+	unloaded:        Name_Id,
 }
 
 /// A member of a type that no program declares: the `len` of a map, how a value prints, and
@@ -146,12 +172,16 @@ Contribution :: struct { of: Type_Id, member: Own_Member }
 
 Own_Member :: enum { Length, Format, Copy }
 
+/// Where a mark counts: anywhere, in the program's own packages and not in those that come with the
+/// compiler, or in those and every body there is, which are all that run.
+Gaps :: enum { All, Own, Run }
+
 /// How long each table was, which `restore` goes back to.
 Mark :: struct { types, symbols, values, bodies, symbol_lists, type_lists, value_lists, parameter_types, contributions, waiting: int }
 
 /// A program without packages.
 empty :: proc() -> Program {
-	made := Program{types = {.missing}, symbols = {{}}, packages = {{}}, values = {.missing}, bodies = {{}}, names = {texts = {""}}};
+	made := Program{types = {.missing}, symbols = {{}}, packages = {{}}, values = {.missing}, bodies = {{}}, names = {texts = {""}}, build = default_build()};
 	foreach (basic, at in BASICS[:].indexed()) {
 		made.types.append(.basic({basic.class, basic.unfixed, basic.signed, basic.bits}));
 		if (!basic.hidden) { made.predeclare(basic.name, .type(Type_Id(at + 1))); }
@@ -243,7 +273,7 @@ impl Program {
 		}
 		foreach (at in mark.symbols ..< self.symbols.len()) {
 			switch (self.symbols[at].place) {
-			case .member(of): _ = self.lengths.remove(of);
+			case .member(of): _ = self.provided.remove({of, self.symbols[at].name});
 			case .applied(made):
 				key := application_key(made.template, syntax.part(self.type_lists[:], made.arguments));
 				_ = self.applications.remove(key);
@@ -263,6 +293,18 @@ impl Program {
 		cut(inout self.waiting, mark.waiting);
 	}
 
+	/**
+		The procedure of that name that the compiler gives the type `of`, or the packages that come
+		with it where that is zero, and that no source declares.
+	*/
+	provide :: proc(self: inout, of: Type_Id, name: Name_Id, parameters: []Parameter_Type, result: Type_Id) -> Symbol_Id {
+		if (case .some(known) = self.provided.find({of, name})) { return known^; }
+		signature := self.procedure_type(parameters, result, Symbol_Id(0));
+		made := self.add_symbol({name = name, place = .member(of) if of != Type_Id(0) else .file, meaning = .procedure({type = signature})});
+		self.provided[{of, name}] = made;
+		return made;
+	}
+
 	/// The type of what `id` names, or zero where it has none.
 	type_of :: proc(self: ^, id: Symbol_Id) -> Type_Id {
 		switch (self.symbols[int(id)].meaning) {
@@ -272,6 +314,56 @@ impl Program {
 		case .field(known):     return known.type;
 		case .procedure(known): return known.type;
 		case:                   return Type_Id(0);
+		}
+	}
+
+	/// Which of the files of the package `id` has the source `file`.
+	file_index :: proc(self: ^, id: Package_Id, file: source.Source_Id) -> int {
+		foreach (known, at in self.package(id).files.indexed()) { if (known.source == file) { return at; } }
+		return 0;
+	}
+
+	/// Whether the package comes with the compiler, which has it checked already.
+	is_bundled :: proc(self: ^, id: Package_Id) -> bool {
+		key := self.package(id).key;
+		return strings.starts_with(key, "base:") || strings.starts_with(key, "core:");
+	}
+
+	/// The first thing that has a mark among what `where` says, and why, or none.
+	first_gap :: proc(self: ^, where: Gaps) -> Option(source.Note) {
+		if (self.unloaded != Name_Id(0)) { return .some(self.gap({}, self.unloaded)); }
+		foreach (index in 1 ..< self.packages.len()) {
+			id := Package_Id(index);
+			if (where != .All && self.is_bundled(id)) { continue; }
+			known := self.package(id);
+			if (known.unported != Name_Id(0)) { return .some(self.gap({}, known.unported)); }
+			foreach (symbol in known.declared) {
+				why := self.gap_of(symbol);
+				if (why != Name_Id(0)) { return .some(self.gap(self.symbol(symbol).span, why)); }
+			}
+		}
+		foreach (body in self.bodies) {
+			if (body.unported == Name_Id(0) || where == .Own && self.is_bundled(self.symbol(body.owner).package)) { continue; }
+			return .some(self.gap(body.span, body.unported));
+		}
+		return .none;
+	}
+
+	@(private)
+	gap :: proc(self: ^, at: source.Span, why: Name_Id) -> source.Note { return {span = at, message = self.names.text(why).copy()}; }
+
+	/// Whether the declaration `id` may not be part of the program.
+	is_possible :: proc(self: ^, id: Symbol_Id) -> bool {
+		if (case .unported(mark) = self.symbol(id).meaning) { return mark.perhaps; }
+		return false;
+	}
+
+	/// Why the declaration `id` is not settled, or zero.
+	gap_of :: proc(self: ^, id: Symbol_Id) -> Name_Id {
+		switch (self.symbol(id).meaning) {
+		case .unported(mark): return mark.why;
+		case .type(known):    return (self.struct_type(known) or_else {}).unported;
+		case:                 return Name_Id(0);
 		}
 	}
 

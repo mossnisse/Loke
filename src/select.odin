@@ -264,6 +264,10 @@ waits_on_branch :: proc(k: ^Checker, pkg: ^Package, subject: Expr, exprs: ..Expr
 // Whether a `when` of the package being walked may yet declare this name.
 @(private = "file")
 when_branch_may_declare :: proc(k: ^Checker, name: Identifier_Id) -> bool {
+	// design.md "Predeclared names": none may declare a literal.
+	if literal := symbol_of(k.c, k.c.universe.names[name]); literal != nil && literal.reserved {
+		return false
+	}
 	return name in package_of(k.c, k.pkg).pending_when_names
 }
 

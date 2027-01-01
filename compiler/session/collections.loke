@@ -1,0 +1,255 @@
+@(public)
+package session;
+
+import "../source";
+import "core:fs";
+import "core:os";
+import "core:path";
+import "core:slice";
+import "core:strings";
+
+// What an import names: collections, the `loke.project` files that add some, and the
+// directory and the key of a package (compiler-guide.md "Projects", design.md "Import
+// statement").
+
+/// Where the packages that imports name by `name:` are, as written and as `canonical` has it.
+Collection :: struct { name, directory, root: string }
+
+// The collections that come with the compiler, which a project cannot replace.
+@(private)
+BUNDLED :: [?]string_view{"base", "core"};
+
+@(private)
+PROJECT_FILE :: "loke.project";
+
+/// Why an import path names no directory.
+@(private)
+Misnamed :: enum { Backslash, No_Collection, Outside }
+
+impl Session {
+	/// Takes the collections that options of the form `name=path` name, and the compiler's own where
+	/// they name no other.
+	register_collections :: proc(self: inout, entries: []string) {
+		foreach (entry in entries) {
+			at := strings.index_byte(entry, '=') or_else 0;
+			if (at == 0) {
+				self.reports.error({}, "L0333", source.say("`-collection ", entry, "` needs the form name=path"));
+				continue;
+			}
+			name, directory := entry[:at], entry[at + 1:];
+			problem := "";
+			if (strings.contains(name, ":")) {
+				problem = source.say("collection name `", name, "` cannot contain `:`");
+			} else if (directory == "") {
+				problem = source.say("collection `", name, "` needs a path");
+			} else if (self.collection(name) != .none) {
+				problem = source.say("collection `", name, "` is registered more than once");
+			}
+			if (problem != "") { self.reports.error({}, "L0333", problem); } else { self.add_collection(name, directory); }
+		}
+		beside := path.directory(os.executable_path() or_else return).copy();
+		foreach (name in BUNDLED) { if (self.collection(name) == .none) { self.add_collection(name, path.join([]string_view{beside, name})); } }
+	}
+
+	@(private)
+	add_collection :: proc(self: inout, name, directory: string_view) {
+		self.collections.append({name = name.copy(), directory = directory.copy(), root = canonical(directory)});
+	}
+
+	// The root of the collection `name`.
+	@(private)
+	collection :: proc(self: ^, name: string_view) -> Option(string) {
+		foreach (known in self.collections) { if (known.name == name) { return .some(known.root); } }
+		return .none;
+	}
+
+	/**
+		Adds what the nearest `loke.project` at or above `input` requires, and then what each
+		dependency's own does. Whether nothing was wrong with them.
+	*/
+	@(private)
+	register_project :: proc(self: inout, input: string_view) -> bool {
+		directory := canonical(input if is_directory(input) else directory_of(input));
+		for (!is_file(source.say(directory, "/", PROJECT_FILE))) {
+			above := canonical(path.directory(directory));
+			if (above == directory) { return true; }
+			directory = above;
+		}
+		// Those that a line requires, with the line, which a conflict shows.
+		required: [dynamic](name: string, at: source.Span) = {};
+		pending := [dynamic]string{directory};
+		for (next := 0; next < pending.len(); next += 1) {
+			project := pending[next];
+			if ((slice.index_of(pending[:], project) or_else next) < next) { continue; }
+			manifest := source.say(project, "/", PROJECT_FILE);
+			if (!is_file(manifest)) { continue; }
+			file := self.load(manifest) or_else continue;
+			self.register_requirements(project, file, inout required, inout pending);
+		}
+		return !self.reports.failed();
+	}
+
+	@(private)
+	register_requirements :: proc(
+		self: inout, project: string, file: source.Source_Id, required: inout [dynamic](name: string, at: source.Span), pending: inout [dynamic]string,
+	) {
+		text := self.sources.get(file).text;
+		lo := 0;
+		for (lo < text.len()) {
+			hi := lo + (strings.index_byte(text[lo:], '\n') or_else text.len() - lo);
+			line := strings.trim_space(text[lo:hi]);
+			at := source.Span{file = file, lo = u32(lo), hi = u32(hi)};
+			lo = hi + 1;
+			if (line == "" || strings.starts_with(line, "#")) { continue; }
+			well_formed := requirement(line);
+			if (well_formed == .none) {
+				self.reports.error(at, "L0398", source.say("a `", PROJECT_FILE, "` line is `require <name> <path>`, and a name has no `:`"));
+			}
+			name, written := well_formed or_else continue;
+			target := spelled(path.join([]string_view{project, written}));
+			known := self.collection(name);
+			if (slice.contains(BUNDLED[:], name)) {
+				self.reports.error(at, "L0399", source.say("`", name, "` is the library bundled with the compiler; a project cannot require it"));
+			} else if (case .some(root) = known) {
+				foreach (other in required) {
+					if (other.name != name || root == canonical(target)) { continue; }
+					self.reports.error(at, "L0399", source.say(
+						"`", name, "` is already required as another directory; one name names one directory, and `-collection ", name,
+						"=<path>` chooses it for the whole program",
+					));
+					self.reports.note(other.at, source.say("`", name, "` is first required here"));
+				}
+				// A `-collection`, which no manifest replaces, has one of its own.
+				pending.append(root);
+			} else if (!is_directory(target)) {
+				self.reports.error(at, "L0399", source.say("dependency `", name, "` names `", written, "`, which is not a directory"));
+			} else {
+				self.add_collection(name, target);
+				required.append({name.copy(), at});
+				pending.append(target);
+			}
+		}
+	}
+
+	// The directory that an import of `written` names, from the file `from` where that is one.
+	@(private)
+	directory_named :: proc(self: ^, written: string_view, from: Option(source.Source_Id)) -> Result(string, Misnamed) {
+		// design.md "Import statement": `/` separates the elements on every host.
+		if (strings.contains(written, "\\")) { return .err(.Backslash); }
+		at := strings.index_byte(written, ':') or_else 0;
+		if (at > 0) {
+			root := self.collection(written[:at]) or_else return .err(.No_Collection);
+			named := source.say(root, "/", written[at + 1:]);
+			return .ok(spelled(named)) if below(canonical(named), root) != .none else .err(.Outside);
+		}
+		file := from or_else return .err(.No_Collection);
+		return .ok(spelled(path.join([]string_view{directory_of(self.sources.get(file).path), written})));
+	}
+
+	// What is wrong with the path `written`.
+	@(private)
+	misnamed :: proc(self: ^, written: string_view, why: Misnamed) -> string {
+		prefix := written[:strings.index_byte(written, ':') or_else written.len()];
+		switch (why) {
+		case .Backslash: return source.say("an import path separates its elements with `/`, and `", written, "` holds a `\\`");
+		case .No_Collection:
+			return source.say(
+				"no collection is registered for `", written, "`; add `require ", prefix, " <path>` to loke.project, or pass `-collection ", prefix, "=<path>`",
+			);
+		case .Outside: return source.say("`", written, "` leaves the `", prefix, "` collection; a prefixed path names a package inside it");
+		}
+	}
+
+	/**
+		What the package in `directory` goes by: its place in a collection, or the way there from the
+		program's own. Of several collections it is in, one that comes with the compiler wins, then the
+		innermost, and then the first by name.
+	*/
+	@(private)
+	key_of :: proc(self: ^, directory: string_view) -> string {
+		best: Option((name, rest: string)) = .none;
+		foreach (collection in self.collections) {
+			rest := below(directory, collection.root) or_else continue;
+			if (case .some(other) = best) {
+				bundled := slice.contains(BUNDLED[:], collection.name);
+				if (bundled != slice.contains(BUNDLED[:], other.name)) {
+					if (!bundled) { continue; }
+				} else if (rest.len() > other.rest.len() || rest.len() == other.rest.len() && collection.name > other.name) { continue; }
+			}
+			best = .some({collection.name, rest.copy()});
+		}
+		if (case .some(found) = best) { return source.say(found.name, ":", found.rest); }
+		return relative(self.root, directory);
+	}
+}
+
+// The name and the path of a line `require <name> <path>`. The path is the rest of it, so it may
+// have spaces.
+@(private)
+requirement :: proc(line: string_view) -> Option((name, path: string_view)) {
+	words := strings.fields(line);
+	if ((words.next() or_else "") != "require") { return .none; }
+	name := words.next() or_else return .none;
+	rest := strings.trim_space(line["require".len():]);
+	written := strings.trim_space(rest[name.len():]);
+	return .some({name, written}) if written != "" && !strings.contains(name, ":") else .none;
+}
+
+// --------------------------------------------------------------- paths --
+
+/// The absolute path of `name`, with `/` between its elements, and each spelled as it is stored
+/// where it is there.
+@(private)
+canonical :: proc(name: string_view) -> string {
+	return slashed(fs.canonicalize(name, .Keep) or_else return spelled(name));
+}
+
+/// The absolute path of `name`, as `canonical` has it but with each element as it is written there,
+/// which a report shows. A short name of the system's is what it stands for.
+@(private)
+spelled :: proc(name: string_view) -> string {
+	absolute := path.clean(name if path.is_absolute(name) else path.join([]string_view{os.working_directory() or_else "", name}));
+	if (strings.contains(absolute, "~")) { return slashed(fs.canonicalize(absolute, .Keep) or_else return slashed(absolute)); }
+	return slashed(absolute);
+}
+
+@(private)
+slashed :: proc(name: string_view) -> string { return strings.replace(name, "\\", "/") if path.separator() == '\\' else name.copy(); }
+
+// The directory that holds `file`, which is the one this runs in where the name has none.
+@(private)
+directory_of :: proc(file: string_view) -> string_view {
+	directory := path.directory(file);
+	return directory if directory.len() > 0 else ".";
+}
+
+// The way from `root` to `directory`, both canonical, or none where it is not below.
+@(private)
+below :: proc(directory, root: string_view) -> Option(string_view) {
+	rest := strings.cut_prefix(directory, root) or_else return .none;
+	if (rest == "" || strings.ends_with(root, "/")) { return .some(rest); }
+	return strings.cut_prefix(rest, "/");
+}
+
+// The way from `root` to `directory`, with `..` for each step up.
+@(private)
+relative :: proc(root, directory: string_view) -> string {
+	from, up := root, "";
+	for (;;) {
+		if (case .some(rest) = below(directory, from)) { return source.say(up, "/", rest) if up != "" && rest != "" else source.say(up, rest); }
+		up = source.say(up, "/.." if up != "" else "..");
+		from = path.directory(from);
+	}
+}
+
+@(private)
+is_directory :: proc(name: string_view) -> bool {
+	information := fs.metadata(name) or_else return false;
+	return information.kind == .Directory;
+}
+
+@(private)
+is_file :: proc(name: string_view) -> bool {
+	information := fs.metadata(name) or_else return false;
+	return information.kind == .File;
+}

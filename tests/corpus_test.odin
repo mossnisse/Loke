@@ -1563,12 +1563,13 @@ other :: proc() { beat("DIR/other"); }
 
 // A bundled package's own tests reach its private declarations, which a
 // program under tests/run cannot: core:time gives its rule evaluation known
-// rules that way. `core/...`, `base/...`, and `compiler/...` are tested as
-// trees: every package in them must compile as a root, and every test in them must pass.
+// rules that way. `core/...`, `base/...`, `compiler/...`, and the driver that compares
+// two compilers are tested as trees: every package in them must compile as a root,
+// and every test in them must pass.
 @(test)
 library_packages_pass_their_tests :: proc(t: ^testing.T) {
 	os.make_directory(TMP)
-	trees := []string{"core/...", "base/...", "compiler/..."}
+	trees := []string{"core/...", "base/...", "compiler/...", "tests/compare/..."}
 	jobs := make([]Exec, len(trees), context.temp_allocator)
 	for tree, i in trees {
 		command := make([dynamic]string, context.temp_allocator)

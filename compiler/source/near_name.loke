@@ -1,0 +1,72 @@
+@(public)
+package source;
+
+import "core:math";
+import "core:strings";
+
+/**
+	The candidate nearest to a name that is not there: the fewest single letters added, left
+	out, replaced, or swapped with a neighbour, then the first in byte order, so that the order
+	candidates come in decides nothing.
+*/
+Near_Name :: struct {
+	@(private)
+	written:  string,
+	/// The nearest so far, or "".
+	best:     string,
+	@(private)
+	distance: int,
+}
+
+@(private)
+NEAR_NAME_LIMIT :: 32;
+
+/// A third of the letters may differ, so a short name has no near ones.
+near_name :: proc(written: string_view) -> Near_Name { return {written.copy(), "", math.min(written.len() / 3, 3)}; }
+
+impl Near_Name {
+	consider :: proc(self: inout, candidate: string_view) {
+		if (candidate == self.written || candidate.len() > NEAR_NAME_LIMIT) { return; }
+		distance := 0 if strings.to_lower(candidate) == strings.to_lower(self.written) else edit_distance(self.written, candidate, self.distance);
+		if (distance < self.distance || distance == self.distance && (self.best == "" || candidate < self.best)) {
+			self.best, self.distance = candidate.copy(), distance;
+		}
+	}
+}
+
+// The optimal string alignment distance of `left` and `right`, or more than `limit` where it is
+// that.
+@(private)
+edit_distance :: proc(left, right: string_view, limit: int) -> int {
+	if (math.max(left.len(), right.len()) - math.min(left.len(), right.len()) > limit || left.len() > NEAR_NAME_LIMIT || right.len() > NEAR_NAME_LIMIT) { return limit + 1; }
+	from, to := left.bytes(), right.bytes();
+	// Two rows back is what a swap of neighbours reads.
+	rows: [3][NEAR_NAME_LIMIT + 1]int = {};
+	foreach (column in 0 ..= to.len()) { rows[0][column] = column; }
+	foreach (row in 1 ..= from.len()) {
+		current, above, before := row % 3, (row + 2) % 3, (row + 1) % 3;
+		rows[current][0] = row;
+		foreach (column in 1 ..= to.len()) {
+			replaced := rows[above][column - 1] + (0 if from[row - 1] == to[column - 1] else 1);
+			least := math.min(replaced, math.min(rows[above][column], rows[current][column - 1]) + 1);
+			if (row > 1 && column > 1 && from[row - 1] == to[column - 2] && from[row - 2] == to[column - 1]) {
+				least = math.min(least, rows[before][column - 2] + 1);
+			}
+			rows[current][column] = least;
+		}
+	}
+	return rows[from.len() % 3][to.len()];
+}
+
+@(test)
+the_nearest_name_is_found :: proc() {
+	near := near_name("string");
+	foreach (candidate in []string_view{"strng", "sting", "stringy", "other"}) { near.consider(candidate); }
+	assert(near.best == "sting");
+	swapped := near_name("prcoess");
+	swapped.consider("process");
+	assert(swapped.best == "process");
+	short := near_name("io");
+	short.consider("ip");
+	assert(short.best == "");
+}

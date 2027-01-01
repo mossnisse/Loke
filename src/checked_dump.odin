@@ -104,8 +104,11 @@ checked_dump :: proc(c: ^Compiler) -> string {
 		b := strings.builder_make()
 		for symbol in listed[id] {
 			strings.write_string(&b, declaration_line(&d, symbol))
-			write_sorted(&b, instances[symbol][:])
-			delete_key(&instances, symbol)
+			// A member of an instance has no declaration that it is of, as `_` has none.
+			if symbol != INVALID_SYMBOL {
+				write_sorted(&b, instances[symbol][:])
+				delete_key(&instances, symbol)
+			}
 		}
 		declarations[id] = strings.to_string(b)
 	}

@@ -163,7 +163,7 @@ impl Checker {
 			name := self.name(binding.span);
 			// The element is read where it is, and the ordinal is a value of its own. Neither is written.
 			bound[at] = self.program.add_symbol({
-				name = name, span = binding.span, package = self.here.package, place = .body,
+				name = name, span = binding.span, package = self.here.package,
 				meaning = .parameter({.Borrow, element, program.Value_Id(0)}) if at == 0 else .parameter({.Value, program.INT, program.Value_Id(0)}),
 			});
 			self.here.locals.append({name, bound[at]});
@@ -338,7 +338,7 @@ impl Checker {
 				return node;
 			}
 		}
-		if (case .basic(basic) = self.program.type(known.type)) { if (basic.class != .String) { return node; } }
+		if (!self.program.is_managed(known.type) && self.program.struct_type(known.type) == .none) { return node; }
 		return self.taken(node, .Return);
 	}
 

@@ -1,0 +1,254 @@
+@(public)
+package session;
+
+import "../program";
+import "../source";
+import "../syntax";
+import "core:strconv";
+import "core:strings";
+
+// Which branch of a `when` at file scope is part of the program, where its condition asks only
+// which build this is (compiler-architecture.md "Package preparation and source selection").
+// What a declaration has to answer is undecided, and not ported (self-hosting.md "3. Checking,
+// generics, and evaluation").
+
+// The build constants that are members of a type of their own, and its members.
+@(private)
+ENUMERATED :: [?](constant, members: string_view){
+	{"LOKE_ARCH", "Amd64 Arm64"},
+	{"LOKE_OS", "Windows Linux Darwin"},
+	{"LOKE_ENDIAN", "Little Big"},
+	{"LOKE_BUILD_MODE", "Exe Obj Test"},
+	{"LOKE_OPTIMIZATION_MODE", "None Minimal Size Speed Aggressive"},
+	{"LOKE_LOG_LEVEL", "Debug Info Warning Error Off"},
+	{"LOKE_VENDOR", "Loke"},
+};
+
+// A `when`, in the tree of that index.
+@(private)
+When :: struct { tree: u32, statement: syntax.Stmt_Id }
+
+@(private)
+Member :: struct { of, at: int }
+
+// A part of a condition.
+@(private)
+Known :: union {
+	boolean: bool,
+	integer: int,
+	text: string,
+	/// The member `at` of the constant `of` of `ENUMERATED`.
+	member: Member,
+	/// `.Name`, as the other side has to say of which type.
+	selected: string_view,
+}
+
+impl Session {
+	// The items of the package `id` by what has been chosen.
+	@(private)
+	settle_items :: proc(self: inout, id: program.Package_Id) {
+		items: [dynamic]program.Item = {};
+		foreach (file in self.program.package(id).files) {
+			tree := &self.trees[int(file.tree)];
+			foreach (item in tree.stmt_list(tree.items)) { self.add_active(file.tree, item, 0, inout items); }
+		}
+		self.program.packages[int(id)].items = move(items);
+	}
+
+	@(private)
+	add_active :: proc(self: ^, at: u32, item: syntax.Stmt_Id, round: u32, items: inout [dynamic]program.Item) {
+		tree := &self.trees[int(at)];
+		switch (tree.stmt(item)) {
+		case .missing:
+		case .items(members): foreach (member in tree.stmt_list(members)) { self.add_active(at, member, round, inout items); }
+		case .when(choice):
+			if (case .some(taken) = self.choices.find({at, item})) {
+				self.add_active(at, choice.then if taken.first else choice.otherwise, taken.round, inout items);
+			} else {
+				items.append({tree = at, statement = item, undecided = true, round = round});
+			}
+		case .impl(block):
+			foreach (member in tree.stmt_list(block.members)) { if (self.is_intrinsic(tree, member)) { return; } }
+			items.append({tree = at, statement = item, round = round});
+		case: if (!self.is_intrinsic(tree, item)) { items.append({tree = at, statement = item, round = round}); }
+		}
+	}
+
+	// Whether `item` only describes what the compiler supplies (design.md "`@(intrinsic)`").
+	@(private)
+	is_intrinsic :: proc(self: ^, tree: ^syntax.Tree, item: syntax.Stmt_Id) -> bool {
+		return tree.has_attribute(&self.sources, tree.stmt_attributes[int(item)], "intrinsic");
+	}
+
+	// Chooses for each undecided `when` of the package that can be, as far as they are not in each
+	// other. `at_once` is when a package is loaded, and only for what holds a dependency: then the
+	// condition has to name the build and nothing else, so that the order of the packages is that
+	// of their imports.
+	@(private)
+	choose :: proc(self: inout, id: program.Package_Id, at_once: bool) -> bool {
+		undecided: [dynamic]When = {};
+		foreach (item in self.program.package(id).items) { if (item.undecided) { undecided.append({item.tree, item.statement}); } }
+		if (undecided.len() == 0) { return false; }
+		own := self.names_in(id);
+		chosen := false;
+		foreach (when_ in undecided) {
+			tree := &self.trees[int(when_.tree)];
+			choice := tree.stmt(when_.statement).as(.when) or_else continue;
+			if (at_once && !self.names_only_the_build(tree, choice.condition)) { continue; }
+			answer := self.known(tree, choice.condition, &own) or_else continue;
+			self.choices[when_] = {answer.as(.boolean) or_else continue, 0 if at_once else self.round};
+			chosen = true;
+		}
+		if (chosen) { self.settle_items(id); }
+		return chosen;
+	}
+
+	// What the package calls by a name of its own in any branch, which hides a predeclared one.
+	@(private)
+	names_in :: proc(self: ^, id: program.Package_Id) -> map[string]bool {
+		names: map[string]bool = {};
+		foreach (file in self.program.package(id).files) {
+			tree := &self.trees[int(file.tree)];
+			under: [dynamic]syntax.Stmt_Id = {};
+			foreach (item in tree.stmt_list(tree.items)) { tree.items_under(item, inout under); }
+			foreach (item in under) { foreach (span in tree.names_declared(item)) { names[self.sources.text(span).copy()] = true; } }
+		}
+		return names;
+	}
+
+	@(private)
+	names_only_the_build :: proc(self: ^, tree: ^syntax.Tree, id: syntax.Expr_Id) -> bool {
+		switch (tree.expr(id)) {
+		case .literal:                 return true;
+		case .name:                    return strings.starts_with(self.sources.text(tree.expr_span(id)), "LOKE_");
+		case .selector(operand, _):    return operand == syntax.Expr_Id(0);
+		case .unary(_, _, operand):    return self.names_only_the_build(tree, operand);
+		case .binary(_, _, left, right): return self.names_only_the_build(tree, left) && self.names_only_the_build(tree, right);
+		case:                          return false;
+		}
+	}
+
+	// What `id` is where that is known without a declaration, given the names of its package's
+	// `own`. None is also what an error gives, which is not ported.
+	@(private)
+	known :: proc(self: ^, tree: ^syntax.Tree, id: syntax.Expr_Id, own: ^map[string]bool) -> Option(Known) {
+		text := self.sources.text(tree.expr_span(id));
+		switch (tree.expr(id)) {
+		case .literal(kind):
+			switch (kind) {
+			case .String, .Raw_String: return .some(.text(string.from_utf8(syntax.decode_string(text)[:]) or_else return .none));
+			case .Int:                 return .some(.integer(decimal(text) or_else return .none));
+			case:                      return .none;
+			}
+		case .name:             return self.constant(text) if !(text in own^) || text == "true" || text == "false" else .none;
+		case .selector(operand, member): return .some(.selected(self.sources.text(member))) if operand == syntax.Expr_Id(0) else .none;
+		case .unary(op, _, operand):
+			held := self.known(tree, operand, own) or_return;
+			if (case .boolean(value) = held) { if (op == .Not) { return .some(.boolean(!value)); } }
+			return .none;
+		case .binary(op, _, left, right):
+			return compared(op, self.known(tree, left, own) or_return, self.known(tree, right, own) or_return);
+		case .call(callee, arguments):
+			if (self.sources.text(tree.expr_span(callee)) != "build_config" || "build_config" in own^ || arguments.count != 2) { return .none; }
+			given := syntax.part(tree.arguments[:], arguments);
+			if (given[0].name.is_some() || given[1].name.is_some() || tree.expr(given[0].value).as(.name) == .none) { return .none; }
+			fallback := self.known(tree, given[1].value, own) or_return;
+			return self.configured(self.sources.text(tree.expr_span(given[0].value)), fallback);
+		case: return .none;
+		}
+	}
+
+	@(private)
+	constant :: proc(self: ^, name: string_view) -> Option(Known) {
+		switch (name) {
+		case "true":       return .some(.boolean(true));
+		case "false":      return .some(.boolean(false));
+		case "LOKE_DEBUG": return .some(.boolean(self.program.build.debug));
+		case:
+		}
+		build := &self.program.build;
+		members := [ENUMERATED.len()]int{0, 0 if build.windows else 1, 0, int(build.mode), int(build.optimization), int(build.log_level), 0};
+		foreach (known, of in ENUMERATED[:].indexed()) { if (known.constant == name) { return .some(.member({of, members[of]})); } }
+		return .none;
+	}
+
+	// What `build_config(name, fallback)` is: the value a `-define` gave, where that is of its kind
+	// (design.md "Build constants").
+	@(private)
+	configured :: proc(self: ^, name: string_view, fallback: Known) -> Option(Known) {
+		written := self.program.build.defined(name) or_else return .some(fallback) if fallback.as(.selected) == .none else .none;
+		switch (fallback) {
+		case .boolean: return .some(.boolean(written == "true")) if written == "true" || written == "false" else .none;
+		case .integer: return .some(.integer(decimal(written) or_else return .none));
+		case .text:    return .some(.text(written.copy())) if written != "true" && written != "false" && !is_number(written) else .none;
+		case:          return .none;
+		}
+	}
+}
+
+impl Member {
+	// Which member of this one's type `other` is, if it is one.
+	beside :: proc(self, other: Known) -> Option(int) {
+		switch (other) {
+		case .member(known): return .some(known.at) if known.of == self.of else .none;
+		case .selected(name):
+			at := 0;
+			foreach (member in strings.fields(ENUMERATED[self.of].members)) {
+				if (member == name) { return .some(at); }
+				at += 1;
+			}
+			return .none;
+		case: return .none;
+		}
+	}
+}
+
+@(private)
+compared :: proc(op: syntax.Kind, left, right: Known) -> Option(Known) {
+	if (case .boolean(first) = left) {
+		second := right.as(.boolean) or_else return .none;
+		switch (op) {
+		case .And_And: return .some(.boolean(first && second));
+		case .Or_Or:   return .some(.boolean(first || second));
+		case .Eq_Eq:   return .some(.boolean(first == second));
+		case .Not_Eq:  return .some(.boolean(first != second));
+		case:          return .none;
+		}
+	}
+	if (case .text(first) = left) {
+		second := right.as(.text) or_else return .none;
+		if (op == .Eq_Eq || op == .Not_Eq) { return .some(.boolean((first == second) == (op == .Eq_Eq))); }
+		return .none;
+	}
+	first, second := ordinals(left, right) or_else return .none;
+	switch (op) {
+	case .Eq_Eq:  return .some(.boolean(first == second));
+	case .Not_Eq: return .some(.boolean(first != second));
+	case .Lt:     return .some(.boolean(first < second));
+	case .Lt_Eq:  return .some(.boolean(first <= second));
+	case .Gt:     return .some(.boolean(first > second));
+	case .Gt_Eq:  return .some(.boolean(first >= second));
+	case:         return .none;
+	}
+}
+
+// What two operands of one kind are ordered by, if they have that.
+@(private)
+ordinals :: proc(left, right: Known) -> Option((first, second: int)) {
+	if (case .integer(first) = left) { return .some({first, right.as(.integer) or_else return .none}); }
+	if (case .member(known) = left) { return .some({known.at, known.beside(right) or_else return .none}); }
+	if (case .member(known) = right) { return .some({known.beside(left) or_else return .none, known.at}); }
+	return .none;
+}
+
+// The value of a literal of a few digits. One with a radix, a separator, or more of them is not
+// ported.
+@(private)
+decimal :: proc(text: string_view) -> Option(int) {
+	foreach (byte in text.bytes()) { if (byte < '0' || byte > '9') { return .none; } }
+	return .some(strconv.parse_int(text) or_else return .none) if text.len() <= 18 else .none;
+}
+
+// Whether a `-define` with the value `text` gives a number, in any radix.
+@(private)
+is_number :: proc(text: string_view) -> bool { return text.len() > 0 && strings.contains("-0123456789", text[:1]); }

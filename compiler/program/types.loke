@@ -38,6 +38,10 @@ Struct_Type :: struct {
 	template:  Symbol_Id,
 	arguments: Range,
 	settled:   bool,
+	/// What this compiler lacks for its fields, which are then not settled, or zero, and what for how
+	/// a value of it is copied, dropped, and moved, which the fields alone do not say.
+	unported:  Name_Id,
+	unhandled: Name_Id,
 	layout:    Layout,
 	/// See `is_managed`, `clone_may_allocate`, and `carries_borrow`.
 	managed, allocates, borrows: bool,
@@ -200,6 +204,7 @@ impl Program {
 			settled.managed = settled.managed || self.is_managed(held);
 			settled.allocates = settled.allocates || self.clone_may_allocate(held);
 			settled.borrows = settled.borrows || self.carries_borrow(held);
+			if (settled.unhandled == Name_Id(0)) { settled.unhandled = self.gap_in(held); }
 			waits = waits || self.waits(held);
 		}
 		settled.layout.size = align_up(settled.layout.size, settled.layout.align);
@@ -208,6 +213,34 @@ impl Program {
 			self.settle_waiting();
 		} else if (waits) {
 			self.waiting.append(id);
+		}
+	}
+
+	/// Says why the record `id` has no fields, which then is so of each that may hold it.
+	leave_fields :: proc(self: inout, id: Type_Id, why: Name_Id) {
+		self.waiting.append(id);
+		foreach (waiting in exchange(inout self.waiting, {})) {
+			known := self.struct_type(waiting) or_else continue;
+			known.unported = why;
+			self.types[int(waiting)] = .struct(known);
+		}
+	}
+
+	/// Says why it is not known how a value of the record `id` is copied and dropped.
+	leave_lifecycle :: proc(self: inout, id: Type_Id, why: string_view) {
+		known := self.struct_type(id) or_else return;
+		known.unhandled = self.names.intern(why);
+		self.types[int(id)] = .struct(known);
+	}
+
+	/// Why it is not known what a value of the type `id` holds or how it is copied, or zero.
+	gap_in :: proc(self: ^, id: Type_Id) -> Name_Id {
+		switch (self.type(id)) {
+		case .struct(known):   return known.unported if known.unported != Name_Id(0) else known.unhandled;
+		case .map(key, value):
+			gap := self.gap_in(key);
+			return gap if gap != Name_Id(0) else self.gap_in(value);
+		case:                  return Name_Id(0);
 		}
 	}
 

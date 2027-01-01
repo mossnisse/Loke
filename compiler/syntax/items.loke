@@ -1,0 +1,63 @@
+@(public)
+package syntax;
+
+import "../source";
+
+// Questions about what stands at file scope, which both loading and checking ask.
+
+impl Tree {
+	/// Whether one of the `attributes` is `@(name)` or `@(name=...)`.
+	has_attribute :: proc(self: ^, sources: ^source.Sources, attributes: Range, name: string_view) -> bool {
+		return self.attribute(sources, attributes, name) != .none;
+	}
+
+	/// The first of the `attributes` that is called `name`.
+	attribute :: proc(self: ^, sources: ^source.Sources, attributes: Range, name: string_view) -> Option(Attribute) {
+		foreach (attribute in part(self.attribute_lists[:], attributes)) {
+			path := self.names(attribute.path);
+			if (path.len() == 1 && sources.text(path[0]) == name) { return .some(attribute); }
+		}
+		return .none;
+	}
+
+	/// The text that `value` is, where that is a string literal.
+	string_value :: proc(self: ^, sources: ^source.Sources, value: Expr_Id) -> Option(string) {
+		kind := self.expr(value).as(.literal) or_return;
+		if (kind != .String && kind != .Raw_String) { return .none; }
+		return string.from_utf8(decode_string(sources.text(self.expr_span(value)))[:]);
+	}
+
+	/// Adds the items that `item` may bring into the program: itself, or those of both branches of
+	/// a `when`.
+	items_under :: proc(self: ^, item: Stmt_Id, out: inout [dynamic]Stmt_Id) {
+		switch (self.stmt(item)) {
+		case .missing:
+		case .items(members): foreach (member in self.stmt_list(members)) { self.items_under(member, inout out); }
+		case .when(choice):
+			self.items_under(choice.then, inout out);
+			self.items_under(choice.otherwise, inout out);
+		case: out.append(item);
+		}
+	}
+
+	/// The names that `item` gives to file scope, but for that of an import without an alias. The
+	/// members of an `impl` block are none of those.
+	names_declared :: proc(self: ^, item: Stmt_Id) -> [dynamic]source.Span {
+		names: [dynamic]source.Span = {};
+		switch (self.stmt(item)) {
+		case .declaration(declared): names.append(..self.names(declared.names));
+		case .import(alias, _):      if (alias.is_some()) { names.append(alias); }
+		case .foreign(_, members):   foreach (member in self.stmt_list(members)) { names.append(..self.names_declared(member)[:]); }
+		case:
+		}
+		return names;
+	}
+}
+
+/// The keyword that `text` is, or `.Ident` for another word, if it is spelled as one.
+word :: proc(text: string_view) -> Option(Kind) {
+	reports := source.Diagnostics{};
+	tokens, _ := lex(source.Source_Id(0), text, inout reports);
+	if (tokens.len() != 2 || tokens[0].lo != 0 || int(tokens[0].hi) != text.len()) { return .none; }
+	return .some(tokens[0].kind) if tokens[0].kind == .Ident || is_keyword(tokens[0].kind) else .none;
+}
