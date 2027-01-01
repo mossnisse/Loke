@@ -130,7 +130,7 @@ impl Checker {
 			// Each that is written in place is another type.
 			held := self.wrapped(span, of) or_return;
 			place: program.Place = .within(self.here.within) if self.here.within != program.Symbol_Id(0) else .body;
-			symbol := self.program.add_symbol({span = span, package = self.here.package, place = place});
+			symbol := self.program.add_symbol({span = span, package = self.here.package, place = place, step = self.here.step});
 			made := self.program.declared_type(.Distinct, symbol);
 			self.program.settle(symbol, .type(made));
 			waits := !(self.can_hold(held) or_return);

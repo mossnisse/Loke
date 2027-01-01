@@ -148,6 +148,10 @@ Case :: struct { span: source.Span, values, locals, fields: Range, body: Stateme
 /// from the index `field` on.
 Element :: struct { key: source.Span, field, count: u32, at, value: Node_Id }
 
+/// What one constant makes of the `body` of an expansion at `span`, and which of the mentions and the
+/// asides of the whole are of that.
+Step :: struct { span: source.Span, body: Statement_Id, mentions, asides: Range }
+
 @(zero=missing)
 Statement :: union {
 	missing,
@@ -173,6 +177,9 @@ Statement :: union {
 	/// What the loop yields is an `element`, which is that of `over`, and its place for each `ordinal`
 	/// around it: `(value: T, index: int)`. It is `lent` where it is read in what is traversed.
 	foreach: (over: Node_Id, element: Type_Id, ordinals: u32, reversed, lent: bool, leaves: Range, body: Statement_Id),
+	/// What stands for a `foreach` over the constant `over`: one body after the other, each checked for
+	/// itself (design.md "Static `foreach` expansion").
+	expanded: (over: Node_Id, steps: Range),
 	/// The first case with the value of the `subject`. It is `complete` where some case has any.
 	switch: (initial: Statement_Id, subject: Node_Id, cases: Range, complete: bool),
 	/// The branch of a `when` that is part of the program, which is zero where there is none.
@@ -237,6 +244,8 @@ Body :: struct {
 	orders:          [dynamic]u32,
 	leaves:          [dynamic]Leaf,
 	cases:           [dynamic]Case,
+	/// No trial adds one.
+	steps:           [dynamic]Step,
 
 	// What `ownership` finds once the body is whole, which no trial adds to.
 	drops:           [dynamic]Drop,

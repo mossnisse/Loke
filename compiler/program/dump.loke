@@ -56,6 +56,9 @@ Dump :: struct {
 	partial:   bool,
 	/// The nodes of the body being written.
 	lines:     [dynamic]Line,
+	/// Whose they are, and the bodies that were found in it, which are written apart.
+	owner:     string,
+	apart:     [dynamic](span: source.Span, text: string),
 }
 
 // What stands around a node and is written in its line.
@@ -79,7 +82,9 @@ impl Dump {
 			if (self.program.symbol(body.owner).package != id || body.owner == Symbol_Id(0)) { continue; }
 			parts := [dynamic]int{at};
 			if (self.is_initial(&body)) { parts = together[body.span].clone(); }
-			if (parts[0] == at) { bodies.append({body.span, self.body(id, parts[:])}); }
+			if (parts[0] != at) { continue; }
+			bodies.append({body.span, self.body(id, parts[:])});
+			bodies.append(..exchange(inout self.apart, {})[:]);
 		}
 		// They were settled as they were asked for.
 		slice.sort_by(bodies[mut :], proc(a, b: (span: source.Span, text: string)) -> bool {
@@ -243,21 +248,27 @@ impl Dump {
 				body.span.lo, " ", body.span.hi, "\t", self.program.names.text(body.unported), "\n",
 			);
 		}
+		self.owner = self.keys.symbol(first.owner);
 		self.lines = {};
 		foreach (at in parts) { self.lines_of(&self.program.bodies[at]); }
+		return self.sorted_lines();
+	}
+
+	// The lines there are, which are those of `owner`.
+	@(private)
+	sorted_lines :: proc(self: inout) -> string {
 		// The outermost first where several begin at one byte.
 		slice.sort_by(self.lines[mut :], proc(a, b: Line) -> bool {
 			return a.lo < b.lo if a.lo != b.lo else a.hi > b.hi if a.hi != b.hi else a.at < b.at;
 		});
 		text: strings.String_Builder = {};
-		text.append(source.say("body ", self.keys.symbol(first.owner), "\n"));
+		text.append(source.say("body ", self.owner, "\n"));
 		foreach (line in self.lines) { text.append(source.say("  ", line.lo, " ", line.hi, " ", line.text, "\n")); }
 		return text.finish();
 	}
 
 	lines_of :: proc(self: inout, body: ^Body) {
-		foreach (mention in body.mentions) { self.mention(mention); }
-		foreach (aside in body.asides) { self.node(body, aside); }
+		self.beside(body, {from = 0, count = u32(body.mentions.len())}, {from = 0, count = u32(body.asides.len())}, body.steps.len());
 		if (case .procedure(owner) = self.program.symbol(body.owner).meaning) {
 			foreach (parameter in syntax.part(self.program.symbol_lists[:], owner.parameters)) {
 				if (self.program.is_owned(parameter)) { self.local(body, parameter); }
@@ -265,6 +276,34 @@ impl Dump {
 		}
 		self.statement(body, body.root);
 		self.node(body, body.value);
+	}
+
+	// What is beside the nodes in those parts of the tables, but for what is of a step in the step `of`, or
+	// in any where that is none.
+	@(private)
+	beside :: proc(self: inout, body: ^Body, mentions, asides: Range, of: int) {
+		foreach (at in mentions.from ..< mentions.from + mentions.count) {
+			inner := false;
+			foreach (step, index in body.steps.indexed()) { inner = inner || index != of && step.mentions.is_in(mentions) && step.mentions.has(at); }
+			if (!inner) { self.mention(body.mentions[int(at)]); }
+		}
+		foreach (at in asides.from ..< asides.from + asides.count) {
+			inner := false;
+			foreach (step, index in body.steps.indexed()) { inner = inner || index != of && step.asides.is_in(asides) && step.asides.has(at); }
+			if (!inner) { self.node(body, body.asides[int(at)]); }
+		}
+	}
+
+	// A step of an expansion, which is a body of its own here.
+	@(private)
+	step :: proc(self: inout, body: ^Body, index: int, name: string) {
+		lines, owner := exchange(inout self.lines, {}), exchange(inout self.owner, name.copy());
+		step := body.steps[index];
+		self.beside(body, step.mentions, step.asides, index);
+		self.statement(body, step.body);
+		text := self.sorted_lines();
+		self.apart.append({step.span, text});
+		self.lines, self.owner = move(lines), owner;
 	}
 
 	// What the checker made where nothing is written, as the success at the end
@@ -371,6 +410,10 @@ impl Dump {
 			self.line(body.statement_spans[int(id)], "when nothing" if chooses_nothing(body, id) else "when then" if taken else "when else");
 			self.node(body, condition);
 			self.statement(body, branch);
+		case .expanded(over, steps):
+			self.node(body, over);
+			span := body.statement_spans[int(id)];
+			foreach (at in 0 ..< int(steps.count)) { self.step(body, int(steps.from) + at, source.say(self.owner, " step ", span.lo, ":", at)); }
 		case .foreach(over, element, _, _, lent, leaves, looped):
 			held := self.type(element);
 			self.line(body.statement_spans[int(id)], source.say("foreach ", held, " lent" if lent else ""));

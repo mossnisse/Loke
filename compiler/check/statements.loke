@@ -312,6 +312,7 @@ impl Checker {
 	@(private)
 	branch :: proc(self: inout, breaks: bool, span: source.Span, flow: inout Flow) -> Checked(program.Statement) {
 		if (self.here.loops == 0) {
+			if (self.here.expands) { return .err(self.refuse_branch(breaks, span)); }
 			refused := self.refuse(span, "L0368", source.say("`", "break" if breaks else "continue", "` is only valid inside a loop"));
 			if (breaks) { self.reports.note({}, "a `case` ends where the next one begins, so a `switch` needs none"); }
 			return .err(refused);

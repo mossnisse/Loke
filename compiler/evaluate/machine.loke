@@ -543,7 +543,7 @@ impl Machine {
 			}
 		case .declare_via: return .err(self.lacks(span, "a declaration with `via` at compile time"));
 		case .declare_parts, .assign_parts: return .err(self.lacks(span, "a record taken apart at compile time"));
-		case .foreach, .switch, .when: return .err(self.lacks(span, "this kind of statement at compile time"));
+		case .foreach, .expanded, .switch, .when: return .err(self.lacks(span, "this kind of statement at compile time"));
 		case .defer(on_failure, deferred):
 			if (on_failure) { return .err(self.lacks(span, "an `errdefer` at compile time")); }
 			self.frames[self.frames.len() - 1].deferred.append(deferred);

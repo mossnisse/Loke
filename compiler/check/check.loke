@@ -130,6 +130,11 @@ Location :: struct {
 	/// The loops around, and those around the deferred statement it is in.
 	loops:   int,
 	defers:  Option(int),
+	/// The step of an expansion it is in, and how many loops are around that. It `expands` where such a
+	/// step is, or in the procedures of one.
+	step:    u32,
+	looped:  int,
+	expands: bool,
 	/// What was evaluated last certainly calls what never returns.
 	diverges: bool,
 	/// What a `return` returns while that is checked, and the construction in it whose
@@ -184,6 +189,8 @@ Checker :: struct {
 	later:    [dynamic]Later,
 	/// Where the procedure types are written that were looked at, which are settled at each use.
 	signed:   map[source.Span]bool,
+	/// The branches that the expansion being checked was refused for.
+	branched: map[source.Span]bool,
 	/// The types that hold one that is being settled.
 	incomplete: [dynamic]program.Type_Id,
 	/// How many types are being settled, each asked for by the one before.

@@ -12,7 +12,8 @@ import "core:strings";
 Severity :: enum { Error, Warning }
 
 /// More about a diagnostic, at a place of its own or at none.
-Note :: struct { span: Span, message: string }
+/// One that is a `context` says where a mistake was found rather than why it is one.
+Note :: struct { span: Span, message: string, context: bool }
 
 /// Replaces what `span` covers, which for an insertion is empty.
 Edit :: struct { span: Span, text: string }
@@ -72,7 +73,12 @@ impl Diagnostics {
 
 	/// Adds to the diagnostic reported last.
 	note :: proc(self: inout, span: Span, message: string) {
-		self.entries[self.entries.len() - 1].notes.append({span, message});
+		self.entries[self.entries.len() - 1].notes.append({span, message, false});
+	}
+
+	/// Adds to each one that was reported since there were `from` entries where it was found.
+	note_context :: proc(self: inout, from: int, span: Span, message: string) {
+		foreach (at in from ..< self.entries.len()) { self.entries[at].notes.append({span, message.clone(), true}); }
 	}
 
 	/// Whether what was reported last is about something in `span`.
@@ -104,7 +110,7 @@ impl Diagnostics {
 	/// Records that `what` is outside the part of the language ported so far
 	/// (self-hosting.md "Thin slice"). The first one met stands.
 	not_ported :: proc(self: inout, span: Span, what: string) {
-		if (case .none = self.missing) { self.missing = .some({span, what}); }
+		if (case .none = self.missing) { self.missing = .some({span, what, false}); }
 	}
 
 	/// Drops what the unit there is now has reported since there were `from` entries.
@@ -147,21 +153,57 @@ impl Diagnostics {
 			return order < 0 || order == 0 && a < b;
 		});
 		out: strings.String_Builder = {};
-		first := 0; // of the reports of one mistake
-		foreach (index, at in sorted.indexed()) {
-			entry := &entries[index];
-			if (at == 0 || entries[sorted[first]].order(entry^) != 0) {
-				if (at > 0) { out.append("\n"); }
-				entry.render(sources, inout out);
-				first = at;
-			}
-			shown := false;
-			foreach (earlier in sorted[first:at]) { shown = shown || slice.equal(entries[earlier].notes[:], entry.notes[:]); }
-			if (!shown) { foreach (note in entry.notes) { note.render(sources, inout out); } }
+		for (first := 0; first < sorted.len();) {
+			entry := &entries[sorted[first]];
+			if (first > 0) { out.append("\n"); }
+			entry.render(sources, inout out);
+			end := first + 1;
+			for (end < sorted.len() && entries[sorted[end]].order(entry^) == 0) { end += 1; }
+			foreach (note in merged_notes(entries, sorted[first:end])) { note.render(sources, inout out); }
+			first = end;
 		}
 		if (entries.len() > 0) { out.append("\n"); }
 		return out.finish();
 	}
+}
+
+// The notes of the reports `same` of one mistake, as those of one. Each list of notes is there once, and
+// what one shares with the next is left to that: its cause is not said again, and the outermost of where
+// it was found follow the last they are true of.
+@(private)
+merged_notes :: proc(entries: []Diagnostic, same: []int) -> [dynamic]Note {
+	shown: [dynamic]int = {};
+	foreach (at in same) {
+		is_there := false;
+		foreach (other in shown) { is_there = is_there || slice.equal(entries[other].notes[:], entries[at].notes[:]); }
+		if (!is_there) { shown.append(at); }
+	}
+	merged: [dynamic]Note = {};
+	foreach (at, index in shown.indexed()) {
+		notes := entries[at].notes[:];
+		from, end := context_of(notes), notes.len();
+		if (index == 0) { merged.append(..notes[:from]); } else {
+			before := entries[shown[index - 1]].notes[:];
+			if (!slice.equal(notes[:from], before[:context_of(before)])) { merged.append(..notes[:from]); }
+		}
+		if (index + 1 < shown.len()) {
+			next := entries[shown[index + 1]].notes[:];
+			next = next[context_of(next):];
+			for (end > from && next.len() > 0 && notes[end - 1] == next[next.len() - 1]) {
+				end -= 1;
+				next = next[:next.len() - 1];
+			}
+		}
+		merged.append(..notes[from:end]);
+	}
+	return merged;
+}
+
+// Where in `notes` those begin that say where a mistake was found.
+@(private)
+context_of :: proc(notes: []Note) -> int {
+	foreach (note, at in notes.indexed()) { if (note.context) { return at; } }
+	return notes.len();
 }
 
 // A snippet shows at most this many bytes of its line, as generated code may be one
@@ -215,7 +257,7 @@ impl Diagnostic {
 }
 
 impl Note {
-	same :: operator(==) proc(left, right: Note) -> bool { return left.span == right.span && left.message == right.message; }
+	same :: operator(==) proc(left, right: Note) -> bool { return left.span == right.span && left.message == right.message && left.context == right.context; }
 
 	@(private)
 	render :: proc(self: ^, sources: ^Sources, out: inout strings.String_Builder) {

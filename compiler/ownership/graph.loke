@@ -355,6 +355,7 @@ impl Graph {
 			self.current = after;
 			self.end_header(initial);
 		case .for(initial, condition, post, body): self.loop(initial, condition, post, body, condition != program.Node_Id(0));
+		case .expanded(_, steps): foreach (step in syntax.part(self.body.steps[:], steps)) { self.statement(step.body); }
 		case .foreach(over, element, _, _, lent, leaves, body): self.traverse(over, syntax.part(self.body.leaves[:], leaves), body, !lent && self.program.is_managed(element));
 		case .switch(initial, subject, cases, complete):
 			self.header(initial);

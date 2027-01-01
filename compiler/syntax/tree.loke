@@ -16,6 +16,12 @@ Stmt_Id :: distinct u32;
 /// Consecutive entries of one of a tree's tables.
 Range :: struct { from, count: u32 }
 
+impl Range {
+	has :: proc(self, at: u32) -> bool { return at >= self.from && at < self.from + self.count; }
+
+	is_in :: proc(self, other: Range) -> bool { return self.from >= other.from && self.from + self.count <= other.from + other.count; }
+}
+
 /**
 	Types are expressions: where the two overlap, only name resolution tells them
 	apart (grammar.md "Primary expressions"). `at` is where a node's operator begins.

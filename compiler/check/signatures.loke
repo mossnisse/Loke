@@ -298,7 +298,7 @@ impl Checker {
 
 	// Whether what is settled here is one instance of a declaration that serves many.
 	is_shared :: proc(self: ^) -> bool {
-		if (self.here.within != program.Symbol_Id(0)) { return true; }
+		if (self.here.within != program.Symbol_Id(0) || self.here.step != 0) { return true; }
 		foreach (local in self.here.locals) {
 			known := self.program.symbol(local.symbol);
 			if (known.place == .file && known.meaning.as(.type) != .none) { return true; }

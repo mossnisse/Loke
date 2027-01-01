@@ -80,7 +80,7 @@ impl Checker {
 	// The union before an `or_else`, what a success carries, and how that is taken from it.
 	@(private)
 	success_at :: proc(self: inout, value: syntax.Expr_Id) -> Checked((of: program.Node_Id, held: program.Type_Id, copied: program.Copied)) {
-		of := self.expression(value) or_return;
+		of := self.effect(value) or_return;
 		if (self.is_typeless(of)) { return .err({}); }
 		node := self.here.body.node(of);
 		gap := self.program.gap_in(node.type);
@@ -116,7 +116,7 @@ impl Checker {
 		sign := source.Span{file = node.span.file, lo = at, hi = at + u32("or_return".len())};
 		if (self.program.symbol(self.here.body.owner).meaning.as(.procedure) == .none) { return .err(self.refuse(sign, "L0429", "`or_return` is only valid inside a procedure")); }
 		if (self.here.defers != .none) { return .err(self.refuse(sign, "L0429", "`or_return` cannot appear inside a deferred statement")); }
-		of := self.expression(value) or_return;
+		of := self.effect(value) or_return;
 		if (self.is_typeless(of)) { return .err({}); }
 		given := self.here.body.node(of).type;
 		gap := self.program.gap_in(given);

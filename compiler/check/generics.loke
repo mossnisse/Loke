@@ -167,6 +167,7 @@ impl Checker {
 		if (case .some(known) = self.enclosed.find(id)) {
 			there.locals = known^.clone();
 			there.captured, there.outer = known.len(), known.len();
+			there.step = self.program.symbol(id).step;
 			if (case .within(owner) = self.program.symbol(id).place) { there.within = owner; }
 		}
 		return there;

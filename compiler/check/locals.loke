@@ -297,7 +297,7 @@ impl Checker {
 		if (case .signature(signature) = self.tree().expr(literal.signature)) { self.check_parameter_attributes(signature.parameters, .Global); }
 		name := self.program.names.intern("proc$literal");
 		place: program.Place = .within(self.here.within) if self.here.within != program.Symbol_Id(0) else .body if self.is_in_procedure() else .file;
-		symbol := self.program.add_symbol({name = name, span = node.span, package = self.here.package, place = place});
+		symbol := self.program.add_symbol({name = name, span = node.span, package = self.here.package, place = place, step = self.here.step});
 		self.sites[symbol] = {tree = self.here.tree, literal = node.syntax};
 		self.settle_enclosed(symbol, node.span) or_return;
 		self.check_enclosed(symbol);
@@ -343,11 +343,16 @@ impl Checker {
 	// Declares the name at `span` in the body, at the `place` of its variables where none is given, or
 	// answers zero where it declares none. The caller says what it is, which may be later.
 	declare_local :: proc(self: inout, span: source.Span, meaning: program.Meaning, place := program.Place.body) -> program.Symbol_Id {
-		if (!self.may_declare(span)) { return program.Symbol_Id(0); }
+		return self.add_local(span, meaning, place) if self.may_declare(span) else program.Symbol_Id(0);
+	}
+
+	// The same where `may_declare` was asked already.
+	@(private)
+	add_local :: proc(self: inout, span: source.Span, meaning: program.Meaning, place := program.Place.body) -> program.Symbol_Id {
 		name := self.name(span);
 		where := place;
 		if (place.as(.body) != .none && self.here.within != program.Symbol_Id(0)) { where = .within(self.here.within); }
-		symbol := self.program.add_symbol({name = name, span = span, package = self.here.package, place = where, meaning = meaning});
+		symbol := self.program.add_symbol({name = name, span = span, package = self.here.package, place = where, meaning = meaning, step = self.here.step});
 		self.here.locals.append({name = name, symbol = symbol});
 		return symbol;
 	}
@@ -369,6 +374,7 @@ impl Checker {
 		found := self.here.locals[at].symbol;
 		if (at >= self.here.outer) {
 			_ = self.refuse(span, "L0304", source.say("`", text, "` is already declared in this scope"));
+			if (found == program.Symbol_Id(0)) { return false; }
 			self.note_declared(found, text);
 			if (self.is_written_to(found)) { self.reports.note({}, source.say("a new value is given by `", text, " = value;`")); }
 			return false;

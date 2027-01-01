@@ -89,7 +89,14 @@ Symbol :: struct {
 	/// Of a variable of a body, which lasts as long as the program runs, or its thread, unless that is
 	/// `.Automatic` (design.md "Storage modifiers").
 	storage: syntax.Storage,
+	/// The step of an expansion that it is declared in, or zero.
+	step:    u32,
 }
+
+/// The step `at`, counted from one, of an expansion in a step of another, or zero (design.md "Static
+/// `foreach` expansion").
+@(private)
+Expanded_Step :: struct { at, outer: u32 }
 
 @(zero=unsettled)
 Meaning :: union {
@@ -178,6 +185,8 @@ Program :: struct {
 	symbol_lists:    [dynamic]Symbol_Id,
 	type_lists:      [dynamic]Type_Id,
 	value_lists:     [dynamic]Value_Id,
+	@(private)
+	steps:           [dynamic]Expanded_Step,
 	parameter_types: [dynamic]Parameter_Type,
 
 	// The one type of each shape, signature, and instance.
@@ -280,6 +289,13 @@ impl Program {
 	add_symbol :: proc(self: inout, symbol: Symbol) -> Symbol_Id {
 		self.symbols.append(symbol);
 		return Symbol_Id(self.symbols.len() - 1);
+	}
+
+	/// A step for the symbols that are declared in it.
+	add_step :: proc(self: inout, at, outer: u32) -> u32 {
+		if (self.steps.len() == 0) { self.steps.append({0, 0}); }
+		self.steps.append({at, outer});
+		return u32(self.steps.len() - 1);
 	}
 
 	/// Says what a symbol added before is.
