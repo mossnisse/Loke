@@ -469,7 +469,7 @@ impl Dump {
 		node := body.node(id);
 		// What stands around another has its line in the other's.
 		switch (node.form) {
-		case .missing, .omitted, .denoted, .unset: return;
+		case .missing, .failed, .omitted, .denoted, .unset: return;
 		case .convert(inner):
 			self.node(body, inner, {to = node.type, copied = around.copied});
 			return;
@@ -590,12 +590,29 @@ impl Dump {
 			self.node(body, body.returned_by(exit));
 		case .or_return(of, copied, exit):
 			self.node(body, of, {copied = copied != .No});
-			self.node(body, body.failure_of(exit));
+			self.failure(body, body.failure_of(exit));
 		case .conditional(then, condition, otherwise):
 			self.chosen(body, then);
 			self.node(body, condition);
 			self.chosen(body, otherwise);
 		case: foreach (operand in body.operands(id)) { self.node(body, operand); }
+		}
+	}
+
+	// What is written after an `or_return`. What makes another failure of the one there is shows by what
+	// it is alone.
+	@(private)
+	failure :: proc(self: inout, body: ^Body, id: Node_Id) {
+		if (!body.maps_failure(id)) {
+			self.node(body, id);
+			return;
+		}
+		switch (body.node(body.bare(id)).form) {
+		case .construct(made):
+			owner := self.type(made.owner);
+			self.line(made.named, owner);
+		case .invoke(called):  self.node(body, called.callee);
+		case:
 		}
 	}
 

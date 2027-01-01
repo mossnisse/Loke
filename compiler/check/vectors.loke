@@ -1,0 +1,226 @@
+@(public)
+package check;
+
+import "../number";
+import "../program";
+import "../source";
+import "../syntax";
+
+// `Simd(T, N)`: which there are, and its operators, each lane for itself (design.md "SIMD vectors").
+
+/// The most lanes that a vector has, and the most bytes.
+@(private)
+MOST_LANES :: 64;
+
+impl Checker {
+	/// `Simd(T, N)` as a type.
+	vector_type :: proc(self: inout, span: source.Span, arguments: []syntax.Argument) -> Checked(program.Type_Id) {
+		if (arguments.len() != 2 || !is_plain(arguments[0]) || !is_plain(arguments[1])) {
+			return .err(self.refuse(span, "L0681", "`Simd` takes an element type and a lane count, as in `Simd(f32, 4)`"));
+		}
+		held := self.type_argument(arguments[0].value) or_return;
+		if (!self.is_lane(held)) {
+			gap := self.program.gap_in(held);
+			if (gap != program.Name_Id(0)) { return .err(self.depends(gap)); }
+			return .err(self.refuse(self.tree().expr_span(arguments[0].value), "L0682", source.say(
+				"`", self.program.type_name(held), "` is not a SIMD lane type; lanes are `bool`, an integer up to 64 bits, or a float",
+			)));
+		}
+		count := self.count(arguments[1].value, "a SIMD lane count", "L0683") or_return;
+		written := self.tree().expr_span(arguments[1].value);
+		if (count == 0 || count > MOST_LANES || count & (count - 1) != 0) {
+			return .err(self.refuse(written, "L0683", source.say("a SIMD lane count is a power of two from 1 through ", MOST_LANES, ", found ", count)));
+		}
+		size := self.program.layout(held).size * count;
+		if (size > MOST_LANES) {
+			return .err(self.refuse(written, "L0683", source.say(
+				"`Simd(", self.program.type_name(held), ", ", count, ")` is ", size, " bytes; a SIMD vector is at most ", MOST_LANES,
+			)));
+		}
+		return self.shaped(span, .simd({held, count}));
+	}
+
+	@(private)
+	is_lane :: proc(self: ^, id: program.Type_Id) -> bool {
+		class := self.program.beneath(id) or_else return false;
+		return class == .Bool || class == .Float || class == .Integer && self.program.bits_of(id).bits <= 64;
+	}
+
+	// ------------------------------------------------------- operators --
+
+	/// Whether the lane-wise operators are for the type `id`, which a distinct one has none of.
+	is_lanes :: proc(self: ^, id: program.Type_Id) -> bool { return self.program.type(id).as(.simd) != .none; }
+
+	/// Of two operands, one of them such a vector, that and the other.
+	vector_of :: proc(self: ^, x, y: program.Type_Id) -> (vector, other: program.Type_Id) { return {x, y} if self.is_lanes(x) else {y, x}; }
+
+	/// `left op right`, of which one at least is a vector.
+	vector_binary :: proc(self: inout, node: program.Node, op: syntax.Kind, at: u32, operands: Two, sign: source.Span) -> Checked(program.Node_Id) {
+		x, y := self.here.body.node(operands.a).type, self.here.body.node(operands.b).type;
+		vector, other := self.vector_of(x, y);
+		if (other != vector && self.program.is_vector(other)) {
+			return .err(self.refuse(sign, "L0686", source.say(
+				"`", syntax.spelling(op), "` applies lane-wise to one vector type; `", self.program.type_name(x), "` and `", self.program.type_name(y), "` are different vector types",
+			)));
+		}
+		// Each may have errors of its own.
+		first, second := self.as_vector(operands.a, vector, op, sign), self.as_vector(operands.b, vector, op, sign);
+		a, b := first or_return, second or_return;
+		of, count := self.program.type(vector).as(.simd) or_else {of = program.Type_Id(0), count = 0};
+		if (!self.program.operates(op, vector)) {
+			return .err(self.refuse(sign, "L0686", source.say("`", syntax.spelling(op), "` does not apply to `", self.program.type_name(of), "` lanes")));
+		}
+		self.refuse_lanes(op, b, vector, sign) or_return;
+		// What compares two vectors is a mask, and no `bool`.
+		made := self.program.shaped(.simd({program.BOOL, count})) if is_comparison(op) else vector;
+		value := program.Value_Id(0);
+		left, right := self.here.body.node(a).value, self.here.body.node(b).value;
+		if (left != program.Value_Id(0) && right != program.Value_Id(0)) { value = self.combined_lanes(op, left, right, vector, sign) or_return; }
+		return self.add(node, made, .binary({op, at, a, b}), value);
+	}
+
+	// The operand `id` of `op` as a `vector`, whose lanes are all a scalar.
+	@(private)
+	as_vector :: proc(self: inout, id: program.Node_Id, vector: program.Type_Id, op: syntax.Kind, sign: source.Span) -> Checked(program.Node_Id) {
+		node := self.here.body.node(id);
+		if (node.type != vector && node.value == program.Value_Id(0) && !self.program.takes(vector, node.type)) {
+			return .err(self.refuse(sign, "L0686", source.say(
+				"`", self.program.type_name(node.type), "` is neither `", self.program.type_name(vector), "` nor one of its lanes",
+			)));
+		}
+		return self.materialized(id, vector);
+	}
+
+	/// The scalar `id` for each lane of a `vector`, of which it must be a valid one first.
+	splat :: proc(self: inout, id: program.Node_Id, vector, lane: program.Type_Id) -> Checked(program.Node_Id) {
+		made := self.value_into(id, lane, .Splat) or_return;
+		known := self.here.body.node(made).value;
+		if (known == program.Value_Id(0)) { return self.here.body.wrap(made, vector, .convert(made)); }
+		self.here.body.nodes[int(made)].type = vector;
+		self.here.body.nodes[int(made)].value = self.represented(known, lane, vector, false) or_else known;
+		return made;
+	}
+
+	/// What `op`, such as `+=` at `sign`, takes on its right for a place of type `vector`.
+	vector_operand :: proc(self: inout, op: syntax.Kind, vector: program.Type_Id, value: syntax.Expr_Id, sign: source.Span) -> Checked(program.Node_Id) {
+		node := self.expression(value, vector if self.waits_for_type(value) else program.Type_Id(0)) or_return;
+		if (self.is_typeless(node)) { return .err({}); }
+		given, plain := self.here.body.node(node).type, syntax.plain_operator(op);
+		if (!self.program.takes(vector, given) && (self.may_be_declared(op, vector, given) || self.may_be_declared(plain, vector, given))) {
+			return .err(self.lacks(sign, DECLARED_OPERATOR));
+		}
+		node = self.value_into(node, vector, .Assign) or_return;
+		self.refuse_lanes(plain, node, vector, sign) or_return;
+		return node;
+	}
+
+	// Refuses a count below zero or a divisor of zero in a lane of the operand `right` that is known,
+	// whatever the others hold (design.md "Lane-wise operators").
+	@(private)
+	refuse_lanes :: proc(self: inout, op: syntax.Kind, right: program.Node_Id, vector: program.Type_Id, sign: source.Span) -> Status(Refused) {
+		shifts := op == .Shl || op == .Shr;
+		if (!shifts && op != .Slash && op != .Percent) { return; }
+		foreach (at in 0 ..< self.count_of_parts(vector)) {
+			known := self.integer_lane(right, vector, at) or_else continue;
+			if (shifts && known.sign() < 0) {
+				return .err(self.refuse(self.here.body.node(right).span, "L0356", source.say("a shift count cannot be negative, found ", known, " in lane ", at)));
+			}
+			if (!shifts && known.is_zero()) { return .err(self.refuse(sign, "L0319", source.say("division by zero in lane ", at))); }
+		}
+		return;
+	}
+
+	// The integer that the lane at `index` of `id` is known to hold: one of a constant, and of a
+	// literal one that is written as a constant, or left out.
+	@(private)
+	integer_lane :: proc(self: inout, id: program.Node_Id, vector: program.Type_Id, index: int) -> Option(number.Integer) {
+		node := self.here.body.node(id);
+		held := program.Value_Id(0);
+		if (node.value != program.Value_Id(0)) { held = self.part_of(node.value, vector, index); } else {
+			listed := node.form.as(.sequence) or_return;
+			if (index >= int(listed.count)) { return .some({}); }
+			written := syntax.part(self.here.body.elements[:], listed)[index];
+			held = self.here.body.node(written.value).value;
+		}
+		return .some(self.integer(held)) if self.program.values[int(held)].as(.integer) != .none else .none;
+	}
+
+	// Two constants of the type `vector`, combined lane by lane.
+	@(private)
+	combined_lanes :: proc(self: inout, op: syntax.Kind, left, right: program.Value_Id, vector: program.Type_Id, sign: source.Span) -> Checked(program.Value_Id) {
+		made: [dynamic]program.Value_Id = {};
+		foreach (at in 0 ..< self.count_of_parts(vector)) {
+			lane := self.program.part_type(vector, at);
+			x, y := self.part_of(left, vector, at), self.part_of(right, vector, at);
+			if (is_comparison(op)) {
+				holds := self.compared(op, x, y, lane);
+				made.append(self.program.add_value(.boolean(holds or_else return .ok(program.Value_Id(0)))));
+			} else { made.append(self.calculated(op, x, y, lane, sign) or_return); }
+		}
+		return self.lanes(made[:]);
+	}
+
+	/// The constant `value` of the type `vector` after `op`, lane by lane.
+	applied_to_lanes :: proc(self: inout, op: syntax.Kind, value: program.Value_Id, vector: program.Type_Id, sign: source.Span) -> Checked(program.Value_Id) {
+		made: [dynamic]program.Value_Id = {};
+		foreach (at in 0 ..< self.count_of_parts(vector)) {
+			lane := self.part_of(value, vector, at);
+			made.append(self.applied_alone(op, lane, self.program.part_type(vector, at), sign) or_return);
+		}
+		return self.lanes(made[:]);
+	}
+
+	// The constant of a vector with these lanes.
+	@(private)
+	lanes :: proc(self: inout, parts: []program.Value_Id) -> program.Value_Id {
+		listed := program.listed(inout self.program.value_lists, parts);
+		return self.program.add_value(.aggregate(listed));
+	}
+
+	/// The constant `id`, of type `from`, as a vector of `count` lanes: each lane of another as one of
+	/// type `of`, or a scalar in all of them.
+	represented_lanes :: proc(self: inout, id: program.Value_Id, from, of: program.Type_Id, count: int, written: bool) -> Option(program.Value_Id) {
+		own, is_vector := self.program.underlying(from), self.program.is_vector(from);
+		if (is_vector && self.program.part_type(own, 0) == of) { return .some(id); }
+		made: [dynamic]program.Value_Id = {};
+		if (is_vector) {
+			foreach (at in 0 ..< count) {
+				lane := self.part_of(id, own, at);
+				made.append(self.represented(lane, self.program.part_type(own, at), of, written) or_return);
+			}
+		} else {
+			value := self.represented(id, from, of, written) or_return;
+			foreach (_ in 0 ..< count) { made.append(value); }
+		}
+		return .some(self.lanes(made[:]));
+	}
+
+	// ----------------------------------------------------------- lanes --
+
+	/// The lane of the vector `of` that a constant names, since finding one at run time has no cheap
+	/// way.
+	lane :: proc(self: inout, node: program.Node, of: program.Node_Id, lane: program.Type_Id, count: u64, index: syntax.Expr_Id) -> Checked(program.Node_Id) {
+		at := self.expression(index, program.INT) or_return;
+		if (self.is_typeless(at)) { return .err({}); }
+		at = self.materialized(at, program.INT) or_return;
+		place, whole := self.here.body.node(at), self.here.body.node(of);
+		if (!self.program.is_integer(place.type)) {
+			return .err(self.refuse(place.span, "L0684", source.say("a lane index must be an integer, found `", self.program.type_name(place.type), "`")));
+		}
+		vector := self.program.type_name(whole.type);
+		if (place.value == program.Value_Id(0)) {
+			refused := self.refuse(place.span, "L0684", source.say(
+				"a lane index must be a constant; `", vector, "` has ", count, " lanes, and a runtime lane index has no efficient lowering",
+			));
+			self.reports.note(node.span, "use a fixed array when the index is a runtime value");
+			return .err(refused);
+		}
+		value := program.Value_Id(0);
+		if (case .integer(known) = self.program.values[int(place.value)]) {
+			wide := known.to_i64() or_else -1;
+			if (wide < 0 || u64(wide) >= count) { return .err(self.refuse(place.span, "L0685", source.say("lane ", known, " is out of range for `", vector, "`"))); }
+			if (whole.value != program.Value_Id(0)) { value = self.part_of(whole.value, whole.type, int(wide)); }
+		}
+		return self.add(node, lane, .element({of, at}), value);
+	}
+}

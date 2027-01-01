@@ -2,7 +2,6 @@
 package program;
 
 import "../source";
-import "../syntax";
 
 // What C can hold of a program's values, and the names that both see (design.md "Foreign system").
 
@@ -78,10 +77,11 @@ impl Program {
 			}
 			noun = "a tagged union";
 		case .array(of, _): return self.unsafe_part(of, inout safe);
-		case .struct(known):
-			// What is wrong with it is reported where it is declared.
-			if (known.rejected || own in safe) { return .none; }
+		case .struct:
+			if (own in safe) { return .none; }
 			foreach (field in self.members(own)) {
+				// What is wrong with it is reported where it is declared.
+				if (self.type_of(field) == Type_Id(0)) { return .none; }
 				found := self.unsafe_part(self.type_of(field), inout safe) or_else continue;
 				name := self.name_of(field);
 				return .some({source.say(name, ".", found.path) if found.path != "" else name.copy(), found.noun});

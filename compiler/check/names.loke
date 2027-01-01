@@ -12,11 +12,6 @@ import "../syntax";
 @(private)
 Wanted :: enum { Value, Type }
 
-// The names that no declaration gives, and that a use finds only as what they are or that are not
-// ported.
-@(private)
-RECOGNISED :: [?]string_view{"Box", "Range", "Simd", "nil"};
-
 @(private)
 SUPPLIED :: "what the compiler supplies to a package";
 
@@ -49,10 +44,18 @@ impl Checker {
 		case .Value:
 			if (text == "_") { return .err(self.refuse(span, "L0314", "`_` cannot be read")); }
 			_ = self.refuse(span, "L0315", source.say("unknown name `", text, "`"));
-		case .Type: _ = self.refuse(span, "L0306", source.say("unknown type `", text, "`"));
+		case .Type: return .err(self.refuse_unknown_type(span));
 		}
 		self.note_unknown(span, wanted);
 		return .err({});
+	}
+
+	// That a type names nothing is not said where a syntax error in it is.
+	refuse_unknown_type :: proc(self: inout, span: source.Span) -> Refused {
+		if (self.here.written.mistaken) { return {}; }
+		refused := self.refuse(span, "L0306", source.say("unknown type `", self.text(span), "`"));
+		self.note_unknown(span, .Type);
+		return refused;
 	}
 
 	// Whether `id`, which a procedure around the one here has, is none that this may use.
@@ -81,7 +84,6 @@ impl Checker {
 		name := self.name(span);
 		if (self.possible.find({self.here.package, name}) != .none) { return .some(UNDECIDED); }
 		if (self.is_supplied(self.here.package, span)) { return .some(SUPPLIED); }
-		foreach (known in RECOGNISED) { if (self.text(span) == known) { return .some(source.say("the name `", known, "`")); } }
 		return .none;
 	}
 

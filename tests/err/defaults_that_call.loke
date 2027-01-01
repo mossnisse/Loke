@@ -1,0 +1,40 @@
+package main;
+
+// A default is checked once the signature around it is known, so it may call the procedure that it
+// belongs to. One that evaluates itself on the way never ends.
+
+itself :: proc(x: int = itself(1), y: int = itself(itself())) -> int { return x + y; }
+
+there :: proc(x: int = back(1)) -> int { return x; }
+back :: proc(x: int, y: int = there()) -> int { return x + y; }
+
+// One that gives its parameter the type is a part of the signature.
+inferred :: proc(x := inferred(1)) -> int { return x; }
+
+// What is wrong with it is said where it is written, and its parameter has the type all the same.
+wrong :: proc(x: int = "a", y: string = x, z: Nope = 1, w := nope) -> int { return x + y.len(); }
+unset :: proc(x := nil) -> int { return 1; }
+blank :: proc(x := ---) { }
+
+// What a default owns is made for the call, and it takes nothing from a parameter.
+S :: struct { n: int }
+impl S {
+	get :: proc(self, by: int = self.n) -> int { return by; }
+	two :: proc(self, a, b: int = 3) -> int { return a + b; }
+}
+later :: proc(x: int = y, y: int = 1) -> int { return x + y; }
+taken :: proc(s: string, t: string = move(s)) { }
+
+main :: proc() {
+	_ = itself() + there() + back(1);
+	_ = inferred();
+	_ = wrong() + wrong(1, "b");
+	_ = later() + unset();
+	blank();
+	s := S{1};
+	_ = s.get() + s.get(2) + S.get(s);
+	_ = s.two() + s.two(1) + s.two(b = 1);
+	held: proc(x: int) -> int = there;
+	local :: proc(x: int = s.n) -> int { return x; }
+	_ = local() + held();
+}

@@ -24,19 +24,24 @@ impl Taking {
 
 impl Checker {
 	/// `id` as something that a destination keeps: a copy of a place, and any other value
-	/// as it is (design.md "Value semantics and the ownership rule").
-	taken :: proc(self: inout, id: program.Node_Id, site: Copy_Site) -> Checked(program.Node_Id) {
+	/// as it is (design.md "Value semantics and the ownership rule"). What is refused a copy is there all
+	/// the same.
+	taken :: proc(self: inout, id: program.Node_Id, site: Copy_Site) -> program.Node_Id {
 		if (case .convert(of) = self.here.body.node(id).form) {
 			// A union is copied before it is one with more alternatives (design.md "Widening by label").
 			if (!self.program.is_union(self.here.body.node(of).type)) { return id; }
-			copied := self.taken(of, site) or_return;
+			copied := self.taken(of, site);
 			self.here.body.nodes[int(id)].form = .convert(copied);
 			return id;
 		}
 		if (!self.is_place(id)) { return id; }
 		node := self.here.body.node(id);
-		if (self.program.is_only_moved(node.type) && site == .Return) { return .err(self.refuse_borrowed_result(id)); }
-		if (self.program.is_only_moved(node.type)) { return .err(self.refuse_copy(id, node.span, node.type, source.say("this ", site_text(site), " cannot copy it"))); }
+		if (self.program.is_only_moved(node.type)) {
+			if (site == .Return) { self.refuse_borrowed_result(id); } else { self.refuse_copy(id, node.span, node.type, source.say("this ", site_text(site), " cannot copy it")); }
+			return id;
+		}
+		// Each of several elements is made from its bits, and the value is read where it is.
+		if (site == .Repeated && !self.program.is_managed(node.type)) { return id; }
 		self.copies(node.type);
 		copy := self.here.body.wrap(id, node.type, .copy({id, self.program.is_managed(node.type)}));
 		self.note_cost(copy, id, node.type, site);
@@ -52,12 +57,17 @@ impl Checker {
 
 	/// The value `id` as what keeps it has it. One that is `returned` takes a local that it names
 	/// once, where that is not converted (design.md "Returned constructions").
-	handed :: proc(self: inout, id: program.Node_Id, site: Copy_Site, returned: bool) -> Checked(program.Node_Id) {
+	handed :: proc(self: inout, id: program.Node_Id, site: Copy_Site, returned: bool) -> program.Node_Id {
 		node := self.here.body.node(id);
 		if (case .symbol(symbol) = node.form) {
-			if (returned && self.program.is_managed(node.type) && self.program.is_owned(symbol) && self.is_returned_once(symbol)) {
-				self.here.hands_over = true;
-				return self.here.body.wrap(id, node.type, .move({id, .Return}));
+			if (returned && self.program.is_managed(node.type) && self.program.is_owned(symbol)) {
+				use := self.returned_use(symbol);
+				// `lokec` asks again once the whole value is checked.
+				if (use == .Either) { _ = self.lacks(node.span, "a key with the name of what is returned"); }
+				if (use == .Field) {
+					self.here.hands_over = true;
+					return self.here.body.wrap(id, node.type, .move({id, .Return}));
+				}
 			}
 		}
 		return self.taken(id, site);
@@ -69,22 +79,20 @@ impl Checker {
 
 	/// Refuses the copy at `span` of the place `id`, whose value of type `held` is only moved, as
 	/// `cannot` says.
-	refuse_copy :: proc(self: inout, id: program.Node_Id, span: source.Span, held: program.Type_Id, cannot: string_view) -> Refused {
+	refuse_copy :: proc(self: inout, id: program.Node_Id, span: source.Span, held: program.Type_Id, cannot: string_view) {
 		taking := self.how_to_take(id);
-		refused := self.refuse(span, "L0503", source.say("`", self.program.type_name(held), "` is move-only, so ", cannot, taking.advice()));
+		_ = self.refuse(span, "L0503", source.say("`", self.program.type_name(held), "` is move-only, so ", cannot, taking.advice()));
 		if (taking.why != "") { self.reports.note(taking.at, taking.why); }
-		return refused;
 	}
 
 	// What is borrowed and only moved is no result (design.md "Parameter semantics and ABI lowering").
 	@(private)
-	refuse_borrowed_result :: proc(self: inout, id: program.Node_Id) -> Refused {
+	refuse_borrowed_result :: proc(self: inout, id: program.Node_Id) {
 		node := self.here.body.node(id);
 		taking := self.how_to_take(id);
 		advice := taking.advice() if taking.form != "" else "; return a `move` parameter or a local instead";
-		refused := self.refuse(node.span, "L0502", source.say("`", self.program.type_name(node.type), "` is move-only, so a borrowed value of it cannot be returned by value", advice));
+		_ = self.refuse(node.span, "L0502", source.say("`", self.program.type_name(node.type), "` is move-only, so a borrowed value of it cannot be returned by value", advice));
 		if (taking.why != "") { self.reports.note(taking.at, taking.why); }
-		return refused;
 	}
 
 	// A `move` ends a whole local. A value inside another, or in storage that is always live,
@@ -125,70 +133,5 @@ impl Checker {
 			foreach (at in 0 ..< int(known.members.count)) { self.copies(self.program.type_of(self.program.fields(held)[at])); }
 		case:
 		}
-	}
-
-	// Whether what a `return` returns names `symbol` once.
-	is_returned_once :: proc(self: inout, symbol: program.Symbol_Id) -> bool {
-		if (self.here.returned == syntax.Expr_Id(0) || symbol == program.Symbol_Id(0)) { return false; }
-		name := self.program.name_of(symbol).copy();
-		return self.names_in(self.here.returned, name) == 1;
-	}
-
-	// How often the syntax `id` has `name` as a name of its own, and not as that of a field.
-	names_in :: proc(self: inout, id: syntax.Expr_Id, name: string_view) -> int {
-		if (id == syntax.Expr_Id(0)) { return 0; }
-		if (self.tree().expr(id).as(.name) != .none) { return 1 if self.text(self.tree().expr_span(id)) == name else 0; }
-		count := 0;
-		if (case .composite(written, elements) = self.tree().expr(id)) {
-			foreach (at in 0 ..< int(elements.count)) {
-				element := syntax.part(self.tree().elements[:], elements)[at];
-				count += self.names_in(element.value, name);
-				if (element.key == syntax.Expr_Id(0)) { continue; }
-				in_key := self.names_in(element.key, name);
-				// A bare name is a field's in a record, and a value in any other literal.
-				if (in_key > 0 && self.tree().expr(element.key).as(.name) != .none) {
-					switch (self.tree().expr(written)) {
-					case .array, .dynamic_array, .map, .slice_type:
-					case:
-						_ = self.lacks(self.tree().expr_span(element.key), "a key with the name of what is returned");
-						in_key = 0;
-					}
-				}
-				count += in_key;
-			}
-			return count;
-		}
-		foreach (child in values_in(self.tree(), id)) { count += self.names_in(child, name); }
-		return count;
-	}
-
-}
-
-// The expressions that the value `id` is made of, but for a literal in braces.
-@(private)
-values_in :: proc(tree: ^syntax.Tree, id: syntax.Expr_Id) -> [dynamic]syntax.Expr_Id {
-	switch (tree.expr(id)) {
-	case .selector(operand, _):       return {operand};
-	case .slice(_, operand, low, high): return {operand, low, high};
-	case .dereference(operand, _):    return {operand};
-	case .or_return(operand, _, failure): return {operand, failure};
-	case .unary(_, _, operand):       return {operand};
-	case .binary(_, _, left, right):  return {left, right};
-	case .range(_, _, low, high):     return {low, high};
-	case .or_else(value, fallback):   return {value, fallback};
-	case .or_else_exit(value, exit):
-		returned := tree.stmt(exit).as(.return) or_else return {value};
-		return {value, returned.value};
-	case .conditional(then, condition, otherwise): return {then, condition, otherwise};
-	case .move(operand): return {operand};
-	case .index(operand, indices):
-		parts := [dynamic]syntax.Expr_Id{operand};
-		foreach (index in tree.expr_list(indices)) { parts.append(index); }
-		return parts;
-	case .call(callee, arguments):
-		parts := [dynamic]syntax.Expr_Id{callee};
-		foreach (argument in syntax.part(tree.arguments[:], arguments)) { parts.append(argument.value); }
-		return parts;
-	case: return {};
 	}
 }

@@ -73,7 +73,10 @@ impl Checker {
 		if (!is_inout) { return of; }
 		// It is the first word after `return`.
 		at := strings.index(self.text(span), "inout") or_else return of;
-		return {file = of.file, lo = span.lo + u32(at), hi = of.hi};
+		from := span.lo + u32(at);
+		// What ends the statement stands where a value is missing, and is no part of it.
+		is_missing := self.tree().expr(value) == .error && strings.contains(";)]}", self.text(of));
+		return {file = of.file, lo = from, hi = from + u32("inout".len()) if is_missing else of.hi};
 	}
 
 	never_returns :: proc(self: ^) -> bool { return (self.program.symbol(self.here.body.owner).meaning.as(.procedure) or_else return false).diverges; }
@@ -138,7 +141,7 @@ impl Checker {
 		payload := self.payload_of(result, shape.success) if self.fallible(result) != .none else program.VOID;
 		wraps := payload != program.VOID && !(self.here.is_generic_result && self.payload_of(result, shape.failure) != program.VOID);
 		if (!wraps || target == .Result) { return self.returned_whole(id, target, wraps); }
-		self.here.returned, self.here.constructs = id, id;
+		self.here.returned, self.here.constructs, self.here.returned_as = id, id, payload;
 		made := self.expression(id, payload);
 		self.here.returned = syntax.Expr_Id(0);
 		node := made or_return;
@@ -163,19 +166,22 @@ impl Checker {
 			return .err(refused);
 		}
 		node = self.value_into(node, payload, .Return) or_return;
-		if (self.is_place(node) && self.program.is_only_moved(self.here.body.node(node).type) && !self.program.is_owned(self.here.body.named(node))) { return .err(self.refuse_borrowed_result(node)); }
+		if (self.is_place(node) && self.program.is_only_moved(self.here.body.node(node).type) && !self.program.is_owned(self.here.body.named(node))) {
+			self.refuse_borrowed_result(node);
+			return .err({});
+		}
 		self.here.returned = id;
 		carried := self.handed(node, .Variant, true);
 		self.here.returned = syntax.Expr_Id(0);
 		// Nothing of the source is the success itself.
 		given.span.hi = given.span.lo;
-		return self.constructed({span = given.span, syntax = id}, result, shape.success, {}, carried or_return);
+		return self.constructed({span = given.span, syntax = id}, result, shape.success, {}, carried);
 	}
 
 	@(private)
 	returned_whole :: proc(self: inout, id: syntax.Expr_Id, target: Return_Target, wraps: bool) -> Checked(program.Node_Id) {
 		reported := self.reports.entries.len();
-		self.here.returned, self.here.constructs = id, id;
+		self.here.returned, self.here.constructs, self.here.returned_as = id, id, self.here.result;
 		made := self.expression(id, self.here.result);
 		self.here.returned = syntax.Expr_Id(0);
 		given := self.here.body.node(made or_else program.Node_Id(0)).type;

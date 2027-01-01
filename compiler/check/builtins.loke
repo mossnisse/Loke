@@ -144,7 +144,8 @@ impl Checker {
 			if (at < message) { diverges = self.here.diverges; }
 		}
 		self.here.diverges = diverges || call.which == .Panic;
-		if (refused) { return .err({}); }
+		// It is a call without a value all the same.
+		self.here.names_refused = self.here.names_refused || refused;
 		return self.supplied(call, passed[:], program.VOID);
 	}
 

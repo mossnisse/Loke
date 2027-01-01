@@ -1,0 +1,44 @@
+L0306
+@3:27
+`f0` is a procedure, not a type
+L0306
+@4:15
+`f1` is a procedure, not a type
+L0306
+@5:20
+`f3` is a procedure, not a type
+L0306
+@6:20
+`f2` is a procedure, not a type
+L0220
+@7:53
+expected an expression
+L0220
+@8:54
+expected an expression
+L0418
+@9:42
+this procedure returns a value, so `return` takes no `inout`
+L0220
+@9:47
+expected an expression
+L0425
+@11:22
+`W.none` carries no payload: write it without a call
+L0425
+@12:19
+`W.none` carries no payload: write it without a call
+L0425
+@14:22
+`W.none` carries no payload: write it without a call
+L0425
+@14:35
+`W.none` carries no payload: write it without a call
+L0408
+@14:53
+`W` has no member `nine`
+did you mean `none`?
+L0408
+@15:119
+`W` has no member `nope`
+did you mean `none`?

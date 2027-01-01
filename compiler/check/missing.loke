@@ -23,6 +23,7 @@ impl Checker {
 		held := self.here.body.node(of).type;
 		if (case .box(content) = self.program.type(self.program.underlying(held))) { held = content; }
 		if (self.program.is_unfixed(held) && self.receiver_type(held) != program.Type_Id(0)) { _ = self.materialized(of, self.receiver_type(held)) or_else return {}; }
+		if (held == program.TYPE) { return self.lacks(span, "a member of a type that is computed"); }
 		if (self.may_be_given(held, member) || self.program.type(held).as(.dyn) != .none) { return self.lacks(span, "this member"); }
 		owner := (self.program.type(self.program.underlying(held)).as(.pointer) or_else {mutable = false, to = held}).to;
 		if (self.program.may_lack_member(owner)) { return {}; }
@@ -35,9 +36,9 @@ impl Checker {
 
 	/// The same of the type `owner` itself.
 	missing_associated :: proc(self: inout, span: source.Span, owner: program.Type_Id, member: source.Span) -> Refused {
+		if (case .some(refused) = self.private_member(span, "L0408", owner, member)) { return refused; }
 		if (self.may_be_given(owner, member)) { return self.lacks(span, "this member of a type"); }
 		if (self.program.may_lack_member(owner)) { return {}; }
-		if (case .some(refused) = self.private_member(span, "L0408", owner, member)) { return refused; }
 		name, text := self.name(member), self.text(member).copy();
 		if (self.program.field_named(self.program.underlying(owner), name) != program.Symbol_Id(0)) {
 			return self.refuse(span, "L0408", source.say("`", text, "` is a field, which a value of type `", self.program.type_name(owner), "` has and the type itself does not"));

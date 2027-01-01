@@ -85,12 +85,23 @@ labelled :: proc() -> bool {
 	return plain == record && record.b == "one";
 }
 
+Name :: distinct string;
+NAMED: Name : Name(N{name = "part"}.name);
+
+// One value for several elements, and a part of a constant under another name.
+repeated :: proc(p: P) -> [2]P {
+	all: [3]P;
+	all = {0..<2 = p, 2 = {7, 8}};
+	assert(Name(NESTED[0].name) == "one" && NAMED == "part");
+	return {1 = all[1], 0 = all[2]};
+}
+
 main :: proc() {
 	fmt.println(SUM, shifted(1, 7), CODE, 'a' + 1, WRAPPED, wrapped(250), NEGATIVE);
 	fmt.println(THIRD == third(1.0, 3.0), f64(ROUNDED) == THIRD, f32(THIRD) == ROUNDED, f32(HALF) * 2.0);
 	fmt.println(PICKED, CHOSEN, LATER, WIDENED, NESTED[0], FILLED);
 	fmt.println(chosen(true), chosen(false));
 	fmt.println(found(.some({1, 2})), found(.none), failed(.some(3)), failed(.none), widened(.none));
-	fmt.println(constants(), keyed(), pointed(), sliced(), labelled());
+	fmt.println(constants(), keyed(), pointed(), sliced(), labelled(), repeated({5, 6}));
 	fmt.println(E.from_int(7), int(E.Blue), rune(u8(65)), int(-2.7), u8(E.Green));
 }

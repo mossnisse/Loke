@@ -138,12 +138,12 @@ impl Checker {
 		case .error(unfinished): return .ok(self.unfinished(unfinished, span));
 		case .declaration(declaration):
 			if (self.tree().has_attribute(self.sources, self.tree().stmt_attributes[int(id)], "intrinsic")) { return .ok(.missing); }
-			made := self.local_declaration(id, span, declaration) or_return;
+			made := self.local_declaration(id, span, declaration);
 			flow = self.past();
 			if (declaration.constant) { flow = FLOWS; }
 			return made;
 		case .assign(assignment):
-			made := self.assignment(assignment.op, assignment.at, assignment.left, assignment.right, span) or_return;
+			made := self.assignment(assignment.op, assignment.at, assignment.left, assignment.right, span);
 			flow = self.past();
 			return made;
 		case .expressions(range): return self.evaluated(range, span, inout flow);
@@ -184,7 +184,7 @@ impl Checker {
 		case .foreach(bindings, iterable, body): return self.traversal(span, bindings, iterable, body, inout flow);
 		case .switch(initial, subject, cases):
 			begun := self.header(initial, inout flow);
-			made := self.choice(span, begun.initial, subject, cases, inout flow) or_else .missing;
+			made := self.choice(span, begun.initial, subject, cases, self.tree().is_mistaken_stmt(id), inout flow) or_else .missing;
 			self.end_header(begun);
 			return .ok(made);
 		case .when(condition, then, otherwise):  return self.selection(condition, then, otherwise, inout flow);
@@ -332,12 +332,23 @@ impl Checker {
 
 	// The condition of an `if` or a loop, or of a conditional expression.
 	condition :: proc(self: inout, id: syntax.Expr_Id) -> Checked(program.Node_Id) {
+		node := self.tested(id) or_return;
+		return .ok(node) if self.program.is_class(self.here.body.node(node).type, .Bool) else .err({});
+	}
+
+	// The same as the value it is, which is refused where that is no `bool`.
+	tested :: proc(self: inout, id: syntax.Expr_Id) -> Checked(program.Node_Id) {
 		node := self.expression(id, program.BOOL) or_return;
 		held := self.here.body.node(node).type;
 		if (self.program.is_class(held, .Bool)) { return self.materialized(node, program.BOOL); }
-		refused := self.refuse(self.tree().expr_span(id), "L0355", source.say("a condition must be `bool`, found `", self.program.type_name(held), "`"));
+		if (self.program.is_unfixed(held) && self.here.body.node(node).value == program.Value_Id(0)) {
+			// Which of two constants it is, is not known, and each of them is no `bool`.
+			_ = self.materialized(node, program.BOOL);
+			return node;
+		}
+		_ = self.refuse(self.tree().expr_span(id), "L0355", source.say("a condition must be `bool`, found `", self.program.type_name(held), "`"));
 		self.note_tested(held);
-		return .err(refused);
+		return node;
 	}
 
 	// How something of the type `held` is tested.

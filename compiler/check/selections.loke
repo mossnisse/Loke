@@ -13,6 +13,16 @@ impl Checker {
 		return self.field_of(node, of, member);
 	}
 
+	// `operand.` with a syntax error for the name, which is enough said of it.
+	unnamed :: proc(self: inout, node: program.Node, operand: syntax.Expr_Id, expected: program.Type_Id) -> Checked(program.Node_Id) {
+		if (operand == syntax.Expr_Id(0) && expected != program.Type_Id(0)) {
+			value := self.program.add_value(.refused);
+			return self.add(node, expected, .missing, value);
+		}
+		if (operand != syntax.Expr_Id(0) && self.package_at(operand) == .none) { _ = self.expression(operand); }
+		return .err({});
+	}
+
 	// The field of `of` that `member` names, as `node`.
 	field_of :: proc(self: inout, node: program.Node, whole: program.Node_Id, member: source.Span) -> Checked(program.Node_Id) {
 		of := whole;
@@ -33,7 +43,15 @@ impl Checker {
 		if (record != own) { of = self.reached(of, through.to, .Selected); }
 		constant, value := self.here.body.node(of).value, program.Value_Id(0);
 		if (constant != program.Value_Id(0)) { value = self.part_of(constant, record, int(known.index)); }
-		return self.add(node, known.type, .field({of, found}), value);
+		made := self.add(node, known.type, .field({of, found}), value);
+		if (known.synchronized && self.program.symbol(found).package != self.here.package) {
+			// Something else may write it meanwhile, unless nothing else leads to it.
+			access := self.access(made);
+			if (!access.assignable && access.bar != .Constant && access.bar != .Temporary && access.bar != .Read_Only) {
+				return .err(self.lacks(node.span, "a synchronized field that is reached without exclusive access"));
+			}
+		}
+		return made;
 	}
 
 	// Whether the value `of`, or what it leads to, has the field `name`.
@@ -122,7 +140,7 @@ impl Checker {
 		hidden := false;
 		names := "";
 		members: [dynamic]program.Symbol_Id = {};
-		foreach (member in self.program.members(own)) { members.append(member); }
+		members.append(..self.program.fields(own) if self.program.type(own).as(.range) != .none else self.program.members(own));
 		foreach (member in members) {
 			hidden = hidden || !self.is_visible(member) || self.program.name_of(member) == "";
 			if (!self.is_visible(member)) { continue; }

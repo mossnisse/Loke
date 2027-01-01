@@ -56,7 +56,14 @@ impl Checker {
 		case .text(before): if (case .text(after) = second^) { return .ok(.text(source.say(before, after))); }
 		case .float(x):     if (case .float(y) = second^) { return .ok(.float(evaluate.calculated_float(op, x, y) or_return)); }
 		case .integer(x):   if (case .integer(y) = second^) { return .ok(.integer(evaluate.calculated(&self.program, op, x, y, of) or_return)); }
+		case .boolean(x):   if (case .boolean(y) = second^) { return .ok(.boolean(evaluate.calculated_bool(op, x, y))); }
 		case:
+		}
+		// The two may each have a part of one rune.
+		if (case .some(before) = self.program.value(left)^.to_bytes()) {
+			joined := before;
+			joined.append(..(second^.to_bytes() or_else return .ok(.refused))[:]);
+			return .ok(program.Value.of_bytes(joined[:]));
 		}
 		return .ok(.refused);
 	}
@@ -125,7 +132,9 @@ impl Checker {
 			case:             return .unknown;
 			}
 		case .text(x):
-			return .order(evaluate.order_of_text(x, second^.as(.text) or_else return .unknown));
+			if (case .text(y) = second^) { return .order(evaluate.order_of_text(x, y)); }
+			return self.order_of_bytes(left, right);
+		case .bytes:        return self.order_of_bytes(left, right);
 		case .boolean(x):   return .order(0) if x == (second^.as(.boolean) or_else return .unknown) else .unequal;
 		case .type(x):      return .order(0) if x == (second^.as(.type) or_else return .unknown) else .unequal;
 		case .procedure(x): return .order(0) if x == (second^.as(.procedure) or_else return .unknown) else .unequal;
@@ -136,6 +145,14 @@ impl Checker {
 		case .variant, .aggregate, .zero: return .parts;
 		case .missing, .refused, .computed, .computed_apart, .located, .unknown: return .unknown;
 		}
+	}
+
+	@(private)
+	order_of_bytes :: proc(self: ^, left, right: program.Value_Id) -> Order {
+		x := self.program.value(left)^.to_bytes() or_else return .unknown;
+		y := self.program.value(right)^.to_bytes() or_else return .unknown;
+		foreach (at in 0 ..< math.min(x.len(), y.len())) { if (x[at] != y[at]) { return .order(-1 if x[at] < y[at] else 1); } }
+		return .order(x.len() - y.len());
 	}
 
 	// A part that cannot be told from its counterpart leaves that open, unless others differ.
@@ -250,6 +267,7 @@ impl Checker {
 			index := self.program.widened(self.program.underlying(from), own, int(held.index)) or_else return .some(id);
 			return .some(self.program.add_value(.variant({u32(index), held.payload})));
 		}
+		if (case .simd(of, count) = self.program.type(own)) { return self.represented_lanes(id, from, of, int(count), written); }
 		class := self.program.class_of(own) or_else return self.represented_in(id, own);
 		bits, signed := self.program.bits_of(own);
 		unfixed := self.program.is_unfixed(own);
@@ -282,6 +300,7 @@ impl Checker {
 			}
 		case .boolean: return .some(id) if class == .Bool else .none;
 		case .text:    return .some(id) if class == .String || class == .String_View || class == .Cstring_View else .none;
+		case .bytes:   return .some(id) if class == .Cstring_View || own == program.UNFIXED_STRING else .none;
 		case .type:    return .some(id) if class == .Type || class == .Typeid else .none;
 		case .nil:     return .some(id) if class == .Raw_Pointer || class == .Nil || from != program.UNFIXED_NIL else .none;
 		case:          return .none;

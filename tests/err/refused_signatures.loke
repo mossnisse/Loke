@@ -1,0 +1,13 @@
+// A body whose parameters or result have no type is not looked at.
+package main;
+N :: struct { name string, at: int }
+N2 :: struct { name: nope, at: int }
+D :: distinct nope;
+f0 :: proc(x: N) { _ = bar; }
+f1 :: proc(x: ^mut N) { _ = bar; }
+f2 :: proc(x: N2) { _ = bar; }
+f3 :: proc(x: D) { _ = bar; }
+f4 :: proc(x: int) -> D { _ = bar; }
+f5 :: proc(x: bool, y: N2) { _ = bar; }
+f6 :: proc(x: bool, y: proc(D)) { _ = bar; }
+main :: proc() { }

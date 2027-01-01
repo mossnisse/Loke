@@ -3,17 +3,12 @@
 	is only read; what comes of it goes into the `Program` (self-hosting.md "Checked
 	bodies").
 
-	The thin slice is here so far (self-hosting.md "Thin slice"): integers, `bool` and
-	text, records, maps, procedures and groups of them, the instances of records and of
-	procedures over types, and the statements of a body without `foreach` and `switch`.
-	The rest is not ported, which marks the declaration or body that needs it, and
-	whatever depends on that (self-hosting.md "How a phase is shown to be right"). A few
-	things more are here for the bodies of `core:fmt` alone.
+	What is not ported yet marks the declaration or body that needs it, and whatever depends
+	on that (self-hosting.md "How a phase is shown to be right").
 */
 @(public)
 package check;
 
-import "../ownership";
 import "../program";
 import "../source";
 import "../syntax";
@@ -53,8 +48,11 @@ check_program :: proc(
 		checker.check_built_attributes();
 	}
 	if (checker.reports.missing == .none) {
-		checker.reports.missing = checker.program.first_gap(.Run if runs else .Own if checker.reports.failed() else .All);
+		// Its own packages say what is wrong with a program.
+		alone := checker.reports.failed() && !checker.program.build.warns_of_bundled();
+		checker.reports.missing = checker.program.first_gap(.Run if runs else .Own if alone else .All);
 	}
+	if (!checker.reports.failed()) { checker.note_silence(); }
 	settled = exchange(inout checker.program, program.empty());
 	reports = exchange(inout checker.reports, {});
 }
@@ -112,6 +110,16 @@ Asked :: union { zero_of: program.Type_Id, borrows: program.Type_Id, foreign_par
 @(private)
 Later :: struct { asked: Asked, span: source.Span, package: program.Package_Id }
 
+/// What is known of a type that is being read, whose parts are read in it.
+@(private)
+Written_Type :: struct {
+	is_read: bool,
+	/// A record in it gives a name to two fields.
+	gives_twice: bool,
+	/// It has a syntax error, so that a name of no type in it is none that is reported.
+	mistaken: bool,
+}
+
 /// Where the checker is: what names mean there, and the body it is in.
 @(private)
 Location :: struct {
@@ -140,6 +148,8 @@ Location :: struct {
 	/// What a `return` returns while that is checked, and the construction in it whose
 	/// operands it takes (design.md "Returned constructions").
 	returned, constructs: syntax.Expr_Id,
+	/// The type of the place that it is for.
+	returned_as: program.Type_Id,
 	/// The result is written in terms of what the instance here is of.
 	is_generic_result: bool,
 	/// An `or_else break` that something reaches is in the loop here.
@@ -150,10 +160,8 @@ Location :: struct {
 	in_default: bool,
 	/// The instance of a generic procedure whose body it is, if it is one.
 	within:  program.Symbol_Id,
-	/// A type that is written there is being read.
-	in_type: bool,
-	/// A record in that type gives a name to two fields.
-	gives_twice: bool,
+	/// The type that is written there and is being read, if one is.
+	written: Written_Type,
 	/// An error was reported here.
 	failed:  bool,
 	/// What is there names something that is refused, so that it is not whole either.
@@ -180,7 +188,7 @@ Checker :: struct {
 	/// What `impl` blocks give to types that are not ported.
 	unplaced: map[program.Name_Id]bool,
 	/// What an `impl` block holds that is no member, which is an error where the block is of a type.
-	misplaced: [dynamic](package: program.Package_Id, tree: u32, block: syntax.Stmt_Id, span: source.Span),
+	misplaced: [dynamic](package: program.Package_Id, tree: u32, block, item: syntax.Stmt_Id),
 	/// The records that an `impl` block gives a lifecycle hook.
 	hooked:   map[program.Symbol_Id]bool,
 	/// The types whose `==` or `hash` an `impl` block may give.
@@ -191,6 +199,9 @@ Checker :: struct {
 	later:    [dynamic]Later,
 	/// Where the procedure types are written that were looked at, which are settled at each use.
 	signed:   map[source.Span]bool,
+	/// Whether a map has keys that are none, and those that were refused.
+	has_odd_keys: bool,
+	refused_keys: [dynamic]program.Type_Id,
 	/// Which member of a group each call is of, by where that is.
 	picked:   map[source.Span](chosen: program.Symbol_Id, members: program.Range),
 	/// The branches that the expansion being checked was refused for.
@@ -329,6 +340,8 @@ impl Checker {
 			_ = self.known(symbol, self.program.symbol(symbol).span);
 			self.check_test(symbol);
 			self.check_reserved(symbol);
+			self.check_keys_of(symbol);
+			self.check_written_type(symbol);
 			self.check_body(symbol);
 		}
 		foreach (symbol in declared) {
@@ -337,6 +350,7 @@ impl Checker {
 		self.here.package = id;
 		foreach (symbol in declared) { self.note_unmet_defaults(symbol); }
 		self.answer_later();
+		self.leave_odd_keys();
 		self.expose(id);
 	}
 
@@ -365,6 +379,16 @@ impl Checker {
 			case .borrows(held):            self.check_borrower(held, one.span);
 			case .foreign_part(held, what): self.check_foreign_part(held, what, one.span);
 			}
+		}
+	}
+
+	// Marks a program without an error in which something was refused even so, as no error says why.
+	@(private)
+	note_silence :: proc(self: inout) {
+		foreach (at in 1 ..< self.program.symbols.len()) {
+			id := program.Symbol_Id(u32(at));
+			symbol := self.program.symbol(id);
+			if (symbol.meaning == .refused || self.body_failed(id)) { self.reports.not_ported(symbol.span, "an error that nothing says"); }
 		}
 	}
 
@@ -432,6 +456,8 @@ impl Checker {
 				case .impl(block):
 					foreach (member in tree.stmt_list(block.members)) { intrinsic = intrinsic || tree.has_attribute(self.sources, tree.stmt_attributes[int(member)], "intrinsic"); }
 					if (!self.is_plain_block(block.subject, block.members)) { _ = self.lacks(tree.stmt_span(item), "what an `impl` block may declare"); }
+					// No member asked what it is of.
+					if (block.members.count == 0) { _ = self.owner_of(item); }
 				case:
 				}
 				if (intrinsic) { _ = self.lacks(tree.stmt_span(item), "an `@(intrinsic)` declaration"); }
@@ -529,6 +555,10 @@ impl Checker {
 		if (literal.body == syntax.Stmt_Id(0)) { return .none; }
 		span := self.tree().expr_span(written);
 		self.here.body = program.new_body(id, span);
+		if (self.is_usable(procedure.type, span).as(.err) != .none) {
+			self.bodies[id] = .skipped;
+			return .none;
+		}
 		if (case .procedure(signature) = self.program.type(procedure.type)) {
 			self.here.result = signature.result;
 			self.here.is_generic_result = self.names_arguments(&literal);

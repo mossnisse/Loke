@@ -1432,6 +1432,12 @@ checklist.
 
 ### Fixed
 
+- A static `foreach` with a binding whose name is missing, as `foreach (, $a in values)`, reports only that
+  syntax error. It also reported an `L0454` about a binding without a name, at a place in `base:runtime`.
+- A `switch` with a constant as a case whose declaration has an error, as `SHADE: Shade : 1;`, no longer has
+  an `L0366` as well that a member is not covered.
+- A selector from a package that a syntax error leaves without a name, as `mem. @(public) Layout`, reports
+  only that. It was also an `L0335` that the package has no declaration with an empty name.
 - A hook whose procedure has a capture clause, as `hook(drop) proc(self: inout T) capture(n) { }`, is an
   `L0716` at the clause, and no longer the syntax error `a hook needs a procedure body`.
 - [`-fmt`](docs/compiler-guide.md#common-options) and `-migrate` leave a source as it was when it cannot be

@@ -9,9 +9,9 @@ import "core:strings";
 // What a procedure takes and returns (design.md "Procedure type"), of a declaration, of an instance
 // of a generic one, and of a type that is written.
 
-/// The parameters of a signature so far, and whether a type in it is `refused`, which is zero there.
+/// The parameters of a signature so far, and whether a type is `refused`, which is zero there.
 @(private)
-Taken :: struct { symbols: [dynamic]program.Symbol_Id, types: [dynamic]program.Parameter_Type, defaults: [dynamic]Default, repeats, refused: bool }
+Taken :: struct { symbols: [dynamic]program.Symbol_Id, types: [dynamic]program.Parameter_Type, defaults: [dynamic]Default, refused: bool }
 
 impl Checker {
 	settle_procedure :: proc(self: inout, id: program.Symbol_Id, literal: syntax.Procedure) -> Status(Refused) {
@@ -49,7 +49,9 @@ impl Checker {
 	// names stand for in reach.
 	signature :: proc(self: inout, id: program.Symbol_Id, literal: syntax.Procedure, taken: inout Taken) -> Checked((type: program.Type_Id, parameters: program.Range)) {
 		signature := self.tree().expr(literal.signature).as(.signature) or_else return .err({});
-		outer := self.here.locals.len();
+		// The lengths in its types are of nodes.
+		self.here.body = program.new_body(id, self.tree().expr_span(literal.signature));
+		outer, reported := self.here.locals.len(), self.reports.entries.len();
 		known := self.signature_start(&signature, self.here.convention, self.literal_span(id), inout taken.refused);
 		is_foreign := self.here.convention != program.Name_Id(0);
 		foreach (at in 0 ..< int(signature.parameters.count)) {
@@ -114,18 +116,14 @@ impl Checker {
 				if (of.mode == .Variadic && !(last && index + 1 == int(parameter.names.count))) {
 					_ = self.refuse(parameter.span, "L0574", "a variadic parameter must be the last one");
 					of.mode = .Value;
-					// A call is still checked, and the body is not.
-					self.bodies[id] = .skipped;
 				}
 				self.take(name.span, of, {of.mode, written, fallback}, inout taken) or_return;
 			}
 		}
-		if (known.result != program.Type_Id(0) && self.program.type(self.program.underlying(known.result)) == .missing) {
-			return .err(self.lacks(self.program.symbol(id).span, "a result of a type that is not known"));
-		}
 		if (literal.body != syntax.Stmt_Id(0) && self.needs_contract(known.result, known.inout)) { known.contract = id; }
-		if (taken.repeats) { self.bodies[id] = .skipped; }
 		if (known.convention != program.Name_Id(0)) { self.check_foreign_signature(self.literal_span(id), known, taken.types[:]); }
+		// A call is still checked, and the body is not.
+		if (self.has_reported(reported)) { self.bodies[id] = .skipped; }
 		made := self.program.procedure_type(taken.types[:], known);
 		listed := program.listed(inout self.program.symbol_lists, taken.symbols[:]);
 		return .ok({made, listed});
@@ -142,10 +140,7 @@ impl Checker {
 			local = self.name(span);
 			repeated := false;
 			foreach (known in taken.symbols) { repeated = repeated || self.program.symbol(known).name == local; }
-			if (repeated) {
-				_ = self.refuse(span, "L0304", source.say("`", self.text(span), "` is already a parameter of this procedure"));
-				taken.repeats = true;
-			} else if (!self.refuse_literal(span, span)) {
+			if (repeated) { _ = self.refuse(span, "L0304", source.say("`", self.text(span), "` is already a parameter of this procedure")); } else if (!self.refuse_literal(span, span)) {
 				// It may be called as what a procedure around this one has.
 				foreach (known in self.here.locals[self.here.captured:]) { if (known.name == local) { return .err(self.lacks(span, "a parameter called as a `$` name is")); } }
 			}
@@ -217,15 +212,13 @@ impl Checker {
 			parameter := syntax.part(self.tree().parameters[:], signature.parameters)[at];
 			if (parameter.type == syntax.Expr_Id(0)) {
 				if (first) { self.refuse_untyped(&parameter); }
-				refused = true;
 			} else if (parameter.default != syntax.Expr_Id(0) || parameter.mode == .Borrow) {
 				return .err(self.lacks(parameter.span, "such a parameter of a procedure type"));
 			}
 			made := program.Parameter_Type{mode = parameter.mode};
 			if (parameter.type != syntax.Expr_Id(0)) {
 				written := or_refused(self.written_type(parameter.type), inout refused);
-				if (written == program.Type_Id(0)) { continue; }
-				made = self.parameter_type(&parameter, written, false) or_return;
+				if (written != program.Type_Id(0)) { made = self.parameter_type(&parameter, written, false) or_return; }
 			}
 			if (made.mode == .Variadic && made.type != program.Type_Id(0) && (at + 1 != int(signature.parameters.count) || parameter.names.count > 1)) {
 				_ = self.refuse(parameter.span, "L0574", "a variadic parameter must be the last one");
@@ -235,7 +228,7 @@ impl Checker {
 			foreach (_ in 1 ..< int(parameter.names.count)) { types.append(made); }
 		}
 		if (first && known.convention != program.Name_Id(0)) { self.check_foreign_signature(span, known, types[:]); }
-		if (refused) { return .err({}); }
+		if (refused && self.lacking != program.Name_Id(0)) { return .err({}); }
 		made := self.program.procedure_type(types[:], known);
 		return self.composed(span, made);
 	}

@@ -1,0 +1,15 @@
+package main;
+
+// What a `foreach` makes for each step is the loop's own, and read-only (design.md "foreach statement").
+
+main :: proc() {
+	values := [3]int{1, 2, 3};
+	foreach (i in 0..<3) { i = 1; i += 1; p := &mut i; }
+	foreach (r in "text") { r = 'a'; }
+	foreach (value, i in values.indexed()) { i = 1; value = 1; }
+	foreach (&mut value in values.indexed()) { value = 1; }
+	foreach (&mut value in values.reversed()) { value = 1; }
+	foreach (&mut i in 0..<3) { i = 1; }
+	foreach (&mut value in values[:]) { value = 1; }
+	foreach (&mut value, i in values.indexed()) { value = 1; i = 2; }
+}

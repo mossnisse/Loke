@@ -17,6 +17,7 @@ impl Checker {
 		node := self.here.body.node(id);
 		if (self.program.type(target).as(.dyn) != .none) { return self.lacks(node.span, "the notes on what is no borrowed interface value"); }
 		given := node.type;
+		// Where a part of either was refused, it is reported where that is written.
 		if (self.program.is_broken(target) || self.program.is_broken(given)) { return {}; }
 		found, wanted := self.program.type_name(given), self.program.type_name(target);
 		message := "";
@@ -51,6 +52,11 @@ impl Checker {
 	// ----------------------------------------------- operators without a meaning --
 
 	inapplicable_alone :: proc(self: inout, sign: source.Span, op: syntax.Kind, of: program.Type_Id) -> Refused {
+		if (case .simd(lane, _) = self.program.type(of)) {
+			refused := self.refuse(sign, "L0686", source.say("unary `", syntax.spelling(op), "` does not apply to `", self.program.type_name(lane), "` lanes"));
+			if (op == .Not) { self.reports.note(sign, "a lane mask is negated with `~`"); }
+			return refused;
+		}
 		refused := self.refuse(sign, "L0317", source.say("`", syntax.spelling(op), "` does not apply to `", self.program.type_name(of), "`"));
 		if (op == .Not) { self.note_number_tested(of); }
 		return refused;
@@ -110,13 +116,13 @@ impl Checker {
 	// out of it for `target`. The value is zero where none is written.
 	note_wrapped_value :: proc(self: inout, given, target: program.Type_Id, id: program.Node_Id) {
 		if (self.program.is_union(target)) {
-			own := self.program.underlying(target);
-			node := self.here.body.node(id);
-			if (self.maker_of(node) == target) {
-				written := self.excerpt(node.syntax);
+			if (self.makes_variant(id, target)) {
+				written := self.text(self.tree().expr_span(self.here.body.node(id).syntax));
 				self.reports.note({}, source.say("`", written, "` carries a payload: write `", written, "(value)`"));
 				return;
 			}
+			own := self.program.underlying(target);
+			node := self.here.body.node(id);
 			holds: Option(int) = .none;
 			foreach (at in 0 ..< self.program.members(own).len()) {
 				payload := self.program.type_of(self.program.members(own)[at]);
@@ -195,20 +201,13 @@ impl Checker {
 		if (!written.mutable && wanted.mutable && !given.mutable) { self.reports.note(node.span, "`a[lo:hi]` is read-only; write `a[mut lo:hi]` for a mutable slice"); }
 	}
 
-	// The union that the value `node` is a procedure to make, as `Shape.circle` is, or zero.
-	@(private)
-	maker_of :: proc(self: ^, node: program.Node) -> program.Type_Id {
-		symbol := node.form.as(.symbol) or_else return program.Type_Id(0);
-		owner := self.program.symbol(symbol).place.as(.provided) or_else return program.Type_Id(0);
-		return owner if self.program.is_union(owner) else program.Type_Id(0);
-	}
-
 	// A procedure where the value that a call of it gives belongs.
 	@(private)
 	note_uncalled :: proc(self: inout, id: program.Node_Id, target: program.Type_Id) {
 		node := self.here.body.node(id);
-		if (self.maker_of(node) != program.Type_Id(0)) { return; }
 		signature := self.program.type(self.program.underlying(node.type)).as(.procedure) or_else return;
+		// That it carries a payload, `note_wrapped_value` says.
+		if (self.makes_variant(id, signature.result)) { return; }
 		if (signature.result == program.Type_Id(0) || !self.is_written_as_place(node.syntax) || !self.may_be(signature.result, target)) { return; }
 		self.reports.note({}, source.say("this is the procedure itself; its result is `", self.excerpt(node.syntax), "(", "..." if signature.parameters.count > 0 else "", ")`"));
 	}

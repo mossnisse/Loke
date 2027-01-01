@@ -37,7 +37,7 @@ impl Checker {
 		}
 		if (!is_map && passed.len() > 0 && self.here.body.node(passed[0]).type == program.INT && !self.is_zero(passed[0])) {
 			element := self.program.type(self.program.underlying(made)).as(.dynamic_array) or_else made;
-			if (!self.program.has_zero(element)) { return .err(self.lacks(span, "a length of elements without a zero")); }
+			self.has_zero_value(element, self.here.body.node(passed[0]).span, "a `make` length") or_return;
 		}
 		held := self.or_allocation_error(made, call.which == .Try_Make, span) or_return;
 		return self.supplied(call, passed[:], held);
@@ -83,9 +83,6 @@ impl Checker {
 	// `box` and `unsafe.new`, and those that may fail.
 	allocated :: proc(self: inout, call: Supplied_Call, written: []Written) -> Checked(program.Node_Id) {
 		name, span := self.program.name_of(call.called).copy(), call.node.span;
-		if (call.which == .Box && written.len() == 1 && self.tree().expr(call.callee).as(.name) != .none && self.names_type(written[0].value)) {
-			return .err(self.refuse(self.tree().expr_span(call.callee), "L0713", "the handle type is spelled `Box(...)`, not `box(...)`"));
-		}
 		if (written.len() < 1 || written.len() > 2) { return .err(self.refuse(span, "L0714", source.say("`", name, "` takes a value and an optional allocator"))); }
 		self.takes_plain(written) or_return;
 		boxes, fails := call.which == .Box || call.which == .Try_Box, call.which == .Try_Box || call.which == .Try_New;
@@ -93,7 +90,7 @@ impl Checker {
 		held, at := self.here.body.node(value).type, self.tree().expr_span(written[0].value);
 		if (held == program.TYPE) { return .err(self.refuse(at, "L0713", source.say("`", name, "` takes a runtime value, found `", self.program.type_name(held), "`"))); }
 		self.is_stored_type(held, at) or_return;
-		value = self.taken(value, .Box if boxes else .Unsafe_Allocation) or_return;
+		value = self.taken(value, .Box if boxes else .Unsafe_Allocation);
 		passed := [dynamic]program.Node_Id{value};
 		if (written.len() == 2) { passed.append(self.allocator(written[1].value) or_return); }
 		made := self.program.shaped(.box(held) if boxes else .c_pointer(held));
@@ -112,6 +109,33 @@ impl Checker {
 		case .c_pointer(held): return held if !boxes else program.Type_Id(0);
 		case:                  return program.Type_Id(0);
 		}
+	}
+
+	// Refuses `box(T)`, `shared(T)`, and `weak(T)` for the type of a handle, which a capital starts. They make a
+	// value but where a type `is_wanted` or given, and `weak` names nothing.
+	refuse_handle :: proc(self: inout, callee: syntax.Expr_Id, written: syntax.Range, is_wanted: bool) -> bool {
+		if (self.tree().expr(callee).as(.name) == .none) { return false; }
+		span := self.tree().expr_span(callee);
+		name := self.text(span).copy();
+		if (name != "box" && name != "shared" && name != "weak") { return false; }
+		symbol := self.found(span);
+		meant := "Box";
+		if (name == "box") {
+			supplied := self.program.symbol(symbol).meaning.as(.builtin) or_else return false;
+			if (supplied.which != .Box) { return false; }
+		} else if (name == "shared") {
+			if (symbol == program.Symbol_Id(0) || symbol != self.program.of_runtime("shared")) { return false; }
+			meant = "Shared";
+		} else {
+			if (symbol != program.Symbol_Id(0)) { return false; }
+			meant = "Weak";
+		}
+		if (name != "weak" && !is_wanted) {
+			arguments := syntax.part(self.tree().arguments[:], written).clone();
+			if (arguments.len() != 1 || !is_plain(arguments[0]) || !self.names_type(arguments[0].value)) { return false; }
+		}
+		_ = self.refuse(span, "L0713", source.say("the handle type is spelled `", meant, "(...)`, not `", name, "(...)`"));
+		return true;
 	}
 
 	// `box.unbox()`, which ends the box and answers what it held (design.md "Owned values").

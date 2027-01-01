@@ -1,0 +1,66 @@
+L0364
+@6:1
+`Plain` contains itself by value: Plain -> Plain
+an owned value of its own type is held through a box, as in `Option(Box(Plain))`
+L0364
+@8:1
+`First` contains itself by value: First -> [2]Second -> Second -> Third -> First
+an owned value of its own type is held through a box, as in `Option(Box(First))`
+L0364
+@9:1
+`Second` contains itself by value: Second -> Third -> Fourth -> Second
+an owned value of its own type is held through a box, as in `Option(Box(Second))`
+L0364
+@12:1
+`Choice` contains itself by value: Choice -> Choice
+an owned value of its own type is held through a box, as in `Option(Box(Choice))`
+L0364
+@13:1
+`Turned` contains itself by value: Turned -> [2]Turned -> Turned
+an owned value of its own type is held through a box, as in `Option(Box(Turned))`
+L0364
+@14:1
+`Within` contains itself by value: Within -> (a: Within, n: int) -> Within
+an owned value of its own type is held through a box, as in `Option(Box(Within))`
+L0364
+@19:1
+the layout of `Sized` is written in terms of its own layout
+L0364
+@20:1
+the layout of `Aligned` is written in terms of its own layout
+L0364
+@21:32
+`offset_of` asks about `Offset` inside the definition of `Offset`
+L0364
+@22:1
+the layout of `Counted` is written in terms of its own layout
+L0364
+@28:2
+`Local` contains itself by value: Local -> Local
+an owned value of its own type is held through a box, as in `Option(Box(Local))`
+L0363
+@31:2
+`Plain` has no field or member `q`
+L0310
+@32:8
+a `string` constant is not a value of `int`
+L0310
+@33:11
+cannot initialise `int` with `Around`
+L0363
+@34:6
+`Plain` has no field or member `nope`
+L0427
+@36:2
+this switch over `Choice` does not cover .a
+L0362
+@38:2
+`Turned` cannot be indexed
+L0424
+@40:10
+`^Node` has no zero value, so it cannot be produced by the omitted field `p`
+a `^Node` always leads to a value; one that may be absent is an `Option(^Node)`, whose zero value is `.none`
+L0424
+@40:10
+`proc(Node) -> Node` has no zero value, so it cannot be produced by the omitted field `f`
+construct the value explicitly, or provide a zero variant (an enum member represented by 0, or a union's `@(zero=first_variant)`)

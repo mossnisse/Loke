@@ -1,0 +1,26 @@
+L0324
+@5:12
+global initialisation cycle involving `a`
+L0324
+@6:9
+global initialisation cycle involving `d`
+L0341
+@8:9
+`e` is a mutable variable and cannot be read at compile time
+a file-scope initializer is required at compile time
+L0341
+@8:12
+`later` is a mutable variable and cannot be read at compile time
+a file-scope initializer is required at compile time
+L0308
+@10:1
+3 names but 4 initialisers
+L0324
+@10:21
+global initialisation cycle involving `i`
+L0324
+@12:17
+global initialisation cycle involving `n`
+L0500
+@15:22
+`first` cannot be used in the declaration that introduces it: it has no value yet

@@ -1,0 +1,70 @@
+L0352
+@23:11
+1 is not a value of `^P`
+L0310
+@23:15
+a `string` constant is not a value of `int`
+L0310
+@23:21
+`nil` is not a value of `^P`
+a `^P` always has a value; one that may be absent is an `Option(^P)`
+L0310
+@23:26
+cannot pass `[2]P` as `^P`
+`..xs` passes each of its elements
+L0574
+@24:11
+`..` spreads a `[]^P`, or a `[]P` whose elements it lends, found `untyped int`
+L0574
+@25:11
+`..` spreads a `[]^P`, or a `[]P` whose elements it lends, found `P`
+L0370
+@26:11
+a variadic argument is passed by value, so it cannot be `inout`
+L0310
+@29:34
+cannot pass `u8` as `^int`
+L0353
+@29:47
+1.5 is not a value of `^int`
+L0370
+@29:62
+a variadic argument is passed by value, so it cannot be `inout`
+L0371
+@29:81
+no parameter named `all`
+it takes `first`, `all`
+L0574
+@31:14
+`..` spreads a `[]^int`, or a `[]int` whose elements it lends, found `[2]u8`
+L0310
+@31:32
+cannot pass `[2]u8` as `^int`
+L0310
+@32:11
+cannot pass `int` as `^mut int`
+a pointer to it is written `&mut y`
+L0310
+@32:36
+cannot pass `^int` as `^mut int`
+`&` borrows read-only, and `&mut` borrows for writing
+L0425
+@33:27
+`U` has no variant `c`
+it has `a`, `b`
+L0352
+@33:34
+3 is not a value of `^U`
+L0310
+@34:27
+cannot pass `^int` as `Handle`
+L0392
+@35:38
+no overload of `either` applies to these arguments
+`ints` does not apply: argument 1 is `untyped string` where `int` is wanted
+`bytes` does not apply: argument 2 is `int` where `^u8` is wanted
+L0392
+@35:55
+no overload of `either` applies to these arguments
+`ints` does not apply: argument 2 is `[2]u8` where `[]^int` is wanted
+`bytes` does not apply: argument 1 is `untyped int` where `string` is wanted

@@ -1,0 +1,19 @@
+package main;
+
+// Each value of a declaration is checked, also one that no name is there for.
+first: int = 3, true;
+second, third: int = 4, true, 5, "";
+
+// Of a value with an error it is not said that it is too few.
+fourth, fifth := map[int]int{1};
+
+// The type comes before the allocator.
+keyed: map[[dynamic]int]int via nil;
+
+main :: proc() {
+	a: int = 3, true;
+	b, c := [dynamic]int{a = 2};
+	d, e := 1;
+	d, e = unknown;
+	d, e = 2;
+}

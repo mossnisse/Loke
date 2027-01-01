@@ -17,7 +17,7 @@ impl Checker {
 	// `Record(int, string)`: the instance, made where it is first named.
 	applied_type :: proc(self: inout, span: source.Span, callee: syntax.Expr_Id, written: syntax.Range) -> Checked(program.Type_Id) {
 		template := self.template_at(callee);
-		if (template == program.Symbol_Id(0)) { return .err(self.lacks(span, "this call as a type")); }
+		if (template == program.Symbol_Id(0)) { return .err(self.refuse_application(span, callee, written)); }
 		arguments: [dynamic]program.Type_Id = {};
 		refused := false;
 		foreach (at in 0 ..< int(written.count)) {
@@ -25,7 +25,9 @@ impl Checker {
 			if (argument.name.is_some() || argument.mode != .Value || !self.names_type(argument.value)) {
 				return .err(self.lacks(argument.span, "a generic argument that is no type, or is named"));
 			}
-			arguments.append(or_refused(self.written_type(argument.value), inout refused));
+			given := or_refused(self.written_type(argument.value), inout refused);
+			refused = refused || self.is_usable(given, argument.span).as(.err) != .none;
+			arguments.append(given);
 		}
 		if (refused) { return .err({}); }
 		if (self.is_alias(template)) {
@@ -40,6 +42,35 @@ impl Checker {
 		self.mention(span, made, symbol);
 		self.mention_package(callee);
 		return made;
+	}
+
+	// Says why what the callee names takes no such arguments as a type.
+	@(private)
+	refuse_application :: proc(self: inout, span: source.Span, callee: syntax.Expr_Id, written: syntax.Range) -> Refused {
+		if (self.refuse_handle(callee, written, true)) { return {}; }
+		if (self.tree().expr(callee).as(.name) == .none || self.here.written.mistaken) { return self.lacks(span, "this call as a type"); }
+		at := self.tree().expr_span(callee);
+		symbol := self.lookup(at, .Type) or_else return {};
+		if (case .some(refused) = self.refuse_undefined(at, symbol)) { return refused; }
+		switch (self.known(symbol, at) or_else return {}) {
+		case .refused:  return {};
+		case .template: return self.lacks(span, "this call as a type");
+		case .type:     return self.refuse(span, "L0306", source.say("`", self.text(at), "` is not generic, so it takes no arguments"));
+		case .procedure(known):
+			result := (self.program.type(known.type).as(.procedure) or_else return {}).result;
+			if (result == program.TYPE) { return self.lacks(span, "this call as a type"); }
+			returned := "nothing" if result == program.Type_Id(0) else source.say("`", self.program.type_name(result), "`");
+			return self.refuse(span, "L0306", source.say("this call does not compute a type: it returns ", returned));
+		case .builtin(supplied):
+			if (supplied.which == .Type_Of) { return self.lacks(span, "this call as a type"); }
+			return self.refuse_type(at, .builtin(supplied));
+		case .constant(known):
+			if (known.type == program.TYPE) { return self.refuse(span, "L0306", source.say("`", self.text(at), "` is not generic, so it takes no arguments")); }
+			return self.refuse_type(at, .constant(known));
+		case:
+			meaning := self.program.symbol(symbol).meaning;
+			return self.refuse_type(at, meaning);
+		}
 	}
 
 	// Notes the package that `name` is selected from, if it is.
@@ -171,6 +202,7 @@ impl Checker {
 		self.here.body = program.new_body(of, self.program.symbol(of).span);
 		self.forming += 1;
 		outcome := self.settle_members(made.type, form, definition);
+		if (self.tree().is_mistaken(value)) { self.program.reject_members(made.type); }
 		self.only_plain_errors(unit);
 		lacked := self.end_unit(unit);
 		_ = self.settling.pop();

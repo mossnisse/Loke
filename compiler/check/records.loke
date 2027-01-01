@@ -15,8 +15,8 @@ LARGEST_ALIGNMENT :: 16;
 Room :: enum { Known, Waits, Lacking }
 
 impl Checker {
-	// The record or the union `id`.
-	settle_record :: proc(self: inout, id: program.Symbol_Id, form: program.Form_Of_Type, definition: syntax.Definition) -> Status(Refused) {
+	// The record or the union `id`, which is `mistaken` where a syntax error is in it.
+	settle_record :: proc(self: inout, id: program.Symbol_Id, form: program.Form_Of_Type, definition: syntax.Definition, mistaken: bool) -> Status(Refused) {
 		if (definition.generics.count > 0) {
 			self.check_generic_names(definition);
 			self.program.settle(id, .template);
@@ -27,7 +27,7 @@ impl Checker {
 		self.here.body = program.new_body(id, self.program.symbol(id).span);
 		self.forming += 1;
 		outcome := self.settle_members(made, form, definition);
-		if (outcome != .ok({}) && self.lacking == program.Name_Id(0)) { self.program.reject_members(made); }
+		if (mistaken) { self.program.reject_members(made); }
 		self.finish_forming();
 		return outcome;
 	}
@@ -56,19 +56,20 @@ impl Checker {
 	settle_members :: proc(self: inout, owner: program.Type_Id, form: program.Form_Of_Type, definition: syntax.Definition) -> Status(Refused) {
 		self.note_traits(owner) or_return;
 		if (form == .Struct) { return self.settle_fields(owner, definition.members); }
-		// Those without an error are there all the same.
-		variants, whole := self.variants(definition.members, "a variant");
+		refused := false;
+		variants, names := self.variants(definition.members, "a variant", inout refused);
 		members: [dynamic]program.Symbol_Id = {};
 		waits := false;
 		foreach (variant, at in variants.indexed()) {
 			waits = !(self.can_hold(variant.type) or_return) || waits;
-			span := syntax.part(self.tree().variants[:], definition.members)[at].name;
-			members.append(self.program.add_symbol({name = variant.name, span = span, package = self.here.package, meaning = .field({variant.type, u32(at), false, true})}));
+			members.append(self.program.add_symbol({name = variant.name, span = names[at], package = self.here.package, meaning = .field({variant.type, u32(at), false, true})}));
 		}
-		if (whole == .ok({})) { self.note_designated(owner, variants[:]) or_return; }
+		// One that was refused may be the one that is named.
+		if (!refused) { self.note_designated(owner, variants[:]) or_return; }
 		self.program.list_members(owner, members[:]);
 		self.complete(owner, waits);
-		return whole;
+		if (refused) { self.program.reject_members(owner); }
+		return .err({}) if refused else .ok;
 	}
 
 	settle_fields :: proc(self: inout, owner: program.Type_Id, written: syntax.Range) -> Status(Refused) {
@@ -83,6 +84,7 @@ impl Checker {
 			if (held != program.Type_Id(0)) { waits = !(self.can_hold(held) or_return) || waits; }
 			required := self.tree().has_attribute(self.sources, group.attributes, "required");
 			public := visibility(self.tree(), self.sources, group.attributes, by_default).public;
+			synchronized := self.tree().has_attribute(self.sources, group.attributes, "synchronized");
 			foreach (index in 0 ..< int(group.names.count)) {
 				span := self.tree().names(group.names)[index];
 				name := program.Name_Id(0);
@@ -95,16 +97,17 @@ impl Checker {
 					}
 					seen[name] = true;
 				}
-				if (held == program.Type_Id(0)) { continue; }
 				fields.append(self.program.add_symbol({
 					name = name, span = span, package = self.here.package,
-					meaning = .field({held, u32(fields.len()), required, public && name != program.Name_Id(0)}),
+					meaning = .field({held, u32(fields.len()), required, public && name != program.Name_Id(0), synchronized}),
 				}));
 			}
 		}
+		if (refused && self.lacking != program.Name_Id(0)) { return .err({}); }
+		self.program.has_broken = self.program.has_broken || refused;
 		self.program.list_members(owner, fields[:]);
 		self.complete(owner, waits);
-		return .err({}) if refused else .ok({});
+		return .err({}) if refused else .ok;
 	}
 
 	// Whether it is known already how large a value of the type `held` is.
@@ -234,13 +237,15 @@ impl Checker {
 			if (aligned.value == syntax.Expr_Id(0)) { return .err(self.refuse(aligned.span, "L0423", "`@(align=N)` needs a value")); }
 			node := self.expression(aligned.value, program.INT) or_return;
 			if (self.here.body.node(node).value == program.Value_Id(0)) { self.here.body.nodes[int(node)].value = self.computed(node, "an alignment") or_return; }
-			value := self.here.body.node(node).value;
-			if (case .integer(number) = self.program.values[int(value)]) {
+			switch (self.program.values[int(self.here.body.node(node).value)]) {
+			case .integer(number):
 				wide := number.to_i64() or_else 0;
 				if (wide <= 0 || wide > LARGEST_ALIGNMENT || wide & (wide - 1) != 0) {
 					_ = self.refuse(aligned.span, "L0423", source.say("`@(align=", number.to_text(), ")` must be a power of two between 1 and ", LARGEST_ALIGNMENT));
 				} else { traits.align = u32(wide); }
-			} else { _ = self.refuse(aligned.span, "L0423", "`@(align=N)` needs a constant integer"); }
+			case .refused:
+			case: _ = self.refuse(aligned.span, "L0423", "`@(align=N)` needs a constant integer");
+			}
 		}
 		self.program.note_traits(owner, traits);
 		return;

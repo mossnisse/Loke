@@ -1,0 +1,62 @@
+L0310
+@8:46
+a `string` constant is not a value of `int`
+L0322
+@9:35
+missing an argument for `x`
+L0322
+@10:32
+this procedure takes 1 argument, found 2
+L0371
+@11:42
+no parameter named `y`
+it takes `x`
+L0371
+@12:38
+`x` is given twice
+L0354
+@13:48
+mismatched operand types `untyped bool` and `int`
+L0309
+@14:47
+this expression produces no value
+a call that never returns stands in for a value only where a type is expected
+L0360
+@15:39
+2 destinations but 1 value
+L0315
+@16:37
+unknown name `unknown`
+a variable is declared by `unknown := value;`
+L0365
+@19:15
+this procedure can end without returning a value
+L0310
+@19:42
+a `string` constant is not a value of `int`
+L0365
+@20:17
+this procedure can end without returning a value
+L0315
+@20:36
+unknown name `unknown`
+L0309
+@24:11
+this expression produces no value
+a call that never returns stands in for a value only where a type is expected
+L0345
+@24:17
+this message must be a compile-time string
+print a runtime value after a constant message: `panic("failed:", value)`
+L0309
+@25:12
+this expression produces no value
+L0315
+@25:19
+unknown name `unknown`
+L0309
+@26:11
+this expression produces no value
+L0315
+@26:24
+unknown name `unknown`

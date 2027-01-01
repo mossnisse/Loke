@@ -1,0 +1,13 @@
+// A condition that is one of two constants, neither of which is known to be the one.
+package main;
+KS :: "const";
+f :: proc(d: bool) { if ("v" if d else KS) { } }
+g :: proc(d: bool) { if ("v" if d else "w") { } }
+h :: proc(d: bool) { if ("v" if d else KS return= 1) { } }
+i :: proc(d: bool) { if ("v" if d else ) { } }
+j :: proc(d: bool) { if ("v" if d else nope) { } }
+k :: proc(d: bool) { if (KS if d else nope) { } }
+l :: proc(d: bool) { if (KS) { } }
+m :: proc(d: bool) { for (1 if d else nope) { } }
+n :: proc(d: bool) { x := "v" if d else nope; y: bool = 1 if d else nope; z: bool = KS if d else KS;}
+main :: proc() { }

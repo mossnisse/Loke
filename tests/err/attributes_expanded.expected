@@ -1,0 +1,28 @@
+L0606
+@7:5
+unknown attribute `@(unknown)`
+in static expansion 0, for `1`
+L0607
+@8:5
+`@(public)` cannot appear on a statement
+in static expansion 0, for `1`
+L0332
+@8:13
+a statement cannot be both `@(public)` and `@(private)`
+in static expansion 0, for `1`
+L0607
+@8:13
+`@(private)` cannot appear on a statement
+in static expansion 0, for `1`
+L0607
+@9:5
+`@(deprecated)` cannot appear on a constant declaration
+in static expansion 0, for `1`
+L0609
+@9:21
+`@(deprecated)` is written more than once here
+in static expansion 0, for `1`
+L0606
+@10:21
+unknown attribute `@(other)`
+in static expansion 1, for `2`

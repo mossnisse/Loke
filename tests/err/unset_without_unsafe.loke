@@ -1,0 +1,12 @@
+// Leaving a variable without a value is unsafe (design.md "Built-in values").
+package main;
+
+q: int = ---;
+K: int : ---;
+K2 :: ---;
+s: string = ---;
+b: []int = ---;
+v := ---;
+u: thread_local u8 = ---;
+n: nope = ---;
+main :: proc() { q = 1; s = "s"; _ = K; _ = v; x: int = s; y: int = K; z: string = q; }

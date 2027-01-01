@@ -1,0 +1,38 @@
+// Variables that last and lengths of what has no zero value.
+package main;
+import "core:mem";
+E :: enum i32 { A = 1, B = 2 }
+S :: struct { p: ^int, n: int }
+U :: union { a: int, b: f32 }
+B :: distinct ^int;
+Q :: struct { @(required) a: int }
+a, b: ^int;
+c: [0]^int;
+d: [2]E;
+e: Box(int);
+f: proc() -> int;
+g: U;
+h: B;
+i: Q;
+j: cstring_view;
+k: Option(^int);
+l: ^int = a;
+thing :: proc() -> int { m: static ^int; n, o: thread_local E; return 1; }
+main :: proc() {
+	s: static S;
+	t: static [3]S = {};
+	z := make([dynamic]^int, 3);
+	y := make([dynamic]^int, 0, 4);
+	x := make([dynamic]E, 1 + 1, 4);
+	w := make([dynamic]int, 3);
+	n := 0;
+	v := make([dynamic]S, n);
+	r := try_make([dynamic]S, n);
+	z.append(a);
+	v.append(s);
+	z.resize(2);
+	z.resize(0);
+	z.resize(n);
+	q := a^ + h^ + thing() + int(w.len());
+	_ = s; _ = t; _ = y; _ = x; _ = q; _ = r; _ = l; _ = g; _ = d;
+}

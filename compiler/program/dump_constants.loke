@@ -16,6 +16,7 @@ impl Dump {
 		case .integer(known):  return integer_text(known);
 		case .float(known):    return bounded_key(known.key(integer_text)) if known.is_exact() else known.key(integer_text);
 		case .text(known):     return syntax.quoted(bounded_key(known));
+		case .bytes:           return quoted_bytes(self.program.values[int(id)]);
 		case .type(known):     return self.type(known) if known != Type_Id(0) else "n0";
 		case .nil:             return "nil";
 		case .procedure(known): return self.keys.symbol(known);
@@ -53,6 +54,7 @@ impl Dump {
 			return text.finish();
 		case .type(known): return source.say("t{", self.keys.type(known), "}") if known != Type_Id(0) else "n0";
 		case .text(known): return source.say(known.len(), ":", known);
+		case .bytes:       return source.say("?:", self.constant(id));
 		case .procedure(known): return self.keys.symbol(known);
 		case:
 			text := self.constant(id);
@@ -117,4 +119,26 @@ NIL_KEY :: "3:nil";
 integer_text :: proc(value: number.Integer) -> string {
 	if (value.bit_width() <= 128) { return value.to_text(); }
 	return bounded_key(source.say("0x", strings.to_upper(value.to_text(16))));
+}
+
+// Text that is not UTF-8 as a string literal, in which a byte that is in no rune is `\xNN`.
+@(private)
+quoted_bytes :: proc(held: Value) -> string {
+	bytes := held.to_bytes() or_else return "";
+	out: strings.String_Builder = {};
+	out.append("\"");
+	for (at := 0; at < bytes.len();) {
+		size := 1;
+		for (size < 4 && at + size < bytes.len() && string_view.from_utf8(bytes[at:at + size]) == .none) { size += 1; }
+		if (case .some(text) = string_view.from_utf8(bytes[at:at + size])) {
+			quoted := syntax.quoted(text);
+			out.append(quoted[1:quoted.len() - 1]);
+			at += size;
+		} else {
+			out.append(source.say("\\x", source.hexadecimal(u64(bytes[at]), 2)));
+			at += 1;
+		}
+	}
+	out.append("\"");
+	return out.finish();
 }

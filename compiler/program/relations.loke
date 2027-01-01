@@ -2,7 +2,6 @@
 package program;
 
 import "../syntax";
-import "core:slice";
 
 // Which types a value may take, by itself or where that is written, and what the operators of
 // the language are for (design.md "Implicit type conversions", "Type conversion", "Operators").
@@ -32,6 +31,8 @@ impl Program {
 		own := self.type(self.underlying(id));
 		return own.as(.struct) != .none || own.as(.range) != .none;
 	}
+
+	is_vector :: proc(self: ^, id: Type_Id) -> bool { return self.type(self.underlying(id)).as(.simd) != .none; }
 
 	is_distinct :: proc(self: ^, id: Type_Id) -> bool { return self.type(id).as(.distinct) != .none; }
 
@@ -74,6 +75,25 @@ impl Program {
 		return self.is_class(id, .Type);
 	}
 
+	/// The first field in the storage of a value of `id` that changes through a `^`, or zero
+	/// (design.md "`@(synchronized)`").
+	synchronized_field :: proc(self: ^, id: Type_Id) -> Symbol_Id {
+		if (self.is_endless(id)) { return Symbol_Id(0); }
+		switch (self.type(id)) {
+		case .array(of, count): return self.synchronized_field(of) if count > 0 else Symbol_Id(0);
+		case .distinct(known):  return self.synchronized_field(known.element);
+		case .struct, .union:
+			foreach (member in self.members(id)) {
+				known := self.symbol(member).meaning.as(.field) or_else continue;
+				if (known.synchronized) { return member; }
+				found := self.synchronized_field(known.type);
+				if (found != Symbol_Id(0)) { return found; }
+			}
+			return Symbol_Id(0);
+		case: return Symbol_Id(0);
+		}
+	}
+
 	/// How many bits a number of the type `id`, or an enum, has.
 	bits_of :: proc(self: ^, id: Type_Id) -> (bits: int, signed: bool) {
 		own := self.underlying(id);
@@ -98,7 +118,12 @@ impl Program {
 	takes :: proc(self: ^, to, from: Type_Id) -> bool {
 		if (from == to) { return true; }
 		if (from == Type_Id(0) || to == Type_Id(0)) { return false; }
-		if (case .basic(basic) = self.type(from)) { if (basic.unfixed) { return self.takes_constant(to, basic.class); } }
+		unfixed := self.is_unfixed(from);
+		if (case .simd(of, _) = self.type(self.underlying(to))) {
+			// A scalar is that of every lane. A distinct vector takes only a constant.
+			if (!self.is_vector(from)) { return (unfixed || !self.is_distinct(to)) && self.takes(of, from); }
+		}
+		if (unfixed) { return self.takes_constant(to, self.beneath(from) or_else .Nil); }
 		if (to == RAWPTR) {
 			switch (self.type(from)) {
 			case .pointer, .c_pointer: return true;
@@ -207,6 +232,7 @@ impl Program {
 		case .simd(of, _):       return {of};
 		case .dynamic_array(of): return {of};
 		case .box(of):           return {of};
+		case .range(of):         return {of};
 		case .map(key, value):   return {key, value};
 		case .procedure(signature):
 			named: [dynamic]Type_Id = {};
@@ -307,8 +333,9 @@ impl Program {
 		}
 	}
 
-	/// Whether the language has `op`, but for a comparison, for two operands that meet at `id`.
+	/// Whether the language has `op`, but for a comparison of what is no vector, for two operands that meet at `id`.
 	operates :: proc(self: ^, op: syntax.Kind, id: Type_Id) -> bool {
+		if (case .simd(of, _) = self.type(id)) { return self.operates_on_lanes(op, of); }
 		class := self.class_of(id) or_else return false;
 		switch (op) {
 		case .Plus:                                return class == .String || class == .String_View || self.is_number(id);
@@ -321,12 +348,37 @@ impl Program {
 
 	/// The same of `op` before its one operand.
 	operates_alone :: proc(self: ^, op: syntax.Kind, id: Type_Id) -> bool {
+		if (case .simd(of, _) = self.type(id)) { return self.operates_on_lanes_alone(op, of); }
 		if (self.class_of(id) == .none) { return false; }
 		switch (op) {
 		case .Plus, .Minus: return self.is_number(id);
 		case .Tilde:        return self.is_integral(id);
 		case .Not:          return self.is_boolean(id);
 		case:               return false;
+		}
+	}
+
+	// Whether `op`, a comparison among them, is for two vectors with lanes of the type `id` (design.md
+	// "Lane-wise operators").
+	@(private)
+	operates_on_lanes :: proc(self: ^, op: syntax.Kind, id: Type_Id) -> bool {
+		numbers, integers := self.is_number(id), self.is_integer(id);
+		switch (op) {
+		case .Plus, .Minus, .Star, .Slash, .Lt, .Lt_Eq, .Gt, .Gt_Eq:    return numbers;
+		case .Plus_Wrap, .Minus_Wrap, .Star_Wrap, .Percent, .Shl, .Shr: return integers;
+		case .Amp, .Pipe, .Tilde, .Amp_Tilde:                           return integers || self.is_boolean(id);
+		case .Eq_Eq, .Not_Eq:                                           return true;
+		case: return false;
+		}
+	}
+
+	// The same of `op` before its one operand. A mask is negated with `~`.
+	@(private)
+	operates_on_lanes_alone :: proc(self: ^, op: syntax.Kind, id: Type_Id) -> bool {
+		switch (op) {
+		case .Minus: return self.is_float(id) || self.is_integer(id) && self.bits_of(id).signed;
+		case .Tilde: return self.is_integer(id) || self.is_boolean(id);
+		case:        return false;
 		}
 	}
 
@@ -382,17 +434,13 @@ impl Program {
 		}
 	}
 
-	/// Whether a member of the type `id` was refused, so that one that is asked for may be that. A record
-	/// has such a field all the same.
-	may_lack_member :: proc(self: ^, id: Type_Id) -> bool {
-		own := self.underlying(id);
-		return (self.nominal(own) or_else return false).rejected && self.type(own).as(.struct) == .none;
-	}
+	/// Whether a member of the type `id` was refused, so that one that is asked for may be that.
+	may_lack_member :: proc(self: ^, id: Type_Id) -> bool { return (self.nominal(self.underlying(id)) or_else return false).rejected; }
 
-	/// Whether the type `id` is a record of which a field was refused, or a procedure of which a parameter was,
-	/// or holds or leads to one. What is wrong was said where that is declared.
+	/// Whether the type `id` has, holds, or leads to what was refused, as the type of a field was. What is
+	/// wrong was said where that is written.
 	is_broken :: proc(self: ^, id: Type_Id) -> bool {
-		if (!self.has_broken) { return false; }
+		if (!self.has_broken || id == Type_Id(0)) { return false; }
 		seen: map[Type_Id]bool = {};
 		return self.leads_to_broken(id, inout seen);
 	}
@@ -401,31 +449,10 @@ impl Program {
 	leads_to_broken :: proc(self: ^, id: Type_Id, seen: inout map[Type_Id]bool) -> bool {
 		if (id in seen) { return false; }
 		seen[id] = true;
-		led: [dynamic]Type_Id = {};
-		switch (self.type(id)) {
-		case .pointer(_, to):    led = {to};
-		case .slice(_, of):      led = {of};
-		case .array(of, _):      led = {of};
-		case .simd(of, _):       led = {of};
-		case .c_pointer(to):     led = {to};
-		case .dynamic_array(of): led = {of};
-		case .box(of):           led = {of};
-		case .range(of):         led = {of};
-		case .map(key, value):   led = {key, value};
-		case .procedure(known):
-			if (known.refused) { return true; }
-			foreach (parameter in self.parameters_of(id)) {
-				if (parameter.type == Type_Id(0)) { return true; }
-				led.append(parameter.type);
-			}
-			led.append(known.result);
-		case .struct(known):
-			if (known.rejected) { return true; }
-			led = self.parts(id);
-		case .union, .distinct:  led = self.parts(id);
-		case:
-		}
-		foreach (held in led) { if (self.leads_to_broken(held, inout seen)) { return true; } }
+		if (id == Type_Id(0)) { return true; }
+		// What one is made of is not known while it is read.
+		if (case .some(known) = self.nominal(id)) { if (!known.settled) { return false; } }
+		foreach (held in self.named_in(id)) { if (self.leads_to_broken(held, inout seen)) { return true; } }
 		return false;
 	}
 }

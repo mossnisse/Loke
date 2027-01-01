@@ -19,11 +19,11 @@ impl Checker {
 		own := self.program.type(carrier);
 		if (self.may_be_indexed(held) || through != program.Type_Id(0) && self.may_be_indexed(through)) { return .err(self.lacks(node.span, "an index that a program declares")); }
 		if (!is_sequence(own) && own.as(.map) == .none || indices.count != 1) { return .err(self.refuse_index(node.span, held, carrier, int(indices.count))); }
-		if (through != program.Type_Id(0)) { of = self.reached(of, through, .Implied if own.as(.array) == .none else .Selected); }
+		if (through != program.Type_Id(0)) { of = self.reached(of, through, .Selected if own.as(.array) != .none || own.as(.simd) != .none else .Implied); }
 		switch (own) {
 		case .map(keys, values): return self.entry(node, of, first, keys, values, use);
 		case .array(element, count): return self.array_element(node, of, element, count, first);
-		case .simd: return .err(self.lacks(node.span, "a lane of a vector"));
+		case .simd(element, count): return self.lane(node, of, element, count, first);
 		case .c_pointer(element):
 			at := self.index_value(first) or_return;
 			self.requires_unsafe(node.span, "indexing a C pointer") or_return;
@@ -99,7 +99,7 @@ impl Checker {
 				return .err(self.refuse(place.span, "L0361", source.say("index ", known, " is out of range for `", self.program.type_name(whole.type), "`")));
 			}
 			if (whole.value != program.Value_Id(0)) { value = self.part_of(whole.value, whole.type, int(wide)); }
-		}
+		} else { _ = self.lends_constant(of); }
 		return self.add(node, element, .element({of, at}), value);
 	}
 
@@ -138,7 +138,7 @@ impl Checker {
 			refused = refused || ends[at] == program.Node_Id(0);
 		}
 		// A constant has storage of its own, which is only read.
-		stored := own.as(.array) != .none && self.is_of_named_constant(of);
+		stored := own.as(.array) != .none && self.lends_constant(of);
 		if (own.as(.array) != .none) {
 			if (!stored && !self.is_addressable(of)) {
 				_ = self.refuse(node.span, "L0477", source.say("`", self.program.type_name(held.type), "` has no storage to slice; bind it to a variable first"));
@@ -193,12 +193,46 @@ impl Checker {
 	}
 
 	contained :: proc(self: inout, node: program.Node, at: u32, left, right: syntax.Expr_Id) -> Checked(program.Node_Id) {
+		if (self.tree().expr(right).as(.range) != .none) { return self.in_written_range(node, at, left, right); }
 		of := self.expression(right) or_return;
-		if (case .map(keys, _) = self.program.type(self.here.body.node(of).type)) {
+		if (self.is_typeless(of)) { return .err({}); }
+		container, sign := self.here.body.node(of).type, source.Span{file = node.span.file, lo = at, hi = at + u32("in".len())};
+		if (self.may_be_declared(.In, container, container)) { return .err(self.lacks(sign, DECLARED_OPERATOR)); }
+		switch (self.program.type(container)) {
+		case .map(keys, _):
 			key := self.key(left, keys, true) or_return;
 			return self.add(node, program.BOOL, .binary({.In, at, key, of}));
+		case .range(held):
+			tested := self.expression(left, held) or_return;
+			return self.in_range(node, at, tested, of);
+		case:
+			if (!self.waits_for_type(left)) {
+				tested := self.expression(left) or_return;
+				if (self.is_typeless(tested)) { return .err({}); }
+				if (self.program.has_own_operator(self.here.body.node(tested).type)) { return .err(self.lacks(sign, DECLARED_OPERATOR)); }
+			}
+			return .err(self.refuse(sign, "L0587", source.say("`in` tests a `map[K]V` for a key or a `Range(T)` for a value, found `", self.program.type_name(container), "`")));
 		}
-		return .err(self.lacks(node.span, "`in` for what is no map"));
+	}
+
+	// The same of `low ..< high` as it is written, whose ends are of the type of what is tested where
+	// they have none.
+	@(private)
+	in_written_range :: proc(self: inout, node: program.Node, at: u32, left, right: syntax.Expr_Id) -> Checked(program.Node_Id) {
+		tested := self.expression(left) or_return;
+		if (self.is_typeless(tested)) { return .err({}); }
+		held, expected := self.here.body.node(tested).type, program.Type_Id(0);
+		if (!self.program.is_unfixed(held) && self.program.is_integral(held)) { expected = self.program.range_of(held); }
+		of := self.expression(right, expected) or_return;
+		return self.in_range(node, at, tested, of);
+	}
+
+	@(private)
+	in_range :: proc(self: inout, node: program.Node, at: u32, tested, of: program.Node_Id) -> Checked(program.Node_Id) {
+		if (self.is_typeless(tested)) { return .err({}); }
+		held := self.program.type(self.here.body.node(of).type).as(.range) or_else return .err({});
+		value := self.value_into(tested, held, .Range) or_return;
+		return self.add(node, program.BOOL, .binary({.In, at, value, of}));
 	}
 }
 

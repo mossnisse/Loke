@@ -1,0 +1,36 @@
+L0310
+@4:26
+a `string` constant is not a value of `bool`
+L0310
+@5:26
+a `string` constant is not a value of `bool`
+L0310
+@6:26
+a `string` constant is not a value of `bool`
+L0245
+@6:43
+expected `)` to close the `if` header
+L0220
+@7:40
+expected an expression
+L0315
+@8:40
+unknown name `nope`
+L0315
+@9:39
+unknown name `nope`
+L0355
+@10:26
+a condition must be `bool`, found `untyped string`
+L0315
+@11:39
+unknown name `nope`
+L0315
+@12:41
+unknown name `nope`
+L0315
+@12:69
+unknown name `nope`
+L0310
+@12:85
+a `string` constant is not a value of `bool`

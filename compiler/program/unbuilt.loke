@@ -2,7 +2,6 @@
 package program;
 
 import "../source";
-import "../syntax";
 
 // What the phases after checking take: the thin slice (self-hosting.md "Thin slice"). A program that
 // has more is checked and dumped, and is not built yet. What a phase learns to take goes from here.
@@ -23,7 +22,8 @@ impl Program {
 		return .none;
 	}
 
-	// The same of the node `node` of `body`, or "".
+	// The same of the node `node` of `body`, or "". A build that takes `.weaken` has the borrow checker ask
+	// whether the body of a procedure keeps to the contract of the type it is taken as (L0645).
 	@(private)
 	unbuilt_in :: proc(self: ^, body: ^Body, node: ^Node) -> string_view {
 		if (node.type != Type_Id(0) && !self.is_built(node.type)) { return "a value of this type in a build"; }

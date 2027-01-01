@@ -28,7 +28,6 @@ f :: proc() -> int { x := 1; return add(inout x, move(x)); }`, REPLACED},
 f :: proc() -> f32 { r := R{}; return r.part; }`, NO_ZERO},
 		// Each of these has a slot in the Odin compiler, which has no room for them all.
 		{`f :: proc() -> int { for (i := 0; i < 50000; i += 1) { a, b, c, d, e, g, h, j: int; } return 1; }`, "a run at compile time that takes this much storage"},
-		{`f :: proc() -> int { m: map[f32]int = {}; return m.len(); }`, "a map with such a key"},
 	};
 	foreach (unanswered in cases) {
 		files := fixture(source.say("package main;\nX :: f();\n", unanswered.program));

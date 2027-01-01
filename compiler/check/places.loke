@@ -11,7 +11,7 @@ import "core:strings";
 
 /// Why a place may not be written, which its error says.
 @(private)
-Bar :: enum { None, Value, Constant, Parameter, Read_Only, Element, Payload, Pointer, Slice, Temporary }
+Bar :: enum { None, Value, Constant, Parameter, Name, Read_Only, Element, Payload, Pointer, Slice, Temporary }
 
 /// Whether something is in storage that a pointer may lead to, and whether that may be written.
 @(private)
@@ -79,7 +79,8 @@ impl Checker {
 			return {true, false, .Parameter};
 		case .binding(known):
 			switch (known.how) {
-			case .Element_Place, .Payload_Place, .Owned: return WRITABLE;
+			case .Element_Place, .Payload_Place: return WRITABLE;
+			case .Owned:         return {true, false, .Name};
 			case .Element:       return {true, false, .Element};
 			case .Payload:       return {true, false, .Payload};
 			}
@@ -132,6 +133,7 @@ impl Checker {
 			self.reports.note({}, "a method that changes the value it is called on declares `self: inout`" if text == "self" || strings.starts_with(text, "self.")
 				else "copy it into a variable to change the copy, or declare it `inout` to change the caller's");
 			return refused;
+		case .Name:    return self.refuse(node.span, "L0358", source.say("`", text, "` is read-only and cannot be ", what));
 		case .Element: return self.refuse(node.span, "L0358", source.say(
 			"a `foreach` binding names the element read-only and cannot be ", what, "; bind it with `&mut` for mutable traversal",
 		));
@@ -178,7 +180,7 @@ impl Checker {
 			if (held != program.Type_Id(0)) { of = self.materialized(of, held) or_return; }
 		}
 		// A named constant has storage that is only read (design.md "Materialization").
-		if (!self.is_addressable(of) && !self.is_of_named_constant(of)) {
+		if (!self.is_addressable(of) && !self.lends_constant(of)) {
 			return .err(self.refuse(sign, "L0357", source.say("`", "&mut" if mutable else "&", "` needs an addressable operand")));
 		}
 		if (mutable && !self.is_assignable(of)) { return .err(self.refuse_write(of, "borrowed with `&mut`")); }
@@ -188,16 +190,25 @@ impl Checker {
 	}
 
 	/// Whether `id` is a constant with a name, or a part of one, which has storage where something
-	/// leads to it.
-	is_of_named_constant :: proc(self: inout, id: program.Node_Id) -> bool {
+	/// leads to it. That is only read, so what changes through a `^` may not be in it.
+	lends_constant :: proc(self: inout, id: program.Node_Id) -> bool {
 		at := id;
 		for (;;) {
 			node := self.here.body.node(at);
 			switch (node.form) {
 			case .symbol(symbol):
-				if (self.program.symbol(symbol).meaning.as(.constant) == .none) { return false; }
+				known := self.program.symbol(symbol).meaning.as(.constant) or_else return false;
+				if (self.is_refused(known.value)) { return false; }
 				// What holds a type is there only while this compiler runs.
-				return node.type != program.UNFIXED_NIL && !self.program.holds_type(node.type);
+				if (node.type == program.UNFIXED_NIL || self.program.holds_type(node.type)) { return false; }
+				changed := self.program.synchronized_field(node.type);
+				if (changed != program.Symbol_Id(0)) {
+					_ = self.refuse(self.here.body.node(id).span, "L0705", source.say(
+						"`", self.program.type_name(node.type), "` holds the synchronized field `", self.program.name_of(changed),
+						"`, which changes through a `^`, so this constant cannot be borrowed from read-only storage; declare it as a variable",
+					));
+				}
+				return true;
 			case .field(selected): at = selected.of;
 			case .element(found):  at = found.of;
 			case .convert(of):     at = of;

@@ -38,7 +38,7 @@ impl Checker {
 		kept := "the caller";
 		switch (symbol.meaning) {
 		case .variable:
-			refused := self.refuse(known.span, "L0498", source.say("`", form, "` cannot be applied to file-scope storage, which is always live"));
+			refused := self.refuse(known.span, "L0498", source.say("`", form, "` cannot be applied to ", storage_text(symbol.storage), ", which is always live"));
 			self.reports.note(symbol.span, "declared here; `exchange` replaces a static-duration value instead");
 			return .err(refused);
 		case .binding: kept = "what it was bound from";
@@ -166,7 +166,7 @@ impl Checker {
 		}
 		value := self.expression(written[1].value, held) or_return;
 		value = self.value_into(value, held, .Write) or_return;
-		value = self.taken(value, .Write) or_return;
+		value = self.taken(value, .Write);
 		return self.supplied(call, [2]program.Node_Id{place, value}[:], program.VOID);
 	}
 

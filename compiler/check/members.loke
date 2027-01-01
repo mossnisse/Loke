@@ -34,17 +34,29 @@ impl Checker {
 					self.program.settle(member, .unported({why, false}));
 					self.unplaced[self.program.symbol(member).name] = true;
 				}
-			} else if (!self.place_member(member, owner)) { self.program.packages[int(id)].declared[at] = program.Symbol_Id(0); }
+			} else if (!self.place_member(member, owner)) {
+				// A value is checked all the same, as what no name reaches.
+				if (self.defines(member)) { self.program.packages[int(id)].declared[at] = program.Symbol_Id(0); } else { self.program.symbols[int(member)].place = .discarded; }
+			}
 		}
 	}
 
+	// Refuses what is no member where an `impl` block has it. It is checked all the same, as what no name
+	// reaches.
 	refuse_misplaced :: proc(self: inout) {
 		foreach (one in exchange(inout self.misplaced, {})) {
 			self.here = {package = one.package, tree = one.tree};
 			unit := self.begin_unit();
 			owner := self.owner_of(one.block) or_else program.Type_Id(0);
 			if (self.end_unit(unit) != program.Name_Id(0)) { self.leave_unchecked("the members of a block of what is not known"); }
-			if (owner != program.Type_Id(0)) { _ = self.refuse(one.span, "L0406", "an `impl` member is a constant, a procedure, or an associated type"); }
+			if (owner == program.Type_Id(0)) { continue; }
+			_ = self.refuse(self.tree().stmt_span(one.item), "L0406", "an `impl` member is a constant, a procedure, or an associated type");
+			declaration := self.tree().stmt(one.item).as(.declaration) or_else continue;
+			foreach (at in 0 ..< int(declaration.names.count)) {
+				symbol := program.Symbol{span = self.tree().names(declaration.names)[at], package = one.package, place = .discarded};
+				placed := self.place_symbol(self.site_of(one.item, syntax.Stmt_Id(0), at), symbol);
+				self.program.packages[int(one.package)].declared.append(placed);
+			}
 		}
 	}
 
@@ -70,7 +82,8 @@ impl Checker {
 	// hooks and resource types").
 	check_reserved :: proc(self: inout, id: program.Symbol_Id) {
 		member := self.program.symbol(id);
-		if (member.place.as(.member) == .none) { return; }
+		// The block is of no type where it is zero.
+		if ((member.place.as(.member) or_else program.Type_Id(0)) == program.Type_Id(0)) { return; }
 		site := self.site(id) or_else return;
 		switch (self.declared_value(&site)) {
 		case .operator, .hook: return;
@@ -82,7 +95,6 @@ impl Checker {
 		}
 	}
 
-	@(private)
 	owner_of :: proc(self: inout, block: syntax.Stmt_Id) -> Checked(program.Type_Id) {
 		written := self.tree().stmt(block).as(.impl) or_else return .err({});
 		found := self.named_type(written.subject) or_else program.TYPE;
@@ -175,9 +187,10 @@ impl Checker {
 		if (signature.parameters.count == 0) { return false; }
 		names := syntax.part(tree.parameter_names[:], syntax.part(tree.parameters[:], signature.parameters)[0].names);
 		if (names.len() == 0 || names[0].inferred || self.text(names[0].span) != "self") { return false; }
-		// A `self: ^mut T` is a parameter like another.
-		known := self.program.symbol(id).meaning.as(.procedure) or_else return true;
-		owner := self.program.symbol(id).place.as(.member) or_else return true;
+		// One of another type is a parameter as any other, as is a `^mut`.
+		member := self.program.symbol(id);
+		owner := member.place.as(.member) or_else return true;
+		known := member.meaning.as(.procedure) or_else return true;
 		return self.program.parameters_of(known.type)[0].type == owner;
 	}
 

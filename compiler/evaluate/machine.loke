@@ -312,6 +312,7 @@ impl Machine {
 		switch (node.form) {
 		case .convert(of):
 			if (self.bodies.current().type(node.type).as(.dyn) != .none) { return .err(self.fail(node.span, "L0341", "a `dyn` view has no compile-time value")); }
+			if (self.bodies.current().is_vector(node.type)) { return .err(self.lacks(node.span, "a vector at compile time")); }
 			return self.expression(of);
 		case .copy(copied): return self.expression(copied.of);
 		case .borrow(lent): return self.expression(lent.of);
@@ -363,6 +364,8 @@ impl Machine {
 
 	binary :: proc(self: inout, node: program.Node, op: syntax.Kind, at: u32, left, right: program.Node_Id) -> Run(Held) {
 		if (op == .In) {
+			held := self.node(right).type;
+			if (self.bodies.current().type(held).as(.range) != .none) { return .err(self.lacks(node.span, "a range at compile time")); }
 			key := self.expression(left) or_return;
 			of := self.place(right, true) or_return;
 			found := self.find(&of, &key) or_return;
@@ -396,6 +399,7 @@ impl Machine {
 			}
 			self.steps_of(self.origin, 1 + (left.len() if left.len() < right.len() else right.len()) / TEXT_PER_STEP) or_return;
 			return .ok(.boolean(holds(op, order_of_text(left, right))));
+		case .parts: return .err(self.lacks(sign, "two values of several parts compared at compile time"));
 		case: return .ok(.boolean(holds(op, 0 if truth(first) == truth(second) else 1)));
 		}
 	}

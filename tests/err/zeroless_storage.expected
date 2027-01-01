@@ -1,0 +1,68 @@
+L0424
+@9:1
+`^int` has no zero value, so it cannot be produced by a declaration with static duration
+a `^int` always leads to a value; one that may be absent is an `Option(^int)`, whose zero value is `.none`
+L0424
+@11:1
+`[2]E` has no zero value, so it cannot be produced by a declaration with static duration
+construct the value explicitly, or provide a zero variant (an enum member represented by 0, or a union's `@(zero=first_variant)`)
+L0424
+@12:1
+`Box(int)` has no zero value, so it cannot be produced by a declaration with static duration
+a `Box(int)` always leads to a value; one that may be absent is an `Option(Box(int))`, whose zero value is `.none`
+L0424
+@13:1
+`proc() -> int` has no zero value, so it cannot be produced by a declaration with static duration
+construct the value explicitly, or provide a zero variant (an enum member represented by 0, or a union's `@(zero=first_variant)`)
+L0424
+@14:1
+`U` has no zero value, so it cannot be produced by a declaration with static duration
+construct the value explicitly, or provide a zero variant (an enum member represented by 0, or a union's `@(zero=first_variant)`)
+L0424
+@15:1
+`B` has no zero value, so it cannot be produced by a declaration with static duration
+construct the value explicitly, or provide a zero variant (an enum member represented by 0, or a union's `@(zero=first_variant)`)
+L0424
+@16:1
+`Q` has no zero value, so it cannot be produced by a declaration with static duration
+construct the value explicitly, or provide a zero variant (an enum member represented by 0, or a union's `@(zero=first_variant)`)
+L0424
+@17:1
+`cstring_view` has no zero value, so it cannot be produced by a declaration with static duration
+construct the value explicitly, or provide a zero variant (an enum member represented by 0, or a union's `@(zero=first_variant)`)
+L0341
+@19:11
+`a` is a mutable variable and cannot be read at compile time
+a file-scope initializer is required at compile time
+L0424
+@20:26
+`^int` has no zero value, so it cannot be produced by a declaration with static duration
+a `^int` always leads to a value; one that may be absent is an `Option(^int)`, whose zero value is `.none`
+L0424
+@20:42
+`E` has no zero value, so it cannot be produced by a declaration with static duration
+construct the value explicitly, or provide a zero variant (an enum member represented by 0, or a union's `@(zero=first_variant)`)
+L0424
+@22:2
+`S` has no zero value, so it cannot be produced by a declaration with static duration
+construct the value explicitly, or provide a zero variant (an enum member represented by 0, or a union's `@(zero=first_variant)`)
+L0424
+@23:19
+`S` has no zero value, so it cannot be produced by omitted array elements
+construct the value explicitly, or provide a zero variant (an enum member represented by 0, or a union's `@(zero=first_variant)`)
+L0424
+@24:27
+`^int` has no zero value, so it cannot be produced by a `make` length
+a `^int` always leads to a value; one that may be absent is an `Option(^int)`, whose zero value is `.none`
+L0424
+@26:24
+`E` has no zero value, so it cannot be produced by a `make` length
+construct the value explicitly, or provide a zero variant (an enum member represented by 0, or a union's `@(zero=first_variant)`)
+L0424
+@29:24
+`S` has no zero value, so it cannot be produced by a `make` length
+construct the value explicitly, or provide a zero variant (an enum member represented by 0, or a union's `@(zero=first_variant)`)
+L0424
+@30:28
+`S` has no zero value, so it cannot be produced by a `make` length
+construct the value explicitly, or provide a zero variant (an enum member represented by 0, or a union's `@(zero=first_variant)`)

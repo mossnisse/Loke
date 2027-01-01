@@ -1,0 +1,69 @@
+// What is made of a record whose field has no type, and of a union without one of its variants.
+package main;
+P :: struct { a: int, x: nope, b: string }
+U :: union { none, a: int, b: nope, c: string }
+A :: union { a: int, a: string }
+Q :: struct { p: P, n: int }
+R :: struct { u: U }
+L :: struct { next: ^L, x: nope }
+Z :: @(zero=none) union { none, b: nope }
+T :: struct { a: int, a: string }
+q: P;
+K :: P{1, 2};
+r: ^P;
+s: Q = bar;
+t: U;
+t2: Z;
+t3: R;
+t4: T;
+v: U = .a("s");
+w: U = .b(1);
+y: U = .d;
+z: [2]U = {};
+bx: Box(P);
+mp: map[P]int;
+mu: map[U]int = {};
+fp :: proc(p: P, u: U) -> Q { return p; }
+fu :: proc(u: U) -> U { return u; }
+fz :: proc(u: U) -> P;
+g :: proc(p: proc(P)) { p(1, 2); }
+h :: proc(l: ^L) { l.x = 1; _ = l.nope; _ = l.next; }
+t101 :: proc() { a: P; }
+t102 :: proc() { b := P{1, 2}; }
+t103 :: proc() { c: P = bar; }
+t104 :: proc() { d: ^P; }
+t105 :: proc() { e: string = P{a = 1}; }
+t106 :: proc() { f: string = U.a(1); }
+t107 :: proc() { g: string = U.b(1); }
+t108 :: proc() { h: string = U.d(1); }
+t109 :: proc() { i := fu(.a(1)); }
+t110 :: proc() { j := fu(.b(1)); }
+t111 :: proc() { k := fu(1); }
+t112 :: proc() { l := fu(.a("s")); }
+t113 :: proc() { m := fp(1, 2); }
+t114 :: proc() { n := fp(P{}, .none); }
+t115 :: proc() { o := fp(nope2, .none); }
+t116 :: proc() { i := fu(.a(1)); switch (i) { case .none: case .a(x): x = "s"; case .b(y): case .d: } }
+t117 :: proc() { i := fu(.a(1)); switch (i) { case .none: case .a: case .c: } }
+t118 :: proc() { i := fu(.a(1)); switch (i) { case .none: } }
+t119 :: proc() { p := Box(P).make(1); }
+t120 :: proc() { q2 := [dynamic]P{}; }
+t121 :: proc() { r2 := Option(P).none; }
+t122 :: proc() { r3 := size_of(P); }
+t123 :: proc() { r4 := P(1); }
+t124 :: proc() { r5 := cast(1); }
+t125 :: proc() { s2: string = T{1}; }
+t126 :: proc() { s3: string = T{a = "s"}; }
+t127 :: proc() { s4 := U(1); }
+t128 :: proc() { s5: string = P.zip; }
+t129 :: proc() { s6: string = U.zip; }
+t130 :: proc() { s7: string = P.a; }
+t131 :: proc() { aa := A.a(1); }
+t132 :: proc() { ab: string = A.a; }
+t133 :: proc() { ac: A = .a("s"); }
+t134 :: proc() { u2: U; u2 == u2; }
+t135 :: proc() { u3: U = {}; }
+t136 :: proc() { u4: Z = {}; }
+t137 :: proc() { u5: R = {}; }
+t138 :: proc() { u6: string = R{u = .a("s")}; }
+main :: proc() { }

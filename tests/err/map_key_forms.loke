@@ -1,0 +1,22 @@
+// Maps whose keys have no hash, said once for each type of key, where something is made with them.
+package main;
+M :: map[f32]int;
+N :: []map[f64]int;
+S :: struct { a: map[[2]f32]int }
+R :: struct { f: f32, g: int }
+U :: union { a: int, b: R }
+g: map[R]int;
+L: map[R]int;
+p :: proc(a: map[U]int, b: map[[]int]string) -> map[[dynamic]int]int { return {}; }
+D :: distinct map[[3]R]int;
+W :: struct { r: Box(int) }
+main :: proc() {
+	x: map[proc()]int = {};
+	y := map[(a: int, b: f32)]int{};
+	z := map[W]int{};
+	q: ^map[map[int]int]int;
+	n := size_of(map[Option(f32)]int);
+	_ = x; _ = y; _ = z;
+	for (i := 0; i < 3; i += 1) { t: [2]map[[2][2]f32]int = {}; _ = t; }
+	v := map[f32]int{};
+}

@@ -29,6 +29,8 @@ Value :: union {
 	integer: number.Integer,
 	float: number.Float,
 	text: string,
+	/// Text that is not UTF-8, as an escape can spell it, with the rune of its number for each byte.
+	bytes: string,
 	type: Type_Id,
 	/// The zero of a type that is made of others, each part of which is zero too.
 	zero,
@@ -50,6 +52,27 @@ Value :: union {
 	located,
 	/// That of a default which this compiler cannot tell.
 	unknown,
+}
+
+impl Value {
+	/// The text of these bytes.
+	of_bytes :: proc(bytes: []u8) -> Value {
+		if (case .some(text) = string.from_utf8(bytes)) { return .text(text); }
+		runes: strings.String_Builder = {};
+		foreach (byte in bytes) { runes.append(rune(byte)); }
+		return .bytes(runes.finish());
+	}
+
+	/// Those bytes, or none of what is no text.
+	to_bytes :: proc(self: ^) -> Option([dynamic]u8) {
+		found: [dynamic]u8 = {};
+		switch (self^) {
+		case .text(known):  found.append(..known.bytes());
+		case .bytes(known): foreach (r in known) { found.append(u8(r)); }
+		case:               return .none;
+		}
+		return .some(move(found));
+	}
 }
 
 /// What tells two declarations of one name in one package apart.
@@ -114,8 +137,8 @@ Meaning :: union {
 	/// `default` is what an argument left out is.
 	parameter: (mode: syntax.Parameter_Mode, type: Type_Id, default: Value_Id),
 	/// One that is `required` has no zero, whatever its type has. One that is not `public` is named only
-	/// in the package that declares it.
-	field: (type: Type_Id, index: u32, required, public: bool),
+	/// in the package that declares it. One that is `synchronized` changes through a `^`.
+	field: (type: Type_Id, index: u32, required, public, synchronized: bool),
 	/// One that `diverges` never returns.
 	procedure: (type: Type_Id, parameters: Range, diverges: bool),
 	/// A procedure group's members.
@@ -211,8 +234,7 @@ Program :: struct {
 	/// The records that borrow nothing by what was known when their fields were settled, but hold
 	/// one whose own were not (see `settle_fields`).
 	waiting:         [dynamic]Type_Id,
-	/// Whether a type is there of which a member was refused.
-	@(private)
+	/// Whether a type is there of which a part was refused.
 	has_broken:      bool,
 	/// The fields of each type of ranges.
 	@(private)

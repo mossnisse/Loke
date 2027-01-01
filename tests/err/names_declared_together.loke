@@ -1,0 +1,17 @@
+package main;
+
+// Names that one declaration at file scope gives are settled together, so none may read another.
+
+a, b := 1, a;
+c, d := d, 2;
+e, f := 1, 2;
+g, h := e, later;
+later := 3;
+i, j, k := 1, 2, 3, i;
+Pair :: struct { x, y: int }
+m, n := Pair{1, n};
+
+main :: proc() {
+	first, second := 1, first;
+	_ = f + g + h + second;
+}

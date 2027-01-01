@@ -149,7 +149,7 @@ impl Emitter {
 			}
 			out.append(" }");
 			return {shape, out.finish()};
-		case .float, .nil, .variant, .procedure:
+		case .float, .bytes, .nil, .variant, .procedure:
 			self.lacks("a constant of this kind");
 			return self.zero(of);
 		case .missing, .zero, .refused, .computed, .computed_apart, .located, .unknown, .type: return self.zero(of);
@@ -164,7 +164,7 @@ impl Emitter {
 		case .aggregate(parts):
 			foreach (part in syntax.part(self.program.value_lists[:], parts)) { if (!self.is_zero_constant(part)) { return false; } }
 			return true;
-		case .float, .variant, .procedure: return false;
+		case .float, .bytes, .variant, .procedure: return false;
 		case .missing, .zero, .nil, .refused, .computed, .computed_apart, .located, .unknown, .type: return true;
 		}
 	}

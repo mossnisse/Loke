@@ -63,7 +63,10 @@ impl Checker {
 		if (lent != program.Type_Id(0) && self.program.lends(self.here.body.node(node).type, element)) { return self.lent(node, element, lent); }
 		switch (self.value_into(node, element, .Pass)) {
 		// Managed or not, a pack copies what it is given.
-		case .ok(made): return self.taken(made, .Variadic);
+		case .ok(made):
+			reported := self.reports.entries.len();
+			kept := self.taken(made, .Variadic);
+			return .err({}) if self.has_reported(reported) else .ok(kept);
 		case .err(refused):
 			given := self.here.body.node(node).type;
 			into := self.program.spread_type(given, element);
@@ -86,7 +89,7 @@ impl Checker {
 	lent :: proc(self: inout, id: program.Node_Id, element, of: program.Type_Id) -> Checked(program.Node_Id) {
 		node := self.materialized(id, of) or_return;
 		known := self.here.body.node(node);
-		if (known.value == program.Value_Id(0) && self.refuse_packed(node, known.span, "lend")) { return .err({}); }
+		if (!self.lends_constant(node) && self.refuse_packed(node, known.span, "lend")) { return .err({}); }
 		return self.here.body.wrap(node, element, .lent(node));
 	}
 
