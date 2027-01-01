@@ -141,7 +141,7 @@ const_element_count :: proc(c: ^Compiler, type: Type_Id, limit: u64) -> u64 {
 	#partial switch info.kind {
 	case .Array, .Simd:
 		// An empty array is one constant whatever its element would take.
-		if info.count > 0 {
+		if info.count > 0 && size_is_finite(c, type_underlying(c, type)) {
 			element := const_element_count(c, info.element, limit)
 			total = info.count > limit / element ? limit + 1 : info.count * element
 		}
@@ -244,6 +244,9 @@ zero_value :: proc(c: ^Compiler, type: Type_Id, answered: ^Type_Walk) -> (Const_
 	case .Array, .Simd:
 		element := Const_Value{}
 		if info.count > 0 {
+			if !size_is_finite(c, under) {
+				return Const_Value{}, false
+			}
 			ok: bool
 			element, ok = zero_value(c, info.element, answered)
 			if !ok {

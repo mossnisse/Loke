@@ -694,6 +694,11 @@ eval_hooks_supported :: proc(ev: ^Evaluator, type: Type_Id, site: Span) -> bool 
 	}
 	#partial switch info.kind {
 	case .Array:
+		// As for a record, below.
+		if !size_is_finite(ev.k.c, type_underlying(ev.k.c, type)) {
+			ev.failed = true
+			return false
+		}
 		return eval_hooks_supported(ev, info.element, site)
 	case .Union:
 		return !info.zero_designated || eval_hooks_supported(ev, info.variants[0], site)

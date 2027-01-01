@@ -366,11 +366,7 @@ has_move_only_part_walk :: proc(c: ^Compiler, info: ^Type_Info, visiting: ^map[T
 // An `Uninit(T)`, or a fixed array of it.
 @(private = "file")
 type_is_uninit_storage :: proc(c: ^Compiler, type: Type_Id) -> bool {
-	info := underlying_info(c, type)
-	for info != nil && info.kind == .Array {
-		info = underlying_info(c, info.element)
-	}
-	return type_info_is_uninit(c, info)
+	return type_info_is_uninit(c, type_of(c, innermost_element(c, type)))
 }
 
 // design.md "Uninitialized capacity": the bits of an `Uninit(T)` are a copy only

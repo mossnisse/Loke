@@ -1,0 +1,21 @@
+package main; import "core:fmt";
+
+// A `distinct` array of itself has no finite size either, and no walk through its
+// layers ends, whatever asks: a field, a key, a zero, a comparison, a constant.
+H :: distinct [2]H;
+Holder :: struct { held: H, keyed: map[H]int }
+NONE :: H{};
+kept := H{};
+
+// Through another type, reported where the first of them is.
+A :: distinct [2]B;
+B :: distinct [3]A;
+
+main :: proc() {
+	h: H = {};
+	other := h;
+	fmt.println(h == other, h);
+	static_one: static A = {};
+	list: [dynamic]B = {};
+	_ = list;
+}

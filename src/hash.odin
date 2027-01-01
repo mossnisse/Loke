@@ -49,7 +49,7 @@ type_is_hashable_walk :: proc(c: ^Compiler, id: Type_Id, seen: ^Type_Walk) -> bo
 	     .String, .String_View:
 		return true
 	case .Array:
-		return type_is_hashable_walk(c, info.element, seen)
+		return !type_walk_enter(seen, under, info) || type_is_hashable_walk(c, info.element, seen)
 	case .Struct, .Union:
 		// Packed fields are read in place.
 		if info.packed || type_is_capture_record(c, under) {
@@ -128,17 +128,7 @@ part_hash_member :: proc(c: ^Compiler, part: Type_Id) -> (Symbol_Id, Type_Id) {
 // A float, or a fixed array of them, as `type_is_hashable` excludes.
 @(private = "file")
 type_holds_float :: proc(c: ^Compiler, id: Type_Id) -> bool {
-	info := underlying_info(c, id)
-	if info == nil {
-		return false
-	}
-	#partial switch info.kind {
-	case .Float:
-		return true
-	case .Array:
-		return type_holds_float(c, info.element)
-	}
-	return false
+	return type_kind(c, innermost_element(c, id)) == .Float
 }
 
 // The first field or variant that keeps a record or union from hashing

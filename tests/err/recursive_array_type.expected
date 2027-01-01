@@ -1,0 +1,6 @@
+L0364
+@5:1
+`H` contains itself by value: H -> [2]H -> H
+L0364
+@11:1
+`A` contains itself by value: A -> [2]B -> B -> [3]A -> A

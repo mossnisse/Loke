@@ -49,21 +49,10 @@ type_is_descriptor :: proc(c: ^Compiler, id: Type_Id) -> bool {
 	return info != nil && info.descriptor
 }
 
-// What a type holds under its `distinct` names and fixed-array layers, which is
-// what makes it compile-time only or a reflection value.
-@(private = "file")
-reflection_element :: proc(c: ^Compiler, id: Type_Id) -> Type_Id {
-	under := type_underlying(c, id)
-	for info := type_of(c, under); info != nil && info.kind == .Array; info = type_of(c, under) {
-		under = type_underlying(c, info.element)
-	}
-	return under
-}
-
 // design.md: a `type` value and a reflection descriptor exist only during
 // compilation, so neither may be the type of runtime storage.
 type_is_compile_time_only :: proc(c: ^Compiler, id: Type_Id) -> bool {
-	element := reflection_element(c, id)
+	element := innermost_element(c, id)
 	return element == TYPE_TYPE || type_is_descriptor(c, element)
 }
 
@@ -71,7 +60,7 @@ type_is_compile_time_only :: proc(c: ^Compiler, id: Type_Id) -> bool {
 // iteration view over one is compile-time-only too, but is never folded; static
 // `foreach` peels it instead.
 type_is_reflection_value :: proc(c: ^Compiler, id: Type_Id) -> bool {
-	element := reflection_element(c, id)
+	element := innermost_element(c, id)
 	return element == TYPE_TYPE ||
 		element != INVALID_TYPE && (element == c.meta_field_type || element == c.meta_enum_value_type || element == c.meta_variant_type)
 }

@@ -230,7 +230,7 @@ src/thread_summaries.odin - borrow check
 src/transfer_facts.odin - ownership check borrow
 src/tree.odin - tools
 src/typeid.odin - check emission tools
-src/types.odin 1d9fe01854780c99 check syntax ownership emission borrow tools
+src/types.odin a3e7bfbd32c36426 check syntax ownership emission borrow tools
 src/union.odin - check ownership emission borrow
 src/universe.odin - check emission tools
 src/variadic_lend.odin - borrow check emission

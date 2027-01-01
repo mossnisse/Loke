@@ -48,6 +48,20 @@ type_underlying :: proc(c: ^Compiler, id: Type_Id) -> Type_Id {
 	return current
 }
 
+// What a type holds under its `distinct` names and fixed-array layers. Bounded as
+// `type_underlying` is, since `H :: distinct [2]H` holds itself.
+innermost_element :: proc(c: ^Compiler, id: Type_Id) -> Type_Id {
+	under := type_underlying(c, id)
+	for _ in 0 ..< len(c.types) + 1 {
+		info := type_of(c, under)
+		if info == nil || info.kind != .Array {
+			break
+		}
+		under = type_underlying(c, info.element)
+	}
+	return under
+}
+
 // `type` and then each type its `distinct` layers wrap, nearest first, ending
 // with the one that is not `distinct`: where a comparison or hash is looked up,
 // as the nearest declaration applies (design.md "Distinct types"). Bounded as
@@ -321,7 +335,8 @@ type_may_hold_address_walk :: proc(c: ^Compiler, id: Type_Id, seen: ^Type_Walk) 
 }
 
 // The types a walk over a type's components has entered: the nominal ones, since
-// a recursive type can only refer back to itself through one, and the structural
+// a recursive type can only refer back to itself through one, the arrays, which a
+// walk beneath `distinct` layers sees in place of those, and the structural
 // ones with several components, since a chain of aliases naming the previous one
 // twice would otherwise take a walk exponential time. A type met again answers
 // the walk's neutral value: its own declaration is checked once, and a walk stops
@@ -333,7 +348,7 @@ Type_Walk :: map[Type_Id]struct{}
 // Whether `id` is new to the walk, recording it when the walk has to.
 type_walk_enter :: proc(seen: ^Type_Walk, id: Type_Id, info: ^Type_Info) -> bool {
 	#partial switch info.kind {
-	case .Struct, .Union, .Distinct, .Map, .Proc, .Dyn:
+	case .Struct, .Union, .Distinct, .Array, .Map, .Proc, .Dyn:
 		if id in seen {
 			return false
 		}

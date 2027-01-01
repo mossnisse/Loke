@@ -2337,6 +2337,8 @@ checklist.
   were below the first `_ ::` of any package.
 - A `when` condition that has `true`, `false`, or `nil` no longer waits for a branch that declares that
   name, which is an error of its own, `L0700`. `when (true) { true :: 1; }` was `L0389`.
+- A `distinct` array of itself, as `H :: distinct [2]H;`, is reported as the type without a size that it is,
+  `L0364`. A field, a key, a literal, or a comparison of it made the compiler hang or overflow its stack.
 
 ## [0.11.0] - 2026-12-06
 
