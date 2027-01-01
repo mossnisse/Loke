@@ -16,7 +16,8 @@ Candidate :: struct {
 	ranks:     [dynamic]int,
 	/// How many arguments it takes over, how many parameters are left to their defaults, and whether it
 	/// takes any number of arguments.
-	consumed, omitted: int,
+	/// Of a pack, how many it lends.
+	consumed, omitted, lent: int,
 	variadic:  bool,
 	/// Why it does not take the arguments, or none.
 	misfit:    Option(Misfit),
@@ -30,6 +31,8 @@ Misfit :: union {
 	arity: int,
 	argument: (index: int, wanted: program.Type_Id, mode: syntax.Parameter_Mode),
 	name: (name: program.Name_Id, twice: bool),
+	/// A C-variadic one, which does not take the argument for the reason `why`.
+	open: (index: int, why: string),
 	/// A generic one that its parameters' types say no more of.
 	generic,
 }
@@ -66,6 +69,11 @@ impl Checker {
 			expected := program.Type_Id(0);
 			if (self.waits_for_type(argument.value)) {
 				expected = self.agreed_type(members, written[:], argument.name, MANY if spread else at) or_return;
+				if (expected == program.Type_Id(0) && self.wants_refused(members, argument.name, MANY if spread else at)) {
+					if (members.count > 1) { return .err(self.lacks(argument.span, "an argument for what has an error in its declaration among several")); }
+					refused = true;
+					continue;
+				}
 				if (expected == program.Type_Id(0) && self.any_generic(members)) { return .err(self.lacks(argument.span, "an argument without a type for a generic procedure")); }
 			}
 			switch (self.expression(argument.value, expected, .Place if argument.mode == .Inout else .Value)) {
@@ -82,6 +90,16 @@ impl Checker {
 	@(private)
 	any_generic :: proc(self: ^, members: syntax.Range) -> bool {
 		foreach (member in syntax.part(self.program.symbol_lists[:], members)) { if (self.program.symbol(member).meaning == .template) { return true; } }
+		return false;
+	}
+
+	// Whether the type of the parameter for an argument was refused in one of the members.
+	@(private)
+	wants_refused :: proc(self: ^, members: syntax.Range, name: program.Name_Id, position: int) -> bool {
+		foreach (member in syntax.part(self.program.symbol_lists[:], members)) {
+			known := self.program.symbol(member).meaning.as(.procedure) or_else continue;
+			if (self.type_wanted(known.type, known.parameters, name, position) == .some(program.Type_Id(0))) { return true; }
+		}
 		return false;
 	}
 
@@ -114,7 +132,9 @@ impl Checker {
 		slot := position if name == program.Name_Id(0) else self.slot_named(parameters, name) or_return;
 		last := types.len() - 1;
 		if (last >= 0 && types[last].mode == .Variadic && slot > last) { slot = last; }
-		return .some(types[slot].type) if slot < types.len() else .none;
+		if (slot >= types.len()) { return .none; }
+		lent := self.program.lent_as(types[slot].type) if types[slot].mode == .Variadic else program.Type_Id(0);
+		return .some(types[slot].type if lent == program.Type_Id(0) else lent);
 	}
 
 	// Whether a procedure takes as many arguments as are `written`, and their names.
@@ -183,7 +203,7 @@ impl Checker {
 			made := self.fitted(procedure.type, procedure.parameters, written) or_return;
 			made.procedure = member;
 			return made;
-		case: return .err(self.lacks(span, "a member of a group that is no procedure"));
+		case: return .err(self.lacks(span, "a procedure with an error in its declaration among several"));
 		}
 	}
 
@@ -210,7 +230,9 @@ impl Checker {
 				in_pack = true;
 				slot = pack;
 			} else if (signature.c_variadic && slot >= count) {
-				return .err(self.lacks(argument.span, "a C-variadic procedure among several"));
+				if (case .some(why) = self.unfit_openly(argument) or_return) { return made.fails(.open({index, why})); }
+				made.ranks.append(BUILT_IN);
+				continue;
 			} else if (slot >= count) {
 				return made.fails(.arity(count));
 			}
@@ -218,10 +240,18 @@ impl Checker {
 			wanted := self.program.parameters_of(held)[slot];
 			if (slot == pack) {
 				if (argument.name != program.Name_Id(0)) { return made.fails(.text("a variadic argument cannot be named")); }
-				wanted = {type = self.program.shaped(.slice({false, wanted.type})) if argument.mode == .Spread else wanted.type};
-				switch (self.program.type(wanted.type)) {
-				case .dyn, .pointer: return .err(self.lacks(argument.span, "a pack of views among several procedures"));
-				case:
+				element := wanted.type;
+				if (self.program.type(element).as(.dyn) != .none) { return .err(self.lacks(argument.span, "a pack of views among several procedures")); }
+				wanted = {type = self.program.shaped(.slice({false, element})) if argument.mode == .Spread else element};
+				given := self.here.body.node(argument.node).type;
+				if (argument.mode != .Inout && self.program.lends(given, element, argument.mode == .Spread)) {
+					// A constant is as good as it is for what it is lent as, and so is a slice.
+					into := self.program.spread_type(given, element) if argument.mode == .Spread else self.program.lent_as(element);
+					rank := ADJUST;
+					if (argument.mode == .Spread || self.program.is_unfixed(given)) { rank = self.rank(argument, {type = into}) or_return or_else return made.fails(.argument({index, wanted.type, .Value})); }
+					made.ranks.append(rank);
+					made.lent += 1;
+					continue;
 				}
 			} else if (argument.mode == .Spread) {
 				return made.fails(.text("`..` spreads into a variadic parameter"));
@@ -284,7 +314,7 @@ impl Checker {
 		foreach (argument in written) { if (self.program.is_broken(self.here.body.node(argument.node).type)) { return {}; } }
 		foreach (one in all) {
 			misfit := one.misfit.clone() or_else continue;
-			if (case .argument(_, wanted, _) = misfit) { if (self.program.is_broken(wanted)) { return {}; } }
+			if (case .argument(_, wanted, _) = misfit) { if (wanted == program.Type_Id(0) || self.program.is_broken(wanted)) { return {}; } }
 		}
 		foreach (one in all) { if (one.misfit == .some(.generic)) { return self.lacks(span, "why a generic procedure does not take the arguments"); } }
 		refused := self.refuse(span, "L0392", source.say(described, " does not take these arguments") if all.len() == 1 else source.say("no overload of ", described, " applies to these arguments"));
@@ -308,6 +338,7 @@ impl Checker {
 			text := self.program.names.text(name);
 			return source.say("`", text, "` is given twice") if twice else source.say("it has no parameter named `", text, "`");
 		case .argument(index, wanted, mode): return self.argument_text(written[index].clone(), index - first + 1, wanted, mode);
+		case .open(index, why): return source.say("argument ", index - first + 1, ": ", why);
 		case .generic: return "";
 		}
 	}
@@ -352,6 +383,7 @@ impl Candidate {
 		if (wins) { return true; }
 		if (self.consumed != other.consumed) { return self.consumed > other.consumed; }
 		if (self.variadic != other.variadic) { return other.variadic; }
+		if (self.lent != other.lent) { return self.lent < other.lent; }
 		if (self.omitted != other.omitted) { return self.omitted < other.omitted; }
 		return self.arguments.len() == 0 && other.arguments.len() > 0;
 	}

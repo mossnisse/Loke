@@ -42,7 +42,7 @@ impl Checker {
 			discarded := self.add({span = self.tree().expr_span(target), syntax = target}, held, .discard);
 			return .ok({discarded, given});
 		}
-		if (self.is_discard(target)) { return .err(self.joined_operand(op, program.VOID, value, sign_at(span, at, op)).as(.err) or_else {}); }
+		if (self.is_discard(target)) { return .err(self.joined_operand(op, program.VOID, value, sign_at(span, at, op), false).as(.err) or_else {}); }
 		found := self.destination(target, .Insert if op == .Assign else .Place);
 		// The value may have errors of its own.
 		if (case .err = found) { _ = self.expression(value); }
@@ -53,7 +53,10 @@ impl Checker {
 			self.note_owed(program.Symbol_Id(0), given);
 			return .ok({place, given});
 		}
-		operand := self.compound_operand(op, held, value, sign_at(span, at, op)) or_return;
+		written := program.Symbol_Id(0);
+		if (case .symbol(name) = self.here.body.node(place).form) { written = name; }
+		keeps := self.program.symbol(written).meaning.as(.variable) != .none && self.program.is_owned(written);
+		operand := self.compound_operand(op, held, value, sign_at(span, at, op), keeps) or_return;
 		return .ok({place, operand});
 	}
 
@@ -121,10 +124,11 @@ impl Checker {
 		}
 	}
 
-	// What `op`, such as `+=` at `sign`, takes on its right for a place of type `held`.
-	compound_operand :: proc(self: inout, op: syntax.Kind, held: program.Type_Id, value: syntax.Expr_Id, sign: source.Span) -> Checked(program.Node_Id) {
+	// What `op`, such as `+=` at `sign`, takes on its right for a place of type `held`, which `keeps` what it
+	// views alive where it is all of a local variable.
+	compound_operand :: proc(self: inout, op: syntax.Kind, held: program.Type_Id, value: syntax.Expr_Id, sign: source.Span, keeps: bool) -> Checked(program.Node_Id) {
 		plain := syntax.plain_operator(op);
-		if (self.program.is_text(held) || !self.program.is_builtin(held) || !self.program.operates(plain, held)) { return self.joined_operand(op, held, value, sign); }
+		if (self.program.is_text(held) || !self.program.is_builtin(held) || !self.program.operates(plain, held)) { return self.joined_operand(op, held, value, sign, keeps); }
 		if (self.is_lanes(held)) { return self.vector_operand(op, held, value, sign); }
 		if (plain == .Shl || plain == .Shr) {
 			count := self.expression(value) or_return;
@@ -139,13 +143,13 @@ impl Checker {
 	// The same where the language does not calculate in the place. Text and more of it is new text, which
 	// replaces what is there.
 	@(private)
-	joined_operand :: proc(self: inout, op: syntax.Kind, held: program.Type_Id, value: syntax.Expr_Id, sign: source.Span) -> Checked(program.Node_Id) {
+	joined_operand :: proc(self: inout, op: syntax.Kind, held: program.Type_Id, value: syntax.Expr_Id, sign: source.Span, keeps: bool) -> Checked(program.Node_Id) {
 		node := self.expression(value) or_return;
 		if (self.is_typeless(node)) { return .err({}); }
 		given, plain := self.here.body.node(node).type, syntax.plain_operator(op);
 		is_text := plain == .Plus && self.program.is_text(held) && self.program.underlying(held) != program.CSTRING_VIEW;
 		if (is_text && self.is_defined(plain, held, given)) {
-			if (held != program.STRING_VIEW) { return self.materialized(node, program.STRING_VIEW) if self.program.is_unfixed(given) else .ok(node); }
+			if (held != program.STRING_VIEW || keeps) { return self.materialized(node, program.STRING_VIEW) if self.program.is_unfixed(given) else .ok(node); }
 			_ = self.refuse(sign, "L0417", source.say("`+` produces `string`, which a compound assignment cannot borrow as `", self.program.type_name(held), "`"));
 			self.reports.note({}, "only a whole local variable keeps the result it views alive");
 			return .err({});

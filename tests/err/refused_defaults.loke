@@ -1,0 +1,20 @@
+// A default with an error may be left out all the same, and the body is checked.
+package main;
+f :: proc(a: int = "s", b: string = "t") { c: int = b; }
+i :: proc(b: string, a: int = nope, c: string = 1) { d: int = b; }
+S :: struct { x: nope }
+j :: proc(b: string, a: S = {}) { d: int = b; }
+t1 :: proc() { f(); }
+t2 :: proc() { f(1); }
+t3 :: proc() { f(b = "s"); }
+t4 :: proc() { f("x"); }
+t10 :: proc() { i("s"); }
+t11 :: proc() { i(1); }
+t12 :: proc() { i(1, c = 1); }
+t13 :: proc() { i("s", "s", "s"); }
+t14 :: proc() { j("s"); }
+t15 :: proc() { j(1); }
+t16 :: proc() { x := i; x("s", 1, "s"); i(); i("s", 1, "s", 3); }
+both :: proc{f, i};
+t17 :: proc() { both(); both("s"); both(1); }
+main :: proc() { }

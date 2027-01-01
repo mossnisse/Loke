@@ -1,0 +1,22 @@
+// Text is added to a view in place where that is all of a local variable alone (design.md "Compound binary operator and assign").
+package main;
+S :: struct { v: string_view }
+g: string_view = "a";
+f :: proc(q: string_view, r: inout string_view) {
+	s: S = {"a"};
+	s.v += "b";
+	g += "c";
+	t: static string_view = "";
+	t += "s";
+	q += "s";
+	r += "s";
+	u := [2]string_view{"", ""};
+	u[0] += "s";
+	w: string_view = "";
+	(w) += "s";
+	w += w;
+	w += 'a';
+	w += 1;
+	w -= "a";
+}
+main :: proc() { }

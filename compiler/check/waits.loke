@@ -39,7 +39,7 @@ Bound :: struct { name: program.Name_Id, operand: Option(Told) }
 Written_Type :: struct { id: syntax.Expr_Id, home: program.Package_Id, tree: u32 }
 
 @(private)
-Walk :: struct {
+Search :: struct {
 	checker: ^mut Checker,
 	pending: ^Pending,
 	/// The package of the condition, which cannot see what those that import it declare.
@@ -57,7 +57,7 @@ Walk :: struct {
 	visible: int,
 }
 
-impl Walk {
+impl Search {
 	@(private)
 	here :: proc(self: ^) -> ^syntax.Tree { return &self.checker.trees[int(self.tree)]; }
 

@@ -70,6 +70,7 @@ impl Program {
 
 	/// Whether a value of `id` is a type, or has one in it.
 	holds_type :: proc(self: ^, id: Type_Id) -> bool {
+		if (self.is_endless(id)) { return false; }
 		if (case .array(of, _) = self.type(id)) { return self.holds_type(of); }
 		foreach (held in self.parts(id)) { if (self.holds_type(held)) { return true; } }
 		return self.is_class(id, .Type);
@@ -112,6 +113,31 @@ impl Program {
 			}
 		}
 		return self.weakens(from, to) || self.widens(from, to) || self.views_as(from, to);
+	}
+
+	/// The `T` that a pack of `element`s lends values as, where that is a `^T`, or zero (design.md "Variadic
+	/// parameters").
+	lent_as :: proc(self: ^, element: Type_Id) -> Type_Id {
+		pointer := self.type(self.underlying(element)).as(.pointer) or_else return Type_Id(0);
+		return Type_Id(0) if pointer.mutable else pointer.to;
+	}
+
+	/// Whether a pack of `element`s lends a value `of` this type, or each element of one that is spread.
+	lends :: proc(self: inout, of, element: Type_Id, is_spread := false) -> bool {
+		lent := self.lent_as(element);
+		if (lent == Type_Id(0) || of == Type_Id(0)) { return false; }
+		if (is_spread) { return self.spread_type(of, element) != self.shaped(.slice({false, element})); }
+		if (self.takes(element, of)) { return false; }
+		return of == lent || self.is_unfixed(of) && !self.is_class(of, .Nil) && self.takes(lent, of);
+	}
+
+	/// The slice that what is spread into a pack of `element`s is taken as, where it is `of` this type.
+	spread_type :: proc(self: inout, of, element: Type_Id) -> Type_Id {
+		held := self.shaped(.slice({false, element}));
+		lent := self.lent_as(element);
+		if (lent == Type_Id(0) || of == Type_Id(0) || self.takes(held, of)) { return held; }
+		lending := self.shaped(.slice({false, lent}));
+		return lending if self.takes(lending, of) else held;
 	}
 
 	@(private)
@@ -347,7 +373,7 @@ impl Program {
 		case .array(of, _):    return self.is_comparable(of);
 		case .struct(known):   return known.comparable;
 		case .union(known):    return known.comparable;
-		case .distinct(known): return self.is_comparable(known.element);
+		case .distinct(known): return known.endless || self.is_comparable(known.element);
 		case:                  return false;
 		}
 	}
@@ -359,7 +385,7 @@ impl Program {
 		case .struct(known):   return known.operated;
 		case .union(known):    return known.operated;
 		case .enum(known):     return known.traits.operated;
-		case .distinct(known): return known.traits.operated || self.is_operated(known.element);
+		case .distinct(known): return known.traits.operated || !known.endless && self.is_operated(known.element);
 		case:                  return false;
 		}
 	}
@@ -373,6 +399,7 @@ impl Program {
 	/// Whether `<` is for the type `id` as it is for `==`: an anonymous record is ordered where each
 	/// of its fields is.
 	is_ordered :: proc(self: ^, id: Type_Id) -> bool {
+		if (self.is_endless(id)) { return false; }
 		own := self.underlying(id);
 		switch (self.type(own)) {
 		case .basic(basic):
@@ -405,6 +432,7 @@ impl Program {
 		if (id in seen) { return false; }
 		seen[id] = true;
 		if (id == Type_Id(0)) { return true; }
+		if ((self.type(id).as(.procedure) or_else {}).refused) { return true; }
 		foreach (held in self.named_in(id)) { if (self.leads_to_broken(held, inout seen)) { return true; } }
 		return false;
 	}

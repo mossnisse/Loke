@@ -10,7 +10,7 @@ import "../syntax";
 // branch may declare that (design.md "Operator lookup and overload resolution"). What one that is found
 // reads is not looked at, as this compiler runs none at compile time.
 
-impl Walk {
+impl Search {
 	// Each of `symbols` is the operator, or may stand in for it.
 	@(private)
 	operation :: proc(self: inout, symbols: []syntax.Kind, operands: []syntax.Expr_Id) -> Status(Wait) {

@@ -1,0 +1,149 @@
+@(public)
+package check;
+
+import "../program";
+import "../syntax";
+import "core:slice";
+
+// What an argument is that a call leaves out (design.md "Default values").
+
+/// A default whose type is written, which is checked once the signature is known. It is of the `count`
+/// parameters from the one at `from` on, among those with symbols.
+@(private)
+Default :: struct { parameter: syntax.Parameter, type: program.Type_Id, from, count: int }
+
+impl Checker {
+	// The type and the value of a default that gives its parameter the type, which is zero where it is refused.
+	inferred_default :: proc(self: inout, id: program.Symbol_Id, parameter: ^syntax.Parameter) -> Checked((type: program.Type_Id, value: program.Value_Id)) {
+		// What the parameters before have there is no part of anything.
+		self.here.body = program.new_body(id, parameter.span);
+		unit := self.begin_unit();
+		self.here.in_default = true;
+		made := self.expression(parameter.default);
+		if (case .ok(node) = made) { made = self.fixed(node); }
+		self.here.in_default = false;
+		if (self.demands.len() > 0) {
+			// The trial is made again once that is there.
+			_ = self.end_unit(unit);
+			return .err({});
+		}
+		node := made or_else program.Node_Id(0);
+		held := self.here.body.node(node).type;
+		lacked := self.end_unit(unit);
+		if (lacked != program.Name_Id(0)) { return .err(self.depends(lacked)); }
+		if (held == program.Type_Id(0)) { return .ok({held, program.Value_Id(0)}); }
+		value := self.default_value(id, parameter, node);
+		return .ok({held, value});
+	}
+
+	// Settles the defaults of `id` whose types are written, each with the parameters before it in reach.
+	// Those are after the `first` locals here.
+	settle_defaults :: proc(self: inout, id: program.Symbol_Id, taken: ^Taken, first: int) {
+		all := exchange(inout self.here.locals, {});
+		foreach (one in taken.defaults) {
+			program.cut(inout self.here.locals, 0);
+			self.here.locals.append(..all[:first + one.from]);
+			names := taken.symbols[one.from:one.from + one.count];
+			self.defaulting.append(..names);
+			value := self.checked_default(id, one.clone());
+			program.cut(inout self.defaulting, self.defaulting.len() - names.len());
+			if (value == program.Value_Id(0)) { continue; }
+			foreach (name in names) {
+				bound := self.program.symbol(name).meaning.as(.parameter) or_else continue;
+				self.program.symbols[int(name)].meaning = .parameter({bound.mode, bound.type, value});
+			}
+		}
+		self.here.locals = move(all);
+	}
+
+	// What the default `one` of `id` is, or zero where that is as was expected.
+	@(private)
+	checked_default :: proc(self: inout, id: program.Symbol_Id, one: Default) -> program.Value_Id {
+		self.here.body = program.new_body(id, one.parameter.span);
+		unit := self.begin_unit();
+		self.here.in_default = true;
+		made := self.expression(one.parameter.default, one.type);
+		if (case .ok(node) = made) { if (one.type != program.Type_Id(0)) { made = self.value_into(node, one.type, .Pass); } }
+		self.here.in_default = false;
+		self.note_omitted();
+		value := program.Value_Id(0);
+		if (case .ok(node) = made) { value = self.default_value(id, &one.parameter, node); }
+		if (self.applied.find(id) != .none) { self.only_plain_errors(unit); }
+		lacked := self.end_unit(unit);
+		if (lacked == program.Name_Id(0)) { return value; }
+		// The type says all there is to say of the procedure.
+		self.leave_package(lacked);
+		return self.program.add_value(.unknown);
+	}
+
+	// Notes which defaults the one that is being checked evaluates.
+	@(private)
+	note_omitted :: proc(self: inout) {
+		omitted: [dynamic]program.Symbol_Id = {};
+		foreach (node in self.here.body.nodes) { if (case .omitted(parameter) = node.form) { omitted.append(parameter); } }
+		if (omitted.len() == 0) { return; }
+		self.reaching[self.defaulting[self.defaulting.len() - 1]] = move(omitted);
+	}
+
+	// Whether the default of `parameter` evaluates one that is being checked, so that a call in that one
+	// would never end.
+	never_settles :: proc(self: ^, parameter: program.Symbol_Id) -> bool {
+		waiting := [dynamic]program.Symbol_Id{parameter};
+		for (at := 0; at < waiting.len() && self.defaulting.len() > 0; at += 1) {
+			if (slice.contains(self.defaulting[:], waiting[at])) { return true; }
+			if (case .some(omitted) = self.reaching.find(waiting[at])) {
+				foreach (one in omitted^) { if (!slice.contains(waiting[:], one)) { waiting.append(one); } }
+			}
+		}
+		return false;
+	}
+
+	// What the default of `parameter` is for a call that is checked before it, which nothing runs yet.
+	default_expected :: proc(self: inout, parameter: ^syntax.Parameter) -> program.Value_Id {
+		if (self.names_any(parameter.default, "caller_location")) { return self.program.add_value(.unknown); }
+		return self.program.add_value(.computed_apart(0) if self.is_apart(parameter) else .computed(0));
+	}
+
+	// What the default `id` of a parameter of `procedure` is for a call.
+	@(private)
+	default_value :: proc(self: inout, procedure: program.Symbol_Id, parameter: ^syntax.Parameter, id: program.Node_Id) -> program.Value_Id {
+		node := self.here.body.node(id);
+		if (self.names_any(parameter.default, "caller_location")) {
+			if (case .builtin(called) = node.form) { if (called.which == .Caller_Location) { return self.program.add_value(.located); } }
+			// What is folded from that may be wrong for one call and not for another.
+			return self.program.add_value(.unknown);
+		}
+		apart := self.is_apart(parameter);
+		if (!apart && node.value != program.Value_Id(0)) { return node.value; }
+		self.here.body.value = id;
+		self.program.defaults.append(exchange(inout self.here.body, program.new_body(procedure, parameter.span)));
+		index := u32(self.program.defaults.len() - 1);
+		return self.program.add_value(.computed_apart(index) if apart else .computed(index));
+	}
+
+	// Whether `lokec` makes the default again for each call, which it does where that has the name of a
+	// parameter in it.
+	@(private)
+	is_apart :: proc(self: ^, parameter: ^syntax.Parameter) -> bool {
+		foreach (name in syntax.part(self.tree().parameter_names[:], parameter.names)) {
+			if (self.names_any(parameter.default, self.text(name.span))) { return true; }
+		}
+		foreach (local in self.here.locals) {
+			if (self.program.symbol(local.symbol).meaning.as(.parameter) != .none && self.names_any(parameter.default, self.program.names.text(local.name))) { return true; }
+		}
+		return false;
+	}
+
+	// Whether `name` is a name anywhere in the expression `id`, whose parts come before it in the tree.
+	@(private)
+	names_any :: proc(self: ^, id: syntax.Expr_Id, name: string_view) -> bool {
+		tree := self.tree();
+		whole := tree.expr_span(id);
+		for (at := int(id); at > 0; at -= 1) {
+			span := tree.expr_span(syntax.Expr_Id(u32(at)));
+			if (span.lo < whole.lo) { return false; }
+			if (tree.expr(syntax.Expr_Id(u32(at))).as(.name) != .none && self.text(span) == name) { return true; }
+		}
+		return false;
+	}
+}

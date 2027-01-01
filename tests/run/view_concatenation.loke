@@ -1,0 +1,21 @@
+package main;
+
+import "core:fmt";
+
+// design.md "Compound binary operator and assign": text added to a view that is all of a local variable is
+// kept as long as that is.
+
+join :: proc(p: string_view) -> int {
+	s := p;
+	s += p;
+	s += "c" if p == s else string_view("d");
+	s = s + p;
+	s += s;
+	return s.len();
+}
+K :: join("ab");
+
+main :: proc() {
+	A: [K]int = {};
+	fmt.println(join("ab"), K, A.len());
+}

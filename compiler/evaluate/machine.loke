@@ -283,20 +283,23 @@ impl Machine {
 		node := self.node(id);
 		if (case .pack(values) = node.form) {
 			foreach (value in self.nodes(values)) {
-				if (case .spread(of) = self.node(value).form) { self.spread(of, inout all) or_return; continue; }
+				if (case .spread(of) = self.node(value).form) { self.spread(of, node.type, inout all) or_return; continue; }
 				element := self.owned(value) or_return;
 				all.append(element);
 			}
-		} else { self.spread(id, inout all) or_return; }
+		} else { self.spread(id, node.type, inout all) or_return; }
 		made := self.storage.reserve(all.len()) or_return;
 		foreach (element, at in all.indexed()) { self.storage.put(made.at(at), element); }
 		return .ok(made);
 	}
 
 	@(private)
-	spread :: proc(self: inout, id: program.Node_Id, all: inout [dynamic]Held) -> Status(Stopped) {
+	spread :: proc(self: inout, id: program.Node_Id, pack: program.Type_Id, all: inout [dynamic]Held) -> Status(Stopped) {
 		row := (self.value(id) or_return).row();
+		// One of pointers lends each element where that is.
+		lends := self.node(id).type != pack;
 		foreach (at in 0 ..< row.len()) {
+			if (lends) { all.append({self.known().part_type(pack, 0), .pointer(row.at(at))}); continue; }
 			element := self.storage.copied(self.storage.at(row.at(at))) or_return;
 			all.append(element);
 		}
@@ -324,9 +327,16 @@ impl Machine {
 		case .omitted(parameter):
 			value := self.default(node, parameter, called, before) or_return;
 			return self.held(value);
-		case .borrow(lent): if (lent.mutable || self.is_stored(lent.of)) { return self.place(lent.of); }
+		case .borrow(borrowed): return self.place(borrowed.of) if borrowed.mutable else self.lent_place(borrowed.of);
 		case:
 		}
+		value := self.owned(id) or_return;
+		return self.held(value);
+	}
+
+	// Where `id` is, or a temporary that has its value.
+	lent_place :: proc(self: inout, id: program.Node_Id) -> Run(Cell) {
+		if (self.is_stored(id)) { return self.place(id); }
 		value := self.owned(id) or_return;
 		return self.held(value);
 	}
@@ -344,6 +354,7 @@ impl Machine {
 			case .computed_apart(index): frame.body = int(index);
 			case: return .err(self.lacks(node.span, "a default that is not known"));
 			}
+			if (frame.body == 0) { return .err(self.lacks(node.span, "a default that is not known")); }
 			frame.defaults = true;
 		}
 		self.frames.append(frame);

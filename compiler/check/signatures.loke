@@ -9,9 +9,9 @@ import "core:strings";
 // What a procedure takes and returns (design.md "Procedure type"), of a declaration, of an instance
 // of a generic one, and of a type that is written.
 
-/// The parameters of a signature so far.
+/// The parameters of a signature so far, and whether a type in it is `refused`, which is zero there.
 @(private)
-Taken :: struct { symbols: [dynamic]program.Symbol_Id, types: [dynamic]program.Parameter_Type, repeats: bool }
+Taken :: struct { symbols: [dynamic]program.Symbol_Id, types: [dynamic]program.Parameter_Type, defaults: [dynamic]Default, refused: bool }
 
 impl Checker {
 	settle_procedure :: proc(self: inout, id: program.Symbol_Id, literal: syntax.Procedure) -> Status(Refused) {
@@ -28,25 +28,32 @@ impl Checker {
 			_ = self.refuse(self.tree().expr_span(condition), "L0433", "a `where` clause needs a generic parameter in scope; use `if` or `assert` for a runtime precondition");
 		}
 		if (is_foreign && !bodiless || literal.conditions.count > 0) { self.bodies[id] = .skipped; }
-		known := self.signature(id, literal) or_return;
+		reported := self.reports.entries.len();
+		first, taken := self.here.locals.len(), Taken{};
+		found := self.signature(id, literal, inout taken);
+		known := found or_else {type = program.Type_Id(0), parameters = {}};
+		if (known.type == program.Type_Id(0) || taken.refused && self.lacking != program.Name_Id(0)) {
+			if (self.lacking == program.Name_Id(0)) { self.program.settle(id, .refused); }
+			self.settle_defaults(id, &taken, first);
+			return .err({});
+		}
 		signature := self.tree().expr(literal.signature).as(.signature) or_else return .err({});
 		diverges := signature.result != 0 && self.tree().results[int(signature.result)].form == .Diverges;
 		self.program.settle(id, .procedure({known.type, known.parameters, diverges}));
-		misnamed := signature.convention.is_some() && (self.program.type(known.type).as(.procedure) or_else {}).convention == program.Name_Id(0);
-		if (misnamed || self.program.is_broken(known.type)) { self.bodies[id] = .skipped; }
+		// With an error in it a call is still checked, and the body is not.
+		if (self.has_reported(reported) || taken.refused || self.program.is_broken(known.type)) { self.bodies[id] = .skipped; }
+		self.settle_defaults(id, &taken, first);
 		return;
 	}
 
 	// The type and the parameters of the procedure `id`, or of an instance of it with what its `$`
 	// names stand for in reach.
-	signature :: proc(self: inout, id: program.Symbol_Id, literal: syntax.Procedure) -> Checked((type: program.Type_Id, parameters: program.Range)) {
+	signature :: proc(self: inout, id: program.Symbol_Id, literal: syntax.Procedure, taken: inout Taken) -> Checked((type: program.Type_Id, parameters: program.Range)) {
 		signature := self.tree().expr(literal.signature).as(.signature) or_else return .err({});
 		// The lengths in its types are of nodes.
 		self.here.body = program.new_body(id, self.tree().expr_span(literal.signature));
-		refused := false;
 		outer := self.here.locals.len();
-		known := self.signature_start(&signature, self.here.convention, self.literal_span(id), inout refused);
-		taken := Taken{};
+		known := self.signature_start(&signature, self.here.convention, self.literal_span(id), inout taken.refused);
 		is_foreign := self.here.convention != program.Name_Id(0);
 		foreach (at in 0 ..< int(signature.parameters.count)) {
 			parameter := syntax.part(self.tree().parameters[:], signature.parameters)[at];
@@ -75,15 +82,29 @@ impl Checker {
 				program.cut(inout self.here.locals, outer);
 				found := self.written_type(parameter.type);
 				self.here.locals.append(..before[:]);
-				written = or_refused(found, inout refused);
+				written = or_refused(found, inout taken.refused);
 				if (written == program.Type_Id(0)) {
-					self.take_refused(&parameter, first, inout taken) or_return;
+					if (parameter.default != syntax.Expr_Id(0)) { fallback = self.default_expected(&parameter); }
+					self.note_default(&parameter, written, first, inout taken);
+					self.take_refused(&parameter, first, fallback, inout taken) or_return;
 					continue;
 				}
 			}
 			if (parameter.default != syntax.Expr_Id(0)) {
-				found := self.default_of(id, &parameter, written) or_return;
-				written, fallback = found.type, found.value;
+				if (written == program.Type_Id(0)) {
+					found := self.inferred_default(id, &parameter) or_return;
+					written, fallback = found.type, found.value;
+					if (written == program.Type_Id(0) || self.program.underlying(written) == program.TYPE) {
+						if (written != program.Type_Id(0)) { _ = self.has_storage(written, parameter.span); }
+						taken.refused = true;
+						fallback = self.program.add_value(.computed(0));
+						self.take_refused(&parameter, first, fallback, inout taken) or_return;
+						continue;
+					}
+				} else {
+					fallback = self.default_expected(&parameter);
+					self.note_default(&parameter, written, first, inout taken);
+				}
 			}
 			if (written == program.Type_Id(0) || parameter.mode == .Borrow || parameter.mode != .Value && fallback != program.Value_Id(0)) {
 				return .err(self.lacks(parameter.span, "a parameter without a type, or such a default"));
@@ -97,19 +118,12 @@ impl Checker {
 				if (of.mode == .Variadic && !(last && index + 1 == int(parameter.names.count))) {
 					_ = self.refuse(parameter.span, "L0574", "a variadic parameter must be the last one");
 					of.mode = .Value;
-					// A call is still checked, and the body is not.
-					self.bodies[id] = .skipped;
 				}
 				self.take(name.span, of, {of.mode, written, fallback}, inout taken) or_return;
 			}
 		}
 		if (literal.body != syntax.Stmt_Id(0) && self.needs_contract(known.result, known.inout)) { known.contract = id; }
-		if (taken.repeats) {
-			self.bodies[id] = .skipped;
-			self.leave_unchecked("a body whose parameters are called the same");
-		}
 		if (known.convention != program.Name_Id(0)) { self.check_foreign_signature(self.literal_span(id), known, taken.types[:]); }
-		if (refused) { return .err({}); }
 		made := self.program.procedure_type(taken.types[:], known);
 		listed := program.listed(inout self.program.symbol_lists, taken.symbols[:]);
 		return .ok({made, listed});
@@ -128,7 +142,6 @@ impl Checker {
 			foreach (known in taken.symbols) { repeated = repeated || self.program.symbol(known).name == local; }
 			if (repeated) {
 				_ = self.refuse(span, "L0304", source.say("`", self.text(span), "` is already a parameter of this procedure"));
-				taken.repeats = true;
 			} else if (!self.refuse_literal(span, span)) {
 				// It may be called as what a procedure around this one has.
 				foreach (known in self.here.locals[self.here.captured:]) { if (known.name == local) { return .err(self.lacks(span, "a parameter called as a `$` name is")); } }
@@ -142,12 +155,19 @@ impl Checker {
 		return;
 	}
 
+	// Keeps the default of `parameter`, of whose names those from the `first` on have the type `written`, for
+	// when the signature is known.
+	@(private)
+	note_default :: proc(self: ^, parameter: ^syntax.Parameter, written: program.Type_Id, first: int, taken: inout Taken) {
+		if (parameter.default != syntax.Expr_Id(0)) { taken.defaults.append({parameter^, written, taken.symbols.len(), int(parameter.names.count) - first}); }
+	}
+
 	// The names of `parameter`, whose type is refused, from the `first` on.
 	@(private)
-	take_refused :: proc(self: inout, parameter: ^syntax.Parameter, first: int, taken: inout Taken) -> Status(Refused) {
+	take_refused :: proc(self: inout, parameter: ^syntax.Parameter, first: int, fallback: program.Value_Id, taken: inout Taken) -> Status(Refused) {
 		foreach (index in first ..< int(parameter.names.count)) {
 			span := syntax.part(self.tree().parameter_names[:], parameter.names)[index].span;
-			self.take(span, {mode = parameter.mode}, {parameter.mode, program.Type_Id(0), program.Value_Id(0)}, inout taken) or_return;
+			self.take(span, {mode = parameter.mode}, {parameter.mode, program.Type_Id(0), fallback}, inout taken) or_return;
 		}
 		return;
 	}
@@ -234,7 +254,8 @@ impl Checker {
 		known := program.Signature{convention = convention};
 		if (signature.result != 0) {
 			written := self.tree().results[int(signature.result)];
-			if (written.form != .Diverges) { known.result = or_refused(self.written_type(written.type), inout refused); }
+			if (written.form != .Diverges) { known.result = or_refused(self.written_type(written.type), inout known.refused); }
+			refused = refused || known.refused;
 			known.inout = written.form == .Inout;
 		}
 		if (signature.convention.is_some()) { known.convention = self.convention(span, strings.trim(self.text(signature.convention), "\"")); }
@@ -317,82 +338,6 @@ impl Checker {
 		_ = self.refuse(span, "L0648", source.say(
 			"`@(escape=...)` describes what a call may keep of a borrow, and `", self.program.type_name(held), "` carries none",
 		));
-	}
-
-	// What an argument that is left out is, of the type `wanted` where that is written. Of one that this
-	// compiler cannot tell the type says all there is to say of the procedure.
-	default_of :: proc(self: inout, id: program.Symbol_Id, parameter: ^syntax.Parameter, wanted: program.Type_Id) -> Checked((type: program.Type_Id, value: program.Value_Id)) {
-		// What the parameters before have there is no part of anything.
-		self.here.body = program.new_body(id, parameter.span);
-		unit := self.begin_unit();
-		if (wanted != program.Type_Id(0)) { self.defaulting.append(id); }
-		found := self.default_node(parameter.default, wanted);
-		if (wanted != program.Type_Id(0)) { _ = self.defaulting.pop(); }
-		known := program.Node{};
-		if (case .ok(node) = found) {
-			known = self.here.body.node(node);
-			known.value = self.default_value(id, parameter, node);
-		} else if (self.demands.len() > 0) {
-			// The trial is made again once that is there.
-			_ = self.end_unit(unit);
-			return .err({});
-		} else {
-			// A caller sees the procedure without a default that is refused.
-			_ = self.lacks(parameter.span, "a refused default");
-		}
-		lacked := self.end_unit(unit);
-		if (lacked == program.Name_Id(0)) { return .ok({known.type if wanted == program.Type_Id(0) else wanted, known.value}); }
-		if (wanted == program.Type_Id(0)) { return .err(self.depends(lacked)); }
-		self.leave_package(lacked);
-		value := self.program.add_value(.unknown);
-		return .ok({wanted, value});
-	}
-
-	// What the default `id` of a parameter of `procedure` is for a call. `lokec` makes one again for each
-	// where it has the name of a parameter in it, or asks where it is called.
-	@(private)
-	default_value :: proc(self: inout, procedure: program.Symbol_Id, parameter: ^syntax.Parameter, id: program.Node_Id) -> program.Value_Id {
-		node := self.here.body.node(id);
-		if (self.names_any(parameter.default, "caller_location")) {
-			if (case .builtin(called) = node.form) { if (called.which == .Caller_Location) { return self.program.add_value(.located); } }
-			// What is folded from that may be wrong for one call and not for another.
-			return self.program.add_value(.unknown);
-		}
-		apart := false;
-		foreach (at in 0 ..< int(parameter.names.count)) {
-			name := self.text(syntax.part(self.tree().parameter_names[:], parameter.names)[at].span).copy();
-			apart = apart || self.names_any(parameter.default, name);
-		}
-		foreach (at in 0 ..< self.here.locals.len()) {
-			if (apart) { break; }
-			if (self.program.symbol(self.here.locals[at].symbol).meaning.as(.parameter) == .none) { continue; }
-			name := self.program.names.text(self.here.locals[at].name).copy();
-			apart = self.names_any(parameter.default, name);
-		}
-		if (!apart && node.value != program.Value_Id(0)) { return node.value; }
-		self.here.body.value = id;
-		self.program.defaults.append(exchange(inout self.here.body, program.new_body(procedure, parameter.span)));
-		index := u32(self.program.defaults.len() - 1);
-		return self.program.add_value(.computed_apart(index) if apart else .computed(index));
-	}
-
-	// Whether `name` is a name anywhere in the expression `id`, whose parts come before it in the tree.
-	@(private)
-	names_any :: proc(self: ^, id: syntax.Expr_Id, name: string_view) -> bool {
-		tree := self.tree();
-		whole := tree.expr_span(id);
-		for (at := int(id); at > 0; at -= 1) {
-			span := tree.expr_span(syntax.Expr_Id(u32(at)));
-			if (span.lo < whole.lo) { return false; }
-			if (tree.expr(syntax.Expr_Id(u32(at))).as(.name) != .none && self.text(span) == name) { return true; }
-		}
-		return false;
-	}
-
-	@(private)
-	default_node :: proc(self: inout, value: syntax.Expr_Id, wanted: program.Type_Id) -> Checked(program.Node_Id) {
-		node := self.expression(value, wanted) or_return;
-		return self.fixed(node) if wanted == program.Type_Id(0) else self.value_into(node, wanted, .Pass);
 	}
 
 	// design.md "Procedure result contracts".

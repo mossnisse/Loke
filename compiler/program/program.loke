@@ -468,13 +468,14 @@ impl Program {
 	}
 
 	/// Whether a call of the procedure `id` is no more than one that gives a value, by the usual
-	/// convention, for an argument for each parameter, and that runs what a program declares or such
-	/// a `len`.
+	/// convention, for an argument for each parameter, resets no allocator, hands nothing to another
+	/// thread, and runs what a program declares or such a `len`.
 	is_called_simply :: proc(self: ^, id: Symbol_Id) -> bool {
 		symbol := self.symbol(id);
 		known := symbol.meaning.as(.procedure) or_else return false;
 		signature := self.type(known.type).as(.procedure) or_else return false;
 		if (signature.inout || signature.convention != Name_Id(0) || signature.c_variadic || known.diverges) { return false; }
+		foreach (parameter in self.parameters_of(known.type)) { if (parameter.resets || parameter.crossing != .None) { return false; } }
 		return symbol.place.as(.provided) == .none || self.is_length(id);
 	}
 

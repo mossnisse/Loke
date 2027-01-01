@@ -149,7 +149,7 @@ impl Checker {
 	// names of `subject` are bound.
 	@(private)
 	waits_for :: proc(self: inout, pending: ^Pending, id: program.Package_Id, at: u32, conditions: []syntax.Expr_Id, subject: syntax.Expr_Id) -> Status(Wait) {
-		walk := Walk{checker = &mut self, pending = pending, origin = id, home = id, tree = at};
+		walk := Search{checker = &mut self, pending = pending, origin = id, home = id, tree = at};
 		walk.bind_generics(subject);
 		return walk.all_settled(conditions);
 	}

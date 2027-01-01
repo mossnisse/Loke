@@ -4,6 +4,8 @@ package check;
 import "../evaluate";
 import "../program";
 import "../source";
+import "../syntax";
+import "core:slice";
 
 // Constants that a body has to run for (design.md "Compile-time procedure evaluation").
 
@@ -16,6 +18,16 @@ INITIALISER :: evaluate.Purpose{what = "a file-scope initializer", code = "L0325
 ASSERTION :: evaluate.Purpose{what = "a `static_assert` condition", code = "L0387"};
 @(private)
 CONDITION :: evaluate.Purpose{what = "a `when` condition", code = "L0389"};
+
+/// What needs the initial value of a variable in a body to be constant, if its `storage` does.
+@(private)
+lasting :: proc(storage: syntax.Storage) -> Option(evaluate.Purpose) {
+	switch (storage) {
+	case .Automatic:    return .none;
+	case .Static:       return .some({what = "a `static` initializer", code = "L0506"});
+	case .Thread_Local: return .some({what = "a `thread_local` initializer", code = "L0506"});
+	}
+}
 
 impl Checker {
 	/// The value of the node `id` of the body here, which has it from then on.
@@ -41,6 +53,8 @@ impl Checker {
 	/// What a run at compile time makes of the node `id` of the body here.
 	computed :: proc(self: inout, id: program.Node_Id, purpose: evaluate.Purpose) -> Checked(program.Value_Id) {
 		node := self.here.body.node(id);
+		// It has no value, which its declaration says.
+		if (self.program.is_endless(node.type)) { return .err({}); }
 		if (node.type == program.VOID) { return .err(self.lacks(node.span, "a call without a result as a value")); }
 		// Bodies are checked while it runs, each in the place of this one, which may be for another run.
 		around := exchange(inout self.program.bodies[0], exchange(inout self.here.body, {}));
@@ -102,6 +116,8 @@ impl Checker {
 
 	body :: proc(self: inout, id: program.Symbol_Id) -> evaluate.Answer {
 		if (self.site(id) == .none) { return .not_ported("this call at compile time"); }
+		// Its defaults are still being checked.
+		if (slice.contains(self.settling[:], id)) { return .unfinished; }
 		if (self.trials > 0 && self.bodies.find(id) == .none) {
 			self.demands.append(.body(id));
 			return .not_ported("a body that only a trial needs");

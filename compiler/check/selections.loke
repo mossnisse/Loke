@@ -58,29 +58,29 @@ impl Checker {
 	@(private)
 	refuse_selection :: proc(self: inout, node: program.Node, of: program.Node_Id, member: source.Span) -> Refused {
 		name := self.name(member);
-		found := self.methods_reached(of, name) or_else return {};
+		found := self.methods_reached(node.span, of, name) or_else return {};
 		if (found.methods.count > 0) { return self.refuse(node.span, "L0408", source.say("`", self.text(member), "` is a method and must be called")); }
 		return self.missing_member(node.span, of, member, syntax.Expr_Id(0), false);
 	}
 
-	/// The methods called `name` of the value `of`, or else of what a box or a pointer there leads to, or of
-	/// the type that a constant has by default; and the node that they are called on.
-	methods_reached :: proc(self: inout, of: program.Node_Id, name: program.Name_Id) -> Checked((of: program.Node_Id, methods: syntax.Range)) {
+	/// The methods called `name`, as is written at `span`, of the value `of`, or else of what a box or a pointer
+	/// there leads to, or of the type that a constant has by default; and the node that they are called on.
+	methods_reached :: proc(self: inout, span: source.Span, of: program.Node_Id, name: program.Name_Id) -> Checked((of: program.Node_Id, methods: syntax.Range)) {
 		at, held := of, self.here.body.node(of).type;
-		methods := self.members_called(held, name, true) or_return;
+		methods := self.members_called(span, held, name, true) or_return;
 		if (methods.count > 0) { return .ok({at, methods}); }
 		if (case .box(content) = self.program.type(self.program.underlying(held))) {
 			at, held = self.reached(at, content, .Implied), content;
-			methods = self.members_called(held, name, true) or_return;
+			methods = self.members_called(span, held, name, true) or_return;
 			if (methods.count > 0) { return .ok({at, methods}); }
 		}
 		if (case .pointer(_, to) = self.program.type(self.program.underlying(held))) {
-			methods = self.members_called(to, name, true) or_return;
+			methods = self.members_called(span, to, name, true) or_return;
 			return .ok({self.reached(at, to, .Implied) if methods.count > 0 else at, methods});
 		}
 		target := self.receiver_type(held) if self.program.is_unfixed(held) else program.Type_Id(0);
 		if (target == program.Type_Id(0)) { return .ok({at, {}}); }
-		methods = self.members_called(target, name, true) or_return;
+		methods = self.members_called(span, target, name, true) or_return;
 		if (methods.count > 0) { at = self.materialized(at, target) or_return; }
 		return .ok({at, methods});
 	}

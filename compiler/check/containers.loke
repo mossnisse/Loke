@@ -89,6 +89,8 @@ LENGTH :: Supplied_Member{"len", .Borrow, NONE, NONE, .Count, false};
 impl Checker {
 	/// The member `name` that the compiler gives to values of type `owner`, or zero.
 	supplied_member :: proc(self: inout, owner: program.Type_Id, name: program.Name_Id, span: source.Span) -> Checked(program.Symbol_Id) {
+		// What a union has are the procedures that make its variants, and none is a member of a value.
+		if (self.program.is_union(owner)) { return program.Symbol_Id(0); }
 		if (case .some(known) = self.program.provided_as(owner, name)) { return known; }
 		member := self.supplied_as(owner, self.program.names.text(name)) or_else return program.Symbol_Id(0);
 		types: [dynamic]program.Parameter_Type = {{mode = member.receiver, type = owner}};
@@ -226,12 +228,52 @@ impl Checker {
 			receiver := self.here.body.node(self.here.body.bare(arguments[0]));
 			if (receiver.form.as(.symbol) == .none && receiver.value == program.Value_Id(0)) { return; }
 			self.here.body.nodes[int(made)].value = self.program.add_value(.integer(number.Integer.from_i64(i64(self.program.count_of_parts(owner)))));
-		case "resize", "try_resize":
-			if (self.is_zero(arguments[1])) { return; }
-			_ = self.has_zero_value(self.contents(owner)[0], node.span, "growing a container");
-		case "sort", "reverse_sort": return .err(self.lacks(node.span, "the order of a sort"));
+		case "resize", "try_resize": if (self.is_zero(arguments[1])) { return; }
+		case "append", "try_append":
+			// A lone slice is lent for the call, and its elements would be kept.
+			element := self.contents(owner)[0];
+			if (self.program.is_only_moved(element) && self.here.body.node(arguments[1]).form.as(.pack) == .none) { self.refuse_spread(arguments[1], element); }
 		case:
 		}
+		self.check_contents(node.span, owner, self.program.symbol(id).name);
 		return;
+	}
+
+	// What the supplied member `name` asks of what `owner` holds, whichever way it is used.
+	@(private)
+	check_contents :: proc(self: inout, span: source.Span, owner: program.Type_Id, name: program.Name_Id) {
+		switch (self.program.names.text(name)) {
+		case "resize", "try_resize": _ = self.has_zero_value(self.contents(owner)[0], span, "growing a container");
+		case "lookup_value":
+			element := self.contents(owner)[1];
+			if (!self.program.is_only_moved(element)) { return; }
+			_ = self.refuse(span, "L0491", source.say("`", self.program.type_name(element), "` is move-only, so `lookup_value` cannot copy it out; use `find`, which borrows"));
+		case "sort", "reverse_sort": _ = self.lacks(span, "the order of a sort");
+		case:
+		}
+	}
+
+	/// The member `name` that the compiler gives to `owner`, as a value, which is called through its type
+	/// alone. That cannot say that one takes its argument over, or keeps what is in a pack (design.md
+	/// "Container insertion").
+	supplied_value :: proc(self: inout, span: source.Span, owner: program.Type_Id, name: program.Name_Id) -> Checked(program.Symbol_Id) {
+		made := self.supplied_member(owner, name, span) or_return;
+		if (made == program.Symbol_Id(0)) { return made; }
+		self.check_contents(span, owner, name);
+		member := self.supplied_as(owner, self.program.names.text(name)) or_else return made;
+		appends := member.first.part == .Elements;
+		if (!appends && member.second.part != .Element) { return made; }
+		contents := self.contents(owner);
+		element := contents[contents.len() - 1];
+		why := "";
+		if (self.program.is_only_moved(element)) {
+			why = "is move-only, and its element parameter would only borrow one";
+		} else if (appends && self.program.carries_borrow(element)) {
+			why = "holds a borrow, and the type of its pack cannot say that it is kept";
+		}
+		if (why == "") { return made; }
+		_ = self.refuse(span, "L0491", source.say("`", member.name, "` cannot be a procedure value or meet a slot here: `", self.program.type_name(element), "` ", why));
+		self.reports.note({}, source.say("a procedure of your own that calls `", member.name, "` can be"));
+		return made;
 	}
 }

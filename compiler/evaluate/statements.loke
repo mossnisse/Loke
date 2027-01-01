@@ -70,7 +70,7 @@ impl Machine {
 		case .declare(symbols, values):        self.declare(symbols, values) or_return;
 		case .declare_via(symbols, values, _): self.declare(symbols, values) or_return;
 		case .declare_parts(symbols, value):   self.declare_parts(symbols, value) or_return;
-		case .define(symbols, _):              self.define(span, symbols) or_return;
+		case .define(symbols, _, _):           self.define(span, symbols) or_return;
 		case .assign_parts(targets, value):    self.assign_parts(targets, value) or_return;
 		case .assign(op, at, targets, values):
 			if (op == .Assign) { self.assign(targets, values) or_return; } else { self.assign_result(op, at, targets, values) or_return; }

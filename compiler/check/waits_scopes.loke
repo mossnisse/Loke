@@ -8,7 +8,7 @@ import "../syntax";
 // What a condition waits for (waits.loke) in what has names of its own: procedures, declared types, and
 // statements. A wait ends the whole walk, so the names are taken back only where there is none.
 
-impl Walk {
+impl Search {
 	// ---------------------------------------------- procedures, types --
 
 	@(private)

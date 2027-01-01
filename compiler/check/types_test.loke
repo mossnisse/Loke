@@ -5,8 +5,6 @@ import "../source";
 
 Settled :: struct { program, answer: string }
 
-HOLDS_ITSELF :: "a type that holds itself";
-
 // What a type turns out to be only once all its parts are there, each of which once ended this compiler
 // or had a wrong answer.
 @(test)
@@ -18,9 +16,9 @@ g :: proc(x: $T, y: Maybe(T)) {}
 h :: proc(x: int) {}
 f :: proc{g, h}
 call :: proc() { f(1); }`, ""},
-		{"@(zero=a) U :: union { a: U, b }", HOLDS_ITSELF},
-		{"@(zero=a) U :: union { a: U, b } @(zero=a) V :: union { a: [2]U, b } f :: proc() { v: V; u: [2]U; }", HOLDS_ITSELF},
-		{"G :: struct($T: type) { a: G(T) } f :: proc(x: G(int)) {}", HOLDS_ITSELF},
+		{"@(zero=a) U :: union { a: U, b }", "L0364"},
+		{"@(zero=a) U :: union { a: U, b } @(zero=a) V :: union { a: [2]U, b } f :: proc() { v: V; u: [2]U; }", "L0364"},
+		{"G :: struct($T: type) { a: G(T) } f :: proc(x: G(int)) {}", INSTANCE_ERROR},
 		{"@(zero=a) U :: union { a: ^int, b }", "L0423"},
 		{"@(zero=a) U :: union { a: []U, b }", ""},
 		{"@(zero=a) G :: union($T: type) { a: T, b } f :: proc(x: G(^int)) {}", INSTANCE_ERROR},

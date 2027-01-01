@@ -1,0 +1,28 @@
+package main;
+
+// design.md "Generic types": an instance of what holds a refused type is a type all the
+// same, so what it is given is checked, and a variant that lacks a payload is no error.
+P :: struct { y: nope }
+U :: union { a: P, b: int }
+K :: struct { u: U }
+Own :: struct { a: [size_of(Own)]int }
+
+f :: proc() {
+	a := Result(int, U).err(+true);
+	b := Option(U).some(+true);
+	c := Option(P).some(1);
+	d := Option(U).some(1);
+	e := Option(P).some({y = +true});
+	g := Result(P, int).err("x");
+	h := Option([2]P).some(+true);
+	i := Option([dynamic]P).some(1);
+	j := Result(K, int).err("x");
+	own: Own = {};
+	own.a = "";
+	// A key that is refused says enough of its entry.
+	key := nope;
+	k := map[int]P{key = P{y = +true}, 1 = P{y = 2}};
+	l := map[int]int{key = +true, 1 = +true};
+}
+
+main :: proc() {}

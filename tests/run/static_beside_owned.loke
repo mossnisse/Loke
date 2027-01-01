@@ -1,0 +1,19 @@
+package main;
+
+import "core:fmt";
+
+// design.md "Storage modifiers": a static local is initialised before code runs, and what
+// the procedure owns is dropped once however often it is called.
+Held :: union { none, text: string }
+
+count :: proc(held: move Held) -> int {
+	calls: static int = 0;
+	_: static int = 3;
+	step :: 2;
+	calls += step;
+	return calls if held == .none else calls + 1;
+}
+
+main :: proc() {
+	fmt.println(count(.none), count(.text("a")), count(.none));
+}

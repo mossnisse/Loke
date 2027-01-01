@@ -1,0 +1,21 @@
+// Declarations of more or fewer names than values, at file scope and in a body (design.md "Variable declarations").
+package main;
+v0: int = -nope, 1, 3;
+w: int = 1, 2;
+x, y := 1, 2, other;
+a, z, u: int = 1, 2;
+K :: ;
+N: int : 1, "s";
+O, P: int;
+Q, R: ^int;
+f :: proc() {
+	v0: int = -nope, 1, 3;
+	w: int = 1, 2;
+	x, y := 1, 2, other;
+	a, z, u: int = 1, 2;
+}
+main :: proc() {
+	_ = u;
+	_ = z;
+	t: string = y;
+}

@@ -17,6 +17,9 @@ impl Machine {
 		case .weaken(of):  if (node.value == program.Value_Id(0)) { return self.converted(of, node); }
 		case .copy(copied): if (node.value == program.Value_Id(0)) { return self.owned(copied.of); }
 		case .borrow(lent): return self.value(lent.of);
+		case .lent(of):
+			cell := self.lent_place(of) or_return;
+			return .ok({node.type, .pointer(cell)});
 		// What no source moves is read.
 		case .move(moved): if (moved.by == .Last_Use || moved.by == .Return) { return self.owned(moved.of); }
 		case .dereference(reached):

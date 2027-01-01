@@ -25,7 +25,7 @@ impl Checker {
 		if (declaration.constant && self.is_local_definition(declaration)) { return .ok(self.local_definition(id, span, declaration) or_else .missing); }
 		// Each is in reach of its own value, and has none yet there.
 		symbols := self.declare_names(id, declaration);
-		made := self.local_values(span, declaration, symbols[:]);
+		made := self.local_values(span, declaration, self.tree().is_mistaken_stmt(id), symbols[:]);
 		foreach (symbol in symbols) {
 			if (symbol != program.Symbol_Id(0) && self.program.symbol(symbol).meaning == .unsettled) { self.program.settle(symbol, .refused); }
 		}
@@ -79,9 +79,10 @@ impl Checker {
 		return self.refuse(span, "L0576", source.say("`via` selects a provider by running an expression, which ", storage, " cannot do; it starts allocator-unbound and binds on first use"));
 	}
 
-	// Gives the `symbols` of a variable or a constant their types and values.
+	// Gives the `symbols` of a variable or a constant their types and values. A `mistaken` declaration has a
+	// syntax error in it.
 	@(private)
-	local_values :: proc(self: inout, span: source.Span, declaration: syntax.Declaration, symbols: []program.Symbol_Id) -> Checked(program.Statement) {
+	local_values :: proc(self: inout, span: source.Span, declaration: syntax.Declaration, mistaken: bool, symbols: []program.Symbol_Id) -> Checked(program.Statement) {
 		wanted := program.Type_Id(0);
 		if (declaration.type != syntax.Expr_Id(0)) {
 			wanted = (self.named_type(declaration.type) if declaration.constant else self.type_of_declaration(declaration.type)) or_return;
@@ -91,12 +92,11 @@ impl Checker {
 		if (declaration.via != syntax.Expr_Id(0)) { via = self.selected(declaration, wanted) or_return; }
 		count, given := int(declaration.names.count), int(declaration.values.count);
 		if (given == 0) {
-			if (declaration.constant) { return .err(self.refuse(span, "L0307", "a constant needs an initialiser")); }
-			if (wanted == program.Type_Id(0)) { return .err(self.refuse(span, "L0306", "this declaration needs a type or an initialiser")); }
+			self.may_lack_value(span, &declaration) or_return;
 			return self.local_without_values(span, declaration.storage, wanted, symbols, via);
 		}
 		if (given == 1 && count > 1) { return self.taken_apart(span, declaration, wanted, symbols); }
-		if (given != count) { self.refuse_count(span, declaration); }
+		if (given != count && !mistaken) { self.refuse_count(span, &declaration); }
 		refused := given != count;
 		values: [dynamic]program.Node_Id = {};
 		meanings: [dynamic]program.Meaning = {};
@@ -110,7 +110,7 @@ impl Checker {
 		}
 		foreach (symbol, at in symbols.indexed()) { if (at < given && symbol != program.Symbol_Id(0)) { self.program.settle(symbol, meanings[at]); } }
 		if (refused) { return .err({}); }
-		if (declaration.constant || declaration.storage != .Automatic) { return .ok(self.defined(symbols, values[:])); }
+		if (declaration.constant || declaration.storage != .Automatic) { return .ok(self.defined(symbols, values[:], !declaration.constant)); }
 		foreach (value, at in values.indexed()) { if (symbols[at] != program.Symbol_Id(0)) { self.note_owed(symbols[at], value); } }
 		locals := program.listed(inout self.here.body.locals, symbols);
 		listed := program.listed(inout self.here.body.node_lists, values[:]);
@@ -118,10 +118,10 @@ impl Checker {
 	}
 
 	@(private)
-	defined :: proc(self: inout, symbols: []program.Symbol_Id, values: []program.Node_Id) -> program.Statement {
+	defined :: proc(self: inout, symbols: []program.Symbol_Id, values: []program.Node_Id, lasts := false) -> program.Statement {
 		locals := program.listed(inout self.here.body.locals, symbols);
 		listed := program.listed(inout self.here.body.node_lists, values);
-		return .define({locals, listed});
+		return .define({locals, listed, lasts});
 	}
 
 	// Variables of type `held` without a value, which one that lasts has as its zero. Another has none
@@ -131,7 +131,7 @@ impl Checker {
 		foreach (symbol in symbols) { if (symbol != program.Symbol_Id(0)) { self.program.settle(symbol, .variable(held)); } }
 		if (storage != .Automatic) {
 			self.lasts_as_zero(held, span) or_return;
-			return .ok(self.defined(symbols, []program.Node_Id{}));
+			return .ok(self.defined(symbols, []program.Node_Id{}, true));
 		}
 		self.here.owns = true;
 		values: [dynamic]program.Node_Id = {};
@@ -159,8 +159,14 @@ impl Checker {
 		return node;
 	}
 
-	@(private)
-	refuse_count :: proc(self: inout, span: source.Span, declaration: syntax.Declaration) {
+	// Whether a declaration without any value has a type at least, and is of a variable.
+	may_lack_value :: proc(self: inout, span: source.Span, declaration: ^syntax.Declaration) -> Status(Refused) {
+		if (declaration.constant) { return .err(self.refuse(span, "L0307", "a constant needs an initialiser")); }
+		if (declaration.type == syntax.Expr_Id(0)) { return .err(self.refuse(span, "L0306", "this declaration needs a type or an initialiser")); }
+		return;
+	}
+
+	refuse_count :: proc(self: inout, span: source.Span, declaration: ^syntax.Declaration) {
 		// A syntax error says enough of what is not there.
 		foreach (value in self.tree().expr_list(declaration.values)) { if (self.tree().is_mistaken(value)) { return; } }
 		_ = self.refuse(span, "L0308", source.say(
@@ -183,17 +189,13 @@ impl Checker {
 		self: inout, span: source.Span, declaration: syntax.Declaration, value: syntax.Expr_Id, wanted: program.Type_Id, keeps: bool,
 	) -> Checked(program.Node_Id) {
 		if (value == syntax.Expr_Id(0)) { return self.unset_value(span, declaration.constant, wanted); }
-		switch (declaration.storage) {
-		case .Automatic:
-			if (declaration.constant) {
-				node := self.constant_value(value, wanted, CONSTANT, true) or_return;
-				self.refuse_writable(node);
-				return node;
-			}
-			return self.initial(value, wanted, keeps);
-		case .Static:       return self.constant_value(value, wanted, {what = "a `static` initializer", code = "L0506"}, false);
-		case .Thread_Local: return self.constant_value(value, wanted, {what = "a `thread_local` initializer", code = "L0506"}, false);
+		if (declaration.constant) {
+			node := self.constant_value(value, wanted, CONSTANT, true) or_return;
+			self.refuse_writable(node);
+			return node;
 		}
+		purpose := lasting(declaration.storage) or_else return self.initial(value, wanted, keeps);
+		return self.constant_value(value, wanted, purpose, false);
 	}
 
 	// The value `id` of a variable, of type `wanted` where that is written.
@@ -240,7 +242,12 @@ impl Checker {
 	/// that is not fixed.
 	constant_value :: proc(self: inout, id: syntax.Expr_Id, wanted: program.Type_Id, purpose: evaluate.Purpose, keeps: bool) -> Checked(program.Node_Id) {
 		node := self.initial_node(id, wanted, purpose, keeps) or_return;
-		if (self.here.body.node(node).value == program.Value_Id(0)) { _ = self.constant_of(node, purpose) or_return; }
+		if (self.here.body.node(node).value == program.Value_Id(0)) {
+			made := self.constant_of(node, purpose);
+			held := self.here.body.node(node).type;
+			if (made.as(.err) != .none && !keeps && self.is_place(node) && self.program.is_managed(held) && held != program.STRING) { self.leave_unchecked("the copy in what is no constant"); }
+			_ = made or_return;
+		}
 		return node;
 	}
 
