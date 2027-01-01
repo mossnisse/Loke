@@ -1,0 +1,109 @@
+/**
+	What the borrows in checked bodies are of, and whether that is still there, and written by
+	nobody else, for as long as they are used (design.md "Borrows and lifetimes"). For each body
+	it is found from a graph of its own, which is dropped with what it says. The bodies are
+	taken in parallel, and what they report is in their order.
+
+	The thin slice is here so far (self-hosting.md "Thin slice"): views of text, what holds
+	them, and `inout` arguments. A body that writes through a stored borrow, or whose reports
+	would need more than that to be right, is reported as not ported.
+*/
+@(public)
+package borrow;
+
+import "../program";
+import "../source";
+import "core:slice";
+import "core:sync";
+import "core:thread";
+
+/// So many bodies are worth a thread, of which there are no more than so many.
+@(private)
+BODIES_FOR_THREAD :: 100;
+@(private)
+MOST_THREADS :: 8;
+
+/// What one body has to say.
+@(private)
+Finding :: struct { body: int, reports: source.Diagnostics }
+
+/// What every task reads, and the next body that none has taken.
+@(private)
+Pass :: struct { program: ^program.Program, summaries: ^Summaries, bodies: []int, next: ^sync.Atomic(int) }
+
+/// What one task has for itself.
+@(private)
+Worker :: struct { paths: Paths, findings: [dynamic]Finding }
+
+/// Checks the borrows of every body of `known` that has no error, on as many threads as they are worth.
+check_borrows :: proc(known: ^program.Program, reports: inout source.Diagnostics) {
+	count := known.bodies.len() / BODIES_FOR_THREAD;
+	most := thread.processor_count();
+	if (most > MOST_THREADS) { most = MOST_THREADS; }
+	check_borrows_on(known, most if count > most else count, inout reports);
+}
+
+/// `check_borrows` on `threads`, which does not change what it says.
+check_borrows_on :: proc(known: ^program.Program, threads: int, reports: inout source.Diagnostics) {
+	workers: [dynamic]Worker = {{}};
+	summaries := Summaries.of_program(known, inout workers[0].paths);
+	bodies: [dynamic]int = {};
+	foreach (body, at in known.bodies.indexed()) {
+		if (!body.failed && summaries.judges(known, &body)) { bodies.append(at); }
+	}
+	next: sync.Atomic(int) = {};
+	pass := Pass{known, &summaries, bodies[:], &next};
+	if (threads < 2) {
+		take_bodies(workers[mut :], pass);
+	} else {
+		workers.resize(threads);
+		parallel {
+			foreach (one in workers[mut :].chunks_mut(1)) { spawn take_bodies(one, pass); }
+		}
+	}
+	findings: [dynamic]Finding = {};
+	foreach (&mut worker in workers[mut :]) { foreach (finding in worker.findings) { findings.append(finding.clone()); } }
+	slice.sort_by(findings[mut :], proc(a, b: Finding) -> bool { return a.body < b.body; });
+	foreach (finding in findings) {
+		foreach (entry in finding.reports.entries) { reports.entries.append(entry.clone()); }
+		if (case .some(missing) = finding.reports.missing) { reports.not_ported(missing.span, missing.message.clone()); }
+	}
+}
+
+// Takes bodies until none is left, for the first of `workers`.
+@(private)
+take_bodies :: proc(workers: []mut Worker, pass: Pass) {
+	worker := &mut workers[0];
+	for (;;) {
+		at := pass.next.add(1);
+		if (at >= pass.bodies.len()) { return; }
+		graph := Graph.of_body(pass.program, &pass.program.bodies[pass.bodies[at]], pass.summaries, exchange(inout worker^.paths, {}));
+		found := report(inout graph);
+		worker^.paths = exchange(inout graph.paths, {});
+		if (found.entries.len() > 0 || found.missing != .none) { worker^.findings.append({pass.bodies[at], move(found)}); }
+	}
+}
+
+/// What is wrong in the body of `graph`.
+@(private)
+report :: proc(graph: inout Graph) -> source.Diagnostics {
+	found := source.Diagnostics{};
+	// Without a loan there is nothing to be against.
+	if (graph.loans.len() > 1 && graph.missing == .none) {
+		solver := Solver.of_graph(inout graph);
+		solver.uses(&graph);
+		reporter := Reporter{graph = &graph, solver = move(solver)};
+		reporter.run();
+		found = exchange(inout reporter.reports, {});
+	}
+	if (found.entries.len() > 0) {
+		instance := graph.program.symbol(graph.body.owner).place.as(.applied) != .none;
+		if (graph.merged || instance) {
+			found.entries.clear();
+			graph.lacks(graph.body.span, "an error in an instance" if instance else "a report about borrows that are not told apart");
+		}
+	}
+	if (case .some(span) = stores_given(graph.program, graph.body)) { graph.lacks(span, "an owner in the caller's memory that is stored where it may outlive that"); }
+	if (case .some(missing) = graph.missing) { found.not_ported(missing.span, missing.message.clone()); }
+	return found;
+}

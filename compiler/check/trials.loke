@@ -31,9 +31,9 @@ Trial :: struct {
 }
 
 /// Whether a procedure's body is checked, and had no error. Then it is there among the
-/// program's.
+/// program's. It is `skipped` where the signature has an error.
 @(private)
-Body_State :: union { checking, clean: int, failed }
+Body_State :: union { checking, clean: int, failed, skipped }
 
 impl Checker {
 	begin :: proc(self: inout) -> Trial {

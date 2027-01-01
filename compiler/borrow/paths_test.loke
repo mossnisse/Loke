@@ -1,0 +1,80 @@
+package borrow;
+
+import "../program";
+
+record_of :: proc(known: inout program.Program, held: []program.Type_Id) -> program.Type_Id {
+	made := known.declared_struct(program.Symbol_Id(0));
+	fill(inout known, made, held);
+	return made;
+}
+
+fill :: proc(known: inout program.Program, record: program.Type_Id, held: []program.Type_Id) {
+	fields: [dynamic]program.Symbol_Id = {};
+	foreach (one, at in held.indexed()) { fields.append(known.add_symbol({meaning = .field({one, u32(at)})})); }
+	known.settle_fields(record, fields[:]);
+}
+
+@(test)
+constant_keys_are_told_apart :: proc() {
+	known := program.empty();
+	paths := Paths{};
+	names := known.shaped(.map({program.STRING, program.STRING_VIEW}));
+	shape := paths.shape(&known, names);
+	assert(int(shape.count) == KEYS && paths.shape(&known, names) == shape);
+	first, second := paths.carriers[int(shape.from)].path, paths.carriers[int(shape.from) + 1].path;
+	assert(!paths.overlap(first, second) && paths.overlap(first, {}) && !paths.is_wild(first));
+	// Another body has other keys.
+	any_key := paths.without_keys(first);
+	assert(any_key.merged && paths.is_wild(any_key.path) && paths.overlap(any_key.path, first) && paths.overlap(any_key.path, second));
+
+	// Both the key and the value of an entry, and more than that.
+	pairs := known.shaped(.map({program.STRING_VIEW, program.STRING_VIEW}));
+	assert(int(paths.shape(&known, pairs).count) == 2 * KEYS);
+	three := record_of(inout known, []program.Type_Id{program.STRING_VIEW, program.STRING_VIEW, program.STRING_VIEW});
+	wide := known.shaped(.map({program.STRING, three}));
+	shape = paths.shape(&known, wide);
+	assert(int(shape.count) == 3 && paths.is_wild(paths.carriers[int(shape.from)].path));
+	foreach (one in paths.carriers[int(shape.from):int(shape.from) + 3]) { assert(one.vague && !one.merged); }
+}
+
+@(test)
+a_deep_value_is_taken_as_one :: proc() {
+	known := program.empty();
+	paths := Paths{};
+	deep := program.STRING_VIEW;
+	foreach (at in 0 ..< SHAPE_DEPTH + 1) {
+		shape := paths.shape(&known, deep);
+		assert(int(shape.count) == 1 && !paths.carriers[int(shape.from)].merged, "too deep:", at);
+		deep = record_of(inout known, []program.Type_Id{deep, program.INT});
+	}
+	shape := paths.shape(&known, deep);
+	assert(int(shape.count) == 1 && paths.carriers[int(shape.from)].merged);
+}
+
+// Whichever of two maps that lead to each other is asked for first.
+@(test)
+a_shape_does_not_depend_on_what_came_before :: proc() {
+	known := program.empty();
+	node, other := known.declared_struct(program.Symbol_Id(0)), known.declared_struct(program.Symbol_Id(0));
+	nodes, others := known.shaped(.map({program.STRING, node})), known.shaped(.map({program.STRING, other}));
+	fill(inout known, node, []program.Type_Id{program.STRING_VIEW, others});
+	fill(inout known, other, []program.Type_Id{program.STRING_VIEW, nodes});
+	one, two := Paths{}, Paths{};
+	assert(!one.is_keyed(&known, nodes) && !one.is_keyed(&known, others));
+	assert(!two.is_keyed(&known, others) && !two.is_keyed(&known, nodes));
+	assert(one.shape(&known, node).count == two.shape(&known, node).count);
+}
+
+// A map in a record that leads to itself is what it is elsewhere, asked for before or after that.
+@(test)
+a_record_that_holds_itself_changes_no_other_map :: proc() {
+	known := program.empty();
+	record := known.declared_struct(program.Symbol_Id(0));
+	nested, views := known.shaped(.map({program.INT, record})), known.shaped(.map({program.INT, program.STRING_VIEW}));
+	fill(inout known, record, []program.Type_Id{nested, views});
+	one, two := Paths{}, Paths{};
+	assert(!one.is_keyed(&known, nested) && one.is_keyed(&known, views));
+	_ = two.shape(&known, record);
+	assert(two.is_keyed(&known, views) && int(two.shape(&known, views).count) == KEYS);
+	assert(one.shape(&known, record).count == two.shape(&known, record).count);
+}

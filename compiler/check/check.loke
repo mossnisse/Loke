@@ -6,7 +6,8 @@
 	The thin slice is here so far (self-hosting.md "Thin slice"): integers, `bool` and
 	text, records, maps, procedures and groups of them, the instances of records and of
 	procedures over types, and the statements of a body without `foreach` and `switch`.
-	The rest is reported as not ported.
+	The rest is reported as not ported. A few things more are here for the bodies of
+	`core:fmt` alone, as the checked dump cannot show them yet.
 */
 @(public)
 package check;
@@ -25,14 +26,21 @@ Checked :: Result($T, Refused);
 
 /**
 	Settles every declaration and body of the package `id`, and of the others what those
-	use. `trees` is what the packages' files index.
+	use, whose bodies are among that where the program `runs`. `trees` is what the packages'
+	files index.
 */
 check_package :: proc(
 	sources: ^source.Sources, trees: []syntax.Tree, settled: inout program.Program, id: program.Package_Id, reports: inout source.Diagnostics,
+	runs: bool,
 ) {
 	checker := Checker{sources = sources, trees = trees, program = exchange(inout settled, program.empty()), reports = exchange(inout reports, {})};
 	foreach (index in 1 ..< checker.program.packages.len()) { checker.declare_package(program.Package_Id(index)); }
 	checker.package(id);
+	// A program with an error needs nothing of the library's bodies.
+	if (runs && !checker.reports.failed()) {
+		checker.check_entry(id);
+		checker.check_called();
+	}
 	settled = exchange(inout checker.program, program.empty());
 	reports = exchange(inout checker.reports, {});
 }
@@ -117,6 +125,12 @@ impl Checker {
 		return {};
 	}
 
+	// Refuses, as not ported, what only the bodies of `core:fmt` may have.
+	only_in_fmt :: proc(self: inout, span: source.Span, what: string) -> Status(Refused) {
+		if (self.program.package(self.here.package).key != "core:fmt") { return .err(self.lacks(span, what)); }
+		return;
+	}
+
 	refuse :: proc(self: inout, span: source.Span, code: string, message: string) -> Refused {
 		self.here.failed = true;
 		self.reports.error(span, code, message);
@@ -185,6 +199,33 @@ impl Checker {
 			self.check_body(symbol);
 		}
 		foreach (symbol in declared) { self.only_shown_defaults(symbol); }
+	}
+
+	// The program begins in the `main` of the package `id`.
+	check_entry :: proc(self: inout, id: program.Package_Id) {
+		name := self.program.names.intern("main");
+		main := self.program.declared(id, name);
+		starts := self.program.package(id).name == name;
+		switch (self.program.symbol(main).meaning) {
+		case .procedure(known):
+			signature := self.program.type(known.type).as(.procedure) or_else return;
+			starts = starts && known.parameters.count == 0 && (signature.result == program.Type_Id(0) || signature.result == program.I32);
+		case: starts = false;
+		}
+		if (!starts) { _ = self.lacks({}, "a program without a plain `main`"); }
+		self.program.main = main;
+	}
+
+	// Checks the bodies that those there are call, and so on. Those of the root are there.
+	check_called :: proc(self: inout) {
+		// The table grows meanwhile.
+		for (at := 1; at < self.program.bodies.len(); at += 1) {
+			called: [dynamic]program.Symbol_Id = {};
+			foreach (node in self.program.bodies[at].nodes) {
+				if (case .call(known) = node.form) { if (node.value == program.Value_Id(0)) { called.append(known.procedure); } }
+			}
+			foreach (procedure in called) { self.check_body(procedure); }
+		}
 	}
 
 	// What a file has beside declarations and imports, or on them.
@@ -291,7 +332,7 @@ impl Checker {
 			case .refused:
 				self.refused_as(id, known.type, constant);
 				return .err({});
-			case .aggregate, .zero: if (constant) { return .err(self.lacks(known.span, "a constant record or map")); }
+			case .aggregate, .zero: if (constant) { self.only_in_fmt(known.span, "a constant record or map") or_return; }
 			case:
 			}
 			self.here.body.value = node;
@@ -379,18 +420,26 @@ impl Checker {
 			if (written == program.Type_Id(0) || parameter.mode != .Value && fallback != program.Value_Id(0)) {
 				return .err(self.lacks(parameter.span, "a parameter without a type, or such a default"));
 			}
+			last := at + 1 == int(signature.parameters.count);
 			foreach (index in 0 ..< int(parameter.names.count)) {
 				name := syntax.part(self.tree().parameter_names[:], parameter.names)[index];
 				self.not_in_reach(name.span) or_return;
+				mode := parameter.mode;
+				if (mode == .Variadic && !(last && index + 1 == int(parameter.names.count))) {
+					_ = self.refuse(parameter.span, "L0574", "a variadic parameter must be the last one");
+					mode = .Value;
+					// A call is still checked, and the body is not.
+					self.bodies[id] = .skipped;
+				}
 				local := self.name(name.span);
 				// `lokec` makes such a default again for each call.
 				if (fallback != program.Value_Id(0) && self.names_symbol(local)) { return .err(self.lacks(name.span, "a default that names what its parameter is called")); }
 				symbol := self.program.add_symbol({
-					name = local, span = name.span, package = self.here.package, meaning = .parameter({parameter.mode, written, fallback}),
+					name = local, span = name.span, package = self.here.package, meaning = .parameter({mode, written, fallback}),
 				});
 				self.here.locals.append({local, symbol});
 				parameters.append(symbol);
-				types.append({mode = parameter.mode, type = written});
+				types.append({mode = mode, type = written});
 			}
 		}
 		result := program.Type_Id(0);
@@ -446,8 +495,10 @@ impl Checker {
 			}
 			flow := Flow{passes = false};
 			self.here.body.root = self.statement_list(literal.body, inout flow);
+			errors := self.here.failed;
 			self.here.failed = self.here.failed || literal.cut;
 			self.settle_ownership();
+			self.here.body.failed = errors || self.here.failed && !literal.cut;
 			if (flow.passes && self.here.result != program.Type_Id(0) && !literal.cut) {
 				_ = self.refuse(span, "L0365", "this procedure can end without returning a value");
 				if (self.ends_in_endless_loop()) { _ = self.lacks(span, "the note on a loop with a condition that always holds"); }

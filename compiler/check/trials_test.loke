@@ -71,6 +71,7 @@ impl Checker {
 		assert(at > 0 || int(signature) == self.program.types.len() - 1);
 		length := self.program.add_symbol({place = .member(record.type), meaning = .procedure({type = signature})});
 		self.program.lengths[record.type] = length;
+		assert(self.program.contribute(record.type, .Copy) == (at == 0));
 		_ = program.listed(inout self.program.value_lists, []program.Value_Id{value});
 		_ = program.listed(inout self.program.symbol_lists, []program.Symbol_Id{length});
 		self.program.add_body(program.new_body(length, {}));
@@ -89,6 +90,7 @@ impl Checker {
 		made, body := self.program.mark(), self.here.body.mark();
 		assert(made.symbols > kept.symbols && made.values > kept.values && made.bodies > kept.bodies);
 		assert(made.symbol_lists > kept.symbol_lists && made.value_lists > kept.value_lists);
+		assert(at > 0 || made.contributions > kept.contributions);
 		assert(at > 0 || made.types > kept.types && made.type_lists > kept.type_lists && made.parameter_types > kept.parameter_types);
 		assert(body.nodes > old.nodes && body.node_lists > old.node_lists && body.mentions > old.mentions);
 		assert(body.statements > old.statements && body.statement_spans > old.statement_spans && body.statement_lists > old.statement_lists);
@@ -244,6 +246,6 @@ chain :: proc(length: int) -> string {
 is_lacking :: proc(text: string) -> bool {
 	files := fixture(source.say("package main;\n", text));
 	reports := source.Diagnostics{};
-	check_package(&files.sources, files.trees[:], inout files.program, HOME, inout reports);
+	check_package(&files.sources, files.trees[:], inout files.program, HOME, inout reports, runs = false);
 	return reports.missing != .none;
 }

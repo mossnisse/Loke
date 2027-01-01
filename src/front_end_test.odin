@@ -1001,6 +1001,11 @@ default_output_is_never_the_input :: proc(t: ^testing.T) {
 		actual = default_output_path("examples/hello.EXE", ".exe")
 		testing.expectf(t, actual == "", "a source named like its executable in capitals defaulted to %q", actual)
 	}
+	// Nor may one that is given be, however either is spelled.
+	for output in ([]string{"examples/hello.ll", "examples/hello.exe", "./examples/x/../hello", "examples/hello.pdb"}) {
+		testing.expectf(t, replaces_input(output, "examples/hello.ll"), "a build to %q keeps its input", output)
+	}
+	testing.expect(t, !replaces_input("build/hello.exe", "examples/hello.ll") && !replaces_input("examples/hello.exe", "examples/hello.loke"))
 }
 
 // `.` and `..` name a directory without spelling any component of it, so the

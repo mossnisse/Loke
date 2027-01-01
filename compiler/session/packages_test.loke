@@ -1,33 +1,110 @@
 package session;
 
+import "../borrow";
 import "../program";
 import "../source";
+import "core:fs";
+import "core:slice";
 import "core:strings";
 
 // What the comparison of the two compilers takes as an answer it must have
 // (compare_test.odin "the_compiler_in_loke_agrees").
 @(test)
 the_thin_slice_is_ported :: proc() {
-	foreach (name in []string_view{"thin_slice", "thin_slice_deep_instances", "thin_slice_evaluation", "thin_slice_ownership", "thin_slice_rollback"}) {
-		accepted := checked(source.say("tests/run/", name, ".loke"));
+	foreach (name in []string_view{"thin_slice", "thin_slice_borrows", "thin_slice_deep_instances", "thin_slice_emission", "thin_slice_evaluation", "thin_slice_ownership", "thin_slice_rollback"}) {
+		accepted := checked(source.say("tests/run/", name, ".loke"), runs = true);
+		target := source.host();
+		_ = accepted.emit(&target);
 		assert(accepted.reports.missing == .none && !accepted.reports.failed(), "a program of the slice is not as expected:", name);
 		if (name == "thin_slice") { assert(strings.contains(program.dump(&accepted.program), "\nbody :sum_to\n")); }
 	}
-	foreach (name in []string_view{"thin_slice_evaluation", "thin_slice_generics", "thin_slice_refusals", "thin_slice_replaced_destination", "thin_slice_rollback", "thin_slice_use_after_move"}) {
-		refused := checked(source.say("tests/err/", name, ".loke"));
+	foreach (name in []string_view{"thin_slice_borrows", "thin_slice_evaluation", "thin_slice_generics", "thin_slice_refusals", "thin_slice_replaced_destination", "thin_slice_rollback", "thin_slice_types", "thin_slice_use_after_move"}) {
+		refused := checked(source.say("tests/err/", name, ".loke"), runs = true);
 		assert(refused.reports.missing == .none && refused.reports.failed(), "a program of the slice is not as expected:", name);
 	}
 }
 
 @(test)
 what_the_slice_lacks_is_said :: proc() {
-	lacking := checked("compiler/session");
+	lacking := checked("compiler/session", runs = false);
 	assert(lacking.reports.missing != .none && !lacking.reports.failed());
 }
 
-checked :: proc(input: string_view) -> Session {
+// What is wrong in many bodies, and is found on one thread or on several. `R` leads to the map
+// that others keep keys in, and which thread sees which first is chance.
+@(test)
+bodies_are_judged_the_same_on_every_thread :: proc() {
+	WRONG_IN_ALL :: 180;
+	text := source.say("package main;\nR :: struct { nested: map[int]R, other: map[int]string_view }\n");
+	foreach (at in 0 ..< 60) {
+		text += source.say("view", at, " :: proc(s: string_view) -> string_view { return ", source.say("view", at - 1, "(s)") if at > 0 else "s", "; }\n");
+		text += source.say("fine", at, " :: proc() { s := \"a\" + \"b\"; v := view", at, "(s); _ = v; s = \"c\"; }\n");
+		text += source.say("wrong", at, " :: proc(s: string) -> string_view { t := s; v := view", at, "(t); t = \"c\"; _ = v; return view", at, "(s); }\n");
+		text += source.say("nested", at, " :: proc() { r := R{}; _ = r; }\n");
+		text += source.say("keyed", at, " :: proc() { s := \"a\"; m: map[int]string_view = {}; m[1] = s; m[2] = \"b\"; s = \"c\"; _ = m[2]; s = \"d\"; _ = m[1]; }\n");
+	}
+	text += "main :: proc() { }\n";
+	_ = fs.create_directories("tests/tmp/session-package");
+	file := "tests/tmp/session-package/bodies.loke";
+	_ = fs.write_text(file, text);
+	judged := checked(file, runs = true);
+	assert(judged.reports.missing == .none && judged.reports.entries.len() == WRONG_IN_ALL);
+	foreach (threads in []int{1, 2, 3, 8}) {
+		again := source.Diagnostics{};
+		borrow.check_borrows_on(&judged.program, threads, inout again);
+		assert(again.missing == .none && again.entries.len() == WRONG_IN_ALL);
+		foreach (entry, at in again.entries.indexed()) {
+			before := &judged.reports.entries[at];
+			same := entry.severity == before.severity && entry.code == before.code && entry.span == before.span;
+			said := entry.message == before.message && entry.label == before.label && slice.equal(entry.notes[:], before.notes[:]);
+			assert(same && said, "on", threads, "threads another report is", at);
+		}
+	}
+}
+
+// What the borrow solver cannot tell yet is no answer.
+@(test)
+a_borrow_that_is_not_ported_is_said :: proc() {
+	_ = fs.create_directories("tests/tmp/session-package");
+	foreach (declared in []string_view{
+		// An owner of the caller's memory gets to a variable at file scope, or a moved one elsewhere.
+		"G := \"a\"; f :: proc(s: string) { x := s; G = x; }",
+		"f :: proc(into: inout string, s: move string) { into = s; }",
+		// A report in an instance names what it was made for.
+		"g :: proc(v: $T) -> T { s := \"a\" + \"b\"; w: string_view = s; s = \"c\"; _ = w; return v; } f :: proc() -> int { return g(1); }",
+		// A call leaves a borrow in what it is lent.
+		"V :: struct { v: string_view } g :: proc(into: inout V) { into.v = G; } G := \"a\"; f :: proc() { v := V{}; g(inout v); }",
+		// One variable at file scope keeps a borrow of another.
+		"V: string_view = \"\"; G := \"a\"; f :: proc() { V = G; }",
+		// Keys are not told apart in a map of wide values, or in one that leads to itself.
+		"W :: struct { a, b, c: string_view } f :: proc() { m: map[int]W = {}; s := \"a\"; m[1] = W{a = s}; s = \"b\"; _ = m[1]; }",
+		"A :: struct { v: string_view, b: B } B :: struct { a: map[int]A } f :: proc() { s := \"a\"; b := B{}; b.a[1] = A{v = s}; s = \"b\"; _ = b.a[1].v; }",
+	}) {
+		file := "tests/tmp/session-package/borrows.loke";
+		_ = fs.write_text(file, source.say("package main; ", declared, " main :: proc() { }"));
+		lacking := checked(file, runs = true);
+		assert(lacking.reports.missing != .none && !lacking.reports.failed(), "it is judged:", declared);
+	}
+}
+
+// The module of a type that is not ported is not written, though only the definition of
+// another names it, or it is what an attempt to copy gives.
+@(test)
+a_module_lacks_what_its_types_do :: proc() {
+	_ = fs.create_directories("tests/tmp/session-package");
+	foreach (fields in []string_view{"a: f64", "a, b, c, d: map[int]int"}) {
+		file := "tests/tmp/session-package/lacking.loke";
+		_ = fs.write_text(file, source.say("package main; R :: struct { ", fields, " } main :: proc() { x := R{}; y := x; _ = x; _ = y; }"));
+		lacking := checked(file, runs = true);
+		assert(lacking.reports.missing == .none && !lacking.reports.failed());
+		target := source.host();
+		assert(lacking.emit(&target) == .none && lacking.reports.missing != .none, "a module is written of", fields);
+	}
+}
+
+checked :: proc(input: string_view, runs: bool) -> Session {
 	compilation := Session{};
 	foreach (name in []string_view{"base", "core"}) { compilation.collections.append({name = name.copy(), directory = name.copy()}); }
-	compilation.check(input);
+	compilation.check(input, runs);
 	return compilation;
 }

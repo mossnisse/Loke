@@ -37,11 +37,15 @@ impl Checker {
 			self.mention(span, made, program.Symbol_Id(0));
 			return made;
 		case .dyn(mutable, viewed):
-			if (mutable || self.tree().expr(viewed).as(.name) == .none) { return .err(self.lacks(span, "this kind of `dyn`")); }
+			if (mutable) { self.only_in_fmt(span, "a `dyn mut`") or_return; }
+			if (self.tree().expr(viewed).as(.name) == .none) { return .err(self.lacks(span, "this kind of `dyn`")); }
 			interface_span := self.tree().expr_span(viewed);
 			symbol := self.lookup(interface_span) or_return;
 			site := self.site(symbol) or_else return .err(self.lacks(interface_span, "a predeclared interface"));
-			made := self.program.shaped(.dyn(symbol));
+			if (self.declared_value(&site).as(.interface) == .none) {
+				return .err(self.refuse(interface_span, "L0463", source.say("`dyn` needs an interface, and `", self.text(interface_span), "` is not one")));
+			}
+			made := self.program.shaped(.dyn({mutable, symbol}));
 			// One of its own is reported as not ported where it is declared.
 			if (!site.plain) { return .err(self.lacks(span, "an interface with attributes")); }
 			return made;

@@ -1,0 +1,200 @@
+@(public)
+package llvm;
+
+import "core:strings";
+
+/// What the runtime, LLVM, and the types of every module are, whether it uses them or not
+/// (compiler-architecture.md "Runtime and library boundary").
+@(private)
+RUNTIME :: `declare ptr @loke_rt_v1_alloc(ptr, i64, i64)
+declare void @loke_rt_v1_free(ptr, ptr, i64, i64)
+declare void @loke_rt_v1_reset(ptr)
+declare void @loke_rt_v1_alloc_failed(ptr) cold noreturn
+declare i64 @loke_rt_v1_take_refusal()
+declare void @loke_rt_v1_restore_refusal(ptr, i64)
+declare ptr @loke_rt_v1_selected_allocator()
+declare void @loke_rt_v1_publish_allocator(ptr)
+declare i32 @loke_rt_v1_provider_init_begin()
+declare void @loke_rt_v1_provider_init_end()
+declare void @loke_rt_v1_panic(ptr) cold noreturn
+declare void @loke_rt_v1_panic_begin(ptr) cold
+declare void @loke_rt_v1_panic_end() cold noreturn
+declare void @loke_rt_v1_enable_panic_trace()
+declare void @loke_rt_v1_enable_stack_report()
+declare void @loke_rt_v1_abort(ptr) cold noreturn
+declare void @loke_rt_v1_thread_attach()
+declare void @loke_rt_v1_thread_detach()
+declare void @loke_rt_v1_flush_stdout()
+declare i32 @loke_rt_v1_cpu_dispatch(i32)
+declare void @loke_rt_v1_args_init(i32, ptr)
+declare i64 @loke_rt_v1_test_select(ptr, i64)
+declare void @loke_rt_v1_frame_push(ptr, ptr, ptr)
+declare void @loke_rt_v1_frame_pop(ptr)
+declare void @loke_rt_v1_replay_drops(ptr, ptr, ptr, i64) cold
+declare void @llvm.memset.p0.i64(ptr, i8, i64, i1)
+declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)
+declare ptr @llvm.stacksave.p0()
+declare void @llvm.stackrestore.p0(ptr)
+declare void @llvm.lifetime.start.p0(i64, ptr)
+declare void @llvm.lifetime.end.p0(i64, ptr)
+declare void @llvm.x86.sse.stmxcsr(ptr)
+declare void @llvm.x86.sse.ldmxcsr(ptr)
+declare void @loke_rt_v1_fmt_bytes(ptr, ptr, i64)
+declare void @loke_rt_v1_fmt_i64(ptr, i64, ptr)
+declare void @loke_rt_v1_fmt_u64(ptr, i64, ptr)
+declare void @loke_rt_v1_fmt_i128(ptr, i64, i64, ptr)
+declare void @loke_rt_v1_fmt_u128(ptr, i64, i64, ptr)
+declare void @loke_rt_v1_fmt_bool(ptr, i32)
+declare void @loke_rt_v1_fmt_rune(ptr, i32)
+declare void @loke_rt_v1_fmt_quoted(ptr, ptr, i64)
+declare void @loke_rt_v1_fmt_quoted_rune(ptr, i32)
+declare void @loke_rt_v1_fmt_ptr(ptr, ptr)
+declare i32 @loke_rt_v1_string_from_bytes(ptr, ptr, i64, ptr)
+declare i32 @loke_rt_v1_string_concat(ptr, ptr, i64, ptr)
+declare i32 @loke_rt_v1_string_clone(ptr, ptr, i64, ptr)
+declare i32 @loke_rt_v1_string_from_runes(ptr, ptr, i64, ptr)
+declare i32 @loke_rt_v1_string_to_runes(ptr, ptr, ptr, i64, ptr)
+declare ptr @loke_rt_v1_arena_open(ptr, i64)
+declare ptr @loke_rt_v1_arena_open_fixed(ptr, i64, i64)
+declare void @loke_rt_v1_arena_drop(ptr)
+declare ptr @loke_rt_v1_arena_allocator(ptr)
+declare void @loke_rt_v1_string_retain(i64)
+declare void @loke_rt_v1_string_release(i64)
+declare i64 @loke_rt_v1_utf8_prefix(ptr, i64)
+declare i64 @loke_rt_v1_rune_count(ptr, i64)
+declare i64 @loke_rt_v1_rune_at(ptr, i64, i64, ptr)
+declare i32 @loke_rt_v1_bytes_compare(ptr, i64, ptr, i64)
+declare i64 @loke_rt_v1_cstring_len(ptr)
+declare void @loke_rt_v1_write_std(ptr, ptr, i64)
+%loke.string = type { ptr, i64, i64 }
+%loke.string_view = type { ptr, i64 }
+%loke.container = type { ptr, i64, i64, ptr }
+%loke.container_ops = type { i64, i64, ptr, ptr, i64, i64, ptr, ptr, ptr, ptr }
+declare i32 @loke_rt_v1_dyn_reserve(ptr, ptr, i64)
+declare i32 @loke_rt_v1_dyn_append(ptr, ptr, ptr, i64)
+declare i32 @loke_rt_v1_dyn_append_owned(ptr, ptr, ptr, ptr, i64)
+declare i32 @loke_rt_v1_dyn_insert(ptr, ptr, i64, ptr)
+declare i32 @loke_rt_v1_dyn_pop(ptr, ptr, ptr)
+declare void @loke_rt_v1_dyn_remove(ptr, ptr, i64, ptr, i32)
+declare void @loke_rt_v1_dyn_clear(ptr, ptr)
+declare i32 @loke_rt_v1_dyn_resize(ptr, ptr, i64)
+declare i32 @loke_rt_v1_dyn_shrink(ptr, ptr, i64)
+declare i32 @loke_rt_v1_dyn_clone(ptr, ptr, ptr, ptr)
+declare void @loke_rt_v1_dyn_drop(ptr, ptr)
+declare i32 @loke_rt_v1_map_reserve(ptr, ptr, i64)
+declare i32 @loke_rt_v1_map_clone(ptr, ptr, ptr, ptr)
+declare void @loke_rt_v1_map_drop(ptr, ptr)
+declare i64 @loke_rt_v1_hash_bytes(ptr, i64, i64)
+declare i64 @loke_rt_v1_map_scan(ptr, ptr, i64, ptr, ptr)
+declare ptr @loke_rt_v1_map_find(ptr, ptr, ptr)
+declare ptr @loke_rt_v1_map_entry(ptr, ptr, ptr, ptr)
+declare i32 @loke_rt_v1_map_remove(ptr, ptr, ptr, ptr)
+declare void @loke_rt_v1_map_clear(ptr, ptr)
+declare i32 @loke_rt_v1_map_shrink(ptr, ptr, i64)
+declare void @loke_rt_v1_atomic128_load(ptr, ptr, i32)
+declare void @loke_rt_v1_atomic128_store(ptr, ptr, i32)
+declare void @loke_rt_v1_atomic128_exchange(ptr, ptr, ptr, i32)
+declare i32 @loke_rt_v1_atomic128_compare_exchange(ptr, ptr, ptr, i32, i32)
+declare void @loke_rt_v1_atomic128_add(ptr, ptr, ptr, i32)
+declare void @loke_rt_v1_atomic128_sub(ptr, ptr, ptr, i32)
+declare void @loke_rt_v1_atomic128_and(ptr, ptr, ptr, i32)
+declare void @loke_rt_v1_atomic128_or(ptr, ptr, ptr, i32)
+declare void @loke_rt_v1_atomic128_xor(ptr, ptr, ptr, i32)
+`;
+
+// The functions that are the same in each module: what the runtime calls when a thread ends,
+// and to begin with, and how text goes to a writer of `core:fmt` or to a stream. A `#` stands
+// for the attributes.
+@(private)
+FIXED :: `define internal void @loke.entry.loke_rt_v1_program_tls_cleanup() noinline#
+entry:
+  ret void
+}
+
+define void @loke_rt_v1_program_tls_cleanup()#
+entry:
+  call void @loke_rt_v1_thread_attach()
+  %mxcsr = alloca i32, align 4
+  call void @llvm.x86.sse.stmxcsr(ptr %mxcsr)
+  %mxcsr.caller = load i32, ptr %mxcsr, align 4
+  %mxcsr.control = and i32 %mxcsr.caller, 65472
+  %mxcsr.ours = icmp eq i32 %mxcsr.control, 8064
+  br i1 %mxcsr.ours, label %same, label %switched
+same:
+  call void @loke.entry.loke_rt_v1_program_tls_cleanup()
+  ret void
+switched:
+  %mxcsr.held = and i32 %mxcsr.caller, 63
+  %mxcsr.loke = or i32 %mxcsr.held, 8064
+  store i32 %mxcsr.loke, ptr %mxcsr, align 4
+  call void @llvm.x86.sse.ldmxcsr(ptr %mxcsr)
+  call void @loke.entry.loke_rt_v1_program_tls_cleanup()
+  call void @llvm.x86.sse.stmxcsr(ptr %mxcsr)
+  %mxcsr.after = load i32, ptr %mxcsr, align 4
+  %mxcsr.raised = and i32 %mxcsr.after, 63
+  %mxcsr.back = or i32 %mxcsr.control, %mxcsr.raised
+  store i32 %mxcsr.back, ptr %mxcsr, align 4
+  call void @llvm.x86.sse.ldmxcsr(ptr %mxcsr)
+  ret void
+}
+
+define void @loke_rt_v1_program_tls_init()#
+entry:
+  ret void
+}
+
+define void @loke_rt_v1_sink_write(ptr %w, ptr %bytes, i64 %count)#
+entry:
+  %data = load ptr, ptr %w
+  %witness.at = getelementptr inbounds { ptr, ptr }, ptr %w, i32 0, i32 1
+  %witness = load ptr, ptr %witness.at
+  %write = load ptr, ptr %witness
+  %s.0 = insertvalue { ptr, i64 } undef, ptr %bytes, 0
+  %s = insertvalue { ptr, i64 } %s.0, i64 %count, 1
+  call void %write(ptr %data, { ptr, i64 } %s)
+  ret void
+}
+
+
+define private void @loke.fmt.std_write(ptr %stream, { ptr, i64 } %s)#
+entry:
+  %bytes = extractvalue { ptr, i64 } %s, 0
+  %count = extractvalue { ptr, i64 } %s, 1
+  call void @loke_rt_v1_write_std(ptr %stream, ptr %bytes, i64 %count)
+  ret void
+}
+
+@loke.fmt.std_sink = private unnamed_addr constant [1 x ptr] [ptr @loke.fmt.std_write]
+
+define private void @loke.fmt.write_bytes(ptr %w, ptr %bytes, i64 %count)#
+entry:
+  %witness.at = getelementptr inbounds { ptr, ptr }, ptr %w, i32 0, i32 1
+  %witness = load ptr, ptr %witness.at
+  %nil = icmp eq ptr %witness, null
+  br i1 %nil, label %report, label %live
+report:
+  call void @loke_rt_v1_fmt_bytes(ptr %w, ptr %bytes, i64 %count)
+  ret void
+live:
+  %some = icmp sgt i64 %count, 0
+  br i1 %some, label %write, label %done
+write:
+  call void @loke_rt_v1_sink_write(ptr %w, ptr %bytes, i64 %count)
+  br label %done
+done:
+  ret void
+}
+
+`;
+
+/// The functions of `FIXED`, for Windows or for another system.
+@(private)
+entry_guards :: proc(is_windows: bool) -> string {
+	return strings.replace(FIXED, "#", attributes(is_windows));
+}
+
+/// The attributes of every function, and what opens it.
+@(private)
+attributes :: proc(is_windows: bool) -> string_view {
+	return " uwtable {" if is_windows else " uwtable \"probe-stack\"=\"inline-asm\" {";
+}

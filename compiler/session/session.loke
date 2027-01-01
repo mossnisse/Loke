@@ -5,6 +5,7 @@
 @(public)
 package session;
 
+import "../llvm";
 import "../program";
 import "../source";
 import "../syntax";
@@ -68,6 +69,20 @@ impl Session {
 		return self.trees.len() - 1;
 	}
 
-	/// What the phases reported, as text for the error stream.
-	report :: proc(self: inout) -> string { return self.reports.render(&self.sources); }
+	/// The IR of the program that was checked, or none where it has something not ported.
+	emit :: proc(self: inout, target: ^source.Target) -> Option(string) {
+		switch (llvm.emit(&self.program, target^)) {
+		case .ok(module): return .some(module);
+		case .err(what):
+			self.reports.not_ported({}, what);
+			return .none;
+		}
+	}
+
+	/// What was reported since this was last asked, as text for the error stream.
+	report :: proc(self: inout) -> string {
+		text := self.reports.render(&self.sources);
+		self.reports.entries.clear();
+		return text;
+	}
 }

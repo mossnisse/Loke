@@ -1,0 +1,19 @@
+L0574
+@9:15
+a variadic parameter must be the last one
+
+L0424
+@14:11
+`cstring_view` has no zero value, so it cannot be produced by the omitted field `name`
+
+L0424
+@15:15
+`Named` has no zero value, so it cannot be produced by the omitted field `named`
+
+L0463
+@16:12
+`dyn` needs an interface, and `Named` is not one
+
+L0463
+@17:13
+`dyn` needs an interface, and `total` is not one

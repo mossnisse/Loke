@@ -1,0 +1,106 @@
+/**
+	From the IR of a program to its executable: Clang compiles the module and links it with the
+	runtime (compiler-architecture.md "LLVM and toolchain"). Each failure is reported.
+*/
+@(public)
+package build;
+
+import "../source";
+import "core:fs";
+import "core:path";
+import "core:process";
+
+Options :: struct {
+	/// The executable, beside which the module is written.
+	output:     string,
+	keep_temps: bool,
+	/// The directory of the runtime, or "" for the one beside the compiler.
+	runtime:    string,
+}
+
+/// What a build to `x.exe` may write beside it, each named `x` with its own extension.
+@(private)
+SIBLINGS :: [?]string_view{".ll", ".natvis", ".pdb"};
+
+/// Where a build of `input` goes that is not told, or none where that is nowhere
+/// (compiler-guide.md "Inputs and output paths").
+default_output :: proc(input: string_view, target: ^source.Target) -> Option(string) {
+	is_directory := has_kind(input, .Directory);
+	stem := without_extension(input).copy();
+	if (is_directory) {
+		stem = without_end(input).copy();
+		base := path.base(stem);
+		// These name no directory of their own.
+		if (base == "" || base == "." || base == "..") { stem = without_end(fs.canonicalize(input, .Keep) or_else return .none).copy(); }
+		if (stem == path.volume(stem)) { return .none; }
+	}
+	extension := target.extension;
+	if (extension == "" && (is_directory || stem == input)) { extension = ".out"; }
+	output := source.say(stem, extension);
+	return .none if replaces(output, input) else .some(output);
+}
+
+/// Whether `input` is what a build to `output` writes: that, or what is beside it.
+replaces :: proc(output, input: string_view) -> bool {
+	foreach (sibling in SIBLINGS) { if (same_path(beside(output, sibling), input)) { return true; } }
+	return same_path(output, input);
+}
+
+/// Writes the module of a build to `output`, and answers where.
+write_module :: proc(module: string_view, output: string_view, reports: inout source.Diagnostics) -> Option(string) {
+	file := beside(output, ".ll");
+	if (fs.write_text(file, module) == .ok) { return .some(file); }
+	reports.error({}, "L0401", source.say("cannot write `", file, "`"));
+	directory := path.clean(path.directory(file));
+	if (!has_kind(directory, .Directory)) { reports.note({}, source.say("there is no directory `", directory, "`")); }
+	return .none;
+}
+
+/// Makes the executable of `module`.
+executable :: proc(module: string_view, options: ^Options, target: ^source.Target, reports: inout source.Diagnostics) -> bool {
+	file := write_module(module, options.output, inout reports) or_else return false;
+	linked := link(file, options, target, inout reports);
+	if (!options.keep_temps && !same_path(file, options.output)) { _ = fs.remove(file); }
+	return linked;
+}
+
+@(private)
+link :: proc(module: string_view, options: ^Options, target: ^source.Target, reports: inout source.Diagnostics) -> bool {
+	directory := options.runtime.copy() if options.runtime.len() > 0 else beside_compiler("runtime");
+	sources := runtime_sources(directory, inout reports) or_else return false;
+	tools := find_tools(target);
+	// A directory of the user's own is never written to.
+	prebuilt: Option([dynamic]string) = .none if options.runtime.len() > 0 else prebuilt_runtime(&tools, directory, sources[:], target);
+
+	arguments := [dynamic]string{module.copy(), "-o", options.output.copy()};
+	append_code_flags(inout arguments, target);
+	// The linker then hashes the image where it would write the time, so that one source
+	// gives one executable.
+	if (target.is_windows) { append_all(inout arguments, "-Xlinker", "/Brepro"); }
+	switch (prebuilt) {
+	case .some(objects): arguments.append(..objects[:]);
+	case .none:
+		// Only the sources read the headers, and Clang warns of an `-I` without a use.
+		arguments.append(..sources[:]);
+		append_all(inout arguments, "-I", directory);
+	}
+	// Clang adds the version of MSVC that it finds to the triple, which the module lacks.
+	arguments.append("-Wno-override-module");
+	if (target.is_windows) { append_all(inout arguments, "-rtlib=compiler-rt"); } else { append_all(inout arguments, "-lm", "-pthread"); }
+	arguments.append(..tools.flags[:]);
+
+	ran: process.Output = {};
+	switch (run(tools.clang, arguments[:], "")) {
+	case .some(output): ran = output;
+	case .none:
+		clang := "LLVM (`winget install LLVM.LLVM`)" if LOKE_OS == .Windows else "Clang 18 or later and lld,";
+		reports.error({}, "L0402", source.say("cannot run `", tools.clang, "`: install ", clang, " or set LOKE_CLANG"));
+		return false;
+	}
+	if (ran.status == 0) { return true; }
+	// Microsoft's linker reports on standard output, and Clang and lld on standard error.
+	reports.error({}, "L0403", source.say(
+		"`", tools.clang, "` failed (seed runtime: `", directory, "`):\n", text_of(ran.stdout[:]), text_of(ran.stderr[:]),
+	));
+	return false;
+}

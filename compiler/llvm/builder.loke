@@ -1,0 +1,296 @@
+@(public)
+package llvm;
+
+import "../source";
+
+// The instructions, each written at the end of the function being made. What takes a value
+// takes its type with it, so that no call spells one beside the other.
+
+/// A type as LLVM spells it, and its bytes in memory.
+@(private)
+Shape :: struct { name: string, size: u64 }
+
+/// A temporary, an address, or a constant.
+@(private)
+Value :: struct { shape: Shape, text: string }
+
+@(private)
+VOID :: Shape{"void", 0};
+@(private)
+PTR :: Shape{"ptr", 8};
+@(private)
+I1 :: Shape{"i1", 1};
+@(private)
+I8 :: Shape{"i8", 1};
+@(private)
+I32 :: Shape{"i32", 4};
+@(private)
+I64 :: Shape{"i64", 8};
+@(private)
+STRING :: Shape{"%loke.string", 24};
+@(private)
+STRING_VIEW :: Shape{"%loke.string_view", 16};
+/// The header that a map is.
+@(private)
+CONTAINER :: Shape{"%loke.container", 32};
+@(private)
+ZERO :: "zeroinitializer";
+
+// The members of what holds text or a slice: where that is, its length, and for a `string`
+// what it owns, which is 1 for text that is never freed.
+@(private)
+DATA :: 0;
+@(private)
+LENGTH :: 1;
+@(private)
+OWNER :: 2;
+/// The allocator of a container.
+@(private)
+PROVIDER :: 3;
+
+impl Shape {
+	is_aggregate :: proc(self) -> bool {
+		first := self.name.bytes()[0];
+		return first == '%' || first == '{' || first == '[';
+	}
+
+	/// How it lies in memory: a `bool` takes a byte there.
+	stored :: proc(self) -> string { return "i8" if self.name == "i1" else self.name; }
+}
+
+@(private)
+address :: proc(text: string) -> Value { return {PTR, text}; }
+
+@(private)
+number :: proc(value: int) -> Value { return {I64, source.say(value)}; }
+
+@(private)
+truth :: proc(value: bool) -> Value { return {I1, "true" if value else "false"}; }
+
+impl Emitter {
+	// ------------------------------------------------------------ names --
+
+	fresh :: proc(self: inout) -> int {
+		self.next += 1;
+		return self.next;
+	}
+
+	/// `prefix` and a number that no other name of the module has.
+	numbered :: proc(self: inout, prefix: string_view) -> string { return source.say(prefix, self.fresh()); }
+
+	label :: proc(self: inout, prefix: string_view) -> string { return source.say(prefix, ".", self.fresh()); }
+
+	// ------------------------------------------------------------- text --
+
+	emit :: proc(self: inout, parts: ..string_view) { foreach (part in parts) { self.here.text.append(part); } }
+
+	/// The temporary that an instruction gives.
+	made :: proc(self: inout, shape: Shape, parts: ..string_view) -> Value {
+		name := self.numbered("%t");
+		self.emit("  ", name, " = ");
+		self.emit(..parts);
+		self.emit("\n");
+		return {shape, name};
+	}
+
+	// ----------------------------------------------------------- memory --
+
+	/// A variable of the function, which is in its entry block.
+	alloca :: proc(self: inout, shape: Shape) -> string {
+		name := self.numbered("%t");
+		self.alloca_named(name, shape.name);
+		return name;
+	}
+
+	alloca_named :: proc(self: inout, name, spelled: string_view) {
+		foreach (part in []string_view{"  ", name, " = alloca ", "i8" if spelled == "i1" else spelled, "\n"}) { self.here.prologue.append(part); }
+	}
+
+	load :: proc(self: inout, shape: Shape, from: string) -> Value {
+		range := ", !range !{i8 0, i8 2}" if shape.name == "i1" else "";
+		loaded := self.made(shape, "load ", shape.stored(), ", ptr ", from, range);
+		if (shape.name == "i1") { loaded = self.made(shape, "trunc i8 ", loaded.text, " to i1"); }
+		self.here.loaded = {loaded.text, from, self.here.text.len()};
+		return loaded;
+	}
+
+	/// Whether nothing was written since the value loaded last.
+	loaded_is_newest :: proc(self: ^) -> bool { return self.here.loaded.end == self.here.text.len(); }
+
+	/// Puts `value` in memory. One that was only just loaded is copied from there instead, and
+	/// its load is dropped at the end if nothing else took it.
+	store :: proc(self: inout, value: Value, to: string_view) {
+		if (value.shape.is_aggregate()) {
+			if (value.text == ZERO) {
+				self.zero_bytes(to, value.shape.size);
+				return;
+			}
+			if (value.text == self.here.loaded.value && self.loaded_is_newest()) {
+				from := self.here.loaded.from;
+				self.copy_bytes(to, from, value.shape.size);
+				self.here.copied.append(value.text);
+				return;
+			}
+		}
+		self.put(value, to);
+	}
+
+	/// Puts `value` in memory by a `store`.
+	put :: proc(self: inout, value: Value, to: string_view) {
+		stored := self.as_stored(value);
+		self.emit("  store ", stored.shape.name, " ", stored.text, ", ptr ", to, "\n");
+	}
+
+	as_stored :: proc(self: inout, value: Value) -> Value {
+		if (value.shape.name != "i1") { return value; }
+		if (value.text == "true") { return {I8, "1"}; }
+		if (value.text == "false") { return {I8, "0"}; }
+		return self.made(I8, "zext i1 ", value.text, " to i8");
+	}
+
+	copy_bytes :: proc(self: inout, to, from: string_view, size: u64) {
+		if (size > 0) { self.emit("  call void @llvm.memcpy.p0.p0.i64(ptr ", to, ", ptr ", from, ", i64 ", source.say(size), ", i1 false)\n"); }
+	}
+
+	zero_bytes :: proc(self: inout, at: string_view, size: u64) {
+		if (size > 0) { self.emit("  call void @llvm.memset.p0.i64(ptr ", at, ", i8 0, i64 ", source.say(size), ", i1 false)\n"); }
+	}
+
+	/// Where `value` is, in a variable of its own.
+	spill :: proc(self: inout, value: Value) -> string {
+		slot := self.alloca(value.shape);
+		self.store(value, slot);
+		return slot;
+	}
+
+	// ------------------------------------------------ parts of a value --
+
+	extract :: proc(self: inout, from: Value, index: int, part: Shape) -> Value {
+		return self.made(part, "extractvalue ", from.shape.name, " ", from.text, ", ", source.say(index));
+	}
+
+	/// The aggregate of `parts`, in the order of its members.
+	built :: proc(self: inout, shape: Shape, parts: ..Value) -> Value {
+		whole := Value{shape, "undef"};
+		foreach (part, at in parts.indexed()) {
+			whole = self.made(shape, "insertvalue ", shape.name, " ", whole.text, ", ", part.shape.name, " ", part.text, ", ", source.say(at));
+		}
+		return whole;
+	}
+
+	/// Where the text or the elements of `value` are, and how many.
+	view_parts :: proc(self: inout, value: Value) -> (data, length: Value) {
+		data := self.extract(value, DATA, PTR);
+		return {data, self.extract(value, LENGTH, I64)};
+	}
+
+	// An address computed from others says nothing about what was loaded last.
+	computed :: proc(self: inout, parts: ..string_view) -> string {
+		newest := self.loaded_is_newest();
+		made := self.made(PTR, ..parts);
+		if (newest) { self.here.loaded.end = self.here.text.len(); }
+		return made.text;
+	}
+
+	field_at :: proc(self: inout, of: Shape, base: string_view, index: int) -> string {
+		return self.computed("getelementptr inbounds ", of.name, ", ptr ", base, ", i32 0, i32 ", source.say(index));
+	}
+
+	element_at :: proc(self: inout, element: Shape, base, index: string_view) -> string {
+		return self.computed("getelementptr inbounds ", element.stored(), ", ptr ", base, ", i64 ", index);
+	}
+
+	// ------------------------------------------------------- operations --
+
+	/// Such as `add` or `icmp eq`, of two values of one type.
+	operation :: proc(self: inout, gives: Shape, name: string_view, left, right: Value) -> Value {
+		return self.made(gives, name, " ", left.shape.name, " ", left.text, ", ", right.text);
+	}
+
+	is_null :: proc(self: inout, pointer: string_view) -> Value { return self.made(I1, "icmp eq ptr ", pointer, ", null"); }
+
+	is_zero :: proc(self: inout, value: Value) -> Value { return self.operation(I1, "icmp eq", value, {value.shape, "0"}); }
+
+	negated :: proc(self: inout, flag: Value) -> Value { return self.made(I1, "xor i1 ", flag.text, ", true"); }
+
+	/// The integer `value` with the bits of `to`.
+	resized :: proc(self: inout, value: Value, to: Shape, signed: bool) -> Value {
+		if (value.shape.name == to.name) { return value; }
+		name := "trunc" if value.shape.size > to.size else "sext" if signed else "zext";
+		return self.made(to, name, " ", value.shape.name, " ", value.text, " to ", to.name);
+	}
+
+	/// What `callee` gives for `arguments`.
+	call :: proc(self: inout, gives: Shape, callee: string_view, arguments: ..Value) -> Value {
+		result := Value{gives, "0"};
+		if (gives.name == "void") {
+			self.emit("  call void ");
+		} else {
+			result.text = self.numbered("%t");
+			self.emit("  ", result.text, " = call ", gives.name, " ");
+		}
+		self.emit(callee, "(");
+		foreach (argument, at in arguments.indexed()) { self.emit(", " if at > 0 else "", argument.shape.name, " ", argument.text); }
+		self.emit(")\n");
+		return result;
+	}
+
+	// ---------------------------------------------------------- control --
+
+	/// Begins the block `label`, which what is before it goes on to.
+	place :: proc(self: inout, label: string) {
+		self.branch(label);
+		self.emit(label, ":\n");
+		self.here.terminated = false;
+		self.here.block = label;
+	}
+
+	branch :: proc(self: inout, to: string_view) {
+		if (self.here.terminated) { return; }
+		self.emit("  br label %", to, "\n");
+		self.here.terminated = true;
+	}
+
+	/// `rarely` is that a program that goes on never takes the first.
+	branch_if :: proc(self: inout, condition: Value, then, otherwise: string_view, rarely := false) {
+		if (self.here.terminated) { return; }
+		weights := ", !prof !{!\"branch_weights\", i32 1, i32 1048575}" if rarely else "";
+		self.emit("  br i1 ", condition.text, ", label %", then, ", label %", otherwise, weights, "\n");
+		self.here.terminated = true;
+	}
+
+	/// Goes on in a block of its own where `condition` holds, or where it does `not`, and
+	/// answers the label of what follows that.
+	enter_if :: proc(self: inout, condition: Value, body, after: string_view, not := false) -> string {
+		inside := self.label(body);
+		outside := self.label(after);
+		if (not) { self.branch_if(condition, outside, inside); } else { self.branch_if(condition, inside, outside); }
+		self.place(inside);
+		return outside;
+	}
+
+	unreachable :: proc(self: inout) {
+		self.emit("  unreachable\n");
+		self.here.terminated = true;
+	}
+
+	// ---------------------------------------------------------- failure --
+
+	panic_if :: proc(self: inout, condition: Value, prefix: string_view, message: string_view) {
+		fails := self.label(prefix);
+		goes_on := self.label("ok");
+		self.branch_if(condition, fails, goes_on, rarely = true);
+		self.place(fails);
+		said := self.literal(message);
+		_ = self.call(VOID, "@loke_rt_v1_panic", address(said));
+		self.unreachable();
+		self.place(goes_on);
+	}
+
+	allocation_failed :: proc(self: inout, provider: Value) {
+		_ = self.call(VOID, "@loke_rt_v1_alloc_failed", provider);
+		self.unreachable();
+	}
+
+	selected_allocator :: proc(self: inout) -> Value { return self.call(PTR, "@loke_rt_v1_selected_allocator"); }
+}

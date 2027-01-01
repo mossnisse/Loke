@@ -1,0 +1,224 @@
+@(public)
+package llvm;
+
+import "../program";
+import "../source";
+import "../syntax";
+import "core:strings";
+
+// How LLVM spells the types and the constants of the program.
+
+/// A value larger than this is kept in memory only (compiler-architecture.md "Core
+/// representations and ownership"), which is not here yet.
+@(private)
+LARGEST :: 128;
+
+/// The name of a type whose values are not ported. A module that has it is refused.
+@(private)
+NOT_PORTED :: "%loke.not_ported";
+
+/// Before the id of a type in a name, which `finished` puts a number for: two types may be
+/// spelled alike, and an id follows the order in which checking met them. No other name has
+/// it, as `escaped` writes a `$` as itself and two digits.
+@(private)
+TYPE_TAG :: "$T";
+
+impl Emitter {
+	shape :: proc(self: ^, id: program.Type_Id) -> Shape { return self.shapes[int(id)]; }
+
+	// Spells every type of the program.
+	@(private)
+	settle_shapes :: proc(self: inout) {
+		foreach (at in 0 ..< self.program.types.len()) {
+			made := self.shape_of(program.Type_Id(at));
+			self.shapes.append(move(made));
+		}
+	}
+
+	@(private)
+	shape_of :: proc(self: inout, id: program.Type_Id) -> Shape {
+		size := self.program.layout(id).size;
+		switch (self.program.type(id)) {
+		case .missing: return VOID;
+		case .basic(basic):
+			switch (basic.class) {
+			case .Void:            return VOID;
+			case .Bool:            return I1;
+			case .Integer:         return {source.say("i", basic.bits), size} if basic.bits > 0 else I64;
+			case .Rune:            return I32;
+			case .String:          return STRING;
+			case .String_View:     return STRING_VIEW;
+			case .Typeid, .Allocator_Error: return I64;
+			case .Raw_Pointer, .Allocator, .Cstring_View: return PTR;
+			case .Float, .Type, .Nil: return {NOT_PORTED, size};
+			}
+		case .pointer, .procedure: return PTR;
+		case .map: return CONTAINER;
+		case .slice(element):
+			self.packs[element] = id;
+			return {tagged("%struct.anon", id), size};
+		case .dyn(_, viewed):
+			// One that may be written is laid out as one that is only read.
+			first := id;
+			if (case .some(known) = self.carriers.find(viewed)) { first = known^; } else { self.carriers[viewed] = id; }
+			name := source.say("dyn.", escaped(source.say("dyn ", self.program.name_of(viewed)), dots = true));
+			return {tagged(source.say("%struct.", name), first), size};
+		case .struct:
+			if (size > LARGEST) { return {NOT_PORTED, size}; }
+			return {tagged(source.say("%struct.", self.spelling(id)), id), size};
+		}
+	}
+
+	/// The definition of a type that has a name of its own.
+	definition :: proc(self: ^, id: program.Type_Id) -> string {
+		out: strings.String_Builder = {};
+		if (int(id) >= self.shapes.len()) {
+			// The outcome of a copy that may fail: the copy, or a word that says why.
+			copied := program.Type_Id(int(id) - self.shapes.len());
+			words := self.program.layout(copied).size / 8;
+			return source.say(self.outcome(copied).name, " = type { i64, [", words - 1, " x i64], i8 }\n");
+		}
+		out.append(self.shape(id).name);
+		switch (self.program.type(id)) {
+		case .slice: out.append(" = type { ptr, i64 }\n");
+		case .dyn:   out.append(" = type { ptr, ptr }\n");
+		case:
+			out.append(" = type {");
+			foreach (field, at in self.program.fields(id).indexed()) {
+				out.append(", " if at > 0 else " ");
+				out.append(self.shape(self.program.type_of(field)).stored());
+			}
+			out.append(" }\n");
+		}
+		return out.finish();
+	}
+
+	/// `Result(T, Allocator_Error)`, which no type of the program stands for: its tag has an id
+	/// past them all.
+	outcome :: proc(self: ^, of: program.Type_Id) -> Shape {
+		layout := self.program.layout(of);
+		// The tag has a word of its own.
+		size := layout.size + 8;
+		if (layout.align > 8 || size > LARGEST) { return {NOT_PORTED, size}; }
+		name := source.say("%union.Result.", escaped(self.program.type_name(of), dots = false), ".Allocator_Error");
+		return {tagged(name, program.Type_Id(self.shapes.len() + int(of))), size};
+	}
+
+	/// A type in the name of something: `Table.string.int` for an instance.
+	spelling :: proc(self: ^, id: program.Type_Id) -> string {
+		if (case .struct(known) = self.program.type(id)) {
+			if (known.template != program.Symbol_Id(0)) { return self.applied(known.template, known.arguments); }
+		}
+		return escaped(self.program.type_name(id), dots = true);
+	}
+
+	/// The name that `template` has with `arguments`, each of which is escaped by itself so
+	/// that no two lists of them read alike.
+	applied :: proc(self: ^, template: program.Symbol_Id, arguments: program.Range) -> string {
+		name := escaped(self.program.name_of(template), dots = true);
+		foreach (argument in syntax.part(self.program.type_lists[:], arguments)) {
+			name = source.say(name, ".", escaped(self.program.type_name(argument), dots = false));
+		}
+		return name;
+	}
+
+	// ------------------------------------------------------- constants --
+
+	constant :: proc(self: inout, id: program.Value_Id, of: program.Type_Id) -> Value {
+		shape := self.shape(of);
+		switch (self.program.values[int(id)]) {
+		case .boolean(known): return {shape, "true" if known else "false"};
+		case .integer(known): return {shape, known.to_text()};
+		case .text(known):
+			if (known.len() == 0) { return {shape, ZERO}; }
+			owner := ", i64 1 }" if shape.name == STRING.name else " }";
+			return {shape, source.say("{ ptr ", self.literal(known), ", i64 ", known.len(), owner)};
+		case .aggregate(parts):
+			if (self.is_zero_constant(id)) { return {shape, ZERO}; }
+			out: strings.String_Builder = {};
+			foreach (field, at in self.program.fields(of).indexed()) {
+				held := self.constant(syntax.part(self.program.value_lists[:], parts)[at], self.program.type_of(field));
+				stored := self.as_stored(held);
+				out.append(source.say("{ " if at == 0 else ", ", stored.shape.name, " ", stored.text));
+			}
+			out.append(" }");
+			return {shape, out.finish()};
+		case .missing, .zero, .refused, .type: return self.zero(of);
+		}
+	}
+
+	is_zero_constant :: proc(self: ^, id: program.Value_Id) -> bool {
+		switch (self.program.values[int(id)]) {
+		case .boolean(known): return !known;
+		case .integer(known): return known.is_zero();
+		case .text(known):    return known.len() == 0;
+		case .aggregate(parts):
+			foreach (part in syntax.part(self.program.value_lists[:], parts)) { if (!self.is_zero_constant(part)) { return false; } }
+			return true;
+		case .missing, .zero, .refused, .type: return true;
+		}
+	}
+
+	/// What storage of the type is cleared to, whether or not the language calls that a value
+	/// (design.md "Types with no zero value").
+	zero :: proc(self: ^, of: program.Type_Id) -> Value {
+		shape := self.shape(of);
+		if (shape.is_aggregate()) { return {shape, ZERO}; }
+		return {shape, "false" if shape.name == "i1" else "null" if shape.name == "ptr" else "0"};
+	}
+
+	/// The name of the bytes of `text`, which end in a zero, each text once.
+	literal :: proc(self: inout, text: string_view) -> string {
+		if (case .some(known) = self.literals.find(text)) { return known^; }
+		name := source.say("@.str.", self.literals.len());
+		self.literals[text.copy()] = name;
+		self.globals.append(source.say(name, " = private unnamed_addr constant [", text.len() + 1, " x i8] c\"", quotable(text), "\\00\"\n"));
+		return name;
+	}
+}
+
+@(private)
+tagged :: proc(name: string_view, id: program.Type_Id) -> string { return source.say(name, ".", TYPE_TAG, u32(id)); }
+
+@(private)
+UPPER :: "0123456789ABCDEF";
+@(private)
+LOWER :: "0123456789abcdef";
+
+/// `name` with every byte that LLVM would want quotes for as `$` and two digits. Without
+/// `dots`, a `.` is one of them, for a part that a `.` joins to others.
+@(private)
+escaped :: proc(name: string_view, dots: bool) -> string {
+	out: strings.String_Builder = {};
+	foreach (byte in name.bytes()) {
+		letter := byte >= 'a' && byte <= 'z' || byte >= 'A' && byte <= 'Z' || byte >= '0' && byte <= '9';
+		if (letter || byte == '_' || dots && byte == '.') {
+			out.append_byte_ascii(byte);
+		} else {
+			out.append("$");
+			append_byte(inout out, byte, LOWER);
+		}
+	}
+	return out.finish();
+}
+
+/// `text` as it stands between the quotes of a constant.
+@(private)
+quotable :: proc(text: string_view) -> string {
+	out: strings.String_Builder = {};
+	foreach (byte in text.bytes()) {
+		if (byte < 0x20 || byte >= 0x7f || byte == '"' || byte == '\\') {
+			out.append("\\");
+			append_byte(inout out, byte, UPPER);
+		} else {
+			out.append_byte_ascii(byte);
+		}
+	}
+	return out.finish();
+}
+
+@(private)
+append_byte :: proc(out: inout strings.String_Builder, byte: u8, digits: string_view) {
+	out.append_byte_ascii(digits.bytes()[int(byte >> 4)]);
+	out.append_byte_ascii(digits.bytes()[int(byte & 15)]);
+}

@@ -1,0 +1,312 @@
+@(public)
+package borrow;
+
+import "../program";
+import "../source";
+
+// What is wrong in a body whose borrows are solved. Each event is asked about with what came
+// before it and what is still to come (design.md "Borrows and lifetimes").
+
+@(private)
+Reporter :: struct {
+	graph:    ^Graph,
+	solver:   Solver,
+	reports:  source.Diagnostics,
+	/// Where a report is already, one for each place.
+	reported: [dynamic]source.Span,
+	block:    Block_Id,
+}
+
+impl Reporter {
+	run :: proc(self: inout) {
+		foreach (index in 1 ..< self.graph.blocks.len()) {
+			if (!self.solver.exits[index].visited) { continue; }
+			self.block = Block_Id(index);
+			events := self.graph.blocks[index].events[:];
+			// The uses after each event, from the last on.
+			after: [dynamic]Live = {};
+			after.resize(events.len());
+			self.solver.live = self.solver.live_exits[index].clone();
+			for (at := events.len() - 1; at >= 0; at -= 1) {
+				if (asks(events[at])) { after[at] = self.solver.live.clone(); }
+				self.solver.unrun(self.graph, events[at]);
+			}
+			self.solver.enter(self.block);
+			foreach (event, at in events.indexed()) {
+				if (case .retain(root, held) = event.action) { self.standing(event.span, root, held); }
+				if (after[at].known) {
+					self.solver.live = exchange(inout after[at], {});
+					self.event(event);
+				}
+				self.solver.run(self.graph, event);
+			}
+		}
+	}
+
+	// Another procedure may use a borrow of one variable at file scope that this leaves in another
+	// (design.md "Borrows between globals"), which nothing follows yet.
+	standing :: proc(self: inout, span: source.Span, into: Root_Id, held: Held) {
+		if (self.graph.roots[int(into)].kind != .Static) { return; }
+		foreach (slot in self.graph.in_list(held)) {
+			foreach (id in self.solver.loans_of(slot)) {
+				if (self.graph.roots[int(self.graph.loans[int(id)].root)].kind == .Static) {
+					self.reports.not_ported(span, "a borrow of one variable at file scope that another keeps");
+				}
+			}
+		}
+	}
+
+	event :: proc(self: inout, event: Event) {
+		placed := event.span.is_some();
+		if (placed && self.is_reported(event.span)) { return; }
+		already := false;
+		if (event.call.is_some()) {
+			foreach (span in self.reported) { already = already || span.file == event.call.file && span.lo >= event.call.lo && span.lo < event.call.hi; }
+		}
+		before := self.reports.entries.len();
+		if (!already) {
+			self.check(event);
+			if (event.call.is_some() && self.reports.entries.len() > before && self.is_noted_in(event.call)) {
+				self.reports.note(event.call, "this call takes its borrow when it starts, after its later arguments are evaluated");
+			}
+		}
+		if (placed && (already || self.reports.entries.len() > before)) { self.reported.append(event.span); }
+	}
+
+	is_reported :: proc(self: ^, span: source.Span) -> bool {
+		foreach (other in self.reported) { if (other.file == span.file && other.lo == span.lo) { return true; } }
+		return false;
+	}
+
+	// Whether the last report has a note at an argument of `call`.
+	is_noted_in :: proc(self: ^, call: source.Span) -> bool {
+		foreach (note in self.reports.entries[self.reports.entries.len() - 1].notes) {
+			if (note.span.file == call.file && note.span.lo > call.lo && note.span.hi <= call.hi) { return true; }
+		}
+		return false;
+	}
+
+	check :: proc(self: inout, event: Event) {
+		switch (event.action) {
+		case .access(root, path, kind, starts, verb):
+			found := self.conflict(root, path, .some(kind)) or_else return;
+			self.conflicting(event.span, starts if starts != .Read else kind, verb, found.loan, found.use);
+		case .end(root):
+			found := self.conflict(root, {}, .none) or_else return;
+			self.outlived(event.span, found.loan, found.use);
+		case .escape(held):        self.escaping(event.span, held);
+		case .retain(root, held): self.retained(event.span, root, held);
+		case .nothing, .live, .define:
+		}
+	}
+
+	/// The first slot with a use to come that holds a loan which an access of `path`, or the end of
+	/// the whole, is against, and the first such loan there.
+	conflict :: proc(self: ^, root: Root_Id, path: Path, access: Option(Access)) -> Option((loan: Loan, use: source.Span)) {
+		foreach (later, slot in self.solver.live.uses.indexed()) {
+			if (later.use == .None || slot == 0) { continue; }
+			// A result that is of what ends is the return's own error.
+			if (access == .none && self.graph.slots[slot].returned) { continue; }
+			foreach (id in self.solver.loans_of(Slot_Id(slot))) {
+				loan := self.graph.loans[int(id)];
+				if (loan.root != root || access == .some(.Read) && !loan.mutable) { continue; }
+				if (access == .none || self.graph.paths.overlap(loan.path, path)) { return .some({loan, later.span}); }
+			}
+		}
+		return .none;
+	}
+
+	// ----------------------------------------------------------- texts --
+
+	// `x` for a name, and what it is for what has none.
+	label :: proc(self: ^, root: Root) -> string {
+		if (root.kind == .Unknown) { return "unknown storage"; }
+		if (root.symbol == program.Symbol_Id(0)) { return "this temporary"; }
+		return source.say("`", self.graph.program.name_of(root.symbol), "`");
+	}
+
+	phrase :: proc(self: ^, root: Root) -> string {
+		return self.label(root) if root.kind == .Unknown || root.symbol != program.Symbol_Id(0) else source.say("the ", kind_text(root.kind), " it borrows");
+	}
+
+	/// Whether it is lent to the procedure by value, and so only for the call.
+	is_lent :: proc(self: ^, root: Root) -> bool {
+		parameter := self.graph.program.symbol(root.symbol).meaning.as(.parameter) or_else return false;
+		return parameter.mode == .Value && !is_carrier(self.graph.program, parameter.type);
+	}
+
+	conflicting :: proc(self: inout, span: source.Span, access: Access, verb: Verb, loan: Loan, use: source.Span) {
+		root := self.graph.roots[int(loan.root)];
+		label := self.label(root);
+		noun := noun_text(loan.noun);
+		capability := "reserved" if loan.reserved != .None else "mutable" if loan.mutable else "read-only";
+		done := self.verb_text(verb);
+		if (done.len() > 0) {
+			code := "L0512" if access == .Invalidate else "L0511";
+			self.reports.error(span, code, source.say(label, " cannot be ", done, " here: a ", capability, " ", noun, " of it is still in use"));
+		} else {
+			what := "read" if access == .Read else "write";
+			self.reports.error(
+				span, "L0511", source.say("this ", what, " of ", label, " is not compatible with the ", capability, " ", noun, " of it that is still in use"),
+			);
+		}
+		if (root.symbol != program.Symbol_Id(0)) {
+			borrowed := "borrowed" if loan.noun == .Borrow else source.say("this ", noun, " borrows");
+			self.reports.note(root.span, source.say(label, " is the ", kind_text(root.kind), " ", borrowed));
+		}
+		again := " too, on an earlier step of the loop" if loan.span == span && self.comes_back() else "";
+		self.reports.note(loan.span, source.say("the ", noun, " is created here", again));
+		if (use.is_some()) {
+			switch (loan.reserved) {
+			case .None: self.reports.note(use, "and is still used here, which keeps it live");
+			case .Call: self.reports.note(use, "and is reserved until this call starts: its place may be read until then, not written");
+			case .Place:
+				self.reports.note(use, "and is reserved while this is evaluated, since a write could free the storage the place was found in: bind this to a local first");
+			}
+		}
+		switch (verb) {
+		case .last_use: self.reports.note({}, "a copy of a local that nothing reads afterwards moves it; write `.clone()` to copy it instead");
+		case .returned: self.reports.note({}, "a `return` transfers a local its value is built from; write `.clone()` to return a copy");
+		case:
+		}
+	}
+
+	verb_text :: proc(self: ^, verb: Verb) -> string {
+		switch (verb) {
+		case .plain:    return "";
+		case .assigned: return "assigned";
+		case .lent:     return "borrowed mutably";
+		case .moved:    return "moved";
+		case .last_use: return "moved by its last use";
+		case .returned: return "moved into the returned value";
+		case .modified(callee): return source.say("modified by `", self.graph.program.name_of(callee), "`");
+		case .read(callee):     return source.say("read by `", self.graph.program.name_of(callee), "`");
+		}
+	}
+
+	// Whether some way leads from the end of the block back to it.
+	comes_back :: proc(self: ^) -> bool {
+		met: [dynamic]Block_Id = {};
+		foreach (after in self.graph.blocks[int(self.block)].succs) { add(inout met, after); }
+		for (at := 0; at < met.len(); at += 1) {
+			if (met[at] == self.block) { return true; }
+			foreach (after in self.graph.blocks[int(met[at])].succs) { add(inout met, after); }
+		}
+		return false;
+	}
+
+	// The report is at the use, as no operation that is written ends the storage.
+	outlived :: proc(self: inout, span: source.Span, loan: Loan, use: source.Span) {
+		root := self.graph.roots[int(loan.root)];
+		label, noun := self.label(root), noun_text(loan.noun);
+		named := root.symbol != program.Symbol_Id(0);
+		what := source.say(", the ", kind_text(root.kind), " it borrows, has ended") if named else " has ended";
+		self.reports.error(use if use.is_some() else span, "L0513", source.say("this ", noun, " is used after ", label, what));
+		ends := " is declared here and ends with its scope" if named else " ends with the statement that created it";
+		if (root.extended) { ends = " is kept until the end of the block that created it"; }
+		self.reports.note(root.span, source.say(label, ends));
+		self.reports.note(loan.span, source.say("the ", noun, " is created here"));
+	}
+
+	escaping :: proc(self: inout, span: source.Span, held: Held) {
+		foreach (slot in self.graph.in_list(held)) {
+			foreach (id in self.solver.loans_of(slot)) {
+				loan := self.graph.loans[int(id)];
+				root := self.graph.roots[int(loan.root)];
+				if (root.kind != .Local && root.kind != .Temporary) { continue; }
+				noun := noun_text(loan.noun);
+				if (self.is_lent(root)) {
+					self.reports.error(span, "L0526", source.say("this ", noun, " cannot be returned: ", self.label(root), " is a parameter, lent only for the call"));
+					self.reports.note(root.span, self.returnable(root.symbol));
+					if (loan.span != span) { self.reports.note(loan.span, source.say("the ", noun, " is created here")); }
+					return;
+				}
+				self.reports.error(span, "L0526", source.say("this ", noun, " cannot be returned: ", self.phrase(root), " ends when this procedure returns"));
+				self.root_notes(root, loan);
+				return;
+			}
+		}
+	}
+
+	// How the parameter `id` is declared for a borrow of the caller's value to be returned.
+	returnable :: proc(self: ^, id: program.Symbol_Id) -> string {
+		name, value_type := self.graph.program.name_of(id), self.graph.program.type_of(id);
+		if (value_type == program.STRING) { return source.say("declare it `", name, ": string_view` to return a view of the caller's text"); }
+		return source.say("declare it `", name, ": ^", self.graph.program.type_name(value_type), "` to return a borrow of the caller's value");
+	}
+
+	root_notes :: proc(self: inout, root: Root, loan: Loan) {
+		if (root.symbol != program.Symbol_Id(0)) {
+			self.reports.note(root.span, source.say(self.label(root), " is a parameter, lent only for the call" if self.is_lent(root) else " is declared here"));
+		}
+		if (loan.span != root.span) { self.reports.note(loan.span, source.say("the ", noun_text(loan.noun), " is created here")); }
+	}
+
+	// What is stored where it outlives the body has to outlive it as well (design.md "Retaining a
+	// borrow").
+	retained :: proc(self: inout, span: source.Span, into: Root_Id, held: Held) {
+		target := self.graph.roots[int(into)];
+		into_process := target.kind == .Static;
+		foreach (slot in self.graph.in_list(held)) {
+			foreach (id in self.solver.loans_of(slot)) {
+				loan := self.graph.loans[int(id)];
+				root := self.graph.roots[int(loan.root)];
+				if (stays(loan, root, target)) { continue; }
+				noun := noun_text(loan.noun);
+				if (root.kind == .Parameter) {
+					level := "static" if into_process else "stored";
+					self.reports.error(
+						span, "L0646",
+						source.say("this ", noun, " borrows ", self.phrase(root), ", which is not written `@(escape=", level, ")`, so it cannot reach ", self.label(target)),
+					);
+				} else {
+					lasts := "process-lifetime storage" if into_process else "storage the caller owns";
+					self.reports.error(span, "L0647", source.say("this ", noun, " borrows ", self.phrase(root), ", which does not outlive ", self.label(target), ": ", lasts));
+				}
+				self.root_notes(root, loan);
+				return;
+			}
+		}
+	}
+}
+
+/// Whether what `loan` borrows, which is of `root`, may be stored in `target`: what was there
+/// before, or what lasts as long as the program.
+@(private)
+stays :: proc(loan: Loan, root, target: Root) -> bool {
+	same := root.symbol != program.Symbol_Id(0) && root.symbol == target.symbol && root.kind == target.kind;
+	return root.kind == .Static || same && (root.kind != .Parameter || loan.content);
+}
+
+/// Whether something may be wrong at `event`.
+@(private)
+asks :: proc(event: Event) -> bool {
+	switch (event.action) {
+	case .access, .end, .escape, .retain:  return true;
+	case .nothing, .live, .define: return false;
+	}
+}
+
+@(private)
+noun_text :: proc(noun: Noun) -> string {
+	switch (noun) {
+	case .Borrow:       return "borrow";
+	case .View:         return "view";
+	case .String_View:  return "string view";
+	case .Cstring_View: return "C string view";
+	case .Slice:        return "slice";
+	case .Dyn_View:     return "dyn view";
+	case .Pointer:      return "pointer";
+	}
+}
+
+@(private)
+kind_text :: proc(kind: Root_Kind) -> string {
+	switch (kind) {
+	case .Local:     return "local";
+	case .Parameter: return "caller storage";
+	case .Static:    return "static-duration storage";
+	case .Temporary: return "temporary";
+	case .Unknown:   return "unknown storage";
+	}
+}

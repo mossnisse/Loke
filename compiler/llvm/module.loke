@@ -1,0 +1,261 @@
+/**
+	The LLVM IR of a checked program, as text that Clang takes (compiler-architecture.md
+	"LLVM and toolchain"). What nothing reaches from the entry is not in it. The numbers in
+	its names are given in the order of writing, so an order here shows in the text.
+*/
+@(public)
+package llvm;
+
+import "../program";
+import "../source";
+import "core:strings";
+
+/// What a definition is of: a procedure with a body, a member that no program declares, or
+/// the table by which a borrowed interface value calls those of its type.
+@(private)
+Item_Kind :: enum { Procedure, Length, Format, Try_Clone, Clone, Witness }
+
+/// `id` is that of the procedure's symbol, or of the type.
+@(private)
+Item_Key :: struct { kind: Item_Kind, id: u32 }
+
+@(private)
+Item :: struct {
+	key:      Item_Key,
+	name:     string,
+	/// The index of a procedure's body.
+	body:     int,
+	demanded: bool,
+	text:     string,
+}
+
+@(private)
+Emitter :: struct {
+	program:  ^program.Program,
+	target:   source.Target,
+	here:     Function,
+	/// Those begun before it and not finished.
+	around:   [dynamic]Function,
+	/// The last number that a name has.
+	next:     int,
+	/// What the program has that is not ported.
+	missing:  Option(string),
+
+	/// Of each type.
+	shapes:   [dynamic]Shape,
+	/// The type that stands for all borrowed values of an interface.
+	carriers: map[program.Symbol_Id]program.Type_Id,
+	/// The slice that a pack of values of a type is.
+	packs:    map[program.Type_Id]program.Type_Id,
+	/// The name of each text.
+	literals: map[string]string,
+	names:    map[string]bool,
+	suffixes: map[string]int,
+	/// The variables at file scope.
+	variables: map[program.Symbol_Id]string,
+	/// The names of what the module has once something asks for it: thunks, the tables of maps,
+	/// and declarations.
+	present:  map[string]bool,
+
+	/// In the order of their text, which is not that in which they are written: one is
+	/// written once something names it, first named, first written.
+	items:    [dynamic]Item,
+	slots:    map[Item_Key]int,
+	queue:    [dynamic]int,
+
+	/// What follows the items: the functions made for the runtime to call, and then constants
+	/// and declarations.
+	pending:  [dynamic]string,
+	globals:  strings.String_Builder,
+}
+
+/// The text for `known`, which has a `main`, or what it has that is not ported.
+emit :: proc(known: ^program.Program, target: source.Target) -> Result(string, string) {
+	emitter := Emitter{program = known, target = target};
+	emitter.settle_shapes();
+	order := known.order();
+	bodies: map[program.Symbol_Id]int = {};
+	foreach (body, at in known.bodies.indexed()) { bodies[body.owner] = at; }
+	emitter.list_procedures(order[:], &bodies);
+	emitter.list_members();
+	variables := emitter.file_scope(order[:], &bodies);
+	entries := source.say(entry_guards(target.is_windows), emitter.entry());
+	emitter.count_format_thunks();
+	for (at := 0; at < emitter.queue.len(); at += 1) {
+		slot := emitter.queue[at];
+		text := emitter.definition_of(slot);
+		emitter.items[slot].text = move(text);
+	}
+	if (case .some(missing) = emitter.missing) { return .err(missing); }
+
+	module: strings.String_Builder = {};
+	module.append(variables);
+	foreach (item in emitter.items) { module.append(item.text); }
+	module.append(entries);
+	foreach (text in emitter.pending) { module.append(text); }
+	module.append(emitter.globals.view());
+	return emitter.numbered_types(reachable(module.view()));
+}
+
+impl Emitter {
+	lacks :: proc(self: inout, what: string) { if (self.missing == .none) { self.missing = .some(what); } }
+
+	/// `base`, or that with a number where something has the name.
+	claimed :: proc(self: inout, base: string) -> string {
+		name := base;
+		suffix := 1;
+		if (case .some(known) = self.suffixes.find(base)) { suffix = known^; }
+		for ((name in self.names)) {
+			name = source.say(base, ".", suffix);
+			suffix += 1;
+		}
+		if (name != base) { self.suffixes[base] = suffix; }
+		self.names[name] = true;
+		return name;
+	}
+
+	// ---------------------------------------------------------- naming --
+
+	@(private)
+	list :: proc(self: inout, key: Item_Key, name: string, body := 0) {
+		self.slots[key] = self.items.len();
+		own := self.claimed(name);
+		self.items.append({key = key, name = own, body = body, demanded = false, text = ""});
+	}
+
+	// The procedures of each package in the order of the source, and then the instances of the
+	// generic ones.
+	@(private)
+	list_procedures :: proc(self: inout, order: []program.Package_Id, bodies: ^map[program.Symbol_Id]int) {
+		foreach (id in order) {
+			prefix := self.prefix("@loke.p.", id);
+			foreach (symbol in self.program.package(id).declared) {
+				if (self.program.symbol(symbol).meaning.as(.procedure) == .none) { continue; }
+				body := (bodies.find(symbol) or_else continue)^;
+				self.list({.Procedure, u32(symbol)}, source.say(prefix, escaped(self.program.name_of(symbol), dots = true)), body);
+			}
+			foreach (body, at in self.program.bodies.indexed()) {
+				symbol := self.program.symbol(body.owner);
+				made := symbol.place.as(.applied) or_else continue;
+				if (symbol.package != id) { continue; }
+				self.list({.Procedure, u32(body.owner)}, source.say(prefix, self.applied(made.template, made.arguments)), at);
+			}
+		}
+	}
+
+	// The package is in the name, but for the program's own.
+	@(private)
+	prefix :: proc(self: ^, before: string_view, id: program.Package_Id) -> string {
+		key := self.program.package(id).key;
+		return before.copy() if key.len() == 0 else source.say(before, escaped(key, dots = false), ".");
+	}
+
+	@(private)
+	list_members :: proc(self: inout) {
+		foreach (made in self.program.contributions) {
+			prefix := source.say("@loke.i.", self.spelling(made.of), ".");
+			switch (made.member) {
+			case .Length: self.list({.Length, u32(made.of)}, source.say(prefix, "len"));
+			case .Format: self.list({.Format, u32(made.of)}, source.say(prefix, "format"));
+			case .Copy:
+				self.list({.Try_Clone, u32(made.of)}, source.say(prefix, "try_clone"));
+				self.list({.Clone, u32(made.of)}, source.say(prefix, "clone"));
+			}
+		}
+		foreach (made in self.program.contributions) {
+			if (made.member == .Format) {
+				name := escaped(self.program.type_name(made.of), dots = true);
+				self.list({.Witness, u32(made.of)}, source.say("@loke.w.Formattable.", name));
+			}
+		}
+	}
+
+	/// The name of an item, whose text the module needs now.
+	item :: proc(self: inout, kind: Item_Kind, id: u32) -> string {
+		at := 0;
+		if (case .some(slot) = self.slots.find({kind, id})) { at = slot^; } else {
+			self.lacks("something that no body asked for");
+			return "null";
+		}
+		if (!self.items[at].demanded) {
+			self.items[at].demanded = true;
+			self.queue.append(at);
+		}
+		return self.items[at].name;
+	}
+
+	/// The name of a procedure or of a variable at file scope.
+	global :: proc(self: inout, symbol: program.Symbol_Id) -> string {
+		if (case .some(known) = self.variables.find(symbol)) { return known^; }
+		// Of the members that no program declares, only a length is called by name.
+		if (case .member(of) = self.program.symbol(symbol).place) { return self.item(.Length, u32(of)); }
+		return self.item(.Procedure, u32(symbol));
+	}
+
+	// ----------------------------------------------------- definitions --
+
+	// The variables at file scope, whose values are constants, in the order of the source.
+	@(private)
+	file_scope :: proc(self: inout, order: []program.Package_Id, bodies: ^map[program.Symbol_Id]int) -> string {
+		out: strings.String_Builder = {};
+		foreach (id in order) {
+			before := out.len();
+			prefix := self.prefix("@loke.g.", id);
+			foreach (symbol in self.program.package(id).declared) {
+				held := self.program.symbol(symbol).meaning.as(.variable) or_else continue;
+				body := &self.program.bodies[(bodies.find(symbol) or_else continue)^];
+				name := self.claimed(source.say(prefix, self.program.name_of(symbol)));
+				constant := self.constant(body.node(body.value).value, held);
+				value := self.as_stored(constant);
+				out.append(source.say(name, " = internal global ", value.shape.name, " ", value.text, "\n"));
+				self.variables[symbol] = name;
+			}
+			if (out.len() > before) { out.append("\n"); }
+		}
+		return out.finish();
+	}
+
+	@(private)
+	definition_of :: proc(self: inout, slot: int) -> string {
+		item := self.items[slot].key;
+		name := self.items[slot].name;
+		of := program.Type_Id(item.id);
+		switch (item.kind) {
+		case .Procedure: return self.procedure(name, self.items[slot].body);
+		case .Length:    return self.length_member(name, of);
+		case .Format:    return self.format_member(name, of);
+		case .Try_Clone: return self.try_clone_member(name, of);
+		case .Clone:     return self.clone_member(name, of);
+		case .Witness:   return self.witness(name, of);
+		}
+	}
+
+	// What the C runtime starts.
+	@(private)
+	entry :: proc(self: inout) -> string {
+		main := self.program.main;
+		self.begin("define i32 @", self.target.entry, "(i32 %argc, ptr %argv)");
+		_ = self.call(VOID, "@loke_rt_v1_args_init", {I32, "%argc"}, address("%argv"));
+		_ = self.call(VOID, "@loke_rt_v1_enable_stack_report");
+		_ = self.call(VOID, "@loke_rt_v1_thread_attach");
+		result := VOID;
+		if (case .procedure(signature) = self.program.type(self.program.type_of(main))) { result = self.shape(signature.result); }
+		callee := self.item(.Procedure, u32(main));
+		status := self.call(result, callee);
+		_ = self.call(VOID, "@loke_rt_v1_thread_detach");
+		self.returns({I32, status.text});
+		return self.finish(defers = false, last = true);
+	}
+
+	// `lokec` writes a function that prints a value of each type that is viewed, for a panic
+	// that names values. Nothing here reaches one, but the names in them have numbers.
+	@(private)
+	count_format_thunks :: proc(self: inout) {
+		foreach (made in self.program.contributions) {
+			if (made.member != .Format) { continue; }
+			_ = self.literal(self.program.type_name(made.of));
+			self.next += 4;
+			_ = self.item(.Witness, u32(made.of));
+		}
+	}
+}

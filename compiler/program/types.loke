@@ -3,6 +3,7 @@ package program;
 
 import "../source";
 import "../syntax";
+import "core:slice";
 import "core:strings";
 
 /// Zero is no type, such as the result of a procedure without one.
@@ -22,7 +23,9 @@ Type :: union {
 	pointer: (mutable: bool, to: Type_Id),
 	map: (key, value: Type_Id),
 	/// A borrowed interface value.
-	dyn: Symbol_Id,
+	dyn: (mutable: bool, viewed: Symbol_Id),
+	/// Borrowed elements that are only read, as `[]T`.
+	slice: Type_Id,
 	struct: Struct_Type,
 	procedure: Signature,
 }
@@ -49,6 +52,7 @@ Parameter_Type :: struct { mode: syntax.Parameter_Mode, type: Type_Id }
 // The predeclared types, by the ids that `BASICS` gives them.
 VOID           :: Type_Id(1);
 BOOL           :: Type_Id(2);
+I32            :: Type_Id(5);
 U8             :: Type_Id(8);
 INT            :: Type_Id(13);
 TYPE           :: Type_Id(21);
@@ -189,15 +193,48 @@ impl Program {
 		settled.fields = listed(inout self.symbol_lists, fields);
 		settled.settled = true;
 		settled.layout = {0, 1};
+		waits := false;
 		foreach (field in fields) {
 			held := self.type_of(field);
 			_ = settled.layout.add(self.layout(held));
 			settled.managed = settled.managed || self.is_managed(held);
 			settled.allocates = settled.allocates || self.clone_may_allocate(held);
 			settled.borrows = settled.borrows || self.carries_borrow(held);
+			waits = waits || self.waits(held);
 		}
 		settled.layout.size = align_up(settled.layout.size, settled.layout.align);
 		self.types[int(id)] = .struct(settled);
+		if (settled.borrows) {
+			self.settle_waiting();
+		} else if (waits) {
+			self.waiting.append(id);
+		}
+	}
+
+	// Whether it is not known yet that a value of `id` borrows nothing, as that may hold a record
+	// whose fields are to be settled: one that leads back to itself, through a map.
+	@(private)
+	waits :: proc(self: ^, id: Type_Id) -> bool {
+		switch (self.type(id)) {
+		case .map(key, value): return self.waits(key) || self.waits(value);
+		case .struct(known):   return !known.settled || !known.borrows && slice.contains(self.waiting[:], id);
+		case:                  return false;
+		}
+	}
+
+	// A record that may borrow makes those so that hold it.
+	@(private)
+	settle_waiting :: proc(self: inout) {
+		for (changed := true; changed;) {
+			changed = false;
+			foreach (id in self.waiting.clone()) {
+				known := self.struct_type(id) or_else continue;
+				if (known.borrows) { continue; }
+				foreach (field in self.fields(id)) { known.borrows = known.borrows || self.carries_borrow(self.type_of(field)); }
+				changed = changed || known.borrows;
+				self.types[int(id)] = .struct(known);
+			}
+		}
 	}
 
 	// --------------------------------------------------------- questions --
@@ -268,7 +305,7 @@ impl Program {
 	carries_borrow :: proc(self: ^, id: Type_Id) -> bool {
 		switch (self.type(id)) {
 		case .basic(basic): return basic.class == .String_View || basic.class == .Cstring_View || basic.class == .Allocator;
-		case .pointer, .dyn: return true;
+		case .pointer, .dyn, .slice: return true;
 		case .map(key, value): return self.carries_borrow(key) || self.carries_borrow(value);
 		case .struct(known): return known.borrows;
 		case:                return false;
@@ -283,7 +320,7 @@ impl Program {
 			foreach (field in self.fields(id)) { if (!self.has_zero(self.type_of(field))) { return false; } }
 			return true;
 		case .basic(basic): return basic.class != .Cstring_View;
-		case .map:          return true;
+		case .map, .slice:  return true;
 		}
 	}
 
@@ -306,7 +343,7 @@ impl Program {
 			size := u64(basic.bits / 8);
 			return {size, 1 if size == 0 else WORD if size > 16 || basic.class == .String_View else size};
 		case .pointer, .procedure: return {WORD, WORD};
-		case .dyn:                 return {2 * WORD, WORD};
+		case .dyn, .slice:         return {2 * WORD, WORD};
 		case .map:                 return {MAP_HEADER, WORD};
 		case .struct(known):       return known.layout;
 		}
@@ -337,9 +374,12 @@ impl Program {
 			self.write_type_name(inout out, key);
 			out.append("]");
 			self.write_type_name(inout out, value);
-		case .dyn(viewed):
-			out.append("dyn ");
+		case .dyn(mutable, viewed):
+			out.append("dyn mut " if mutable else "dyn ");
 			out.append(self.name_of(viewed));
+		case .slice(element):
+			out.append("[]");
+			self.write_type_name(inout out, element);
 		case .struct(known): out.append(self.name_of(known.symbol));
 		case .procedure(signature):
 			out.append("proc(");

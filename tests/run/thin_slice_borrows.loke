@@ -1,0 +1,87 @@
+// What the borrow solver of the compiler in Loke accepts (self-hosting.md "Thin slice"): writes
+// once a borrow has had its last use, on other paths, to other fields and keys, and what a call
+// gives that is of only some of what it was given.
+package main;
+
+import "core:fmt";
+
+Label :: struct { text: string_view, size: int }
+Box :: struct { name: string, stock: map[string]string }
+// It holds itself, which changes nothing for the keys of `views`.
+Tree :: struct { nested: map[int]Tree, views: map[int]string_view }
+
+// Its result is of `a` alone, whatever `b` is.
+first :: proc(a, b: string_view) -> string_view {
+	if (b == "") { return a; }
+	return first(a, "");
+}
+
+grown :: proc(text: inout string) -> string_view {
+	text = text + "+";
+	return text;
+}
+
+fixed :: proc(label: inout Label) {
+	label.text = "fixed";
+	label = Label{text = "new", size = label.size + 1};
+}
+
+name_of :: proc(label: Label) -> string_view { return label.text; }
+
+main :: proc() {
+	// After its last use, and once the view is of something else.
+	name := "a" + "b";
+	seen: string_view = name;
+	fmt.println(seen);
+	name = "c" + name;
+	seen = name;
+	fmt.println(seen);
+
+	// Of the first argument only.
+	other := "d" + "e";
+	kept := first(name, other);
+	other = "f" + other;
+	fmt.println(kept, other);
+
+	// One field and another, and one key and another where neither is new.
+	box := Box{name = "box" + name};
+	box.stock["one"] = "1";
+	box.stock["two"] = "2";
+	one: string_view = box.stock["one"];
+	box.name = "crate";
+	fmt.println(one, box.name);
+
+	// On one path it is written, on the other still read.
+	for (step := 0; step < 3; step += 1) {
+		view: string_view = box.name;
+		if (step == 1) {
+			box.name = box.name + "s";
+		} else {
+			fmt.println(view, step);
+		}
+	}
+
+	// A call's `inout` argument is read until the call starts.
+	fmt.println(grown(inout name));
+	fmt.println(name + grown(inout other));
+
+	// All values are read before the first place is written.
+	left, right: string_view = "left", name;
+	left, right = right, left;
+	fmt.println(left, right);
+
+	label := Label{};
+	fixed(inout label);
+	fmt.println(name_of(label), label.size);
+	labels: map[string]string_view = {};
+	labels["a"] = name;
+	fmt.println(labels["a"], labels.len());
+
+	tree := Tree{};
+	fmt.println(tree.nested.len(), tree.views.len());
+	views: map[int]string_view = {};
+	views[1] = name;
+	views[2] = "still";
+	name = "written";
+	fmt.println(views[2], name);
+}

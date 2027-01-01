@@ -358,6 +358,7 @@ thread_local_owners :: proc(e: ^Emitter) -> []Thread_Local_Owner {
 // (`name_package_symbols`).
 @(private)
 emit_package_globals :: proc(e: ^Emitter, pkg: ^Package) {
+	before := strings.builder_len(e.b)
 	for file in pkg.files {
 		for item in file.active_items {
 			d, is_decl := item.(^Decl)
@@ -372,7 +373,9 @@ emit_package_globals :: proc(e: ^Emitter, pkg: ^Package) {
 			}
 		}
 	}
-	fmt.sbprintln(&e.b, "")
+	if strings.builder_len(e.b) > before {
+		fmt.sbprintln(&e.b, "")
+	}
 }
 
 // A static-duration variable, starting from its constant or its zero.

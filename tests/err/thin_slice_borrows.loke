@@ -1,0 +1,158 @@
+// What the borrow solver of the compiler in Loke refuses as `lokec` does (self-hosting.md
+// "Thin slice"): a write to what is still borrowed, a borrow that outlives what it is of, and
+// one that is kept where it may not be. The bodies beside one with another error are judged as
+// well, but what a call of that one gives is not known.
+package main;
+
+import "core:fmt";
+
+Label :: struct { text: string_view, size: int }
+Pair :: struct { left, right: string_view }
+Box :: struct { name: string, stock: map[string]string }
+
+TITLE := "title";
+
+retitle :: proc() { TITLE = "other"; }
+
+rename :: proc() { retitle(); }
+
+view :: proc(text: string_view) -> string_view { return text; }
+
+shortened :: proc(text: inout string) -> string_view {
+	text = "k";
+	return text;
+}
+
+// Its result is of the first argument on one path, and of the second on the other.
+either :: proc(a, b: string_view, first: bool) -> Label {
+	if (first) { return Label{text = a}; }
+	return Label{text = b};
+}
+
+mistaken :: proc(text: string_view) -> string_view {
+	size: int = "one";
+	return text;
+}
+
+// The write to a local while a borrow of it is live.
+written :: proc() {
+	name := "a" + "b";
+	seen: string_view = name;
+	name = "c";
+	fmt.println(seen);
+}
+
+moved :: proc() -> string {
+	name := "a" + "b";
+	seen := Label{text = view(name)};
+	other := move(name);
+	fmt.println(seen.text);
+	return other;
+}
+
+// Through what calls give, and what a variable at file scope had before one of them.
+by_calls :: proc() {
+	first, second := "a" + "b", "c" + "d";
+	label := either(first, second, true);
+	second = "e";
+	fmt.println(label.text);
+	title: string_view = TITLE;
+	rename();
+	fmt.println(title);
+}
+
+// The keys of a map are told apart, but a new one may move them all.
+in_maps :: proc(box: inout Box) {
+	one: string_view = box.stock["one"];
+	box.name = "n";
+	fmt.println(one);
+	box.stock["two"] = "2";
+	fmt.println(one);
+}
+
+// An `inout` argument is reserved until the call starts, once the later ones are evaluated.
+arguments :: proc(name: inout string) {
+	seen: string_view = name;
+	fmt.println(shortened(inout name), seen);
+	fmt.println(name + name + shortened(inout name));
+}
+
+// On the next step of the loop, and in a deferred statement.
+later :: proc(count: int) {
+	names: map[string]string = {};
+	seen: string_view = "none";
+	for (i := 0; i < count; i += 1) {
+		names["a"] = "b";
+		fmt.println(seen);
+		seen = names["a"];
+	}
+	text := "a" + "b";
+	kept: string_view = text;
+	defer fmt.println(kept);
+	text = "c";
+	// What is never evaluated counts all the same.
+	other := "c" + "d";
+	unread: string_view = other;
+	other = "e";
+	if (false && unread == "e") { return; }
+}
+
+outlived :: proc() {
+	pair := Pair{};
+	{
+		name := "a" + "b";
+		pair.left = name;
+		pair.right = "right";
+	}
+	fmt.println(pair.right);
+	fmt.println(pair.left);
+	pair.left = view("t" + pair.right);
+	fmt.println(pair.left);
+}
+
+lent :: proc(text: string, box: Box) -> Pair {
+	return Pair{left = text};
+}
+
+local :: proc() -> string_view {
+	name := "a" + "b";
+	seen: string_view = name;
+	return seen;
+}
+
+temporary :: proc() -> string_view { return view("a" + "b"); }
+
+// What the caller has keeps what outlives the call alone, and what lasts as long as that.
+kept :: proc(label: inout Label, text: string_view, given: Label) {
+	label.text = "static";
+	label.text = TITLE;
+	label.text = text;
+}
+
+kept_part :: proc(label: inout Label, given: Label) { label.text = given.text; }
+
+kept_local :: proc(label: inout Label) {
+	name := "a" + "b";
+	label.text = name;
+}
+
+unknown :: proc() {
+	name := "a" + "b";
+	seen := mistaken(name);
+	name = "c";
+	fmt.println(seen);
+}
+
+marked :: proc(text: inout string) -> string_view {
+	text = TITLE + "!";
+	return text;
+}
+
+// A call that reads `TITLE` may not be lent it to write, though its result only reads.
+read_while_lent :: proc() {
+	kept := marked(inout TITLE);
+	fmt.println(kept);
+	_ = marked(inout TITLE);
+}
+
+main :: proc() { written(); }

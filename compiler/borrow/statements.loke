@@ -1,0 +1,355 @@
+@(public)
+package borrow;
+
+import "../ownership";
+import "../program";
+import "../source";
+import "../syntax";
+import "core:slice";
+
+impl Graph {
+	in_turn :: proc(self: inout, statements: []program.Statement_Id, lends: bool) {
+		entry := self.unwind_entry;
+		foreach (statement in statements) {
+			self.unwind_entry = self.unwind_branch(statement);
+			self.statement(statement, lends);
+		}
+		self.unwind_entry = entry;
+	}
+
+	/**
+		`lends` is that it is one of its block's own, whose locals may keep a temporary that they
+		borrow (design.md "Temporaries and procedure boundaries"). What ends with it does so
+		here, unless it is a header's initial statement, whose temporaries last as long as what it
+		declares: that is `heads`.
+	*/
+	statement :: proc(self: inout, id: program.Statement_Id, lends: bool = false, heads: bool = false) {
+		first := self.temporaries.len();
+		outside := exchange(inout self.outside, first);
+		switch (self.body.statements[int(id)]) {
+		case .missing:
+		case .declare(symbols, values): self.declare(symbols, values, lends);
+		case .assign(op, _, targets, values): self.assign(op, targets, values, lends);
+		case .evaluate(value): _ = self.expression(value);
+		case .block(range):
+			self.enter();
+			self.in_turn(syntax.part(self.body.statement_lists[:], range), lends = true);
+			self.leave();
+		case .if(initial, condition, then, otherwise):
+			self.header(initial);
+			before_it := self.temporaries.len();
+			_ = self.expression(condition);
+			self.end_temporaries(before_it);
+			before := self.current;
+			after := self.block();
+			self.next_block();
+			self.statement(then);
+			self.link(self.current, after);
+			self.current = before;
+			if (otherwise != program.Statement_Id(0)) {
+				self.next_block();
+				self.statement(otherwise);
+			}
+			self.link(self.current, after);
+			self.current = after;
+			self.end_header(initial);
+		case .for(initial, condition, post, body): self.loop(initial, condition, post, body);
+		case .foreach: self.lacks(self.body.statement_spans[int(id)], "borrow analysis of `foreach`");
+		case .defer(statement): self.clean_later(.deferred(statement));
+		case .return(value): self.returned(value);
+		case .break:    self.jump(self.leaves);
+		case .continue: self.jump(self.repeats);
+		}
+		if (!heads) { self.end_temporaries(first); }
+		self.outside = outside;
+	}
+
+	// Where a panic in `id` goes, which begins here: it runs what is registered so far, newest
+	// first (design.md "Panics and unwinding"), and what a deferred statement uses there it still
+	// uses. Without one there is no such way.
+	unwind_branch :: proc(self: inout, id: program.Statement_Id) -> Block_Id {
+		if (self.current == Block_Id(0) || self.unwinding) { return Block_Id(0); }
+		deferred := false;
+		foreach (cleanup in self.in_scope) { deferred = deferred || cleanup.runs.as(.deferred) != .none; }
+		if (!deferred || ownership.statement_is_calm(self.program, self.body, id)) { return Block_Id(0); }
+		from := self.current;
+		self.next_block();
+		entry := self.current;
+		self.unwinding = true;
+		self.exit(0, 0);
+		self.unwinding = false;
+		self.current = from;
+		self.next_block();
+		return entry;
+	}
+
+	// What runs again in a loop may panic with what its body did.
+	link_unwind :: proc(self: inout) {
+		if (self.unwind_entry == Block_Id(0) || self.current == Block_Id(0)) { return; }
+		self.link(self.current, self.unwind_entry);
+		self.next_block();
+	}
+
+	jump :: proc(self: inout, to: Block_Id) {
+		self.exit(self.loop_depth, self.loop_temporaries);
+		self.link(self.current, to);
+		self.current = Block_Id(0);
+	}
+
+	// What the initial statement of an `if` or a `for` declares is of a scope around the whole,
+	// and ends before the temporaries that it may borrow.
+	header :: proc(self: inout, initial: program.Statement_Id) {
+		if (initial == program.Statement_Id(0)) { return; }
+		self.enter();
+		from := self.in_scope.len();
+		self.statement(initial, lends = true, heads = true);
+		foreach (at in from ..< self.in_scope.len()) { self.in_scope[at].temporaries = self.temporaries.len(); }
+	}
+
+	end_header :: proc(self: inout, initial: program.Statement_Id) {
+		if (initial != program.Statement_Id(0)) { self.leave(); }
+	}
+
+	loop :: proc(self: inout, initial: program.Statement_Id, condition: program.Node_Id, post, body: program.Statement_Id) {
+		self.header(initial);
+		self.next_block();
+		head := self.current;
+		if (condition != program.Node_Id(0)) {
+			if (!ownership.is_calm(self.program, self.body, condition)) { self.link_unwind(); }
+			first := self.temporaries.len();
+			_ = self.expression(condition);
+			self.end_temporaries(first);
+		}
+		tested := self.current;
+		done := self.block();
+		if (condition != program.Node_Id(0)) { self.link(tested, done); }
+		update := self.block();
+		self.next_block();
+		leaves, repeats := exchange(inout self.leaves, done), exchange(inout self.repeats, update);
+		depth, temporaries := exchange(inout self.loop_depth, self.in_scope.len()), exchange(inout self.loop_temporaries, self.temporaries.len());
+		self.statement(body);
+		self.leaves, self.repeats, self.loop_depth, self.loop_temporaries = leaves, repeats, depth, temporaries;
+		self.link(self.current, update);
+		self.current = update;
+		if (post != program.Statement_Id(0)) {
+			if (!ownership.statement_is_calm(self.program, self.body, post)) { self.link_unwind(); }
+			self.enter();
+			self.statement(post);
+			self.leave();
+		}
+		self.link(self.current, head);
+		self.current = done;
+		self.end_header(initial);
+	}
+
+	// What is returned must not be of what ends with the body, and is in use until all of that
+	// has.
+	returned :: proc(self: inout, value: program.Node_Id) {
+		result: Held = {};
+		if (value != program.Node_Id(0)) {
+			node := self.body.node(value);
+			held: Held = {};
+			// A `return` of a managed local hands that over.
+			if (node.form.as(.symbol) != .none && node.value == program.Value_Id(0) && self.program.is_managed(node.type)) {
+				held = self.consumed(value, node.span, .returned);
+			} else {
+				held = self.expression(value);
+			}
+			if (held.count > 0) {
+				self.emit(node.span, .escape(held));
+				slot := self.new_slot({returned = true});
+				self.define(slot, held, node.span);
+				result = self.list([]Slot_Id{slot});
+			}
+			self.exit(0, 0);
+			self.used(result, node.span);
+		} else {
+			self.exit(0, 0);
+		}
+		self.current = Block_Id(0);
+	}
+
+	// ----------------------------------------------- declare, assign --
+
+	// The values of a statement, one after the other, each as it was when it was evaluated.
+	// `later` is what is evaluated after them, and `extends` whether the one at an index may keep
+	// a temporary.
+	values :: proc(self: inout, values, later: []program.Node_Id, extends: []bool) -> [dynamic]Held {
+		found: [dynamic]Held = {};
+		foreach (value, at in values.indexed()) {
+			if (value == program.Node_Id(0)) {
+				found.append({});
+				continue;
+			}
+			outer := exchange(inout self.extending, value if extends[at] else program.Node_Id(0));
+			held := self.expression(value);
+			self.extending = outer;
+			if (self.any_may_write(values[at + 1:]) || self.any_may_write(later)) { held = self.variables_captured(held, self.body.node(value).span); }
+			found.append(held);
+		}
+		// What the earlier ones borrow lasts until the last is there.
+		if (values.len() > 1) {
+			earlier: [dynamic]Slot_Id = {};
+			foreach (held in found[:found.len() - 1]) {
+				foreach (slot in self.in_list(held)) { if (self.slots[int(slot)].symbol == program.Symbol_Id(0)) { earlier.append(slot); } }
+			}
+			last := values[values.len() - 1];
+			held := self.list(earlier[:]);
+			self.used(held, self.body.node(last).span);
+		}
+		return found;
+	}
+
+	// `held`, of the value `from`, goes into a place at `span`, and what it borrows lasts until
+	// then.
+	written :: proc(self: inout, held: Held, from: program.Node_Id, several: bool, span: source.Span) {
+		if (several) {
+			variables: [dynamic]Slot_Id = {};
+			foreach (slot in self.in_list(held)) { if (self.slots[int(slot)].symbol != program.Symbol_Id(0)) { variables.append(slot); } }
+			read := self.list(variables[:]);
+			self.used(read, self.body.node(from).span);
+		}
+		self.kept(held, span);
+	}
+
+	declare :: proc(self: inout, symbols, values: program.Range, lends: bool) {
+		nodes: [dynamic]program.Node_Id = {};
+		foreach (value in self.body.nodes_in(values)) { nodes.append(value); }
+		extends: [dynamic]bool = {};
+		foreach (_ in nodes) { extends.append(lends); }
+		found := self.values(nodes[:], []program.Node_Id{}, extends[:]);
+		foreach (at in 0 ..< int(symbols.count)) {
+			symbol := self.body.locals[int(symbols.from) + at];
+			root := self.root_of(symbol);
+			span := self.roots[int(root)].span;
+			self.clean_later(.root(root));
+			content := self.content(symbol);
+			if (content.count == 0) { continue; }
+			self.written(found[at], nodes[at], nodes.len() > 1, span);
+			self.store(content, found[at], self.program.type_of(symbol), {}, span);
+		}
+	}
+
+	assign :: proc(self: inout, op: syntax.Kind, targets, values: program.Range, lends: bool) {
+		places: [dynamic]program.Node_Id = {};
+		foreach (target in self.body.nodes_in(targets)) { places.append(target); }
+		nodes: [dynamic]program.Node_Id = {};
+		foreach (value in self.body.nodes_in(values)) { nodes.append(value); }
+		if (op != .Assign) {
+			self.compound(places[0], nodes[0]);
+			return;
+		}
+		keys: [dynamic]program.Node_Id = {};
+		extends: [dynamic]bool = {};
+		foreach (place in places) {
+			self.keys_of(place, inout keys);
+			symbol := self.whole(place);
+			extends.append(lends && symbol != program.Symbol_Id(0) && self.program.is_owned(symbol) && self.program.symbol(symbol).meaning.as(.variable) != .none);
+		}
+		// `_` takes a borrow as a call does, and keeps none.
+		discards := false;
+		if (case .discard = self.body.node(places[0]).form) { discards = places.len() == 1; }
+		if (discards) {
+			self.writers.clear();
+			self.calls += 1;
+		}
+		found := self.values(nodes[:], keys[:], extends[:]);
+		if (discards) { self.calls -= 1; }
+		several := places.len() > 1;
+		if (several) { self.prepare(places[:], nodes[:], inout found); }
+		foreach (target, at in places.indexed()) { self.assigned(target, nodes[at], found[at], several); }
+	}
+
+	// The variable that the place `id` is all of, or zero.
+	whole :: proc(self: ^, id: program.Node_Id) -> program.Symbol_Id { return self.body.node(id).form.as(.symbol) or_else program.Symbol_Id(0); }
+
+	// The operand waits for the place, which is held where evaluating it could free that.
+	compound :: proc(self: inout, target, value: program.Node_Id) {
+		span := self.body.node(target).span;
+		place := self.place_of(target);
+		self.subscripts(target, writes = true);
+		hold := self.hold(target, []program.Node_Id{value});
+		_ = self.expression(value);
+		self.end_hold(hold, []program.Node_Id{value});
+		if (case .some(found) = place) { self.access(found, .Write, span); }
+	}
+
+	/**
+		Finds the destinations of a multiple assignment, all before the first write. A value read
+		from what the statement writes is as it was before.
+	*/
+	prepare :: proc(self: inout, places, nodes: []program.Node_Id, found: inout [dynamic]Held) {
+		rewritten: [dynamic]Slot_Id = {};
+		foreach (target in places) {
+			place := self.place_of(target) or_else continue;
+			held := self.content_at(place);
+			foreach (slot in self.in_list(held)) { rewritten.append(slot); }
+		}
+		foreach (held, at in found.clone().indexed()) {
+			kept: [dynamic]Slot_Id = {};
+			foreach (index in 0 ..< int(held.count)) {
+				slot := self.slot_in(held, index);
+				if (slice.contains(rewritten[:], slot)) {
+					one := self.list([]Slot_Id{slot});
+					one = self.captured(one, self.body.node(nodes[at]).span);
+					slot = self.slot_in(one, 0);
+				}
+				kept.append(slot);
+			}
+			found[at] = self.list(kept[:]);
+		}
+		holds: [dynamic](hold: Held, later: [dynamic]program.Node_Id) = {};
+		foreach (target, at in places.indexed()) {
+			self.subscripts(target, writes = true);
+			later: [dynamic]program.Node_Id = {};
+			foreach (other in places[at + 1:]) { self.keys_of(other, inout later); }
+			hold := self.hold(target, later[:]);
+			holds.append({hold, move(later)});
+		}
+		foreach (at in 0 ..< holds.len()) {
+			later := holds[at].later.clone();
+			self.end_hold(holds[at].hold, later[:]);
+		}
+		foreach (target in places) {
+			if (!self.in_owned(target)) { continue; }
+			place := self.place_of(target) or_else continue;
+			self.access(self.written_place(target, place), .Write, self.body.node(target).span);
+		}
+	}
+
+	assigned :: proc(self: inout, target, value: program.Node_Id, held: Held, several: bool) {
+		node := self.body.node(target);
+		found := self.place_of(target);
+		if (found == .none) { self.written(held, value, several, node.span); }
+		place := found or_else return;
+		kind := self.roots[int(place.root)].kind;
+		if ((kind == .Parameter || kind == .Static) && held.count > 0) { self.emit(node.span, .retain({place.root, held})); }
+		if (self.whole(target) != program.Symbol_Id(0)) {
+			self.access(place, .Invalidate, node.span, .assigned);
+		} else {
+			if (!several) { self.subscripts(target, writes = true); }
+			self.access(self.written_place(target, place), .Write, node.span);
+		}
+		self.written(held, value, several, node.span);
+		content := self.content_at(place);
+		if (content.count == 0 || !several && self.is_same(target, self.body.bare(value))) { return; }
+		self.store(content, held, node.type, place.path, node.span);
+	}
+
+	// A map that may take a new key is written, and not only the value there.
+	written_place :: proc(self: ^, target: program.Node_Id, place: Place) -> Place {
+		written := place;
+		if (case .entry(found) = self.body.node(target).form) { if (found.inserts) { written.path.count -= 2; } }
+		return written;
+	}
+
+	// Whether the places `a` and `b` are the same as they are written, by names and fields.
+	is_same :: proc(self: ^, a, b: program.Node_Id) -> bool {
+		left, right := self.body.node(a), self.body.node(b);
+		if (left.type != right.type) { return false; }
+		if (case .symbol(symbol) = left.form) { return right.form.as(.symbol) == .some(symbol); }
+		selected := left.form.as(.field) or_else return false;
+		other := right.form.as(.field) or_else return false;
+		return selected.field == other.field && self.is_same(self.body.bare(selected.of), self.body.bare(other.of));
+	}
+}

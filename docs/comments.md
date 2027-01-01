@@ -6522,9 +6522,8 @@ day or the next, but for the parts of the last that were made.
   procedures called often.
 - **Type facts as bits on `Type_Info`.** About eight memo maps are keyed by
   `Type_Id`, each behind a wrapper of its own. Bits would need a second set
-  for "decided", the in-progress marking the recursive ones use
-  (`map_shape_is_keyed`), and a rule for which facts survive an incremental
-  checkpoint, so the saving is the lookups rather than the wrappers.
+  for "decided" and a rule for which facts survive an incremental checkpoint, so
+  the saving is the lookups rather than the wrappers.
 - **Reusing the chosen candidate's slot assignments.** `build_candidate` has
   mapped the runtime arguments, receiver and pack included, and
   `bind_chosen_call` maps the fixed slots again from `Arg_Info`. Binding them

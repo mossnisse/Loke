@@ -1,0 +1,13 @@
+package source;
+
+@(test)
+digests_are_those_of_fnv_1a :: proc() {
+	assert(hexadecimal(fnv_1a("".bytes()), 16) == "cbf29ce484222325");
+	assert(hexadecimal(fnv_1a("foobar".bytes()), 16) == "85944171f73967e8");
+}
+
+@(test)
+hexadecimal_digits_are_filled_up_to_a_width :: proc() {
+	assert(hexadecimal(0) == "0" && hexadecimal(0x2af) == "2af");
+	assert(hexadecimal(0x2af, 16) == "00000000000002af" && hexadecimal(0xffff_ffff_ffff_ffff) == "ffffffffffffffff");
+}

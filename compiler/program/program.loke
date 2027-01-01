@@ -127,10 +127,27 @@ Program :: struct {
 	applications:    map[string]Symbol_Id,
 	/// The `len` of each type of map.
 	lengths:         map[Type_Id]Symbol_Id,
+	/// Those that something asks for, each once and in the order of that.
+	contributions:   [dynamic]Contribution,
+	/// The records that borrow nothing by what was known when their fields were settled, but hold
+	/// one whose own were not (see `settle_fields`).
+	waiting:         [dynamic]Type_Id,
+	@(private)
+	contributed:     map[Contribution]bool,
+	/// Where the program begins, once that was asked for.
+	main:            Symbol_Id,
+	/// The `Writer` and the `Options` of `core:fmt`, once something prints.
+	printing:        (writer, options: Type_Id),
 }
 
+/// A member of a type that no program declares: the `len` of a map, how a value prints, and
+/// how a record is copied.
+Contribution :: struct { of: Type_Id, member: Own_Member }
+
+Own_Member :: enum { Length, Format, Copy }
+
 /// How long each table was, which `restore` goes back to.
-Mark :: struct { types, symbols, values, bodies, symbol_lists, type_lists, value_lists, parameter_types: int }
+Mark :: struct { types, symbols, values, bodies, symbol_lists, type_lists, value_lists, parameter_types, contributions, waiting: int }
 
 /// A program without packages.
 empty :: proc() -> Program {
@@ -180,6 +197,15 @@ impl Program {
 		return Value_Id(self.values.len() - 1);
 	}
 
+	/// Notes that something asks for `member` of the type `of`, and whether that is new.
+	contribute :: proc(self: inout, of: Type_Id, member: Own_Member) -> bool {
+		key := Contribution{of, member};
+		if (key in self.contributed) { return false; }
+		self.contributed[key] = true;
+		self.contributions.append(key);
+		return true;
+	}
+
 	add_package :: proc(self: inout, @(escape=stored) added: move Package) -> Package_Id {
 		self.packages.append(move(added));
 		return Package_Id(self.packages.len() - 1);
@@ -193,7 +219,8 @@ impl Program {
 		return {
 			types = self.types.len(), symbols = self.symbols.len(), values = self.values.len(), bodies = self.bodies.len(),
 			symbol_lists = self.symbol_lists.len(), type_lists = self.type_lists.len(), value_lists = self.value_lists.len(),
-			parameter_types = self.parameter_types.len(),
+			parameter_types = self.parameter_types.len(), contributions = self.contributions.len(),
+			waiting = self.waiting.len(),
 		};
 	}
 
@@ -223,6 +250,8 @@ impl Program {
 			case:
 			}
 		}
+		foreach (dropped in self.contributions[mark.contributions:]) { _ = self.contributed.remove(dropped); }
+		cut(inout self.contributions, mark.contributions);
 		cut(inout self.types, mark.types);
 		cut(inout self.symbols, mark.symbols);
 		cut(inout self.values, mark.values);
@@ -231,6 +260,7 @@ impl Program {
 		cut(inout self.type_lists, mark.type_lists);
 		cut(inout self.value_lists, mark.value_lists);
 		cut(inout self.parameter_types, mark.parameter_types);
+		cut(inout self.waiting, mark.waiting);
 	}
 
 	/// The type of what `id` names, or zero where it has none.

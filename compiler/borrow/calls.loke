@@ -1,0 +1,234 @@
+@(public)
+package borrow;
+
+import "../program";
+import "../source";
+import "../syntax";
+import "core:slice";
+
+/// An `inout` argument, which excludes others only once the call starts (design.md "Weakening and
+/// reborrows"). `hold` is what excludes writes until then, and `end` where its evaluation ended.
+@(private)
+Reserved :: struct { argument: int, place: Place, span: source.Span, hold, content: Held, taken: Slot_Id, end: Event_At }
+
+impl Graph {
+	call :: proc(self: inout, node: program.Node, callee: program.Symbol_Id, arguments, order: program.Range) -> Held {
+		if (self.is_length(callee)) { return self.length(self.body.nodes_in(arguments)[0]); }
+		if (self.calls == 0) { self.writers.clear(); }
+		self.calls += 1;
+		result := self.called(node, callee, arguments, order);
+		self.calls -= 1;
+		return result;
+	}
+
+	/// Whether `callee` is the `len` that a map has from the compiler.
+	is_length :: proc(self: ^, callee: program.Symbol_Id) -> bool { return self.program.symbol(callee).place.as(.member) != .none; }
+
+	/// Whether the package `id` is one of the compiler's own libraries, whose bodies are taken to
+	/// be right (self-hosting.md "Thin slice").
+	is_trusted :: proc(self: ^, id: program.Package_Id) -> bool { return self.summaries.trusts(self.program, id); }
+
+	// The `len` of a map reads nothing that the map holds, but that must last.
+	length :: proc(self: inout, receiver: program.Node_Id) -> Held {
+		of := self.body.bare(receiver);
+		span := self.body.node(of).span;
+		if (case .some(place) = self.place_of(of)) {
+			self.subscripts(of);
+			self.access(place, .Read, span);
+			lent := self.lent(place, .Borrow, span);
+			self.lasts(lent, span);
+		} else {
+			held := self.expression(of);
+			self.lasts(held, span);
+		}
+		return {};
+	}
+
+	// What `held` holds is handed on, with all that this leads to.
+	lasts :: proc(self: inout, held: Held, span: source.Span) { if (held.count > 0) { self.emit(span, .live({held, {}, true})); } }
+
+	called :: proc(self: inout, node: program.Node, callee: program.Symbol_Id, arguments, order: program.Range) -> Held {
+		parameters := self.program.parameters_of(self.program.type_of(callee)).clone();
+		actuals: [dynamic]Held = {};
+		actuals.resize(int(arguments.count));
+		borrowed: Held = {};
+		reserved: [dynamic]Reserved = {};
+		foreach (step in 0 ..< int(arguments.count)) {
+			at := int(self.body.orders[int(order.from) + step]) if order.count > 0 else step;
+			id := self.body.node_lists[int(arguments.from) + at];
+			if (parameters[at].mode == .Inout) {
+				self.reserve(at, self.body.bare(id), inout reserved);
+				continue;
+			}
+			if (case .pack(values) = self.body.node(id).form) {
+				lent: Held = {};
+				foreach (index in 0 ..< int(values.count)) {
+					value := self.expression(self.body.node_lists[int(values.from) + index]);
+					lent = self.joined(lent, value);
+				}
+				actuals[at] = lent;
+			} else {
+				actuals[at] = self.expression(id);
+				argument := self.body.node(id);
+				if (parameters[at].mode == .Value && self.program.is_managed(parameters[at].type)) {
+					// It is lent for the call, and no result derives from that.
+					lent: Held = {};
+					if (case .some(place) = self.place_of(id)) {
+						lent = self.lent(place, .Borrow, argument.span);
+					} else {
+						root := self.temporary(argument.span, false);
+						lent = self.lent({root, {}}, .Borrow, node.span);
+					}
+					borrowed = self.joined(borrowed, lent);
+				}
+			}
+			borrowed = self.joined(borrowed, actuals[at]);
+		}
+		self.start(node.span, reserved[:], inout actuals, inout borrowed);
+		if (!self.is_trusted(self.program.symbol(callee).package)) { self.effects(callee, node.span); }
+		self.lasts(borrowed, node.span);
+		if (self.summaries.keeps(callee) && node.span.is_some()) {
+			self.lacks(node.span, "borrow analysis of a call that keeps a borrow in what it writes");
+		}
+		stored: [dynamic]Held = actuals.clone();
+		if (self.program.carries_borrow(node.type)) {
+			foreach (argument in reserved) {
+				stored[argument.argument] = argument.content;
+				// The mutable borrow was for the call. The result, which only reads, has its own.
+				again := self.lent(argument.place, .Borrow, argument.span);
+				actuals[argument.argument] = self.joined(argument.content, again);
+			}
+		}
+		return self.result(node, callee, parameters[:], actuals[:], stored[:]);
+	}
+
+	// Finds the place of an `inout` argument, and reads it until the call starts.
+	reserve :: proc(self: inout, at: int, id: program.Node_Id, reserved: inout [dynamic]Reserved) {
+		span := self.body.node(id).span;
+		place := self.place_of(id) or_else return;
+		if (self.writes_through(self.body.node(id).type)) { self.lacks(span, "borrow analysis of an `inout` argument that writes through a borrow"); }
+		self.subscripts(id);
+		self.access(place, .Read, span, .lent, starts = .Write);
+		hold := self.lent(place, .Borrow, span, .Call);
+		// The body writes it even where control never gets to the call.
+		self.touched(place.root, true);
+		content := self.content_at(place);
+		taken := self.loan({root = place.root, path = place.path, mutable = true, span = span, noun = .Borrow});
+		reserved.append({at, place, span, hold, content, taken, self.here()});
+	}
+
+	// Once every argument is evaluated, the call takes what it writes.
+	start :: proc(self: inout, span: source.Span, reserved: []Reserved, actuals: inout [dynamic]Held, borrowed: inout Held) {
+		// Whether something was evaluated in between, which a report then says.
+		moved: [dynamic]bool = {};
+		holds: Held = {};
+		foreach (argument in reserved) {
+			moved.append(self.here() != argument.end);
+			holds = self.joined(holds, argument.hold);
+		}
+		self.used(holds, span);
+		foreach (argument, at in reserved.indexed()) {
+			call := span if moved[at] else source.Span{};
+			self.access(argument.place, .Write, argument.span, .lent);
+			self.emit(argument.span, .define({argument.taken, self.slots[int(argument.taken)].lends, {}}));
+			self.starts_with_call(call);
+			taken := self.list([]Slot_Id{argument.taken});
+			held := self.joined(argument.content, taken);
+			actuals[argument.argument] = held;
+			borrowed = self.joined(borrowed, held);
+		}
+	}
+
+	// The last two events are of an argument, and happen once `call` starts.
+	starts_with_call :: proc(self: inout, call: source.Span) {
+		if (self.current == Block_Id(0)) { return; }
+		events := &mut self.blocks[int(self.current)].events;
+		foreach (at in events^.len() - 2 ..< events^.len()) { events^[at].call = call; }
+	}
+
+	// What `callee`, and all that it calls, do to variables at file scope.
+	effects :: proc(self: inout, callee: program.Symbol_Id, span: source.Span) {
+		summary := self.summaries.of(callee) or_else return;
+		foreach (written in summary.writes) {
+			root := self.root_of(written);
+			self.access({root, {}}, .Invalidate, span, .modified(callee));
+		}
+		foreach (read in summary.reads) {
+			if (slice.contains(summary.writes[:], read)) { continue; }
+			root := self.root_of(read);
+			self.access({root, {}}, .Read, span, .read(callee));
+		}
+	}
+
+	/// What the result of a call holds, as the summary of `callee` has it. `actuals` is what each
+	/// argument lends, and `stored` what is in it.
+	result :: proc(
+		self: inout, node: program.Node, callee: program.Symbol_Id, parameters: []program.Parameter_Type, actuals, stored: []Held,
+	) -> Held {
+		if (!self.program.carries_borrow(node.type)) { return {}; }
+		if (self.writes_through(node.type) && actuals.len() > 0) {
+			self.lacks(node.span, "borrow analysis of a call that gives what writes through a borrow");
+		}
+		if (self.is_trusted(self.program.symbol(callee).package)) {
+			// What it is of lasts as long as the program, where it is given nothing.
+			if (actuals.len() > 0) { self.lacks(node.span, "borrow analysis of what a library procedure gives"); }
+			return {};
+		}
+		summary := self.summaries.of(callee) or_else return {};
+		if (summary.holds.len() == 0) { return {}; }
+		self.merged = self.merged || summary.merged;
+		// Each part is by itself in the result, but for the keys of its maps.
+		shape := self.paths.shape(self.program, node.type);
+		if (is_carrier(self.program, node.type)) { return self.source(node, node.type, &summary.holds[0], parameters, actuals, stored); }
+		content := self.new_content(node.type, program.Symbol_Id(0));
+		parts: [dynamic]Held = {};
+		foreach (at in 0 ..< int(content.count)) {
+			path := self.slots[int(self.slot_in(content, at))].path;
+			held: Held = {};
+			foreach (from, index in summary.holds.indexed()) {
+				carrier := self.paths.carriers[int(shape.from) + index];
+				of := self.paths.without_keys(carrier.path).path;
+				if (!self.paths.overlap(path, of)) { continue; }
+				value_type := node.type if carrier.merged else carrier.type;
+				part := self.source(node, value_type, &from, parameters, actuals, stored);
+				held = self.joined(held, part);
+			}
+			parts.append(held);
+		}
+		foreach (held, at in parts.indexed()) { self.define(self.slot_in(content, at), held, node.span); }
+		return content;
+	}
+
+	// What of its arguments, and of variables at file scope, one borrow of `type` that a call gives
+	// may be of.
+	source :: proc(
+		self: inout, node: program.Node, value_type: program.Type_Id, from: ^Sources, parameters: []program.Parameter_Type, actuals, stored: []Held,
+	) -> Held {
+		held: Held = {};
+		foreach (parameter, at in from.parameters.indexed()) {
+			switch (parameter) {
+			case .none:
+			case .whole: held = self.joined(held, actuals[at]);
+			case .parts(parts):
+				shape := self.paths.shape(self.program, parameters[at].type);
+				foreach (named, index in parts.indexed()) {
+					if (!named) { continue; }
+					path := self.paths.carriers[int(shape.from) + index].path;
+					part := self.selected(stored[at], parameters[at].type, path);
+					held = self.joined(held, part);
+				}
+			}
+		}
+		foreach (symbol in from.variables) {
+			root := self.root_of(symbol);
+			lent := self.lent({root, {}}, self.noun(value_type), node.span);
+			held = self.joined(held, lent);
+		}
+		if (from.unknown) {
+			self.roots.append({kind = .Unknown, span = node.span});
+			lent := self.lent({Root_Id(self.roots.len() - 1), {}}, self.noun(value_type), node.span);
+			held = self.joined(held, lent);
+		}
+		return held;
+	}
+}

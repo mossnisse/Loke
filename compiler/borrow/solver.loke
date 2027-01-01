@@ -1,0 +1,302 @@
+@(public)
+package borrow;
+
+import "../program";
+import "../source";
+import "core:slice";
+
+/**
+	What each slot may hold at a point, as a row of bits, one for a loan, and which loans have
+	ended on every way there.
+*/
+@(private)
+Reach :: struct { rows, ended: [dynamic]u64, visited: bool }
+
+/// What is still to come of what a slot holds. What is `.Kept` must only last.
+@(private)
+Use :: enum { None, Kept, Used }
+
+/// The next use of a slot, at `span`.
+@(private)
+Later :: struct { use: Use, span: source.Span }
+
+/// `known` is that the block was solved before.
+@(private)
+Live :: struct { uses: [dynamic]Later, known: bool }
+
+@(private)
+Solver :: struct {
+	/// Of 64 bits, in a row.
+	width:   int,
+	now:     Reach,
+	entries, exits: [dynamic]Reach,
+	live:    Live,
+	live_entries, live_exits: [dynamic]Live,
+	/// The blocks, each before those it leads to but for the way back in a loop.
+	order:   [dynamic]Block_Id,
+}
+
+impl Solver {
+	/// What the slots of `graph` hold where each block begins.
+	of_graph :: proc(graph: inout Graph) -> Solver {
+		solver := Solver{width = (graph.loans.len() + 63) / 64, order = flow_order(graph.blocks[:])};
+		solver.entries.resize(graph.blocks.len());
+		solver.exits.resize(graph.blocks.len());
+		solver.live_entries.resize(graph.blocks.len());
+		solver.live_exits.resize(graph.blocks.len());
+		solver.reach(&graph);
+		solver.keep_deep(inout graph);
+		return solver;
+	}
+
+	nothing :: proc(self: ^, graph: ^Graph) -> Reach {
+		made := Reach{};
+		made.rows.resize(graph.slots.len() * self.width);
+		made.ended.resize(self.width);
+		return made;
+	}
+
+	// ----------------------------------------------------------- bits --
+
+	holds :: proc(self: ^, slot: Slot_Id, loan: Loan_Id) -> bool {
+		return is_set(self.now.rows[int(slot) * self.width:], int(loan));
+	}
+
+	/// The loans that `slot` holds and that have not ended, in their order.
+	loans_of :: proc(self: ^, slot: Slot_Id) -> [dynamic]Loan_Id {
+		found: [dynamic]Loan_Id = {};
+		foreach (at in 0 ..< self.width) {
+			word := self.now.rows[int(slot) * self.width + at] & ~self.now.ended[at];
+			for (bit := 0; word != 0; bit += 1) {
+				if (word & 1 != 0) { found.append(Loan_Id(at * 64 + bit)); }
+				word >>= 1;
+			}
+		}
+		return found;
+	}
+
+	// --------------------------------------------------------- forward --
+
+	reach :: proc(self: inout, graph: ^Graph) {
+		waiting := Queue.of(self.order[:]);
+		waiting.wake(ENTRY);
+		for (;;) {
+			id := waiting.next() or_else break;
+			self.now = self.joined(graph, id);
+			self.entries[int(id)] = self.now.clone();
+			foreach (event in graph.blocks[int(id)].events) { self.run(graph, event); }
+			before := &mut self.exits[int(id)];
+			if (before^.visited && slice.equal(before^.rows[:], self.now.rows[:]) && slice.equal(before^.ended[:], self.now.ended[:])) { continue; }
+			before^ = self.now.clone();
+			foreach (after in graph.blocks[int(id)].succs) { waiting.wake(after); }
+		}
+	}
+
+	joined :: proc(self: ^, graph: ^Graph, id: Block_Id) -> Reach {
+		out := self.nothing(graph);
+		out.visited = true;
+		if (id == ENTRY) {
+			foreach (given in graph.given) { set(out.rows[mut int(given.slot) * self.width:], int(given.loan)); }
+			return out;
+		}
+		first := true;
+		foreach (before in graph.blocks[int(id)].preds) {
+			from := &self.exits[int(before)];
+			if (!from.visited) { continue; }
+			if (first) {
+				first = false;
+				out = from^.clone();
+				continue;
+			}
+			foreach (word, at in from.rows.indexed()) { out.rows[at] |= word; }
+			foreach (word, at in from.ended.indexed()) { out.ended[at] &= word; }
+		}
+		return out;
+	}
+
+	enter :: proc(self: inout, id: Block_Id) { self.now = self.entries[int(id)].clone(); }
+
+	run :: proc(self: inout, graph: ^Graph, event: Event) {
+		switch (event.action) {
+		case .define(slot, loan, from):
+			row: [dynamic]u64 = {};
+			row.resize(self.width);
+			foreach (other in graph.in_list(from)) {
+				foreach (word, at in self.now.rows[int(other) * self.width:(int(other) + 1) * self.width].indexed()) { row[at] |= word; }
+			}
+			if (loan != Loan_Id(0)) {
+				set(row[mut :], int(loan));
+				// One taken again is there again.
+				self.now.ended[int(loan) / 64] &= ~(u64(1) << u32(int(loan) % 64));
+			}
+			slice.copy(self.now.rows[mut int(slot) * self.width:(int(slot) + 1) * self.width], row[:]);
+		case .access(root, path, kind, _, _): if (kind == .Invalidate) { self.end(graph, root, path); }
+		case .end(root): self.end(graph, root, {});
+		case .nothing, .live, .escape, .retain:
+		}
+	}
+
+	end :: proc(self: inout, graph: ^Graph, root: Root_Id, path: Path) {
+		foreach (loan, at in graph.loans.indexed()) {
+			if (loan.root == root && at > 0 && graph.paths.overlap(loan.path, path)) { set(self.now.ended[mut :], at); }
+		}
+	}
+
+	/**
+		What a call is handed leads to all that the storage lent holds, and that lends in turn
+		(design.md "Values that contain borrows"). It must last until then.
+	*/
+	keep_deep :: proc(self: inout, graph: inout Graph) {
+		foreach (index in 1 ..< graph.blocks.len()) {
+			if (!self.exits[index].visited) { continue; }
+			self.enter(Block_Id(index));
+			foreach (at in 0 ..< graph.blocks[index].events.len()) {
+				event := graph.blocks[index].events[at];
+				if (case .live(used, _, deep) = event.action) {
+					if (deep) { graph.blocks[index].events[at].action = .live({used, self.deep(inout graph, used), false}); }
+				}
+				self.run(&graph, event);
+			}
+		}
+	}
+
+	deep :: proc(self: ^, graph: inout Graph, used: Held) -> Held {
+		met: [dynamic]Slot_Id = {};
+		foreach (slot in graph.in_list(used)) { met.append(slot); }
+		for (at := 0; at < met.len(); at += 1) {
+			foreach (index in 1 ..< graph.loans.len()) {
+				if (!self.holds(met[at], Loan_Id(index))) { continue; }
+				loan := graph.loans[index];
+				root := graph.roots[int(loan.root)];
+				// What a parameter's borrows were of is not here to be seen.
+				if (root.symbol == program.Symbol_Id(0) || !graph.is_storage(loan.root)) { continue; }
+				content := graph.contents.find(root.symbol) or_else continue;
+				foreach (slot in graph.in_list(content^)) { if (graph.paths.overlap(graph.slots[int(slot)].path, loan.path)) { add(inout met, slot); } }
+			}
+		}
+		return graph.list(met[int(used.count):]);
+	}
+
+	// -------------------------------------------------------- backward --
+
+	/// The uses that are still to come where each block begins and ends.
+	uses :: proc(self: inout, graph: ^Graph) {
+		backward: [dynamic]Block_Id = {};
+		for (at := self.order.len() - 1; at >= 0; at -= 1) { backward.append(self.order[at]); }
+		waiting := Queue.of(backward[:]);
+		foreach (id in backward) { waiting.wake(id); }
+		for (;;) {
+			id := waiting.next() or_else break;
+			self.live = Live{known = true};
+			self.live.uses.resize(graph.slots.len());
+			first := true;
+			foreach (after in graph.blocks[int(id)].succs) {
+				from := &self.live_entries[int(after)];
+				if (!from.known) { continue; }
+				foreach (later, slot in from.uses.indexed()) {
+					// A greater use wins, and of equal ones the first that is met.
+					if (first || int(later.use) > int(self.live.uses[slot].use)) { self.live.uses[slot] = later; }
+				}
+				first = false;
+			}
+			self.live_exits[int(id)] = self.live.clone();
+			events := graph.blocks[int(id)].events[:];
+			for (at := events.len() - 1; at >= 0; at -= 1) { self.unrun(graph, events[at]); }
+			before := &mut self.live_entries[int(id)];
+			same := before^.known;
+			if (same) { foreach (later, slot in self.live.uses.indexed()) { same = same && later.use == before^.uses[slot].use; } }
+			if (same) { continue; }
+			before^ = self.live.clone();
+			foreach (from in graph.blocks[int(id)].preds) { waiting.wake(from); }
+		}
+	}
+
+	// What is to come before `event`, where `live` has that after it.
+	unrun :: proc(self: inout, graph: ^Graph, event: Event) {
+		switch (event.action) {
+		case .define(slot, _, from):
+			if (!slice.contains(graph.in_list(from), slot)) { self.live.uses[int(slot)].use = .None; }
+		case .escape(held): self.use(graph.in_list(held), {}, event.span);
+		case .live(used, kept, _): self.use(graph.in_list(used), graph.in_list(kept), event.span);
+		case .nothing, .access, .end, .retain:
+		}
+	}
+
+	use :: proc(self: inout, used, kept: []Slot_Id, span: source.Span) {
+		foreach (slot in used) { self.live.uses[int(slot)] = {.Used, span}; }
+		foreach (slot in kept) { if (self.live.uses[int(slot)].use != .Used) { self.live.uses[int(slot)] = {.Kept, span}; } }
+	}
+}
+
+@(private)
+is_set :: proc(words: []u64, at: int) -> bool { return words[at / 64] >> u32(at % 64) & 1 != 0; }
+
+@(private)
+set :: proc(words: []mut u64, at: int) { words[at / 64] |= u64(1) << u32(at % 64); }
+
+/// The blocks that wait to be solved, of which the first in `order` is next.
+@(private)
+Queue :: struct { order: [dynamic]Block_Id, places: [dynamic]int, waiting: [dynamic]bool, first: int }
+
+impl Queue {
+	of :: proc(order: []Block_Id) -> Queue {
+		made := Queue{};
+		made.places.resize(order.len() + 1);
+		made.waiting.resize(order.len());
+		foreach (id, at in order.indexed()) {
+			made.order.append(id);
+			made.places[int(id)] = at;
+		}
+		return made;
+	}
+
+	wake :: proc(self: inout, id: Block_Id) {
+		at := self.places[int(id)];
+		self.waiting[at] = true;
+		if (at < self.first) { self.first = at; }
+	}
+
+	next :: proc(self: inout) -> Option(Block_Id) {
+		for (self.first < self.order.len()) {
+			if (self.waiting[self.first]) {
+				self.waiting[self.first] = false;
+				return .some(self.order[self.first]);
+			}
+			self.first += 1;
+		}
+		return .none;
+	}
+}
+
+/// Every block but none, each before those it leads to but for the way back in a loop: the
+/// reverse of the order in which a walk from the entry, as deep as it goes first, leaves them.
+@(private)
+flow_order :: proc(blocks: []Block) -> [dynamic]Block_Id {
+	left: [dynamic]Block_Id = {};
+	met: [dynamic]bool = {};
+	met.resize(blocks.len());
+	open: [dynamic](block: Block_Id, next: int) = {};
+	// What nothing gets to comes after the rest, as it is left later.
+	foreach (from in 1 ..< blocks.len()) {
+		if (met[from]) { continue; }
+		met[from] = true;
+		open.append({Block_Id(from), 0});
+		for (open.len() > 0) {
+			last := &mut open[open.len() - 1];
+			succs := blocks[int(last^.block)].succs[:];
+			if (last^.next == succs.len()) {
+				left.append(last^.block);
+				_ = open.pop();
+				continue;
+			}
+			after := succs[last^.next];
+			last^.next += 1;
+			if (!met[int(after)]) {
+				met[int(after)] = true;
+				open.append({after, 0});
+			}
+		}
+	}
+	slice.reverse(left[mut :]);
+	return left;
+}

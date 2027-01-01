@@ -32,3 +32,19 @@ a_record_is_laid_out_from_its_fields :: proc() {
 	made.settle_fields(record, fields[:]);
 	assert(made.layout(record) == Layout{40, 8} && made.is_managed(record) && !made.clone_may_allocate(record));
 }
+
+// A record may be settled while what it leads to is not, and has what that turns out to have.
+@(test)
+records_that_lead_to_each_other_have_what_either_has :: proc() {
+	foreach (views_first in []bool{true, false}) {
+		made := empty();
+		views, others := made.declared_struct(Symbol_Id(0)), made.declared_struct(Symbol_Id(0));
+		of_views, of_others := made.shaped(.map({INT, views})), made.shaped(.map({INT, others}));
+		view, nested := made.add_symbol({meaning = .field({STRING_VIEW, 0})}), made.add_symbol({meaning = .field({of_others, 1})});
+		held := made.add_symbol({meaning = .field({of_views, 0})});
+		if (views_first) { made.settle_fields(views, []Symbol_Id{view, nested}); }
+		made.settle_fields(others, []Symbol_Id{held});
+		if (!views_first) { made.settle_fields(views, []Symbol_Id{view, nested}); }
+		foreach (one in []Type_Id{views, others, of_views, of_others}) { assert(made.carries_borrow(one) && made.is_managed(one)); }
+	}
+}

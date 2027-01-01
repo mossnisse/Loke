@@ -1,0 +1,22 @@
+@(public)
+package source;
+
+/// Where a digest of FNV-1a starts, unless two are wanted of one text.
+FNV_1A :: 0xcbf29ce484222325;
+
+fnv_1a :: proc(bytes: []u8, seed: u64 = FNV_1A) -> u64 {
+	hash := seed;
+	foreach (byte in bytes) { hash = (hash ~ u64(byte)) *% 0x100000001b3; }
+	return hash;
+}
+
+/// At least `width` digits, up to 16.
+hexadecimal :: proc(value: u64, width := 1) -> string {
+	digits: [16]u8 = {};
+	from := digits.len();
+	for (left := value; left > 0 || digits.len() - from < width; left >>= 4) {
+		from -= 1;
+		digits[from] = "0123456789abcdef".bytes()[int(left & 15)];
+	}
+	return string.from_utf8(digits[from:]) or_else "";
+}

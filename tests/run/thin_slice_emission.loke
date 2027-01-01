@@ -1,0 +1,142 @@
+// What the module of a thin slice program takes that the other ones do not (self-hosting.md
+// "Thin slice"): integers past 64 bits, maps in maps, a value that is moved in and out of a
+// call, loops with so many exits that they share the code that cleans up, variables that are
+// used before they are declared, what has no zero in storage that is cleared, and locals that
+// only a deferred statement has.
+package main;
+
+import "core:fmt";
+
+LEAST : i128 : -170141183460469231731687303715884105728;
+MOST : u128 : 340282366920938463463374607431768211455;
+NAME : string : "typed";
+
+Record :: struct { first, second: string, counts: map[string]int }
+
+third :: proc(x: i128) -> i128 { return x / 3 + 2; }
+
+power :: proc(n: int) -> u128 {
+	result : u128 = 1;
+	for (i := 0; i < n; i += 1) { result = result * 2; }
+	return result;
+}
+
+replaced :: proc(record: move Record, first: move string) -> Record {
+	kept := move(record);
+	kept.first = move(first);
+	return kept;
+}
+
+joined :: proc(record: Record, middle: string_view, last: string) -> string { return record.first + middle + last; }
+
+count :: proc(record: inout Record, n: int) -> int {
+	record.counts["n"] = n;
+	return n;
+}
+
+letter :: proc(n: int) -> string {
+	if (n > 2) { return "n"; }
+	return "m";
+}
+
+exits :: proc(n: int) -> string {
+	a := letter(n) + "a";
+	b := letter(n + 1);
+	seen : map[int]int = {};
+	for (i := 0; i < 40; i += 1) {
+		c := letter(i) + a;
+		d := letter(i) + b;
+		e := c + d;
+		{ defer { seen[i] = i; } }
+		if (i == 1) { continue; }
+		if (i == 2) { seen[100] = 1; continue; }
+		if (i == 3) { continue; }
+		if (i == 4) { seen[101] = 2; continue; }
+		if (i == 5) { continue; }
+		if (i == 6) { continue; }
+		if (i == 7) { continue; }
+		if (i == 20) { break; }
+		if (i == 21) { break; }
+		if (n == 100) { return e; }
+		if (n == 101) { return c; }
+		if (n == 102) { return "k"; }
+		if (n == 103) { return a; }
+		if (n == 104) { return b + d; }
+		for (j := 0; j < 3; j += 1) {
+			g := letter(j) + e;
+			if (j == n) { break; }
+			if (g == e) { return g; }
+		}
+	}
+	return a + b + letter(seen.len());
+}
+
+// What a panic would run declares its locals itself, but reads `n` and drops `kept` where the
+// body has them.
+late :: proc(n: int) -> int {
+	kept := letter(n) + "k";
+	defer {
+		next := n + 1;
+		for (i := n; i < next; i += 1) { fmt.println(i, next); }
+		if (next > 1) {
+			twice := next * 2;
+			said := letter(twice) + kept;
+			fmt.println(twice, said);
+		}
+	}
+	if (n == 7) { return 1; }
+	return n * 2;
+}
+
+Counts :: struct { first, second, third: map[int]int, name: string }
+
+storage :: proc() {
+	fmt.println(later, earlier, "%loke.not_ported");
+	later += 1;
+	fmt.println(later);
+	_ = fmt.stdout();
+	writer := fmt.stderr();
+	moved := move(writer);
+	_ = moved;
+	// The outcome of the attempt to copy it is as large as a value may be.
+	counts := Counts{name = earlier + "!"};
+	counts.third[1] = 2;
+	copy := counts;
+	copy.third[1] = 3;
+	fmt.println(counts.third[1], copy.third[1], copy.name);
+}
+
+earlier := "earlier";
+later := 6;
+
+main :: proc() {
+	storage();
+	fmt.println(LEAST, MOST, third(LEAST), third(5), power(100));
+	x : u8 = 200;
+	y : i16 = -5;
+	fmt.println(x / 7, y / 2, y % 3, x & 15, x | 1, x ~ 255, ~x, -y);
+
+	nested : map[u8]map[string]int = {};
+	nested[7] = {};
+	nested[7]["z"] = 9;
+	flags : map[bool]int = {};
+	flags[false] = 1;
+	flags[false] += 2;
+	fmt.println(nested[7]["z"], flags[false], nested.len());
+
+	record := Record{first = "a" + "b", second = "c", counts = {}};
+	n := count(inout record, 3);
+	text := joined(record, NAME, "z");
+	other := replaced(move(record), "q" + "r");
+	fmt.println(other.first, other.second, other.counts["n"], n, NAME, text);
+	fmt.println(late(2), late(7));
+	defer fmt.println("late", other.first);
+	{
+		defer {
+			line := other.second + "!";
+			fmt.println(line);
+		}
+		fmt.println("inner");
+	}
+	for (i := 0; i < 105; i += 13) { fmt.println(exits(i), exits(100 + i % 5)); }
+}

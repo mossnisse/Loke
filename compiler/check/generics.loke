@@ -12,9 +12,15 @@ impl Checker {
 	// What the procedure `id` is written as, if it is one declared at file scope.
 	procedure_literal :: proc(self: ^, id: program.Symbol_Id) -> Option(syntax.Procedure) {
 		site := self.site(id) or_else return .none;
+		return self.declared_value(&site).as(.procedure);
+	}
+
+	// The syntax of what is declared at `site`, which may have no value.
+	declared_value :: proc(self: ^, site: ^Site) -> syntax.Expr {
 		tree := &self.trees[int(site.tree)];
-		declaration := tree.stmt(site.statement).as(.declaration) or_else return .none;
-		return tree.expr(tree.expr_list(declaration.values)[int(site.name)]).as(.procedure);
+		declaration := tree.stmt(site.statement).as(.declaration) or_else return .missing;
+		if (site.name >= declaration.values.count) { return .missing; }
+		return tree.expr(tree.expr_list(declaration.values)[int(site.name)]);
 	}
 
 	// A default of a generic procedure that no instance has, so that nothing has checked it.

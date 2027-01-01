@@ -1,0 +1,281 @@
+@(public)
+package llvm;
+
+import "../program";
+import "../source";
+
+// Copies and drops of what owns something (design.md "Value semantics and the ownership
+// rule"). A function here follows the type; what the runtime calls for the parts of a map,
+// and on the way of a panic, are thunks, one of each kind for a type.
+
+@(private)
+Thunk_Kind :: enum { Drop, Clone, Hash, Equal }
+
+/// What an attempt to copy gave: the copy, whether there is none, and why, where that is
+/// not with the runtime.
+@(private)
+Attempt :: struct { value, failed, error: Value }
+
+impl Emitter {
+	/// The function that does this with a value of type `of` in memory.
+	thunk :: proc(self: inout, kind: Thunk_Kind, of: program.Type_Id) -> string {
+		names := [?]string{"@loke.cdrop", "@loke.cclone", "@loke.chash", "@loke.cequal"};
+		name := tagged(names[int(kind)], of);
+		if (name in self.present) { return name; }
+		self.present[name] = true;
+		shape := self.shape(of);
+		parameters: string_view = "(ptr %p)";
+		switch (kind) {
+		case .Drop:
+		case .Clone: parameters = "(ptr %out, ptr %src, ptr %a)";
+		case .Hash:  parameters = "(ptr %p, i64 %seed)";
+		case .Equal: parameters = "(ptr %a, ptr %b)";
+		}
+		gives := "void" if kind == .Drop else "i64" if kind == .Hash else "i32";
+		self.begin("define private ", gives, " ", name, parameters);
+		switch (kind) {
+		case .Drop:
+			self.open_frame(name);
+			self.drop_steps(of, "%p");
+			self.returns_nothing();
+		case .Clone:
+			self.open_frame(name);
+			made := self.try_clone_into(of, "%out", "%src", address("%a"));
+			self.pop_frame();
+			self.returns_flag(made);
+		case .Hash:
+			key := self.load(shape, "%p");
+			hash := self.hashed(of, key);
+			self.returns(hash);
+		case .Equal:
+			left := self.load(shape, "%a");
+			right := self.load(shape, "%b");
+			equal := self.compared(.Eq_Eq, of, left, right);
+			self.returns_flag(equal);
+		}
+		done := self.finish(defers = false);
+		self.pending.append(done);
+		return name;
+	}
+
+	@(private)
+	returns_flag :: proc(self: inout, flag: Value) {
+		status := self.made(I32, "zext i1 ", flag.text, " to i32");
+		self.emit("  ret i32 ", status.text, "\n");
+		self.here.terminated = true;
+	}
+
+	// ------------------------------------------------------------ drop --
+
+	/// Drops what is at `place`.
+	drop :: proc(self: inout, of: program.Type_Id, place: string) {
+		if (!self.program.is_managed(of)) { return; }
+		if (self.owners(of) <= 1) {
+			self.drop_steps(of, place);
+			return;
+		}
+		callee := self.thunk(.Drop, of);
+		_ = self.call(VOID, callee, address(place));
+	}
+
+	// How many fields own something.
+	@(private)
+	owners :: proc(self: ^, of: program.Type_Id) -> int {
+		count := 0;
+		foreach (field in self.program.fields(of)) { if (self.program.is_managed(self.program.type_of(field))) { count += 1; } }
+		return count;
+	}
+
+	@(private)
+	drop_steps :: proc(self: inout, of: program.Type_Id, place: string) {
+		switch (self.program.type(of)) {
+		case .map:
+			operations := self.operations(of);
+			_ = self.call(VOID, "@loke_rt_v1_map_drop", address(place), address(operations));
+		case .struct:
+			for (at := self.program.fields(of).len() - 1; at >= 0; at -= 1) { self.drop_field(of, place, at); }
+		case:
+			text := self.load(STRING, place);
+			owner := self.extract(text, OWNER, I64);
+			_ = self.call(VOID, "@loke_rt_v1_string_release", owner);
+		}
+	}
+
+	@(private)
+	drop_field :: proc(self: inout, of: program.Type_Id, place: string, at: int) {
+		held := self.program.type_of(self.program.fields(of)[at]);
+		if (!self.program.is_managed(held)) { return; }
+		field := self.field_at(self.shape(of), place, at);
+		self.drop(held, field);
+	}
+
+	// ------------------------------------------------------------ copy --
+
+	/// A copy of its own of `value`, from `provider`, or from the one selected where that is
+	/// none. Without memory for it the program ends.
+	copy_of :: proc(self: inout, of: program.Type_Id, value, provider: Value) -> Value {
+		if (!self.program.is_managed(of)) { return value; }
+		if (of == program.STRING) {
+			owner := self.extract(value, OWNER, I64);
+			_ = self.call(VOID, "@loke_rt_v1_string_retain", owner);
+			return value;
+		}
+		from := provider if provider.text.len() > 0 else self.selected_allocator();
+		if (case .struct = self.program.type(of)) {
+			callee := self.item(.Clone, u32(of));
+			place := self.spill(value);
+			return self.call(self.shape(of), callee, address(place), from);
+		}
+		place := self.spill(value);
+		made := self.try_clone_map(of, place, from);
+		after := self.enter_if(made.failed, "cclone.fail", "cclone.done", not = true);
+		self.allocation_failed(from);
+		self.place(after);
+		return made.value;
+	}
+
+	// A copy of the map at `from`. Here `failed` is that there is one.
+	@(private)
+	try_clone_map :: proc(self: inout, of: program.Type_Id, from: string, provider: Value) -> Attempt {
+		slot := self.alloca(self.shape(of));
+		made := self.try_clone_into(of, slot, from, provider);
+		return {self.load(self.shape(of), slot), made, {}};
+	}
+
+	// Copies what is at `from` to `to`, and answers whether there was memory for it. The runtime
+	// knows why there was none.
+	@(private)
+	try_clone_into :: proc(self: inout, of: program.Type_Id, to, from: string, provider: Value) -> Value {
+		if (case .map(key, value) = self.program.type(of)) {
+			guard := Cleanup{};
+			// What the copies made so far own, where the copy of an element may panic.
+			if (self.program.clone_may_allocate(value) || self.program.clone_may_allocate(key)) { guard = self.guard(of, to); }
+			operations := self.operations(of);
+			status := self.call(I32, "@loke_rt_v1_map_clone", address(to), address(from), address(operations), provider);
+			self.release(&guard);
+			return self.operation(I1, "icmp ne", status, {I32, "0"});
+		}
+		value := self.load(self.shape(of), from);
+		if (!self.program.clone_may_allocate(of)) {
+			copy := self.copy_of(of, value, provider);
+			self.store(copy, to);
+			return truth(true);
+		}
+		attempt := self.try_clone_record(of, value, provider);
+		made := self.negated(attempt.failed);
+		stores, refused, done := self.label("clone.store"), self.label("clone.refused"), self.label("clone.done");
+		self.branch_if(made, stores, refused);
+		self.place(stores);
+		self.store(attempt.value, to);
+		self.branch(done);
+		self.place(refused);
+		_ = self.call(VOID, "@loke_rt_v1_restore_refusal", provider, attempt.error);
+		self.place(done);
+		return made;
+	}
+
+	@(private)
+	try_clone_record :: proc(self: inout, of: program.Type_Id, value, provider: Value) -> Attempt {
+		callee := self.item(.Try_Clone, u32(of));
+		outcome := self.outcome(of);
+		place := self.spill(value);
+		result := self.call(outcome, callee, address(place), provider);
+		slot := self.spill(result);
+		tag := self.extract(result, 2, I8);
+		failed := self.operation(I1, "icmp eq", tag, {I8, "1"});
+		copy := self.load(self.shape(of), slot);
+		return {copy, failed, self.load(I64, slot)};
+	}
+
+	// ---------------------------------------- the copies of a record --
+
+	// The member `try_clone`, which copies field after field, and drops those there are where
+	// one cannot be copied.
+	@(private)
+	try_clone_member :: proc(self: inout, name: string, of: program.Type_Id) -> string {
+		shape, outcome := self.shape(of), self.outcome(of);
+		self.begin("define internal ", outcome.name, " ", name, "(ptr %arg0, ptr %arg1)");
+		self.open_frame(name);
+		provider := address("%arg1");
+		given := self.load(shape, "%arg0");
+		from := self.spill(given);
+		to := self.alloca(shape);
+		self.zero_bytes(to, shape.size);
+		guards: [dynamic]Cleanup = {};
+		foreach (at in 0 ..< self.program.fields(of).len()) {
+			held := self.program.type_of(self.program.fields(of)[at]);
+			source_at := self.field_at(shape, from, at);
+			target_at := self.field_at(shape, to, at);
+			guards.append({});
+			if (!self.program.is_managed(held)) {
+				value := self.load(self.shape(held), source_at);
+				self.store(value, target_at);
+				continue;
+			}
+			made := self.try_clone_field(held, source_at, provider);
+			if (made.failed.text.len() > 0) {
+				goes_on := self.enter_if(made.failed, "clone.unwind", "clone.ok");
+				for (done := at - 1; done >= 0; done -= 1) {
+					self.release(&guards[done]);
+					self.drop_field(of, to, done);
+				}
+				why := made.error;
+				if (why.text.len() == 0) { why = self.call(I64, "@loke_rt_v1_take_refusal"); }
+				refusal := self.wrapped(outcome, why, 1);
+				self.returns(refusal);
+				self.place(goes_on);
+			}
+			self.store(made.value, target_at);
+			part := self.field_at(shape, to, at);
+			guards[at] = self.guard(held, part);
+		}
+		foreach (&mut guard in guards[mut :]) { self.release(&guard); }
+		whole := self.load(shape, to);
+		made := self.wrapped(outcome, whole, 0);
+		self.returns(made);
+		return self.finish(defers = false);
+	}
+
+	// An attempt without `failed` cannot fail.
+	@(private)
+	try_clone_field :: proc(self: inout, of: program.Type_Id, from: string, provider: Value) -> Attempt {
+		if (case .map = self.program.type(of)) {
+			made := self.try_clone_map(of, from, provider);
+			none := self.negated(made.failed);
+			return {made.value, none, {}};
+		}
+		value := self.load(self.shape(of), from);
+		if (self.program.clone_may_allocate(of)) { return self.try_clone_record(of, value, provider); }
+		return {value = self.copy_of(of, value, provider)};
+	}
+
+	// The outcome that has `value`, the copy or the reason, and says which by `tag`.
+	@(private)
+	wrapped :: proc(self: inout, outcome: Shape, value: Value, tag: int) -> Value {
+		// Zeroing the outcome does not touch what `value` was loaded from.
+		newest := self.loaded_is_newest();
+		slot := self.alloca(outcome);
+		self.zero_bytes(slot, outcome.size);
+		if (newest) { self.here.loaded.end = self.here.text.len(); }
+		self.store(value, slot);
+		tag_at := self.field_at(outcome, slot, 2);
+		self.put({I8, source.say(tag)}, tag_at);
+		return self.load(outcome, slot);
+	}
+
+	// The member `clone`.
+	@(private)
+	clone_member :: proc(self: inout, name: string, of: program.Type_Id) -> string {
+		shape := self.shape(of);
+		self.begin("define internal ", shape.name, " ", name, "(ptr %arg0, ptr %arg1)");
+		provider := address("%arg1");
+		given := self.load(shape, "%arg0");
+		made := self.try_clone_record(of, given, provider);
+		goes_on := self.enter_if(made.failed, "clone.failed", "ok");
+		_ = self.call(VOID, "@loke_rt_v1_restore_refusal", provider, made.error);
+		self.allocation_failed(provider);
+		self.place(goes_on);
+		self.returns(made.value);
+		return self.finish(defers = false);
+	}
+}

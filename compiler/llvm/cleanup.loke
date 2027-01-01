@@ -1,0 +1,318 @@
+@(public)
+package llvm;
+
+import "../program";
+import "../source";
+
+// What is owed at the end of a scope, a statement, or an expression, and at every exit
+// before that (design.md "Managed values and storage").
+
+@(private)
+Cleanup_Kind :: enum {
+	/// A value without a name, or a part of one.
+	Temporary,
+	/// A variable or a parameter.
+	Local,
+	/// A deferred statement.
+	Written,
+}
+
+@(private)
+Cleanup :: struct {
+	kind:      Cleanup_Kind,
+	/// Its place among all that is owed. Zero is nothing.
+	order:     int,
+	/// What it drops, and where that is.
+	type:      program.Type_Id,
+	place:     string,
+	symbol:    program.Symbol_Id,
+	statement: program.Statement_Id,
+	/// Where the running program keeps whether it is owed, if only that can tell.
+	flag:      string,
+	/// Its action in the frame, counted from 1, and which pointer that finds `place` by.
+	slot:      int,
+	pointer:   int,
+}
+
+/// How many statements and held values are open.
+@(private)
+Open :: struct { statements, held: int }
+
+@(private)
+Scope :: struct { from: int, outer: Open }
+
+/// The code of one cleanup that exits share, with what those behind it run after it, and what
+/// it has to find in the function's result.
+@(private)
+Exit :: struct { chain, order, older: int, block: string, result: Cleanup }
+
+/// An exit that has more than this to run shares the code with others.
+@(private)
+OWN_EXIT_CLEANUPS :: 8;
+
+/// What was open before an operand.
+@(private)
+Before :: struct { temporaries, owed, held, action: int }
+
+impl Cleanup {
+	is_plain :: proc(self: ^) -> bool { return self.kind == .Temporary && self.flag.len() == 0; }
+}
+
+impl Emitter {
+	open_now :: proc(self: ^) -> Open { return {self.here.statements.len(), self.here.held.len()}; }
+
+	// ---------------------------------------------------- values made --
+
+	/// Has a panic drop the value of type `of` at `place`, until it is `released`.
+	guard :: proc(self: inout, of: program.Type_Id, place: string) -> Cleanup {
+		made := Cleanup{kind = .Temporary, order = self.fresh(), type = of, place = place};
+		if (self.here.frame.is_open()) {
+			if (!self.here.frame.reuse(inout made)) {
+				made.pointer = self.here.frame.pointer();
+				self.here.frame.reserve(inout made);
+			}
+			self.publish(made.pointer, place);
+			self.register(made.slot);
+		}
+		return made;
+	}
+
+	/// The same for what an exit has to drop as well, where it owns something.
+	hold_at :: proc(self: inout, of: program.Type_Id, place: string) -> Cleanup {
+		if (!self.program.is_managed(of)) { return {}; }
+		made := self.guard(of, place);
+		self.here.held.append(made);
+		return made;
+	}
+
+	hold :: proc(self: inout, of: program.Type_Id, value: Value) -> Cleanup {
+		if (!self.program.is_managed(of)) { return {}; }
+		place := self.spill(value);
+		return self.hold_at(of, place);
+	}
+
+	/// The value has an owner now.
+	release :: proc(self: inout, cleanup: ^Cleanup) {
+		self.clear(cleanup.slot);
+		if (cleanup.order == 0) { return; }
+		for (at := self.here.held.len() - 1; at >= 0; at -= 1) {
+			if (self.here.held[at].order == cleanup.order) {
+				_ = self.here.held.remove(at);
+				return;
+			}
+		}
+	}
+
+	drop_held :: proc(self: inout, cleanup: ^Cleanup) {
+		if (cleanup.order == 0) { return; }
+		after := "";
+		if (cleanup.flag.len() > 0) {
+			made := self.label("temp.made");
+			after = self.label("temp.done");
+			was_made := self.load(I1, cleanup.flag);
+			self.branch_if(was_made, made, after);
+			self.place(made);
+			self.put(truth(false), cleanup.flag);
+		}
+		self.release(cleanup);
+		self.drop(cleanup.type, cleanup.place);
+		if (after.len() > 0) { self.place(after); }
+	}
+
+	/// The end of the statement drops what is at `place`.
+	owe :: proc(self: inout, of: program.Type_Id, place: string) {
+		if (!self.program.is_managed(of)) { return; }
+		made := self.guard(of, place);
+		if (self.here.conditional > 0) {
+			made.flag = self.numbered("%made");
+			self.alloca_named(made.flag, "i1");
+			self.here.prologue.append(source.say("  store i8 0, ptr ", made.flag, "\n"));
+			self.put(truth(true), made.flag);
+		}
+		self.here.temporaries.append(made);
+	}
+
+	begin_operand :: proc(self: ^) -> Before {
+		return {self.here.temporaries.len(), self.here.owed.len(), self.here.held.len(), self.here.frame.next_action()};
+	}
+
+	/// The next operand may use the actions of this one again, if that left nothing open.
+	end_operand :: proc(self: inout, before: Before) {
+		now := self.begin_operand();
+		if (now.temporaries == before.temporaries && now.owed == before.owed && now.held == before.held) { self.here.frame.rewind(before.action); }
+	}
+
+	// ------------------------------------------------------ statements --
+
+	begin_statement :: proc(self: inout) { self.here.statements.append(self.here.temporaries.len()); }
+
+	end_statement :: proc(self: inout) {
+		if (!self.here.terminated) { self.drain({self.here.statements.len() - 1, self.here.held.len()}, self.open_now()); }
+		from := self.here.statements.pop() or_else 0;
+		self.here.temporaries.resize(from);
+	}
+
+	/// Drops the values that were left open since `from`, newest first. All are open again
+	/// afterwards, for another exit.
+	@(private)
+	drain :: proc(self: inout, from, to: Open) {
+		due: [dynamic]Cleanup = {};
+		foreach (at in from.held ..< to.held) { due.append(self.here.held[at]); }
+		first := self.here.statements[from.statements] if from.statements < to.statements else 0;
+		last := self.here.statements[to.statements] if to.statements < self.here.statements.len() else self.here.temporaries.len();
+		if (from.statements < to.statements) { foreach (at in first ..< last) { due.append(self.here.temporaries[at]); } }
+		if (due.len() == 0) { return; }
+		held := self.here.held.clone();
+		for (due.len() > 0) {
+			newest := 0;
+			foreach (cleanup, at in due.indexed()) { if (cleanup.order > due[newest].order) { newest = at; } }
+			cleanup := due.remove(newest);
+			self.drop_held(&cleanup);
+		}
+		self.here.held = move(held);
+	}
+
+	// ---------------------------------------------------------- scopes --
+
+	enter :: proc(self: inout) { self.here.scopes.append({self.here.owed.len(), self.open_now()}); }
+
+	leave :: proc(self: inout) {
+		from := self.here.scopes[self.here.scopes.len() - 1].from;
+		if (!self.here.terminated) { for (at := self.here.owed.len() - 1; at >= from; at -= 1) { self.run(at); } }
+		_ = self.here.scopes.pop();
+		self.here.owed.resize(from);
+	}
+
+	/// Has the end of the scope, or a panic, drop the local `symbol`, as `ownership` found.
+	/// It is not `live` where it is declared without a value.
+	owe_local :: proc(self: inout, symbol: program.Symbol_Id, live: bool) {
+		foreach (drop in self.body().drops) {
+			if (drop.symbol != symbol) { continue; }
+			flag := self.flag_of(symbol);
+			if (flag.len() > 0) { self.put(truth(live), flag); }
+			if (!drop.exits && !drop.unwinds) { return; }
+			made := Cleanup{kind = .Local, type = self.program.type_of(symbol), place = self.place_of(symbol), symbol = symbol, flag = flag, order = self.fresh()};
+			self.here.frame.reserve(inout made);
+			self.here.frame.slots[symbol] = made.slot;
+			if (live) { self.register(made.slot); }
+			if (drop.exits) { self.here.owed.append(made); }
+			return;
+		}
+	}
+
+	owe_statement :: proc(self: inout, statement: program.Statement_Id) {
+		made := Cleanup{kind = .Written, statement = statement, order = self.fresh()};
+		self.here.frame.reserve(inout made);
+		self.register(made.slot);
+		self.here.owed.append(made);
+	}
+
+	/// The whole local at `symbol` holds a value again, or none any more.
+	revive :: proc(self: inout, symbol: program.Symbol_Id) {
+		flag := self.flag_of(symbol);
+		if (flag.len() > 0) { self.put(truth(true), flag); }
+		self.register(self.here.frame.slot_of(symbol));
+	}
+
+	kill :: proc(self: inout, symbol: program.Symbol_Id) {
+		held := self.program.type_of(symbol);
+		place := self.place_of(symbol);
+		self.store(self.zero(held), place);
+		flag := self.flag_of(symbol);
+		if (flag.len() > 0) { self.put(truth(false), flag); }
+		self.clear(self.here.frame.slot_of(symbol));
+	}
+
+	/// Runs what is owed at `at`, if its flag says that it is.
+	@(private)
+	run :: proc(self: inout, at: int) {
+		cleanup := self.here.owed[at];
+		after := "";
+		if (cleanup.flag.len() > 0) {
+			due := self.load(I1, cleanup.flag);
+			after = self.enter_if(due, "defer.run", "defer.skip");
+			self.put(truth(false), cleanup.flag);
+		}
+		self.clear(cleanup.slot);
+		if (cleanup.kind == .Written) {
+			self.scoped_statement(cleanup.statement);
+			if (self.here.terminated) {
+				next := self.label("defer.next");
+				self.place(next);
+			}
+		} else {
+			self.drop(cleanup.type, cleanup.place);
+		}
+		if (after.len() > 0) { self.place(after); }
+	}
+
+	// ----------------------------------------------------------- exits --
+
+	/// Leaves the scopes from `down_to` on, and what was open since `outer`, by the chain of
+	/// exits `chain`. `result` is what a panic drops until the function has returned it.
+	leave_scopes :: proc(self: inout, chain, down_to: int, outer: Open, result: Cleanup) {
+		shares := self.shares_exits(down_to, outer);
+		open := self.open_now();
+		for (depth := self.here.scopes.len() - 1; depth >= down_to; depth -= 1) {
+			scope := self.here.scopes[depth];
+			self.drain(scope.outer, open);
+			open = scope.outer;
+			last := self.here.scopes[depth + 1].from if depth + 1 < self.here.scopes.len() else self.here.owed.len();
+			older := self.due_at_exit(down_to, depth, outer, open);
+			for (at := last - 1; at >= scope.from; at -= 1) {
+				if (shares) {
+					order, behind := self.here.owed[at].order, older + at - scope.from;
+					foreach (exit in self.here.exits.clone()) {
+						if (exit.chain != chain || exit.order != order || exit.older != behind) { continue; }
+						self.hand_over(&result, &exit.result);
+						self.branch(exit.block);
+						return;
+					}
+					block := self.label("leave");
+					self.here.exits.append({chain, order, behind, block, result});
+					self.place(block);
+				}
+				self.run(at);
+			}
+		}
+		self.drain(outer, open);
+		self.release(&result);
+	}
+
+	shares_exits :: proc(self: ^, down_to: int, outer: Open) -> bool {
+		return self.due_at_exit(down_to, self.here.scopes.len(), outer, self.open_now()) > OWN_EXIT_CLEANUPS;
+	}
+
+	/// How much is owed in the scopes from `down_to` to before `scopes`, and was left open
+	/// between `outer` and `open`.
+	@(private)
+	due_at_exit :: proc(self: ^, down_to, scopes: int, outer, open: Open) -> int {
+		count := open.held - outer.held;
+		if (down_to < scopes) {
+			last := self.here.scopes[scopes].from if scopes < self.here.scopes.len() else self.here.owed.len();
+			count += last - self.here.scopes[down_to].from;
+		}
+		if (outer.statements < open.statements) {
+			last := self.here.statements[open.statements] if open.statements < self.here.statements.len() else self.here.temporaries.len();
+			count += last - self.here.statements[outer.statements];
+		}
+		return count;
+	}
+
+	/// Whether something that an exit runs may panic. Only a deferred statement may: what is
+	/// here to drop has no hook of the program's.
+	exits_may_panic :: proc(self: ^) -> bool {
+		foreach (cleanup in self.here.owed) { if (cleanup.kind == .Written) { return true; } }
+		return false;
+	}
+
+	/// Goes on as the exit that `to` is of.
+	@(private)
+	hand_over :: proc(self: inout, from, to: ^Cleanup) {
+		if (from.slot == to.slot) { return; }
+		self.publish(to.pointer, to.place);
+		live := self.live_at(to.slot);
+		self.put({I8, "1"}, live);
+		self.clear(from.slot);
+	}
+}

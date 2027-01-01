@@ -3,7 +3,6 @@ package check;
 
 import "../evaluate";
 import "../program";
-import "../syntax";
 
 // Constants that a body has to run for (design.md "Compile-time procedure evaluation").
 
@@ -64,6 +63,7 @@ impl Checker {
 			case .checking:  return .unfinished;
 			case .clean(at): return .ready(at);
 			case .failed:    return .failed;
+			case .skipped:   return .not_ported("a call at compile time of a procedure whose signature has an error");
 			}
 		}
 		return .not_ported("a call at compile time of what is no procedure");

@@ -580,3 +580,22 @@ spelling :: proc(kind: Kind) -> string_view {
 	foreach (op in OPERATORS) { if (op.kind == kind) { return op.text; } }
 	return "";
 }
+
+/// The operator that a compound assignment applies.
+plain_operator :: proc(op: Kind) -> Kind {
+	switch (op) {
+	case .Plus_Eq:       return .Plus;
+	case .Minus_Eq:      return .Minus;
+	case .Star_Eq:       return .Star;
+	case .Slash_Eq:      return .Slash;
+	case .Percent_Eq:    return .Percent;
+	case .Plus_Wrap_Eq:  return .Plus_Wrap;
+	case .Minus_Wrap_Eq: return .Minus_Wrap;
+	case .Star_Wrap_Eq:  return .Star_Wrap;
+	case .Amp_Eq:        return .Amp;
+	case .Pipe_Eq:       return .Pipe;
+	case .Tilde_Eq:      return .Tilde;
+	case .Amp_Tilde_Eq:  return .Amp_Tilde;
+	case:                return op;
+	}
+}

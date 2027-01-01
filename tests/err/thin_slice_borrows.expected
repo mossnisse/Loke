@@ -1,0 +1,127 @@
+L0310
+@33:14
+a `string` constant is not a value of `int`
+
+L0512
+@41:2
+`name` cannot be assigned here: a read-only string view of it is still in use
+thin_slice_borrows.loke:39:2: `name` is the local this string view borrows
+thin_slice_borrows.loke:40:22: the string view is created here
+thin_slice_borrows.loke:42:14: and is still used here, which keeps it live
+
+L0512
+@48:11
+`name` cannot be moved here: a read-only string view of it is still in use
+thin_slice_borrows.loke:46:2: `name` is the local this string view borrows
+thin_slice_borrows.loke:47:28: the string view is created here
+thin_slice_borrows.loke:49:14: and is still used here, which keeps it live
+
+L0512
+@57:2
+`second` cannot be assigned here: a read-only string view of it is still in use
+thin_slice_borrows.loke:55:9: `second` is the local this string view borrows
+thin_slice_borrows.loke:56:25: the string view is created here
+thin_slice_borrows.loke:58:14: and is still used here, which keeps it live
+
+L0512
+@60:2
+`TITLE` cannot be modified by `rename` here: a read-only string view of it is still in use
+thin_slice_borrows.loke:13:1: `TITLE` is the static-duration storage this string view borrows
+thin_slice_borrows.loke:59:23: the string view is created here
+thin_slice_borrows.loke:61:14: and is still used here, which keeps it live
+
+L0511
+@69:2
+this write of `box` is not compatible with the read-only string view of it that is still in use
+thin_slice_borrows.loke:65:17: `box` is the caller storage this string view borrows
+thin_slice_borrows.loke:66:21: the string view is created here
+thin_slice_borrows.loke:70:14: and is still used here, which keeps it live
+
+L0511
+@76:30
+`name` cannot be borrowed mutably here: a read-only string view of it is still in use
+thin_slice_borrows.loke:74:19: `name` is the caller storage this string view borrows
+thin_slice_borrows.loke:75:22: the string view is created here
+thin_slice_borrows.loke:76:37: and is still used here, which keeps it live
+
+L0511
+@77:44
+`name` cannot be borrowed mutably here: a read-only borrow of it is still in use
+thin_slice_borrows.loke:74:19: `name` is the caller storage borrowed
+thin_slice_borrows.loke:77:14: the borrow is created here
+thin_slice_borrows.loke:77:14: and is still used here, which keeps it live
+
+L0511
+@85:3
+this write of `names` is not compatible with the read-only string view of it that is still in use
+thin_slice_borrows.loke:82:2: `names` is the local this string view borrows
+thin_slice_borrows.loke:87:10: the string view is created here
+thin_slice_borrows.loke:86:15: and is still used here, which keeps it live
+
+L0512
+@92:2
+`text` cannot be assigned here: a read-only string view of it is still in use
+thin_slice_borrows.loke:89:2: `text` is the local this string view borrows
+thin_slice_borrows.loke:90:22: the string view is created here
+thin_slice_borrows.loke:91:20: and is still used here, which keeps it live
+
+L0512
+@96:2
+`other` cannot be assigned here: a read-only string view of it is still in use
+thin_slice_borrows.loke:94:2: `other` is the local this string view borrows
+thin_slice_borrows.loke:95:24: the string view is created here
+thin_slice_borrows.loke:97:15: and is still used here, which keeps it live
+
+L0513
+@108:14
+this string view is used after `name`, the local it borrows, has ended
+thin_slice_borrows.loke:103:3: `name` is declared here and ends with its scope
+thin_slice_borrows.loke:104:15: the string view is created here
+
+L0513
+@110:14
+this string view is used after this temporary has ended
+thin_slice_borrows.loke:109:19: this temporary ends with the statement that created it
+thin_slice_borrows.loke:109:19: the string view is created here
+
+L0526
+@114:9
+this string view cannot be returned: `text` is a parameter, lent only for the call
+thin_slice_borrows.loke:113:14: declare it `text: string_view` to return a view of the caller's text
+thin_slice_borrows.loke:114:21: the string view is created here
+
+L0526
+@120:9
+this string view cannot be returned: `name` ends when this procedure returns
+thin_slice_borrows.loke:118:2: `name` is declared here
+thin_slice_borrows.loke:119:22: the string view is created here
+
+L0646
+@129:2
+this string view borrows `text`, which is not written `@(escape=stored)`, so it cannot reach `label`
+thin_slice_borrows.loke:126:34: `text` is declared here
+
+L0646
+@132:55
+this string view borrows `given`, which is not written `@(escape=stored)`, so it cannot reach `label`
+thin_slice_borrows.loke:132:39: `given` is a parameter, lent only for the call
+
+L0647
+@136:2
+this string view borrows `name`, which does not outlive `label`: storage the caller owns
+thin_slice_borrows.loke:135:2: `name` is declared here
+thin_slice_borrows.loke:136:15: the string view is created here
+
+L0511
+@153:10
+`TITLE` cannot be read by `marked` here: a mutable borrow of it is still in use
+thin_slice_borrows.loke:13:1: `TITLE` is the static-duration storage borrowed
+thin_slice_borrows.loke:153:23: the borrow is created here
+thin_slice_borrows.loke:153:10: and is still used here, which keeps it live
+
+L0511
+@155:6
+`TITLE` cannot be read by `marked` here: a mutable borrow of it is still in use
+thin_slice_borrows.loke:13:1: `TITLE` is the static-duration storage borrowed
+thin_slice_borrows.loke:155:19: the borrow is created here
+thin_slice_borrows.loke:155:6: and is still used here, which keeps it live

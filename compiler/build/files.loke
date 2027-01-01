@@ -1,0 +1,54 @@
+package build;
+
+import "../source";
+import "core:fs";
+import "core:os";
+import "core:path";
+import "core:strings";
+
+has_kind :: proc(name: string_view, kind: fs.Kind) -> bool {
+	found := fs.metadata(name) or_else return false;
+	return found.kind == kind;
+}
+
+without_extension :: proc(file: string_view) -> string_view { return file[:file.len() - path.extension(file).len()]; }
+
+// `file` with `extension` in place of its own, if any.
+beside :: proc(file, extension: string_view) -> string { return source.say(without_extension(file), extension); }
+
+// `directory` without the separators at its end.
+without_end :: proc(directory: string_view) -> string_view {
+	length := directory.len();
+	for (length > 0 && path.is_separator(directory.bytes()[length - 1])) { length -= 1; }
+	return directory[:length];
+}
+
+// Whether two paths are of one file, which need not be there where the host takes the spellings
+// for one.
+same_path :: proc(left, right: string_view) -> bool {
+	if (left == right || LOKE_OS == .Windows && strings.to_lower(left) == strings.to_lower(right)) { return true; }
+	one := fs.canonicalize(left, .Keep) or_else return false;
+	return one == (fs.canonicalize(right, .Keep) or_else return false);
+}
+
+// What is installed beside the compiler, or "" where the system cannot say where that is.
+beside_compiler :: proc(name: string_view) -> string {
+	compiler := os.executable_path() or_else return "";
+	return path.join([]string_view{path.directory(compiler), name});
+}
+
+// The value of `name`, or "" where it has none.
+environment :: proc(name: string_view) -> string {
+	return (os.get_environment(name) or_else .none) or_else "";
+}
+
+// The paths of the directories in `directory`, none where it cannot be read.
+directories_in :: proc(directory: string_view) -> [dynamic]string {
+	found: [dynamic]string = {};
+	reader := fs.read_directory(directory) or_else return found;
+	for (;;) {
+		entry := (reader.next() or_else break) or_else break;
+		if (entry.kind == .Directory) { found.append(path.join([]string_view{directory, entry.name})); }
+	}
+	return found;
+}

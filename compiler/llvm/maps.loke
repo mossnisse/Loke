@@ -1,0 +1,223 @@
+@(public)
+package llvm;
+
+import "../program";
+import "../source";
+import "../syntax";
+
+/// Where a key is, and what drops it, if it is no place of the program's.
+@(private)
+Key :: struct { map: program.Type_Id, place: string, cleanup: Cleanup }
+
+/// What the write of an entry uses: whether the runtime made the entry, where that is, the
+/// value for it, and what it held.
+@(private)
+Entry_Slots :: struct { inserted, place, value, old: string }
+
+impl Emitter {
+	@(private)
+	map_types :: proc(self: ^, of: program.Type_Id) -> (key, value: program.Type_Id) {
+		if (case .map(key, value) = self.program.type(of)) { return {key, value}; }
+		return {program.Type_Id(0), program.Type_Id(0)};
+	}
+
+	// Puts the key `id` for a map of type `of` in memory, where the runtime reads it.
+	@(private)
+	key :: proc(self: inout, id: program.Node_Id, of: program.Type_Id) -> Key {
+		keys := self.map_types(of).key;
+		value := self.value(id);
+		if (keys == program.STRING && self.node(id).type == program.STRING_VIEW) {
+			// It finds an entry without a `string` being made.
+			data, length := self.view_parts(value);
+			slot := self.alloca(STRING);
+			foreach (part, at in []Value{data, length, number(1)}.indexed()) {
+				member := self.field_at(STRING, slot, at);
+				self.put(part, member);
+			}
+			return {of, slot, {}};
+		}
+		slot := self.spill(value);
+		return {of, slot, {} if self.is_place(id) else self.hold_at(keys, slot)};
+	}
+
+	@(private)
+	find :: proc(self: inout, header, operations: string, key: ^Key) -> Value {
+		found := self.call(PTR, "@loke_rt_v1_map_find", address(header), address(operations), address(key.place));
+		self.drop_held(&key.cleanup);
+		return found;
+	}
+
+	// Where the value of the entry for `key` is, which has to be there.
+	@(private)
+	entry_of :: proc(self: inout, of, key: program.Node_Id) -> string {
+		held := self.node(of).type;
+		operations := self.operations(held);
+		header := self.address_of(of);
+		at := self.key(key, held);
+		found := self.find(header, operations, &at);
+		missing := self.is_null(found.text);
+		self.panic_if(missing, "mkey", "map key not found");
+		return found.text;
+	}
+
+	@(private)
+	contains :: proc(self: inout, key, of: program.Node_Id) -> Value {
+		held := self.node(of).type;
+		operations := self.operations(held);
+		at := self.key(key, held);
+		header := self.address_of(of);
+		found := self.find(header, operations, &at);
+		return self.made(I1, "icmp ne ptr ", found.text, ", null");
+	}
+
+	// The destination `of[key] =`. A write to another may end the key, which is then copied.
+	@(private)
+	entry_to_write :: proc(self: inout, of, key: program.Node_Id, among_others: bool) -> Destination {
+		held := self.node(of).type;
+		header := self.address_of(of);
+		at := self.key(key, held);
+		keys, values := self.map_types(held);
+		if (among_others && self.program.is_managed(keys) && self.is_place(key)) {
+			given := self.load(self.shape(keys), at.place);
+			copy := self.copy_of(keys, given, {});
+			self.store(copy, at.place);
+			at.cleanup = self.hold_at(keys, at.place);
+		}
+		slots := Entry_Slots{};
+		slots.inserted = self.alloca(I32);
+		slots.place = self.alloca(PTR);
+		slots.value = self.alloca(self.shape(values));
+		if (self.program.is_managed(values)) { slots.old = self.alloca(self.shape(values)); }
+		return {header = header, key = move(at), slots = move(slots)};
+	}
+
+	@(private)
+	write_entry :: proc(self: inout, to: inout Destination, value: Value, guard: ^Cleanup) {
+		of := self.map_types(to.key.map).value;
+		operations := self.operations(to.key.map);
+		found := self.call(PTR, "@loke_rt_v1_map_entry", address(to.header), address(operations), address(to.key.place), address(to.slots.inserted));
+		self.put(found, to.slots.place);
+		self.store(value, to.slots.value);
+		missing := self.is_null(found.text);
+		goes_on := self.enter_if(missing, "mset.fail", "mset.store");
+		provider := self.field_at(CONTAINER, to.header, PROVIDER);
+		asked := self.load(PTR, provider);
+		self.allocation_failed(asked);
+		self.place(goes_on);
+
+		place := self.load(PTR, to.slots.place).text;
+		managed := self.program.is_managed(of);
+		if (managed) {
+			old := self.load(self.shape(of), place);
+			self.store(old, to.slots.old);
+		}
+		new := self.load(self.shape(of), to.slots.value);
+		self.store(new, place);
+		self.release(guard);
+		if (managed) {
+			inserted := self.load(I32, to.slots.inserted);
+			is_new := self.operation(I1, "icmp ne", inserted, {I32, "0"});
+			after := self.enter_if(is_new, "mentry.replaced", "mentry.stored", not = true);
+			self.drop(of, to.slots.old);
+			self.place(after);
+		}
+		self.drop_held(&to.key.cleanup);
+	}
+
+	// ------------------------------------- what the runtime is given --
+
+	/// The table of what a map of type `of` holds and how the runtime handles that.
+	operations :: proc(self: inout, of: program.Type_Id) -> string {
+		name := tagged("@.loke.ops", of);
+		if (name in self.present) { return name; }
+		self.present[name] = true;
+		keys, values := self.map_types(of);
+		drops := self.thunk_or_null(.Drop, values);
+		clones := self.thunk_or_null(.Clone, values);
+		key_drops := self.thunk_or_null(.Drop, keys);
+		key_clones := self.thunk_or_null(.Clone, keys);
+		hashes := self.thunk(.Hash, keys);
+		equals := self.thunk(.Equal, keys);
+		value, key := self.program.layout(values), self.program.layout(keys);
+		self.globals.append(source.say(
+			name, " = private unnamed_addr constant %loke.container_ops { i64 ", value.size, ", i64 ", value.align, ", ptr ", drops, ", ptr ", clones,
+			", i64 ", key.size, ", i64 ", key.align, ", ptr ", key_drops, ", ptr ", key_clones, ", ptr ", hashes, ", ptr ", equals, " }\n",
+		));
+		return name;
+	}
+
+	@(private)
+	thunk_or_null :: proc(self: inout, kind: Thunk_Kind, of: program.Type_Id) -> string {
+		return self.thunk(kind, of) if self.program.is_managed(of) else "null";
+	}
+
+	// The hash of a key, begun with `%seed`.
+	@(private)
+	hashed :: proc(self: inout, of: program.Type_Id, value: Value) -> Value {
+		seed := Value{I64, "%seed"};
+		switch (self.program.class_of(of) or_else .Void) {
+		case .String, .String_View:
+			data, length := self.view_parts(value);
+			return self.call(I64, "@loke_rt_v1_hash_bytes", data, length, seed);
+		case .Raw_Pointer:
+			bits := self.made(I64, "ptrtoint ptr ", value.text, " to i64");
+			return self.mixed(seed, bits);
+		case:
+		}
+		low := self.resized(value, I64, value.shape.size <= 8 && self.is_signed(of));
+		if (value.shape.size <= 8) { return self.mixed(seed, low); }
+		shifted := self.operation(value.shape, "lshr", value, {value.shape, "64"});
+		high := self.resized(shifted, I64, false);
+		half := self.mixed(seed, low);
+		return self.mixed(half, high);
+	}
+
+	@(private)
+	mixed :: proc(self: inout, seed, bits: Value) -> Value {
+		met := self.operation(I64, "xor", seed, bits);
+		return self.operation(I64, "mul", met, {I64, "1099511628211"});
+	}
+
+	/// `left op right` for two values of a type that has it built in.
+	compared :: proc(self: inout, op: syntax.Kind, of: program.Type_Id, left, right: Value) -> Value {
+		if (!left.shape.is_aggregate()) { return self.operation(I1, source.say("icmp ", relation(op, self.is_signed(of))), left, right); }
+		a, a_length := self.view_parts(left);
+		b, b_length := self.view_parts(right);
+		if (op == .Eq_Eq || op == .Not_Eq) {
+			equal := self.equal_text({a, a_length}, {b, b_length});
+			return equal if op == .Eq_Eq else self.negated(equal);
+		}
+		order := self.call(I32, "@loke_rt_v1_bytes_compare", a, a_length, b, b_length);
+		return self.operation(I1, source.say("icmp ", relation(op, true)), order, {I32, "0"});
+	}
+
+	@(private)
+	equal_text :: proc(self: inout, left, right: Text) -> Value {
+		self.needs("@memcmp", "i32", "ptr, ptr, i64");
+		alike := self.operation(I1, "icmp eq", left.length, right.length);
+		before := self.here.block;
+		empty, bytes, done := self.label("teq.empty"), self.label("teq.bytes"), self.label("teq.done");
+		self.branch_if(alike, empty, done);
+		self.place(empty);
+		is_empty := self.is_zero(left.length);
+		self.branch_if(is_empty, done, bytes);
+		self.place(bytes);
+		order := self.call(I32, "@memcmp", left.data, right.data, left.length);
+		same := self.is_zero(order);
+		self.place(done);
+		return self.made(I1, "phi i1 [ false, %", before, " ], [ true, %", empty, " ], [ ", same.text, ", %", bytes, " ]");
+	}
+}
+
+// How LLVM calls the comparison `op`.
+@(private)
+relation :: proc(op: syntax.Kind, signed: bool) -> string {
+	switch (op) {
+	case .Eq_Eq:  return "eq";
+	case .Not_Eq: return "ne";
+	case .Lt:     return "slt" if signed else "ult";
+	case .Lt_Eq:  return "sle" if signed else "ule";
+	case .Gt:     return "sgt" if signed else "ugt";
+	case:         return "sge" if signed else "uge";
+	}
+}

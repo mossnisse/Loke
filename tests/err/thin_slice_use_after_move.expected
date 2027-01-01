@@ -34,23 +34,28 @@ thin_slice_use_after_move.loke:49:35: this `return` transfers `stock` into its r
 thin_slice_use_after_move.loke:50:21: this `return` transfers `stock` into its result before deferred statements run; write `stock.clone()` to return a copy
 
 L0500
-@56:22
+@56:20
+`stock` cannot be used here: it has already been moved
+thin_slice_use_after_move.loke:57:21: this `return` transfers `stock` into its result before deferred statements run; write `stock.clone()` to return a copy
+
+L0500
+@63:22
 `stock` cannot be used here: it has already been moved on some of the paths that reach this point
-thin_slice_use_after_move.loke:58:17: `stock` is moved here; write `stock.clone()` instead to keep it
-thin_slice_use_after_move.loke:58:2: a panic in this statement runs the deferred statement
+thin_slice_use_after_move.loke:65:17: `stock` is moved here; write `stock.clone()` instead to keep it
+thin_slice_use_after_move.loke:65:2: a panic in this statement runs the deferred statement
 
 warning[L0507]
-@62:11
+@69:11
 this binding clones `stock`, which may allocate
 write `stock.clone()` if the copy is intended
 
 warning[L0507]
-@63:40
+@70:40
 this assignment clones `stock`, which may allocate
 this runs on every iteration of the enclosing loop
 write `stock.clone()` if the copy is intended
 
 warning[L0507]
-@64:18
+@71:18
 this aggregate literal clones `first`, which may allocate
 write `first.clone()` if the copy is intended

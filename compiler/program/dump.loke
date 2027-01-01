@@ -129,6 +129,7 @@ impl Dump {
 		switch (self.program.type(id)) {
 		case .missing, .basic, .dyn:
 		case .pointer(_, to): self.name(to);
+		case .slice(element): self.name(element);
 		case .map(key, value):
 			self.name(key);
 			self.name(value);
@@ -228,6 +229,9 @@ impl Dump {
 			self.statement(body, post);
 			self.statement(body, looped);
 		case .defer(statement): self.statement(body, statement);
+		case .foreach(over, _, _, looped):
+			self.node(body, over);
+			self.statement(body, looped);
 		case .return(value):    self.stored(body, value);
 		}
 	}
@@ -302,6 +306,10 @@ impl Dump {
 				self.node(body, element.value);
 			}
 		case .call(called): foreach (argument in body.nodes_in(called.arguments)) { self.node(body, argument); }
+		case .slot(called):
+			self.node(body, called.view);
+			foreach (argument in body.nodes_in(called.arguments)) { self.node(body, argument); }
+		case .intrinsic(called): foreach (argument in body.nodes_in(called.arguments)) { self.node(body, argument); }
 		case:
 		}
 	}

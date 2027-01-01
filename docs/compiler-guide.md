@@ -56,11 +56,11 @@ produces `examples\hello.exe`, and `tests\pkg\diamond` produces
 `tests\pkg\diamond.exe`. Object builds use `.obj` instead; other targets'
 extensions are in [Targets](#targets). A Linux executable has none, so a
 directory's or an extensionless file's takes `.out`: `hello` produces
-`hello.out`. A default never replaces the input: a source named like its
-artifact or like a file the build writes beside it, such as `hello.exe` or
-`hello.ll`, needs `-o`. Create the
+`hello.out`. No build replaces its input: a source named like its
+artifact or like a file the build may write beside it, such as `hello.exe` or
+`hello.ll`, needs an `-o` of another name or directory. Create the
 destination directory first if it does not exist, and quote paths containing
-spaces. Output files at the selected path can be overwritten.
+spaces. Other files at the selected path can be overwritten.
 
 A `.loke` file of the directory that cannot be read, or a directory that cannot
 be listed, is an error, and no build leaves it out. On Windows a path may be longer

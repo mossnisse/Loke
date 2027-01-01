@@ -38,7 +38,9 @@ impl Checker {
 		span := self.tree().expr_span(callee);
 		called := program.Symbol_Id(0);
 		switch (self.tree().expr(callee)) {
-		case .name: called = self.lookup(span) or_return;
+		case .name:
+			if (case .some(which) = self.intrinsic_at(span)) { return self.intrinsic(node, which, written[:]); }
+			called = self.lookup(span) or_return;
 		case .selector(operand, member):
 			if (case .some(alias) = self.package_at(operand)) {
 				self.mention(self.tree().expr_span(operand), program.VOID, alias);
@@ -75,6 +77,10 @@ impl Checker {
 				length = self.program.add_symbol({name = name, place = .member(held), meaning = .procedure({type = signature})});
 				self.program.lengths[held] = length;
 			}
+			if (self.trials == 0) {
+				self.copies(held);
+				_ = self.program.contribute(held, .Length);
+			}
 			self.mention(span, self.program.type_of(length), length);
 			receiver := self.here.body.wrap(of, held, .borrow({false, of}));
 			passed := program.listed(inout self.here.body.node_lists, []program.Node_Id{receiver});
@@ -83,7 +89,59 @@ impl Checker {
 		if (written.len() == 0 && self.text(member) == "copy" && (held == program.STRING || held == program.STRING_VIEW) && self.here.body.node(of).value == program.Value_Id(0)) {
 			return self.add(node, program.STRING, .text_copy(of));
 		}
+		if (case .dyn(_, viewed) = self.program.type(held)) {
+			if (self.text(member) == "format" && self.is_formattable(viewed) && written.len() == 2) {
+				self.only_in_fmt(span, "a call through a borrowed interface value") or_return;
+				writer := self.passed(written[0], {.Value, self.program.printing.writer, program.Value_Id(0)}) or_return;
+				options := self.passed(written[1], {.Value, self.program.printing.options, program.Value_Id(0)}) or_return;
+				arguments := program.listed(inout self.here.body.node_lists, []program.Node_Id{writer, options});
+				return self.add(node, program.VOID, .slot({of, 0, arguments}));
+			}
+		}
 		return .err(self.lacks(span, "this method"));
+	}
+
+	// What `core:fmt` calls by the name at `span` and does not declare, if it is that.
+	intrinsic_at :: proc(self: ^, span: source.Span) -> Option(program.Intrinsic) {
+		if (self.program.package(self.here.package).key != "core:fmt") { return .none; }
+		switch (self.text(span)) {
+		case "stdout_writer": return .some(.Stdout_Writer);
+		case "stderr_writer": return .some(.Stderr_Writer);
+		case "write_bytes":   return .some(.Write_Bytes);
+		case:                 return .none;
+		}
+	}
+
+	intrinsic :: proc(self: inout, node: program.Node, which: program.Intrinsic, written: []Written) -> Checked(program.Node_Id) {
+		self.printing(self.here.package, node.span) or_return;
+		writer := self.program.printing.writer;
+		arguments: [dynamic]program.Node_Id = {};
+		if (which == .Write_Bytes) {
+			if (written.len() != 2) { return .err(self.lacks(node.span, "this call of `write_bytes`")); }
+			arguments.append(self.passed(written[0], {.Value, writer, program.Value_Id(0)}) or_return);
+			arguments.append(self.passed(written[1], {.Value, program.STRING_VIEW, program.Value_Id(0)}) or_return);
+		}
+		listed := program.listed(inout self.here.body.node_lists, arguments[:]);
+		return self.add(node, program.VOID if which == .Write_Bytes else writer, .intrinsic({which, listed}));
+	}
+
+	is_formattable :: proc(self: ^, id: program.Symbol_Id) -> bool {
+		symbol := self.program.symbol(id);
+		return self.program.package(symbol.package).key == "core:fmt" && self.program.names.text(symbol.name) == "Formattable";
+	}
+
+	// Finds the types that printing is in terms of, in the package `fmt`.
+	printing :: proc(self: inout, fmt: program.Package_Id, span: source.Span) -> Status(Refused) {
+		if (self.trials > 0 || self.program.printing.writer != program.Type_Id(0)) { return; }
+		found: [2]program.Type_Id = {program.Type_Id(0), program.Type_Id(0)};
+		foreach (name, at in [2]string_view{"Writer", "Options"}[:].indexed()) {
+			wanted := self.program.names.intern(name);
+			meaning := self.known(self.program.declared(fmt, wanted), span) or_return;
+			found[at] = self.denoted(meaning);
+			if (found[at] == program.Type_Id(0)) { return .err(self.lacks(span, "a `core:fmt` without its types")); }
+		}
+		self.program.printing = {found[0], found[1]};
+		return;
 	}
 
 	// ------------------------------------------------------- overloads --
@@ -195,7 +253,15 @@ impl Checker {
 			} else if (index > 0 && written[index - 1].name != program.Name_Id(0)) {
 				return .err(self.lacks(argument.span, "an argument by its place after a named one"));
 			}
-			if (argument.mode == .Spread) { return .err(self.lacks(argument.span, "a spread")); }
+			if (argument.mode == .Spread) {
+				self.only_in_fmt(argument.span, "a spread") or_return;
+				if (slot != pack || pack == count || index != written.len() - 1) { return .err(self.lacks(argument.span, "a spread beside other elements")); }
+				// The callee receives the whole pack as it is.
+				held := self.program.shaped(.slice(self.parameter(procedure.parameters, pack).type));
+				spread := self.expression(argument.value) or_return;
+				passed[pack] = self.value_into(spread, held, .Pass) or_return;
+				continue;
+			}
 			if (slot >= pack && pack < count) {
 				if (argument.name != program.Name_Id(0) || argument.mode == .Inout) { return .err(self.lacks(argument.span, "a variadic argument that is named or `inout`")); }
 				switch (self.viewed(argument.value, self.parameter(procedure.parameters, pack).type)) {
@@ -214,8 +280,11 @@ impl Checker {
 		if (refused) { return .err({}); }
 		if (pack < count) {
 			order.append(u32(pack));
-			values := program.listed(inout self.here.body.node_lists, packed[:]);
-			passed[pack] = self.add(node, program.Type_Id(0), .pack(values));
+			if (passed[pack] == program.Node_Id(0)) {
+				held := self.program.shaped(.slice(self.parameter(procedure.parameters, pack).type));
+				values := program.listed(inout self.here.body.node_lists, packed[:]);
+				passed[pack] = self.add(node, held, .pack(values));
+			}
 		}
 		foreach (slot in 0 ..< count) {
 			if (passed[slot] != program.Node_Id(0)) { continue; }
@@ -260,10 +329,11 @@ impl Checker {
 		node = self.fixed(node) or_return;
 		known := self.here.body.node(node);
 		viewed := self.program.type(element).as(.dyn) or_else return .err(self.lacks(known.span, "a pack of these elements"));
-		symbol := self.program.symbol(viewed);
-		if (self.program.package(symbol.package).key != "core:fmt" || self.program.names.text(symbol.name) != "Formattable" || self.program.type(known.type).as(.basic) == .none) {
+		if (!self.is_formattable(viewed.viewed) || self.program.type(known.type).as(.basic) == .none) {
 			return .err(self.lacks(known.span, "this value as this interface"));
 		}
+		self.printing(self.program.symbol(viewed.viewed).package, known.span) or_return;
+		if (self.trials == 0) { _ = self.program.contribute(known.type, .Format); }
 		return self.here.body.wrap(node, element, .convert(node));
 	}
 }

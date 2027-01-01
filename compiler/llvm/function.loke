@@ -1,0 +1,247 @@
+@(public)
+package llvm;
+
+import "../program";
+import "../source";
+import "../syntax";
+import "core:strings";
+
+/// The value loaded last, from where, and how long the text was after that.
+@(private)
+Loaded :: struct { value, from: string, end: int }
+
+/// Where a `break` and a `continue` go, by which chains of exits, and what they leave open.
+@(private)
+Loop :: struct { leaves, repeats: string, breaks, continues: int, scopes: int, open: Open }
+
+/// The function being made.
+@(private)
+Function :: struct {
+	/// The index of the body whose statements and nodes are written; the missing one's for what
+	/// no program declares. A pointer here would make each exchange of a function, and all that
+	/// calls one, slow to check.
+	body:       int,
+	/// The line that begins it, then the variables of its entry block, and the rest.
+	head:       string,
+	prologue:   strings.String_Builder,
+	text:       strings.String_Builder,
+	/// The label written last, and whether what follows it left already.
+	block:      string,
+	terminated: bool,
+	/// Of each local and parameter.
+	places:     map[program.Symbol_Id]string,
+	/// The hidden `bool` of each local that only some paths leave a value.
+	flags:      [dynamic](symbol: program.Symbol_Id, place: string),
+	result:     program.Type_Id,
+	result_at:  string,
+	loop:       Loop,
+	loaded:     Loaded,
+	/// The loaded values that were copied from where they were.
+	copied:     [dynamic]string,
+
+	// What is owed at the ends of scopes and statements, in the order it was registered.
+	owed:       [dynamic]Cleanup,
+	scopes:     [dynamic]Scope,
+	temporaries: [dynamic]Cleanup,
+	/// Where in `temporaries` each open statement begins.
+	statements: [dynamic]int,
+	/// Values made and not yet handed over.
+	held:       [dynamic]Cleanup,
+	/// In how many operands that may not run it is.
+	conditional: int,
+	exits:      [dynamic]Exit,
+	/// How many chains of exits there were.
+	chains:     int,
+	frame:      Frame,
+}
+
+impl Emitter {
+	/// Begins a function, whose first line is `parts` and the attributes of every one. `finish`
+	/// goes back to the one around it.
+	begin :: proc(self: inout, parts: ..string_view) {
+		head: strings.String_Builder = {};
+		foreach (part in parts) { head.append(part); }
+		head.append(attributes(self.target.is_windows));
+		head.append("\nentry:\n");
+		self.around.append(exchange(inout self.here, {body = self.here.body, head = head.finish(), block = "entry", loaded = {end = -1}}));
+	}
+
+	/// The text of the function, which `}` and a line without anything end unless it is `last`
+	/// among its like. It `defers` where a panic may have statements of its own to run. That is
+	/// told apart when compiling, or a thunk could reach every statement, and all that writes
+	/// one would be recursive with it.
+	finish :: proc(self: inout, $defers: bool, last := false) -> string {
+		self.emit("}\n" if last else "}\n\n");
+		self.close_frame(defers);
+		done := exchange(inout self.here, self.around.pop() or_else panic("a function is finished that was not begun"));
+		return source.say(done.head, done.prologue.view(), without_unused_loads(done.text.view(), done.copied[:]));
+	}
+
+	returns :: proc(self: inout, value: Value) {
+		self.pop_frame();
+		self.emit("  ret ", value.shape.name, " ", value.text, "\n");
+		self.here.terminated = true;
+	}
+
+	returns_nothing :: proc(self: inout) {
+		self.pop_frame();
+		self.emit("  ret void\n");
+		self.here.terminated = true;
+	}
+
+	// --------------------------------------------------------- places --
+
+	/// Where a variable or a parameter is.
+	place_of :: proc(self: inout, symbol: program.Symbol_Id) -> string {
+		if (case .some(known) = self.here.places.find(symbol)) {
+			self.here.frame.reads(symbol);
+			return known^;
+		}
+		return self.global(symbol);
+	}
+
+	/// Says that `symbol` is at `place`, which the way of a panic may ask for.
+	bind :: proc(self: inout, symbol: program.Symbol_Id, place: string) {
+		self.here.places[symbol] = place;
+		if (self.here.frame.replaying) { self.here.frame.declares(symbol); }
+		if (!self.here.frame.is_open()) { return; }
+		binding := self.here.frame.binding(symbol);
+		from := self.here.text.len();
+		pointer := source.say(self.here.frame.environment, ".", self.here.frame.bindings[binding].index);
+		self.put(address(place), pointer);
+		self.here.frame.lines.append({from, self.here.text.len(), binding});
+	}
+
+	flag_of :: proc(self: ^, symbol: program.Symbol_Id) -> string {
+		foreach (flag in self.here.flags) { if (flag.symbol == symbol) { return flag.place; } }
+		return "";
+	}
+
+	/// Gives each conditional local of the body its flag.
+	open_flags :: proc(self: inout, prefix: string_view) {
+		foreach (drop in self.body().drops) {
+			if (!drop.flagged) { continue; }
+			name := self.label(source.say(prefix, self.here.flags.len()));
+			self.alloca_named(name, "i1");
+			self.here.flags.append({drop.symbol, name});
+		}
+	}
+
+	// ----------------------------------------------------- procedures --
+
+	/// The definition of the procedure whose checked body is the one at `which`.
+	procedure :: proc(self: inout, name: string, which: int) -> string {
+		body := &self.program.bodies[which];
+		symbol := self.program.symbol(body.owner);
+		known := symbol.meaning.as(.procedure) or_else return "";
+		result := self.program.type(known.type).as(.procedure) or_else return "";
+		parameters: strings.String_Builder = {};
+		foreach (parameter, at in self.program.parameters_of(known.type).indexed()) {
+			shape := self.passed_shape(parameter);
+			nonnull := by_address(parameter.mode);
+			switch (self.program.type(parameter.type)) {
+			case .pointer, .procedure: nonnull = true;
+			case .basic(basic): nonnull = nonnull || basic.class == .Cstring_View;
+			case:
+			}
+			parameters.append(source.say(", " if at > 0 else "", shape.name, " nonnull" if nonnull else "", " %arg", at));
+		}
+		self.begin("define internal ", self.shape(result.result).name, " ", name, "(", parameters.view(), ")");
+		self.here.body = which;
+		self.open_frame(name);
+		foreach (parameter, at in self.program.parameters_of(known.type).indexed()) {
+			place := source.say("%arg", at);
+			if (!by_address(parameter.mode)) {
+				shape := self.passed_shape(parameter);
+				slot := self.label(source.say("%p", at));
+				self.alloca_named(slot, shape.name);
+				self.store({shape, place}, slot);
+				place = slot;
+			}
+			self.bind(self.program.symbol_lists[int(known.parameters.from) + at], place);
+		}
+		self.here.result = result.result;
+		if (result.result != program.Type_Id(0)) {
+			shape := self.shape(result.result);
+			place := self.label("%r0");
+			self.alloca_named(place, shape.name);
+			self.store(self.zero(result.result), place);
+			self.here.result_at = place;
+		}
+		self.open_flags("%dropflag");
+		self.here.chains = 1;
+		self.enter();
+		foreach (at in 0 ..< int(known.parameters.count)) { self.owe_local(self.program.symbol_lists[int(known.parameters.from) + at], true); }
+		self.scoped(body.root);
+		if (!self.here.terminated) { self.leave_function(); }
+		return self.finish(defers = true);
+	}
+
+	/// How an argument for `parameter` is passed.
+	passed_shape :: proc(self: ^, parameter: program.Parameter_Type) -> Shape {
+		if (by_address(parameter.mode)) { return PTR; }
+		if (parameter.mode != .Variadic) { return self.shape(parameter.type); }
+		// Only a procedure that something calls is written, and each call has the slice.
+		slice := self.packs.find(parameter.type) or_else panic("a pack whose slice no call has");
+		return self.shape(slice^);
+	}
+
+	/// Ends the function with the value in its result.
+	leave_function :: proc(self: inout) {
+		result := Cleanup{};
+		// It is this function's to drop until it is returned, if a panic may still come.
+		if (self.program.is_managed(self.here.result) && (self.shares_exits(0, {}) || self.exits_may_panic())) {
+			place := self.here.result_at;
+			result = self.guard(self.here.result, place);
+		}
+		self.leave_scopes(0, 0, {}, result);
+		if (self.here.terminated) { return; }
+		if (self.here.result == program.Type_Id(0)) {
+			self.returns_nothing();
+			return;
+		}
+		// The frame ends before the value is read.
+		self.pop_frame();
+		place := self.here.result_at;
+		value := self.load(self.shape(self.here.result), place);
+		self.emit("  ret ", value.shape.name, " ", value.text, "\n");
+		self.here.terminated = true;
+	}
+}
+
+@(private)
+by_address :: proc(mode: syntax.Parameter_Mode) -> bool { return mode == .Borrow || mode == .Inout; }
+
+// Where the load of a value is in the text, and whether something takes it.
+@(private)
+Load :: struct { lo, hi: int, used: bool }
+
+// `text` without the loads of `copied` that nothing takes, since each was copied from memory.
+@(private)
+without_unused_loads :: proc(text: string_view, copied: []string) -> string {
+	if (copied.len() == 0) { return text.copy(); }
+	loads: [dynamic]Load = {};
+	loads.resize(copied.len());
+	places: map[string]int = {};
+	foreach (value, at in copied.indexed()) { places[value] = at; }
+	names := Names{text = text, sigil = "%"};
+	for (;;) {
+		name := names.next() or_else break;
+		at := (places.find(text[name.lo:name.hi]) or_else continue)^;
+		if (strings.starts_with(text[name.hi:], " = ")) {
+			loads[at].lo = name.lo - 2;
+			loads[at].hi = name.hi + (strings.index(text[name.hi:], "\n") or_else 0) + 1;
+		} else {
+			loads[at].used = true;
+		}
+	}
+	out: strings.String_Builder = {};
+	kept := 0;
+	foreach (load in loads) {
+		if (load.used || load.hi <= kept) { continue; }
+		out.append(text[kept:load.lo]);
+		kept = load.hi;
+	}
+	out.append(text[kept:]);
+	return out.finish();
+}

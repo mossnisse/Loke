@@ -1,0 +1,118 @@
+@(public)
+package borrow;
+
+import "../program";
+import "../source";
+import "../syntax";
+
+// Whose memory an owner is in. That of what a procedure is given is of a region that its caller
+// chose, which may end before a variable at file scope does, and for a `move` parameter before
+// any other storage of the caller's (design.md "Allocator regions and region provenance",
+// "Retaining a borrow"). The slice finds only that nothing of that is stored there, for which
+// it asks no more than what may ever reach what.
+
+/// The names in `body` that may ever hold an owner whose memory is the caller's, and was moved
+/// here where `moved`.
+@(private)
+Given :: struct { known: ^program.Program, body: ^program.Body, moved: bool, symbols: [dynamic]program.Symbol_Id }
+
+/// Where `body` may store such an owner in what may outlive the memory.
+@(private)
+stores_given :: proc(known: ^program.Program, body: ^program.Body) -> Option(source.Span) {
+	if (case .some(span) = stores_of(known, body, true)) { return .some(span); }
+	return stores_of(known, body, false) if names_variable(known, body) else .none;
+}
+
+@(private)
+stores_of :: proc(known: ^program.Program, body: ^program.Body, moved: bool) -> Option(source.Span) {
+	given := Given{known, body, moved, {}};
+	procedure := known.symbol(body^.owner).meaning.as(.procedure) or_else return .none;
+	foreach (parameter in syntax.part(known.symbol_lists[:], procedure.parameters)) {
+		mode := known.symbol(parameter).meaning.as(.parameter) or_else continue;
+		if ((mode.mode == .Move) == moved && known.is_managed(mode.type)) { given.symbols.append(parameter); }
+	}
+	if (given.symbols.len() == 0) { return .none; }
+	for (before := 0; before < given.symbols.len();) {
+		before = given.symbols.len();
+		foreach (statement, at in body^.statements.indexed()) {
+			switch (statement) {
+			case .declare(symbols, values):
+				locals := syntax.part(body^.locals[:], symbols);
+				foreach (value, index in body^.nodes_in(values).indexed()) { if (given.is_of(value)) { add(inout given.symbols, locals[index]); } }
+			case .assign(_, _, targets, values):
+				stored := body^.nodes_in(values);
+				foreach (target, index in body^.nodes_in(targets).indexed()) {
+					if ((given.is_of(stored[index]) || given.has_key(target)) && given.reaches_out(target)) { return .some(body^.statement_spans[at]); }
+				}
+			case:
+			}
+		}
+		foreach (node in body^.nodes) {
+			call := node.form.as(.call) or_else continue;
+			if (!given.is_any_of(call.arguments)) { continue; }
+			foreach (argument in body^.nodes_in(call.arguments)) {
+				lent := body^.node(argument).form.as(.borrow) or_else continue;
+				if (lent.mutable && given.reaches_out(lent.of)) { return .some(node.span); }
+			}
+		}
+	}
+	return .none;
+}
+
+impl Given {
+	// Whether the value `id` may be, or have in it, an owner of that kind.
+	is_of :: proc(self: ^, id: program.Node_Id) -> bool {
+		if (id == program.Node_Id(0)) { return false; }
+		node := self.body.node(id);
+		if (case .borrow(lent) = node.form) { return self.is_of(lent.of); }
+		if (node.value != program.Value_Id(0) || !self.known.is_managed(node.type)) { return false; }
+		switch (node.form) {
+		case .symbol(symbol):       return self.has(symbol);
+		case .field(selected):      return self.is_of(selected.of);
+		case .entry(found):         return self.is_of(found.of);
+		case .convert(of):          return self.is_of(of);
+		case .copy(copied):         return self.is_of(copied.of);
+		case .move(moved):          return self.is_of(moved.of);
+		case .call(_, arguments, _): return self.is_any_of(arguments);
+		case .record(elements):
+			foreach (element in syntax.part(self.body.elements[:], elements)) { if (self.is_of(element.value)) { return true; } }
+			return false;
+		case: return false;
+		}
+	}
+
+	is_any_of :: proc(self: ^, values: program.Range) -> bool {
+		foreach (value in self.body.nodes_in(values)) { if (self.is_of(value)) { return true; } }
+		return false;
+	}
+
+	has :: proc(self: ^, symbol: program.Symbol_Id) -> bool {
+		foreach (other in self.symbols) { if (other == symbol) { return true; } }
+		return false;
+	}
+
+	// Whether the place `id` is for a key of that kind, which the map then has.
+	has_key :: proc(self: ^, id: program.Node_Id) -> bool {
+		at := self.body.bare(id);
+		for (;;) {
+			switch (self.body.node(at).form) {
+			case .field(selected): at = self.body.bare(selected.of);
+			case .entry(found):
+				if (self.is_of(found.key)) { return true; }
+				at = self.body.bare(found.of);
+			case: return false;
+			}
+		}
+	}
+
+	// Takes in that the place `target` may get such an owner, and answers whether that may outlive
+	// its memory.
+	reaches_out :: proc(self: inout, target: program.Node_Id) -> bool {
+		symbol := self.body.root_symbol(target);
+		if (symbol == program.Symbol_Id(0)) { return false; }
+		if (self.known.symbol(symbol).place == .file) { return true; }
+		if (self.moved) { if (case .parameter(parameter) = self.known.symbol(symbol).meaning) { if (parameter.mode == .Inout) { return true; } } }
+		add(inout self.symbols, symbol);
+		return false;
+	}
+}

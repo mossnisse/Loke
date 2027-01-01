@@ -42,9 +42,19 @@ in_an_update :: proc() {
 	}
 }
 
+kept: string_view = "";
+
+// Nor does a file-scope variable: the temporary ends with the assignment.
+in_a_global :: proc(name: string) {
+	kept = name + "!";
+	fmt.println(kept);
+	kept = "";
+}
+
 main :: proc() {
 	through_a_call();
 	through_a_literal();
 	outer_local();
 	in_an_update();
+	in_a_global("a");
 }

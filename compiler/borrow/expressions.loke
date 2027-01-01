@@ -1,0 +1,353 @@
+@(public)
+package borrow;
+
+import "../program";
+import "../source";
+import "../syntax";
+import "core:slice";
+
+// What evaluating an expression does to borrows, in the order of evaluation, and what its value
+// holds.
+
+impl Graph {
+	expression :: proc(self: inout, id: program.Node_Id) -> Held {
+		node := self.body.node(id);
+		// Nothing of a constant runs. A record is made even so, and what is known although an
+		// operand is not, as `false && x` is, has that evaluated for all the analysis tells.
+		made := node.form.as(.record) != .none || node.form.as(.unary) != .none || node.form.as(.binary) != .none;
+		if (node.value != program.Value_Id(0) && !made) { return {}; }
+		switch (node.form) {
+		case .missing, .literal, .omitted, .discard: return {};
+		case .symbol, .field, .entry: return self.read(id);
+		case .unary(_, operand):
+			_ = self.expression(operand);
+			return {};
+		case .binary(op, _, left, right):
+			if (op == .And_And || op == .Or_Or) {
+				_ = self.expression(left);
+				after := self.fork();
+				_ = self.expression(right);
+				self.link(self.current, after);
+				self.current = after;
+			} else {
+				hold := self.operand(left, self.may_write(right));
+				_ = self.expression(right);
+				self.used(hold, node.span);
+			}
+			return {};
+		case .record(elements): return self.record(node, elements);
+		case .call(called): return self.call(node, called.procedure, called.arguments, called.order);
+		case .text_copy(of):
+			_ = self.expression(of);
+			return {};
+		case .move(moved):
+			verb := Verb.moved;
+			if (moved.by == .Last_Use) { verb = .last_use; }
+			if (moved.by == .Return) { verb = .returned; }
+			return self.consumed(self.body.bare(moved.of), node.span, verb);
+		case .convert(of):
+			if (node.type == program.STRING_VIEW && self.body.node(of).type == program.STRING) { return self.viewed(id, of, node.span); }
+			if (self.program.type(node.type).as(.dyn) != .none) { return self.erased(of, node.span); }
+			return self.expression(of);
+		case .copy(copied):
+			if (self.writes_through(node.type)) { self.lacks(node.span, "borrow analysis of a copy of what writes through a borrow"); }
+			return self.expression(copied.of);
+		case .borrow(lent): return self.expression(lent.of);
+		case .slot, .intrinsic, .pack:
+			self.lacks(node.span, "borrow analysis of this call");
+			return {};
+		}
+	}
+
+	writes_through :: proc(self: ^, value_type: program.Type_Id) -> bool {
+		seen: [dynamic]program.Type_Id = {};
+		return !only_reads(self.program, value_type, inout seen);
+	}
+
+	// ---------------------------------------------------------- places --
+
+	/// The storage that `id` names, or none for a value and a part of one.
+	place_of :: proc(self: inout, id: program.Node_Id) -> Option(Place) {
+		at := self.body.bare(id);
+		switch (self.body.node(at).form) {
+		case .symbol(symbol):
+			meaning := self.program.symbol(symbol).meaning;
+			if (meaning.as(.variable) == .none && meaning.as(.parameter) == .none) { return .none; }
+			return .some({self.root_of(symbol), {}});
+		case .field(selected):
+			place := self.place_of(selected.of) or_return;
+			place.path = self.paths.extended(place.path, self.field_step(selected.field));
+			return .some(place);
+		case .entry(found):
+			place := self.place_of(found.of) or_return;
+			below := self.entry_path(found.of, found.key, VALUE);
+			place.path = self.paths.joined(place.path, below);
+			return .some(place);
+		case: return .none;
+		}
+	}
+
+	field_step :: proc(self: ^, field: program.Symbol_Id) -> Step {
+		if (case .field(known) = self.program.symbol(field).meaning) { return {.Field, known.index}; }
+		return {.Wild, 0};
+	}
+
+	// The way in the map `of` to `part` of what it has for `key`.
+	entry_path :: proc(self: inout, of, key: program.Node_Id, part: Step) -> Path {
+		entry := self.key_step(self.body.node(of).type, self.body.node(key).value);
+		return self.paths.path([]Step{entry, part});
+	}
+
+	// A constant key is told from others, up to so many in one body.
+	key_step :: proc(self: inout, map_type: program.Type_Id, key: program.Value_Id) -> Step {
+		if (key == program.Value_Id(0) || !self.paths.is_keyed(self.program, map_type)) { return {.Wild, 0}; }
+		foreach (known, at in self.keys.indexed()) {
+			if (self.program.value(known)^ == self.program.value(key)^) { return {.Entry, u32(at)}; }
+		}
+		if (self.keys.len() == KEYS) {
+			self.merged = true;
+			return {.Wild, 0};
+		}
+		self.keys.append(key);
+		return {.Entry, u32(self.keys.len() - 1)};
+	}
+
+	/// Whether a write to what `id` is a part of could free the storage it is in, as that of a
+	/// map's entry, unless it is one that this puts in the map.
+	in_owned :: proc(self: ^, id: program.Node_Id) -> bool {
+		switch (self.body.node(self.body.bare(id)).form) {
+		case .field(selected): return self.in_owned(selected.of);
+		case .entry(found):    return !found.inserts || self.in_owned(found.of);
+		case:                  return false;
+		}
+	}
+
+	/// The keys that the place `id` is found by.
+	keys_of :: proc(self: ^, id: program.Node_Id, keys: inout [dynamic]program.Node_Id) {
+		switch (self.body.node(self.body.bare(id)).form) {
+		case .field(selected): self.keys_of(selected.of, inout keys);
+		case .entry(found):
+			self.keys_of(found.of, inout keys);
+			keys.append(found.key);
+		case:
+		}
+	}
+
+	/// Whether evaluating `id` may run what a program declares, which alone writes.
+	may_write :: proc(self: ^, id: program.Node_Id) -> bool {
+		node := self.body.node(id);
+		if (node.value != program.Value_Id(0)) { return false; }
+		switch (node.form) {
+		case .missing, .literal, .symbol, .omitted, .discard: return false;
+		case .field(selected): return self.may_write(selected.of);
+		case .convert(of):     return self.may_write(of);
+		case .copy(copied):    return self.may_write(copied.of);
+		case .borrow(lent):    return self.may_write(lent.of);
+		case .unary(_, operand): return !self.is_scalar(node.type) || self.may_write(operand);
+		case .binary(_, _, left, right):
+			scalar := self.is_scalar(self.body.node(left).type) && self.is_scalar(self.body.node(right).type);
+			return !scalar || self.may_write(left) || self.may_write(right);
+		case .call(called):
+			if (!self.is_length(called.procedure)) { return true; }
+			return self.any_may_write(self.body.nodes_in(called.arguments));
+		case .entry, .record, .slot, .intrinsic, .text_copy, .move, .pack: return true;
+		}
+	}
+
+	any_may_write :: proc(self: ^, ids: []program.Node_Id) -> bool {
+		foreach (id in ids) { if (id != program.Node_Id(0) && self.may_write(id)) { return true; } }
+		return false;
+	}
+
+	is_scalar :: proc(self: ^, value_type: program.Type_Id) -> bool {
+		return self.program.is_class(value_type, .Integer) || self.program.is_class(value_type, .Bool);
+	}
+
+	/// Evaluates the keys that the place `id` is found by, from the outside in. The storage of
+	/// each map is held while its key runs what could free that. A map that is written keeps the
+	/// key.
+	subscripts :: proc(self: inout, id: program.Node_Id, writes: bool = false) {
+		at := self.body.bare(id);
+		node := self.body.node(at);
+		switch (node.form) {
+		case .field(selected): self.subscripts(selected.of);
+		case .entry(found):
+			self.subscripts(found.of);
+			hold := self.hold(found.of, []program.Node_Id{found.key});
+			key := self.expression(found.key);
+			self.end_hold(hold, []program.Node_Id{found.key});
+			if (!writes || !found.inserts || key.count == 0) { return; }
+			place := self.place_of(found.of) or_else return;
+			kind := self.roots[int(place.root)].kind;
+			if (kind == .Parameter || kind == .Static) { self.emit(node.span, .retain({place.root, key})); }
+			below := self.entry_path(found.of, found.key, KEY);
+			place.path = self.paths.joined(place.path, below);
+			content := self.content_at(place);
+			self.store(content, key, self.body.node(found.key).type, place.path, node.span, joins = true);
+		case:
+		}
+	}
+
+	/// Holds the place `id` where evaluating `later` could free the storage it is in, until
+	/// `end_hold`.
+	hold :: proc(self: inout, id: program.Node_Id, later: []program.Node_Id) -> Held {
+		if (!self.any_may_write(later) || !self.in_owned(id)) { return {}; }
+		place := self.place_of(id) or_else return {};
+		span := self.body.node(id).span;
+		self.access(place, .Read, span);
+		return self.lent(place, .Borrow, span, .Place);
+	}
+
+	end_hold :: proc(self: inout, hold: Held, later: []program.Node_Id) {
+		foreach (id in later) {
+			if (!self.may_write(id)) { continue; }
+			self.used(hold, self.body.node(id).span);
+			return;
+		}
+	}
+
+	// ----------------------------------------------------------- reads --
+
+	// A name, or a part of what one or a value holds.
+	read :: proc(self: inout, id: program.Node_Id) -> Held {
+		node := self.body.node(id);
+		if (case .some(place) = self.place_of(id)) {
+			root := self.roots[int(place.root)];
+			if (root.kind == .Static && self.is_trusted(self.program.symbol(root.symbol).package)) {
+				self.lacks(node.span, "borrow analysis of a library's variable");
+			}
+			self.subscripts(id);
+			self.access(place, .Read, node.span);
+			held := self.content_at(place);
+			if (place.path.count == 0) {
+				if (self.writes_through(node.type)) { self.names_writer(root.symbol, node.span); }
+				self.used(held, node.span);
+				return held;
+			}
+			return self.projected(held, self.program.type_of(root.symbol), place.path, node.type, node.span);
+		}
+		switch (node.form) {
+		case .field(selected):
+			held := self.expression(selected.of);
+			part := self.paths.extended({}, self.field_step(selected.field));
+			return self.projected(held, self.body.node(selected.of).type, part, node.type, node.span);
+		case .entry(found):
+			of := self.expression(found.of);
+			key := self.expression(found.key);
+			held := self.joined(of, key);
+			if (self.may_write(found.key)) { self.used(held, node.span); }
+			part := self.entry_path(found.of, found.key, VALUE);
+			return self.projected(held, self.body.node(found.of).type, part, node.type, node.span);
+		case: return {};
+		}
+	}
+
+	// A borrow to write through excludes others of the same, which the analysis for the slice
+	// does not follow, so one is only passed on, once for each call around, or dropped.
+	names_writer :: proc(self: inout, symbol: program.Symbol_Id, span: source.Span) {
+		if (self.calls == 0 || slice.contains(self.writers[:], symbol)) { self.lacks(span, "borrow analysis of a second use of what writes through a borrow"); }
+		self.writers.append(symbol);
+	}
+
+	/**
+		The operand `id` of a built-in operation, which reads it once the next one is evaluated as
+		well. Where that `writes`, what the operation reads is held until then.
+	*/
+	operand :: proc(self: inout, id: program.Node_Id, writes: bool) -> Held {
+		node := self.body.node(id);
+		if (writes && node.value == program.Value_Id(0)) {
+			// Text of several parts is put together at once, also where it is taken as a view.
+			parts := self.body.node(self.body.bare(id));
+			if (case .binary(op, _, left, right) = parts.form) {
+				if (op == .Plus && parts.type == program.STRING) {
+					first := self.operand(left, true);
+					second := self.operand(right, true);
+					return self.joined(first, second);
+				}
+			}
+			if (node.type == program.STRING_VIEW) {
+				held := self.expression(id);
+				return self.captured(held, node.span);
+			}
+			if (self.program.is_managed(node.type)) {
+				if (case .some(place) = self.place_of(id)) {
+					self.subscripts(id);
+					self.access(place, .Read, node.span);
+					held := self.content_at(place);
+					self.used(held, node.span);
+					return self.lent(place, .Borrow, node.span);
+				}
+			}
+		}
+		_ = self.expression(id);
+		return {};
+	}
+
+	// The string `of` as a view, which `id` is.
+	viewed :: proc(self: inout, id, of: program.Node_Id, span: source.Span) -> Held {
+		if (self.body.node(of).value != program.Value_Id(0)) { return {}; }
+		if (case .some(place) = self.place_of(of)) {
+			_ = self.read(self.body.bare(of));
+			return self.lent(place, .String_View, span);
+		}
+		extended := self.extending == id;
+		_ = self.expression(of);
+		root := self.temporary(self.body.node(of).span, extended);
+		return self.lent({root, {}}, .String_View, span);
+	}
+
+	// The value `of` as a borrowed interface value.
+	erased :: proc(self: inout, of: program.Node_Id, span: source.Span) -> Held {
+		if (self.body.node(of).value != program.Value_Id(0)) { return {}; }
+		place := self.place_of(of);
+		held := self.expression(of);
+		if (place == .none) { place = .some({self.temporary(span, false), {}}); }
+		view := self.lent(place or_else return held, .View, span);
+		return self.joined(held, view);
+	}
+
+	/// The variable `id`, whose value moves out as `verb` says.
+	consumed :: proc(self: inout, id: program.Node_Id, span: source.Span, verb: Verb) -> Held {
+		place := self.place_of(id) or_else return self.expression(id);
+		held := self.content_at(place);
+		self.used(held, span);
+		self.access(place, .Invalidate, span, verb);
+		self.kept(held, span);
+		return held;
+	}
+
+	record :: proc(self: inout, node: program.Node, elements: program.Range) -> Held {
+		content := self.new_content(node.type, program.Symbol_Id(0));
+		last := -1;
+		foreach (element, at in syntax.part(self.body.elements[:], elements).indexed()) { if (self.may_write(element.value)) { last = at; } }
+		parts: [dynamic](held: Held, field: u32, type: program.Type_Id) = {};
+		taken: [dynamic]Slot_Id = {};
+		foreach (at in 0 ..< int(elements.count)) {
+			element := self.body.elements[int(elements.from) + at];
+			held := self.expression(element.value);
+			if (content.count == 0) { continue; }
+			value := self.body.node(element.value);
+			foreach (slot in self.in_list(held)) { if (self.slots[int(slot)].lends != Loan_Id(0)) { taken.append(slot); } }
+			// A later element may write what this one read.
+			if (at < last) { held = self.captured(held, value.span); }
+			parts.append({held, element.field, value.type});
+		}
+		// What the elements borrow lasts until the whole is built.
+		borrows := self.list(taken[:]);
+		self.used(borrows, node.span);
+		made: [dynamic]Held = {};
+		foreach (at in 0 ..< int(content.count)) {
+			path := self.slots[int(self.slot_in(content, at))].path;
+			from: Held = {};
+			foreach (part in parts) {
+				start := self.paths.path([]Step{{.Field, part.field}});
+				if (!self.paths.overlap(path, start)) { continue; }
+				inside := self.selected(part.held, part.type, below(path, 1));
+				from = self.joined(from, inside);
+			}
+			made.append(from);
+		}
+		foreach (from, at in made.indexed()) { self.define(self.slot_in(content, at), from, node.span); }
+		return content;
+	}
+}

@@ -1,0 +1,155 @@
+@(public)
+package llvm;
+
+import "../program";
+import "../source";
+
+impl Emitter {
+	// A call of `procedure`, or of a member that no program declares, with one argument for each
+	// parameter.
+	@(private)
+	called :: proc(self: inout, procedure: program.Symbol_Id, arguments, order: program.Range) -> Value {
+		signature := self.program.type(self.program.type_of(procedure)).as(.procedure) or_else return {VOID, "0"};
+		callee := self.global(procedure);
+		values: [dynamic]Value = {};
+		values.resize(int(arguments.count));
+		// What the callee takes over, and what is dropped after the call.
+		handed, lent: [dynamic]Cleanup = {}, {};
+		borrows := self.program.carries_borrow(signature.result);
+		foreach (step in 0 ..< int(arguments.count)) {
+			index := int(self.body().orders[int(order.from) + step]) if order.count > 0 else step;
+			argument := self.body().nodes_in(arguments)[index];
+			parameter := self.program.parameter_types[int(signature.parameters.from) + index];
+			value := self.value(argument);
+			values[index] = value;
+			if (by_address(parameter.mode) || !self.program.is_managed(parameter.type) || parameter.mode == .Variadic) { continue; }
+			if (parameter.mode != .Move && self.is_place(argument)) { continue; }
+			slot := self.spill(value);
+			if (parameter.mode != .Move && borrows) {
+				// The result may borrow from it, so it stays until the end of the statement.
+				self.owe(parameter.type, slot);
+				continue;
+			}
+			held := self.hold_at(parameter.type, slot);
+			if (parameter.mode == .Move) { handed.append(held); } else { lent.append(held); }
+		}
+		foreach (&mut cleanup in handed[mut :]) { self.release(&cleanup); }
+		gives := self.shape(signature.result);
+		result := self.call(gives, callee, ..values[:]);
+		if (lent.len() > 0) {
+			guard := self.hold(signature.result, result);
+			for (at := lent.len() - 1; at >= 0; at -= 1) { self.drop_held(&lent[at]); }
+			self.release(&guard);
+		}
+		return result;
+	}
+
+	// A call of the procedure in the slot `index` of what `view` borrows, which takes that by
+	// its address.
+	@(private)
+	called_by_slot :: proc(self: inout, view: program.Node_Id, index: int, arguments: program.Range) -> Value {
+		borrowed := self.value(view);
+		data := self.extract(borrowed, 0, PTR);
+		witness := self.extract(borrowed, 1, PTR);
+		slot := self.element_at(PTR, witness.text, source.say(index));
+		callee := self.load(PTR, slot).text;
+		values: [dynamic]Value = {};
+		values.append(data);
+		foreach (argument in self.body().nodes_in(arguments)) { values.append(self.value(argument)); }
+		return self.call(VOID, callee, ..values[:]);
+	}
+
+	// The elements of a variadic argument, as a slice of them.
+	@(private)
+	pack :: proc(self: inout, values: program.Range, of: program.Type_Id) -> Value {
+		shape := self.shape(of);
+		if (values.count == 0) { return {shape, ZERO}; }
+		element := self.shape(self.program.type(of).as(.slice) or_else program.Type_Id(0));
+		array := Shape{source.say("[", values.count, " x ", element.name, "]"), u64(values.count) * element.size};
+		if (array.size > LARGEST) { self.lacks("a call with more than 8 variadic arguments"); }
+		slot := self.alloca(array);
+		foreach (value, at in self.body().nodes_in(values).indexed()) {
+			made := self.value(value);
+			place := self.element_at(element, slot, source.say(at));
+			self.store(made, place);
+		}
+		return self.built(shape, address(slot), number(int(values.count)));
+	}
+
+	@(private)
+	intrinsic :: proc(self: inout, which: program.Intrinsic, arguments: program.Range) -> Value {
+		if (which == .Write_Bytes) {
+			written_to := self.value(self.body().nodes_in(arguments)[0]);
+			writer := self.spill(written_to);
+			text := self.text_of(self.body().nodes_in(arguments)[1]);
+			return self.call(VOID, WRITE_BYTES, address(writer), text.data, text.length);
+		}
+		// The runtime knows the two streams by these addresses.
+		stream := "inttoptr (i64 1 to ptr)" if which == .Stdout_Writer else "inttoptr (i64 2 to ptr)";
+		return self.built(self.shape(self.program.printing.writer), address(stream), address("@loke.fmt.std_sink"));
+	}
+
+	// ------------------------------------ members no program declares --
+
+	@(private)
+	length_member :: proc(self: inout, name: string, of: program.Type_Id) -> string {
+		shape := self.shape(of);
+		self.begin("define internal i64 ", name, "(ptr %arg0)");
+		value := self.load(shape, "%arg0");
+		length := self.extract(value, LENGTH, I64);
+		self.returns(length);
+		return self.finish(defers = false);
+	}
+
+	// How a value of a predeclared type prints (standard-library.md "Printed forms").
+	@(private)
+	format_member :: proc(self: inout, name: string, of: program.Type_Id) -> string {
+		writer, options := self.shape(self.program.printing.writer), self.shape(self.program.printing.options);
+		self.begin("define internal void ", name, "(ptr %data, ", writer.name, " %writer, ", options.name, " %options)");
+		self.emit("  %w = alloca ", writer.name, "\n  %o = alloca ", options.name, "\n");
+		self.store({writer, "%writer"}, "%w");
+		self.store({options, "%options"}, "%o");
+		shape := self.shape(of);
+		value := self.load(shape, "%data");
+		to, how := address("%w"), address("%o");
+		switch (self.program.class_of(of) or_else .Void) {
+		case .Bool:
+			flag := self.resized(value, I32, false);
+			_ = self.call(VOID, "@loke_rt_v1_fmt_bool", to, flag);
+		case .String, .String_View:
+			data, length := self.view_parts(value);
+			_ = self.call(VOID, WRITE_BYTES, to, data, length);
+		case .Integer:
+			signed := self.is_signed(of);
+			if (shape.size <= 8) {
+				whole := self.resized(value, I64, signed);
+				_ = self.call(VOID, "@loke_rt_v1_fmt_i64" if signed else "@loke_rt_v1_fmt_u64", to, whole, how);
+			} else {
+				low := self.resized(value, I64, false);
+				shifted := self.operation(shape, "lshr", value, {shape, "64"});
+				high := self.resized(shifted, I64, false);
+				_ = self.call(VOID, "@loke_rt_v1_fmt_i128" if signed else "@loke_rt_v1_fmt_u128", to, low, high, how);
+			}
+		case: self.lacks("a printed value of this type");
+		}
+		self.returns_nothing();
+		return self.finish(defers = false);
+	}
+
+	// The table of a borrowed `Formattable` of this type, whose one slot is `format`.
+	@(private)
+	witness :: proc(self: inout, name: string, of: program.Type_Id) -> string {
+		writer, options := self.shape(self.program.printing.writer), self.shape(self.program.printing.options);
+		slot := source.say(name, ".thunk.0");
+		self.begin("define private void ", slot, "(ptr %arg0, ", writer.name, " %arg1, ", options.name, " %arg2)");
+		target := self.item(.Format, u32(of));
+		_ = self.call(VOID, target, address("%arg0"), {writer, "%arg1"}, {options, "%arg2"});
+		self.returns_nothing();
+		thunk := self.finish(defers = false);
+		return source.say(thunk, name, " = private unnamed_addr constant [1 x ptr] [ ptr ", slot, " ]\n\n");
+	}
+}
+
+/// Writes text to a writer.
+@(private)
+WRITE_BYTES :: "@loke.fmt.write_bytes";

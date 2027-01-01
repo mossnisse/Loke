@@ -1,0 +1,183 @@
+@(public)
+package llvm;
+
+import "../program";
+import "../source";
+import "core:strconv";
+import "core:strings";
+
+/// The names in `text` that begin with `sigil`, which is one byte, from `at` on. What is in
+/// quotes is none.
+@(private)
+Names :: struct { text: string_view, sigil: string_view, at: int }
+
+@(private)
+Part :: struct { lo, hi: int }
+
+/// One definition in a module, with the blank lines after it.
+@(private)
+Definition :: struct { name: string_view, part: Part, reached: bool }
+
+impl Names {
+	next :: proc(self: inout) -> Option(Part) {
+		bytes, sigil := self.text.bytes(), self.sigil.bytes()[0];
+		for (at := self.at; at < bytes.len(); at += 1) {
+			byte := bytes[at];
+			if (byte == '"') {
+				at += 1;
+				for (at < bytes.len() && bytes[at] != '"') { at += 1; }
+			} else if (byte == sigil) {
+				hi := at + 1;
+				for (hi < bytes.len() && is_in_name(bytes[hi])) { hi += 1; }
+				self.at = hi;
+				return .some({at, hi});
+			}
+		}
+		self.at = bytes.len();
+		return .none;
+	}
+}
+
+@(private)
+is_in_name :: proc(byte: u8) -> bool {
+	return byte >= 'a' && byte <= 'z' || byte >= '0' && byte <= '9' || byte >= 'A' && byte <= 'Z' || byte == '_' || byte == '.' || byte == '$' || byte == '-';
+}
+
+/// `module` without the definitions that nothing reaches from one that others may link to.
+@(private)
+reachable :: proc(module: string_view) -> string {
+	definitions := definitions_in(module);
+	places: map[string_view]int = {};
+	work: [dynamic]int = {};
+	foreach (definition, at in definitions.indexed()) {
+		places[definition.name] = at;
+		if (definition.reached) { work.append(at); }
+	}
+	for (work.len() > 0) {
+		part := definitions[work.pop() or_else 0].part;
+		names := Names{text = module[part.lo:part.hi], sigil = "@"};
+		for (;;) {
+			name := names.next() or_else break;
+			at := (places.find(names.text[name.lo:name.hi]) or_else continue)^;
+			if (!definitions[at].reached) {
+				definitions[at].reached = true;
+				work.append(at);
+			}
+		}
+	}
+	out: strings.String_Builder = {};
+	out.reserve(module.len());
+	kept := 0;
+	foreach (definition in definitions) {
+		if (definition.reached) { continue; }
+		out.append(module[kept:definition.part.lo]);
+		kept = definition.part.hi;
+	}
+	out.append(module[kept:]);
+	return out.finish();
+}
+
+@(private)
+definitions_in :: proc(module: string_view) -> [dynamic]Definition {
+	made: [dynamic]Definition = {};
+	at := 0;
+	for (at < module.len()) {
+		lo := at;
+		line := line_at(module, at);
+		at += line.len();
+		function := strings.starts_with(line, "define ");
+		if (!function && !strings.starts_with(line, "@")) { continue; }
+		names := Names{text = line, sigil = "@"};
+		name := names.next() or_else continue;
+		// `define <linkage> <type> @<name>(`, or `@<name> = <linkage> `.
+		linkage := line["define ".len():] if function else line[name.hi + " = ".len():];
+		// A function ends at the `}` that begins a line.
+		for (inside := function; inside && at < module.len();) {
+			next := line_at(module, at);
+			at += next.len();
+			inside = !strings.starts_with(next, "}");
+		}
+		for (at < module.len() && module.bytes()[at] == '\n') { at += 1; }
+		is_own := strings.starts_with(linkage, "internal ") || strings.starts_with(linkage, "private ");
+		made.append({line[name.lo:name.hi], {lo, at}, !is_own});
+	}
+	return made;
+}
+
+// The line that begins at `at`, with its end.
+@(private)
+line_at :: proc(text: string_view, at: int) -> string_view {
+	bytes := text.bytes();
+	hi := at;
+	for (hi < bytes.len() && bytes[hi] != '\n') { hi += 1; }
+	return text[at:hi + 1 if hi < bytes.len() else hi];
+}
+
+/// The numbers that the types have, in the order in which the text names them, and those that
+/// it names as types and so has to define. `lacking` is that it names one that is not ported.
+@(private)
+Numbers :: struct { given: map[int]int, defined: [dynamic]int, listed: map[int]bool, lacking: bool }
+
+impl Emitter {
+	/// The whole module of `code`: what is the same in each, the types that it names, and it,
+	/// with a number for each type's id. Or what is not ported of the types.
+	numbered_types :: proc(self: ^, code: string_view) -> Result(string, string) {
+		numbers := Numbers{};
+		numbered := numbers.write(code);
+		types: strings.String_Builder = {};
+		for (at := 0; at < numbers.defined.len(); at += 1) {
+			definition := self.definition(program.Type_Id(numbers.defined[at]));
+			types.append(numbers.write(definition));
+		}
+		if (numbers.lacking) { return .err("a float, or a value of more than 128 bytes, or aligned by more than 8, in what runs"); }
+		return .ok(source.say(
+			"target datalayout = \"", self.target.data_layout, "\"\ntarget triple = \"", self.target.triple, "\"\n\n",
+			RUNTIME, "\n", types.view(), "\n", numbered,
+		));
+	}
+}
+
+impl Numbers {
+	// `text` with a number wherever it names a type.
+	write :: proc(self: inout, text: string_view) -> string {
+		out: strings.String_Builder = {};
+		out.reserve(text.len());
+		bytes := text.bytes();
+		kept := 0;
+		sigil := u8(0);
+		for (at := 0; at < bytes.len(); at += 1) {
+			switch (bytes[at]) {
+			case '"':
+				at += 1;
+				for (at < bytes.len() && bytes[at] != '"') { at += 1; }
+			case '%', '@':
+				sigil = bytes[at];
+				self.lacking = self.lacking || strings.starts_with(text[at:], NOT_PORTED);
+			case '$':
+				if (!strings.starts_with(text[at:], TYPE_TAG)) { continue; }
+				lo := at + TYPE_TAG.len();
+				hi := lo;
+				for (hi < bytes.len() && bytes[hi] >= '0' && bytes[hi] <= '9') { hi += 1; }
+				id := strconv.parse_int(text[lo:hi]) or_else 0;
+				out.append(text[kept:at]);
+				out.append(source.say(self.of(id, defines = sigil == '%')));
+				kept = hi;
+				at = hi - 1;
+			case:
+			}
+		}
+		out.append(text[kept:]);
+		return out.finish();
+	}
+
+	of :: proc(self: inout, id: int, defines: bool) -> int {
+		if (defines && !(id in self.listed)) {
+			self.listed[id] = true;
+			self.defined.append(id);
+		}
+		if (case .some(known) = self.given.find(id)) { return known^; }
+		number := self.given.len();
+		self.given[id] = number;
+		return number;
+	}
+}

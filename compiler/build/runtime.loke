@@ -1,0 +1,149 @@
+package build;
+
+import "../source";
+import "core:fs";
+import "core:io";
+import "core:path";
+import "core:slice";
+import "core:strings";
+import "core:time";
+
+// Beside a prebuilt set: what it was built from.
+MANIFEST :: "build-inputs.txt";
+
+// Why the latest link could not use a set. No compiler reads it: it explains a slow link.
+LAST_FAILURE :: "last-failure.txt";
+
+// The names of the files in `directory` that end in one of `endings`, sorted.
+files_in :: proc(directory: string_view, endings: ..string_view) -> Result([dynamic]string, io.Error) {
+	found: [dynamic]string = {};
+	reader := fs.read_directory(directory) or_return;
+	for (;;) {
+		entry := (reader.next() or_return) or_else break;
+		foreach (ending in endings) { if (strings.ends_with(entry.name, ending)) { found.append(entry.name.copy()); } }
+	}
+	slice.sort(found[mut :]);
+	return .ok(found);
+}
+
+// The C files of the runtime, sorted, so that one directory always gives one command.
+runtime_sources :: proc(directory: string_view, reports: inout source.Diagnostics) -> Option([dynamic]string) {
+	reason := "the directory holds no `.c` files";
+	switch (files_in(directory, ".c")) {
+	case .ok(names):
+		sources: [dynamic]string = {};
+		foreach (name in names) { sources.append(path.join([]string_view{directory, name})); }
+		if (sources.len() > 0) { return .some(sources); }
+	case .err(error):
+		reason = "the directory does not exist; pass `-runtime=<dir>`" if io.is(error, .Not_Found) else source.say("the directory cannot be listed: ", error);
+	}
+	reports.error({}, "L0551", source.say("no seed runtime sources in `", "<unknown>" if directory == "" else directory, "`: ", reason));
+	return .none;
+}
+
+// The runtime's objects, compiled once for all links that would compile it alike
+// (compiler-architecture.md "Runtime and library boundary"), or none, and the link compiles
+// the sources. A set's directory is named by the digest of what it was built from and never
+// changes, so links at the same time can share it, those of `lokec` too.
+prebuilt_runtime :: proc(tools: ^Tools, directory: string_view, sources: []string, target: ^source.Target) -> Option([dynamic]string) {
+	switch (settle_runtime(tools, directory, sources, target)) {
+	case .ok(objects): return .some(objects);
+	case .err(reason):
+		sets := path.join([]string_view{directory, "prebuilt"});
+		_ = fs.create_directories(sets);
+		_ = fs.write_text(path.join([]string_view{sets, LAST_FAILURE}), source.say(reason, "\n"));
+		return .none;
+	}
+}
+
+settle_runtime :: proc(tools: ^Tools, directory: string_view, sources: []string, target: ^source.Target) -> Result([dynamic]string, string) {
+	arguments := [dynamic]string{"-c"};
+	foreach (file in sources) { arguments.append(file.copy()); }
+	append_code_flags(inout arguments, target);
+	append_all(inout arguments, "-I", directory);
+	arguments.append(..tools.flags[:]);
+	manifest := describe(tools.clang, directory, arguments[:]) or_else return .err(source.say("cannot read the runtime sources in `", directory, "`"));
+
+	// The digest decides, and the rest of the name is for a reader.
+	name := source.say(target.triple, "-", target.cpu, "-None-", source.hexadecimal(source.fnv_1a(manifest.bytes()), 16));
+	sets := path.join([]string_view{directory, "prebuilt"});
+	set := path.join([]string_view{sets, name});
+	objects: [dynamic]string = {};
+	foreach (file in sources) { objects.append(path.join([]string_view{set, beside(path.base(file), ".o")})); }
+	if (is_current(set, objects[:], manifest)) { return .ok(objects); }
+
+	// Compiled apart and then renamed, so that no link finds half a set.
+	staging := "";
+	switch (own_directory(sets, time.now().unix_nanoseconds())) {
+	case .ok(made):   staging = made;
+	case .err(error): return .err(source.say("cannot create a directory in `", sets, "`: ", error));
+	}
+	defer remove_files(staging);
+	ran := run(tools.clang, arguments[:], staging) or_else return .err(source.say("cannot run `", tools.clang, "`"));
+	if (ran.status != 0) { return .err(source.say("`", tools.clang, "` exited with ", ran.status, ":\n", text_of(ran.stderr[:]))); }
+	if (case .err(error) = fs.write_text(path.join([]string_view{staging, MANIFEST}), manifest)) {
+		return .err(source.say("cannot write `", MANIFEST, "` in `", staging, "`: ", error));
+	}
+	if (case .err(error) = rename_directory(staging, set)) {
+		// Another link may have been first, and either set serves.
+		if (!is_current(set, objects[:], manifest)) { return .err(source.say("cannot rename `", staging, "` to `", set, "`: ", error)); }
+	}
+	return .ok(objects);
+}
+
+// A new directory in `parent`, which no other link has: of the first number from `first` on that
+// is free.
+own_directory :: proc(parent: string_view, first: i64) -> Result(string, io.Error) {
+	fs.create_directories(parent) or_return;
+	for (number := first;; number += 1) {
+		made := path.join([]string_view{parent, source.say(".staging-", number)});
+		switch (fs.create_directory(made)) {
+		case .ok: return .ok(made);
+		case .err(error): if (!io.is(error, .Already_Exists)) { return .err(error); }
+		}
+	}
+}
+
+// All that decides what the objects are. Files are told by their contents, since an edit can
+// keep both size and time, and Clang by its time, which a new installation changes. Clang reads
+// INCLUDE where the command names no toolset.
+describe :: proc(clang, directory: string_view, arguments: []string) -> Option(string) {
+	text: strings.String_Builder = {};
+	text.append(source.say(clang, "\n"));
+	foreach (argument in arguments) { text.append(source.say(argument, "\n")); }
+	modified: i64 = 0;
+	if (case .ok(found) = fs.metadata(clang)) { if (case .some(at) = found.modified) { modified = at.unix_nanoseconds(); } }
+	text.append(source.say("clang modified ", modified, "\nINCLUDE ", environment("INCLUDE"), "\n"));
+	foreach (name in files_in(directory, ".c", ".h") or_else return .none) {
+		bytes := fs.read_bytes(path.join([]string_view{directory, name})) or_else return .none;
+		text.append(source.say(name, " ", source.hexadecimal(source.fnv_1a(bytes[:]), 16), "\n"));
+	}
+	return .some(text.finish());
+}
+
+is_current :: proc(set: string_view, objects: []string, manifest: string_view) -> bool {
+	if ((fs.read_text(path.join([]string_view{set, MANIFEST})) or_else return false) != manifest) { return false; }
+	foreach (object in objects) { if (!has_kind(object, .File)) { return false; } }
+	return true;
+}
+
+// Windows refuses to move a directory while a process holds a file in it open, and a scanner
+// opens what Clang just wrote, so a refusal is tried again for about two seconds. It also
+// refuses where `to` exists, which no wait changes.
+rename_directory :: proc(from, to: string_view) -> Status(io.Error) {
+	started := time.tick_now();
+	for (pause := 5 * time.MILLISECOND;; pause = 2 * pause) {
+		switch (fs.rename(from, to)) {
+		case .ok: return .ok;
+		case .err(error):
+			if (!io.is(error, .Permission_Denied) || started.elapsed() > 2 * time.SECOND || has_kind(to, .Directory)) { return .err(error); }
+		}
+		time.sleep(pause);
+	}
+}
+
+// Removes `directory` and the files in it, as far as it can.
+remove_files :: proc(directory: string_view) {
+	foreach (name in files_in(directory, "") or_else return) { _ = fs.remove(path.join([]string_view{directory, name})); }
+	_ = fs.remove_directory(directory);
+}

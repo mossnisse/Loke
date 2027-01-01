@@ -72,31 +72,18 @@ map_shape_is_keyed :: proc(c: ^Compiler, type: Type_Id) -> bool {
 	if cached, found := c.map_keyed[type]; found {
 		return cached
 	}
-	// A map reaching itself keeps one wildcard entry, as does each map on the
-	// way back to it, so the answers do not depend on which was asked first.
-	if at, open := slice.linear_search(c.map_keying[:], type); open {
-		if floor, cycle := c.map_keying_cycle.?; !cycle || at < floor {
-			c.map_keying_cycle = at
-		}
-		return false
-	}
-	append(&c.map_keying, type)
-	at := len(c.map_keying) - 1
 	out := false
-	if info := underlying_info(c, type); info != nil && info.kind == .Map {
+	under := type_underlying(c, type)
+	holds := make(map[[2]Type_Id]bool, context.temp_allocator)
+	// A map that may have one of its own type inside it keeps one wildcard entry, asked
+	// of the types alone, so that no answer depends on which map was asked about first.
+	if info := type_of(c, under); info != nil && info.kind == .Map && !type_holds(c, under, under, &holds) {
 		// Measured with one path per dynamic array, whose elements are replicated
 		// after this is decided, as a map's entries are.
 		paths := make([dynamic]Carrier_Path, 0, MAP_KEY_PATH_LIMIT + 1, context.temp_allocator)
 		carrier_shape_walk(c, info.key, nil, 0, &paths, elements = false)
 		carrier_shape_walk(c, info.element, nil, 0, &paths, elements = false)
 		out = len(paths) > 0 && len(paths) <= MAP_KEY_PATH_LIMIT
-	}
-	pop(&c.map_keying)
-	if floor, cycle := c.map_keying_cycle.?; cycle && at >= floor {
-		out = false
-		if at == floor {
-			c.map_keying_cycle = nil
-		}
 	}
 	c.map_keyed[type] = out
 	return out

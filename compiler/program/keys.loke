@@ -1,7 +1,6 @@
 @(public)
 package program;
 
-import "../number";
 import "../source";
 import "../syntax";
 import "core:math";
@@ -48,7 +47,8 @@ impl Keys {
 		case .map(key, value):
 			held := self.type(value);
 			return source.say("shape:Map:mfalse:e{", held, "}:k{", self.type(key), "}");
-		case .dyn(viewed): return source.say("dyn:false:", self.declared(viewed));
+		case .dyn(mutable, viewed): return source.say("dyn:", mutable, ":", self.declared(viewed));
+		case .slice(element):       return source.say("shape:Slice:mfalse:e{", self.type(element), "}");
 		case .struct(known):
 			if (known.template == Symbol_Id(0)) { return source.say("nominal:", self.declared(known.symbol)); }
 			return source.say("instance:", self.application(known.template, known.arguments));
@@ -90,14 +90,7 @@ impl Keys {
 /// `key`, or the digest that stands for a long one.
 bounded_key :: proc(key: string) -> string {
 	if (key.len() <= KEY_LIMIT) { return key; }
-	return source.say("digest:", key.len(), ":", hexadecimal(fnv_1a(key, 0xcbf29ce484222325)), ":", hexadecimal(fnv_1a(key, 0x9e3779b97f4a7c15)));
-}
-
-@(private)
-fnv_1a :: proc(text: string_view, seed: u64) -> u64 {
-	hash := seed;
-	foreach (byte in text.bytes()) { hash = (hash ~ u64(byte)) *% 0x100000001b3; }
-	return hash;
+	return source.say("digest:", key.len(), ":", source.hexadecimal(source.fnv_1a(key.bytes())), ":", source.hexadecimal(source.fnv_1a(key.bytes(), 0x9e3779b97f4a7c15)));
 }
 
 // At least `width` digits.
@@ -106,6 +99,3 @@ padded :: proc(value: u32, width: int) -> string {
 	digits := source.say(value);
 	return source.say(strings.repeat("0", math.max(width - digits.len(), 0)), digits);
 }
-
-@(private)
-hexadecimal :: proc(value: u64) -> string { return number.Integer.from_u64(value).to_text(radix = 16); }

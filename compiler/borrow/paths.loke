@@ -1,0 +1,227 @@
+@(public)
+package borrow;
+
+import "../program";
+import "core:slice";
+
+// Where in a value a borrow is, or what it is of (compiler-architecture.md "Ownership,
+// lifecycle, and provenance").
+
+@(private)
+Step_Kind :: enum {
+	Field,
+	/// The entry of one constant key, by the order in which the body first names those.
+	Entry,
+	/// Any entry.
+	Wild,
+}
+
+@(private)
+Step :: struct { kind: Step_Kind, at: u32 }
+
+/// Steps from a value to a part of it, in `Paths.steps`.
+@(private)
+Path :: program.Range;
+
+/// The key and the value of a map's entry, as fields of that.
+@(private)
+KEY :: Step{.Field, 0};
+@(private)
+VALUE :: Step{.Field, 1};
+
+/// Past so many fields and entries, or so many borrows, what a value holds is one thing
+/// (design.md "Minimum provenance precision").
+@(private)
+SHAPE_DEPTH :: 4;
+@(private)
+SHAPE_WIDTH :: 64;
+
+/// So many constant keys are told apart in a body, in a map whose entries hold no more than so
+/// many borrows.
+@(private)
+KEYS :: 4;
+@(private)
+ENTRY_BORROWS :: 2;
+
+/// One borrow that a value may hold. `type` is that of the borrow, or of all that is one with
+/// it where `merged`. It is `vague` where it is of any entry of a map whose keys are never told
+/// apart.
+@(private)
+Carrier :: struct { path: Path, type: program.Type_Id, merged, vague: bool }
+
+/// The paths that one task meets, and what it has found of types. Bodies share them, as it
+/// only adds.
+@(private)
+Paths :: struct {
+	steps:    [dynamic]Step,
+	carriers: [dynamic]Carrier,
+	shapes:   map[program.Type_Id]program.Range,
+	keyed:    map[program.Type_Id]bool,
+}
+
+impl Paths {
+	step :: proc(self: ^, path: Path, at: int) -> Step { return self.steps[int(path.from) + at]; }
+
+	path :: proc(self: inout, steps: []Step) -> Path { return program.listed(inout self.steps, steps); }
+
+	/// `path` and then `below`.
+	joined :: proc(self: inout, path, below: Path) -> Path {
+		if (path.count == 0) { return below; }
+		if (below.count == 0) { return path; }
+		from := self.steps.len();
+		foreach (part in [2]Path{path, below}) { foreach (at in 0 ..< int(part.count)) { self.steps.append(self.step(part, at)); } }
+		return {from = u32(from), count = path.count + below.count};
+	}
+
+	extended :: proc(self: inout, path: Path, step: Step) -> Path {
+		below := self.path([]Step{step});
+		return self.joined(path, below);
+	}
+
+	/// Whether two places of one value may be, or hold, the same.
+	overlap :: proc(self: ^, a, b: Path) -> bool {
+		foreach (at in 0 ..< int(a.count if a.count < b.count else b.count)) {
+			left, right := self.step(a, at), self.step(b, at);
+			if (left.kind == right.kind && left.kind != .Wild && left.at != right.at) { return false; }
+		}
+		return true;
+	}
+
+	starts_with :: proc(self: ^, path, start: Path) -> bool {
+		if (path.count < start.count) { return false; }
+		foreach (at in 0 ..< int(start.count)) { if (self.step(path, at) != self.step(start, at)) { return false; } }
+		return true;
+	}
+
+	/// Whether it may be of more than one place.
+	is_wild :: proc(self: ^, path: Path) -> bool {
+		foreach (at in 0 ..< int(path.count)) { if (self.step(path, at).kind == .Wild) { return true; } }
+		return false;
+	}
+
+	/// `path` for another body, whose constant keys have other places, and whether that is less
+	/// than it says.
+	without_keys :: proc(self: inout, path: Path) -> (path: Path, merged: bool) {
+		keyed := false;
+		foreach (at in 0 ..< int(path.count)) { keyed = keyed || self.step(path, at).kind == .Entry; }
+		if (!keyed) { return {path, false}; }
+		from := self.steps.len();
+		foreach (at in 0 ..< int(path.count)) {
+			step := self.step(path, at);
+			self.steps.append(Step{.Wild, 0} if step.kind == .Entry else step);
+		}
+		return {{from = u32(from), count = path.count}, true};
+	}
+
+	// ----------------------------------------------------------- shapes --
+
+	/// The borrows that a value of `type` may hold, each at its place there: for one that is a
+	/// borrow itself, only that.
+	shape :: proc(self: inout, known: ^program.Program, value_type: program.Type_Id) -> program.Range {
+		if (case .some(found) = self.shapes.find(value_type)) { return found^; }
+		held: [dynamic]Carrier = {};
+		self.walk(known, value_type, {}, 0, inout held);
+		if (held.len() > SHAPE_WIDTH) { held = {{path = {}, type = value_type, merged = true}}; }
+		range := program.listed(inout self.carriers, held[:]);
+		self.shapes[value_type] = range;
+		return range;
+	}
+
+	@(private)
+	walk :: proc(self: inout, known: ^program.Program, value_type: program.Type_Id, at: Path, depth: int, held: inout [dynamic]Carrier) {
+		if (held.len() > SHAPE_WIDTH || !known.carries_borrow(value_type)) { return; }
+		if (is_carrier(known, value_type)) {
+			held.append({path = at, type = value_type, merged = false});
+			return;
+		}
+		if (depth >= SHAPE_DEPTH) {
+			held.append({path = at, type = value_type, merged = true});
+			return;
+		}
+		if (case .map(key, value) = known.type(value_type)) {
+			keyed := self.is_keyed(known, value_type);
+			first := held.len();
+			foreach (entry in 0 ..< (KEYS if keyed else 1)) {
+				inside := self.extended(at, {.Entry, u32(entry)} if keyed else {.Wild, 0});
+				of_key, of_value := self.extended(inside, KEY), self.extended(inside, VALUE);
+				self.walk(known, key, of_key, depth + 2, inout held);
+				self.walk(known, value, of_value, depth + 2, inout held);
+			}
+			if (!keyed) { foreach (&mut one in held[mut first:]) { one.vague = true; } }
+			return;
+		}
+		foreach (field, index in known.fields(value_type).indexed()) {
+			inside := self.extended(at, {.Field, u32(index)});
+			self.walk(known, known.type_of(field), inside, depth + 1, inout held);
+		}
+	}
+
+	/// Whether the constant keys of the map `type` are told apart. In one that may have another of
+	/// its type inside it they are not, which is asked of the types alone, so that no answer depends
+	/// on which map was asked about first.
+	is_keyed :: proc(self: inout, known: ^program.Program, value_type: program.Type_Id) -> bool {
+		if (case .some(found) = self.keyed.find(value_type)) { return found^; }
+		held: [dynamic]Carrier = {};
+		if (case .map(key, value) = known.type(value_type)) {
+			if (!holds_itself(known, value_type)) {
+				self.walk(known, key, {}, 0, inout held);
+				self.walk(known, value, {}, 0, inout held);
+			}
+		}
+		keyed := held.len() > 0 && held.len() <= ENTRY_BORROWS;
+		self.keyed[value_type] = keyed;
+		return keyed;
+	}
+}
+
+/// What is left of `path` after its first `count` steps.
+@(private)
+below :: proc(path: Path, count: u32) -> Path {
+	skipped := count if count < path.count else path.count;
+	return {from = path.from + skipped, count = path.count - skipped};
+}
+
+/// Whether a value of `type` is a borrow, and does not only hold some.
+@(private)
+is_carrier :: proc(known: ^program.Program, value_type: program.Type_Id) -> bool {
+	switch (known.type(value_type)) {
+	case .pointer, .dyn, .slice: return true;
+	case .basic:                 return known.carries_borrow(value_type);
+	case:                        return false;
+	}
+}
+
+// Whether a value of `type` may have another of its type inside it, and not only borrow one.
+@(private)
+holds_itself :: proc(known: ^program.Program, value_type: program.Type_Id) -> bool {
+	reached: [dynamic]program.Type_Id = {value_type};
+	for (at := 0; at < reached.len(); at += 1) {
+		inside: [dynamic]program.Type_Id = {};
+		if (case .map(key, value) = known.type(reached[at])) { inside = {key, value}; }
+		foreach (field in known.fields(reached[at])) { inside.append(known.type_of(field)); }
+		foreach (held in inside) {
+			if (held == value_type) { return true; }
+			if (!slice.contains(reached[:], held)) { reached.append(held); }
+		}
+	}
+	return false;
+}
+
+/// Whether the analysis for the slice says all there is to say of a value of `type`: that it
+/// writes through nothing that it borrows, and names no allocator (self-hosting.md "Thin
+/// slice"). `seen` is what was asked already on the way to it.
+@(private)
+only_reads :: proc(known: ^program.Program, value_type: program.Type_Id, seen: inout [dynamic]program.Type_Id) -> bool {
+	if (!known.carries_borrow(value_type) || slice.contains(seen[:], value_type)) { return true; }
+	seen.append(value_type);
+	switch (known.type(value_type)) {
+	case .pointer(mutable, _): return !mutable;
+	case .dyn(mutable, _):     return !mutable;
+	case .basic(basic):        return basic.class != .Allocator;
+	case .slice(element):      return only_reads(known, element, inout seen);
+	case .map(key, value):     return only_reads(known, key, inout seen) && only_reads(known, value, inout seen);
+	case:
+		foreach (field in known.fields(value_type)) { if (!only_reads(known, known.type_of(field), inout seen)) { return false; } }
+		return true;
+	}
+}

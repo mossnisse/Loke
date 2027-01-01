@@ -8,9 +8,8 @@ import "../syntax";
 // What cannot panic, from the checked nodes and their types alone (design.md "Panics and
 // unwinding"). Whatever is not known to be calm may panic.
 
-// A statement that holds others answers for its header alone, since each of those is asked
-// where it runs.
-@(private)
+/// Whether the statement `id` cannot panic. One that holds others answers for its header alone,
+/// since each of those is asked where it runs.
 statement_is_calm :: proc(known: ^program.Program, body: ^program.Body, id: program.Statement_Id) -> bool {
 	switch (body.statements[int(id)]) {
 	case .missing, .block, .defer, .break, .continue: return true;
@@ -33,6 +32,7 @@ statement_is_calm :: proc(known: ^program.Program, body: ^program.Body, id: prog
 	case .for(initial, condition, post, _):
 		tested := condition == program.Node_Id(0) || is_calm(known, body, condition);
 		return statement_is_calm(known, body, initial) && tested && statement_is_calm(known, body, post);
+	case .foreach(over, _, _, _): return is_calm(known, body, over);
 	case .return(value):
 		if (value == program.Node_Id(0) || is_calm(known, body, value)) { return true; }
 		// A bare local moves out, or is copied as its bits.
@@ -58,8 +58,7 @@ is_scalar :: proc(known: ^program.Program, id: program.Type_Id) -> bool {
 	}
 }
 
-// Whether evaluating `id` cannot panic.
-@(private)
+/// Whether evaluating `id` cannot panic.
 is_calm :: proc(known: ^program.Program, body: ^program.Body, id: program.Node_Id) -> bool {
 	outer, node := body.node(id), body.node(body.bare(id));
 	if (outer.value != program.Value_Id(0)) { return true; }
@@ -107,6 +106,6 @@ may_panic_itself :: proc(known: ^program.Program, body: ^program.Body, id: progr
 	case .missing, .literal, .move, .omitted, .discard, .record, .pack: return false;
 	case .symbol, .field: return known.is_managed(outer.type);
 	case .unary, .binary: return !is_calm(known, body, id);
-	case .entry, .call, .text_copy, .convert, .copy, .borrow: return true;
+	case .entry, .call, .slot, .intrinsic, .text_copy, .convert, .copy, .borrow: return true;
 	}
 }

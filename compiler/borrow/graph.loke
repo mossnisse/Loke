@@ -1,0 +1,572 @@
+@(public)
+package borrow;
+
+import "../program";
+import "../source";
+import "../syntax";
+import "core:slice";
+
+// The way control takes through a body, as blocks of what happens to the borrows in it, and
+// the records of those (compiler-architecture.md "Ownership, lifecycle, and provenance"). Zero
+// is none of each kind.
+
+@(private)
+Block_Id :: distinct u32;
+@(private)
+Root_Id :: distinct u32;
+@(private)
+Loan_Id :: distinct u32;
+@(private)
+Slot_Id :: distinct u32;
+
+@(private)
+ENTRY :: Block_Id(1);
+
+@(private)
+Root_Kind :: enum {
+	/// A variable of the body, or a parameter that is its own.
+	Local,
+	/// What the caller lends: the place that an `inout` parameter is, or what the borrows in
+	/// a parameter are of.
+	Parameter,
+	/// A variable at file scope.
+	Static,
+	/// A value that no name holds.
+	Temporary,
+	/// What a call was given that this body cannot name.
+	Unknown,
+}
+
+/// Storage that something may borrow. A temporary one has no `symbol`. `position` is that of a
+/// parameter among those, and `extended` a temporary's that lasts until its block ends.
+@(private)
+Root :: struct { kind: Root_Kind, symbol: program.Symbol_Id, span: source.Span, position: u32, extended: bool }
+
+/// What a report calls a borrow.
+@(private)
+Noun :: enum { Borrow, View, String_View, Cstring_View, Slice, Dyn_View, Pointer }
+
+/// Why a borrow excludes writes before what it is for begins, or that it does not.
+@(private)
+Reservation :: enum {
+	None,
+	/// It is an `inout` argument, until the call starts.
+	Call,
+	/// What is evaluated since might free the storage that the place is in.
+	Place,
+}
+
+/// One borrow of a place. `content` is that of what a parameter's borrows were of when the
+/// call began, and not of its own storage.
+@(private)
+Loan :: struct {
+	root:             Root_Id,
+	path:             Path,
+	mutable, content: bool,
+	reserved:         Reservation,
+	span:             source.Span,
+	noun:             Noun,
+}
+
+@(private)
+Event_At :: struct { block: Block_Id, event: int }
+
+/**
+	A value that may hold borrows, or the part at `path` of one of the type `whole`: of a
+	variable, or of what an expression gives. `lends` is the loan it was made for.
+*/
+@(private)
+Slot :: struct {
+	symbol:   program.Symbol_Id,
+	whole:    program.Type_Id,
+	path:     Path,
+	/// It stands for everything below `path`.
+	merged:   bool,
+	/// The result, while what is left of the body runs.
+	returned: bool,
+	lends:    Loan_Id,
+}
+
+/// Some slots, in `Graph.lists`.
+@(private)
+Held :: program.Range;
+
+@(private)
+Access :: enum { Read, Write, Invalidate }
+
+/// What a report says is done to a place, but for a plain read or write.
+@(private)
+Verb :: union {
+	plain, assigned, lent, moved, last_use, returned,
+	/// By a call of that procedure.
+	modified: program.Symbol_Id,
+	read: program.Symbol_Id,
+}
+
+@(private)
+@(zero=nothing)
+Action :: union {
+	nothing,
+	/// `starts` is what the call will do that this read is for.
+	access: (root: Root_Id, path: Path, kind, starts: Access, verb: Verb),
+	/// What `used` holds is used, and what `kept` does must only last. `deep` adds to that what
+	/// the storage lent holds.
+	live: (used, kept: Held, deep: bool),
+	/// `slot` holds from here on what `from` does, and `loan`.
+	define: (slot: Slot_Id, loan: Loan_Id, from: Held),
+	/// The storage ends.
+	end: Root_Id,
+	/// The body returns this.
+	escape: Held,
+	/// It is stored in `root`, which outlives the body.
+	retain: (root: Root_Id, from: Held),
+}
+
+/// `call` is that of an argument, where more was evaluated before what it is for began.
+@(private)
+Event :: struct { span, call: source.Span, action: Action }
+
+@(private)
+Block :: struct { events: [dynamic]Event, preds, succs: [dynamic]Block_Id }
+
+/// What an exit runs, newest first, and how many temporaries there were when it was registered.
+@(private)
+Cleanup :: struct { temporaries: int, runs: Cleaned }
+
+@(private)
+Cleaned :: union { root: Root_Id, deferred: program.Statement_Id }
+
+/// A deferred statement lends the same at every exit, where this is the `count`th loan of it.
+@(private)
+Deferred_Loan :: struct { statement: program.Statement_Id, count: int }
+
+@(private)
+Place :: struct { root: Root_Id, path: Path }
+
+@(private)
+Graph :: struct {
+	program:     ^program.Program,
+	body:        ^program.Body,
+	summaries:   ^Summaries,
+	paths:       Paths,
+	blocks:      [dynamic]Block,
+	roots:       [dynamic]Root,
+	loans:       [dynamic]Loan,
+	slots:       [dynamic]Slot,
+	lists:       [dynamic]Slot_Id,
+	/// The storage of each name.
+	places:      map[program.Symbol_Id]Root_Id,
+	/// What holds the borrows in a name's storage.
+	contents:    map[program.Symbol_Id]Held,
+	/// What the slots of parameters hold when the body begins.
+	given:       [dynamic](slot: Slot_Id, loan: Loan_Id),
+	/// The constant keys, in the order in which the body names them.
+	keys:        [dynamic]program.Value_Id,
+
+	// Where the walk is.
+	current:     Block_Id,
+	in_scope:    [dynamic]Cleanup,
+	scopes:      [dynamic]int,
+	/// The temporaries that end with a statement around, and how many there were when the
+	/// innermost one began.
+	temporaries: [dynamic]Root_Id,
+	outside:     int,
+	/// Where a `break` and a `continue` go, and what they leave.
+	leaves, repeats: Block_Id,
+	loop_depth, loop_temporaries: int,
+	/// The view that a local is given of a temporary, which lasts as long as that.
+	extending:   program.Node_Id,
+	/// On the way of a panic, and where one in the statement being walked goes.
+	unwinding:   bool,
+	unwind_entry: Block_Id,
+	deferred:    program.Statement_Id,
+	deferred_loans: int,
+	loan_of:     map[Deferred_Loan]Loan_Id,
+	/// The locals named in the outermost call that write through what they borrow.
+	calls:       int,
+	writers:     [dynamic]program.Symbol_Id,
+
+	// What the body does, for those that call it.
+	writes, reads: [dynamic]program.Symbol_Id,
+	/// Something is taken for more than it may be, so that a report would have to say so.
+	merged:      bool,
+	/// What the analysis for the slice does not have.
+	missing:     Option(source.Note),
+}
+
+impl Graph {
+	of_body :: proc(known: ^program.Program, body: ^program.Body, summaries: ^Summaries, @(escape=stored) paths: move Paths) -> Graph {
+		graph := Graph{
+			program = known, body = body, summaries = summaries, paths = move(paths),
+			blocks = {{}}, roots = {{}}, loans = {{}}, slots = {{}},
+		};
+		graph.current = graph.block();
+		graph.enter();
+		if (case .procedure(owner) = known.symbol(body.owner).meaning) {
+			foreach (parameter, at in syntax.part(known.symbol_lists[:], owner.parameters).indexed()) { graph.parameter(parameter, at); }
+		}
+		graph.statement(body.root, lends = true);
+		graph.leave();
+		return graph;
+	}
+
+	/// Notes what the analysis for the slice does not have, once.
+	lacks :: proc(self: inout, span: source.Span, what: string_view) {
+		if (self.missing == .none) { self.missing = .some({span = span, message = what.copy()}); }
+	}
+
+	// What its borrows are of is the caller's, whatever its own storage is.
+	parameter :: proc(self: inout, id: program.Symbol_Id, position: int) {
+		value_type := self.program.type_of(id);
+		held := self.content(id);
+		if (held.count == 0) { return; }
+		span := self.program.symbol(id).span;
+		self.roots.append({kind = .Parameter, symbol = id, span = span, position = u32(position)});
+		root := Root_Id(self.roots.len() - 1);
+		itself := is_carrier(self.program, value_type);
+		shape := self.paths.shape(self.program, value_type);
+		foreach (at in 0 ..< int(held.count)) {
+			slot := self.slot_in(held, at);
+			borrow := self.paths.carriers[int(shape.from) + at].type;
+			self.loans.append({root = root, path = self.slots[int(slot)].path, content = !itself, span = span, noun = self.noun(borrow)});
+			self.given.append({slot, Loan_Id(self.loans.len() - 1)});
+		}
+	}
+
+	noun :: proc(self: ^, value_type: program.Type_Id) -> Noun {
+		switch (self.program.type(value_type)) {
+		case .pointer: return .Pointer;
+		case .slice:   return .Slice;
+		case .dyn:     return .Dyn_View;
+		case .basic(basic):
+			if (basic.class == .Cstring_View) { return .Cstring_View; }
+			return .String_View if basic.class == .String_View else .Borrow;
+		case: return .Borrow;
+		}
+	}
+
+	// ---------------------------------------------------------- blocks --
+
+	block :: proc(self: inout) -> Block_Id {
+		self.blocks.append({});
+		return Block_Id(self.blocks.len() - 1);
+	}
+
+	link :: proc(self: inout, from, to: Block_Id) {
+		if (from == Block_Id(0) || to == Block_Id(0)) { return; }
+		self.blocks[int(from)].succs.append(to);
+		self.blocks[int(to)].preds.append(from);
+	}
+
+	// A block after the current one, where the walk goes on.
+	next_block :: proc(self: inout) {
+		from := self.current;
+		self.current = self.block();
+		self.link(from, self.current);
+	}
+
+	// Splits off a way that may be skipped, which the walk is on, and answers where they meet.
+	fork :: proc(self: inout) -> Block_Id {
+		after := self.block();
+		self.link(self.current, after);
+		self.next_block();
+		return after;
+	}
+
+	emit :: proc(self: inout, span: source.Span, action: Action) {
+		if (self.current != Block_Id(0)) { self.blocks[int(self.current)].events.append({span = span, action = action}); }
+	}
+
+	/// Where the next event goes.
+	here :: proc(self: ^) -> Event_At {
+		return {self.current, self.blocks[int(self.current)].events.len()};
+	}
+
+	// ----------------------------------------------------------- slots --
+
+	slot_in :: proc(self: ^, held: Held, at: int) -> Slot_Id { return self.lists[int(held.from) + at]; }
+
+	in_list :: proc(self: ^, held: Held) -> []Slot_Id { return syntax.part(self.lists[:], held); }
+
+	list :: proc(self: inout, slots: []Slot_Id) -> Held { return program.listed(inout self.lists, slots); }
+
+	joined :: proc(self: inout, a, b: Held) -> Held {
+		if (a.count == 0) { return b; }
+		if (b.count == 0) { return a; }
+		from := self.lists.len();
+		foreach (part in [2]Held{a, b}) {
+			foreach (at in 0 ..< int(part.count)) {
+				slot := self.slot_in(part, at);
+				if (!slice.contains(self.lists[from:], slot)) { self.lists.append(slot); }
+			}
+		}
+		return {from = u32(from), count = u32(self.lists.len() - from)};
+	}
+
+	new_slot :: proc(self: inout, slot: Slot) -> Slot_Id {
+		self.slots.append(slot);
+		return Slot_Id(self.slots.len() - 1);
+	}
+
+	// New slots for all that a value of `type` may hold, in `symbol` or in none.
+	new_content :: proc(self: inout, value_type: program.Type_Id, symbol: program.Symbol_Id) -> Held {
+		shape := self.paths.shape(self.program, value_type);
+		from := self.lists.len();
+		foreach (at in 0 ..< int(shape.count)) {
+			carrier := self.paths.carriers[int(shape.from) + at];
+			slot := self.new_slot({symbol = symbol, whole = value_type, path = carrier.path, merged = carrier.merged});
+			self.lists.append(slot);
+			self.merged = self.merged || carrier.merged || carrier.vague;
+		}
+		return {from = u32(from), count = shape.count};
+	}
+
+	/// The slots of the storage that `symbol` names.
+	content :: proc(self: inout, symbol: program.Symbol_Id) -> Held {
+		if (case .some(known) = self.contents.find(symbol)) { return known^; }
+		value_type := self.program.type_of(symbol);
+		seen: [dynamic]program.Type_Id = {};
+		if (!only_reads(self.program, value_type, inout seen) && !self.is_writer(value_type)) {
+			self.lacks(self.program.symbol(symbol).span, "borrow analysis of what writes through a borrow, or names an allocator");
+		}
+		held := self.new_content(value_type, symbol);
+		self.contents[symbol] = held;
+		return held;
+	}
+
+	/// Whether `type` is itself a borrow to write through, of which only plain uses are here.
+	is_writer :: proc(self: ^, value_type: program.Type_Id) -> bool {
+		if (case .dyn(mutable, _) = self.program.type(value_type)) { return mutable; }
+		return false;
+	}
+
+	/// Those that hold what is in `place`, or in a part of it.
+	content_at :: proc(self: inout, place: Place) -> Held {
+		symbol := self.roots[int(place.root)].symbol;
+		held := self.content(symbol);
+		if (place.path.count == 0) { return held; }
+		from := self.lists.len();
+		foreach (at in 0 ..< int(held.count)) {
+			slot := self.slot_in(held, at);
+			if (self.paths.overlap(self.slots[int(slot)].path, place.path)) { self.lists.append(slot); }
+		}
+		return {from = u32(from), count = u32(self.lists.len() - from)};
+	}
+
+	/// Those of `held`, of a value of `type`, that are for the part of it at `path`.
+	selected :: proc(self: inout, held: Held, value_type: program.Type_Id, path: Path) -> Held {
+		from := self.lists.len();
+		foreach (at in 0 ..< int(held.count)) {
+			slot := self.slot_in(held, at);
+			part := self.slots[int(slot)];
+			if (part.whole != value_type || self.paths.overlap(part.path, path)) { self.lists.append(slot); }
+		}
+		return {from = u32(from), count = u32(self.lists.len() - from)};
+	}
+
+	/// What a part of `held`, of a value of `from`, holds: the one at `path`, of `type`.
+	projected :: proc(self: inout, held: Held, from: program.Type_Id, path: Path, value_type: program.Type_Id, span: source.Span) -> Held {
+		if (held.count == 0) { return {}; }
+		content := self.new_content(value_type, program.Symbol_Id(0));
+		parts: [dynamic]Held = {};
+		foreach (at in 0 ..< int(content.count)) {
+			full := self.paths.joined(path, self.slots[int(self.slot_in(content, at))].path);
+			part := self.selected(held, from, full);
+			self.used(part, span);
+			parts.append(part);
+		}
+		foreach (part, at in parts.indexed()) { self.define(self.slot_in(content, at), part, span); }
+		return content;
+	}
+
+	/// New slots with what `held` holds now, which later writes leave alone.
+	captured :: proc(self: inout, held: Held, span: source.Span) -> Held {
+		copies: [dynamic]Slot_Id = {};
+		foreach (at in 0 ..< int(held.count)) {
+			slot := self.slot_in(held, at);
+			copied := self.slots[int(slot)];
+			copy := self.new_slot({whole = copied.whole, path = copied.path, merged = copied.merged});
+			one := self.list([]Slot_Id{slot});
+			self.emit(span, .define({copy, Loan_Id(0), one}));
+			copies.append(copy);
+		}
+		return self.list(copies[:]);
+	}
+
+	/// Those of `held` that a later write could change, captured.
+	variables_captured :: proc(self: inout, held: Held, span: source.Span) -> Held {
+		kept: [dynamic]Slot_Id = {};
+		foreach (at in 0 ..< int(held.count)) {
+			slot := self.slot_in(held, at);
+			if (self.slots[int(slot)].symbol != program.Symbol_Id(0)) {
+				one := self.list([]Slot_Id{slot});
+				one = self.captured(one, span);
+				slot = self.slot_in(one, 0);
+			}
+			kept.append(slot);
+		}
+		return self.list(kept[:]);
+	}
+
+	/// The value in `slot` is that of `from` from here on.
+	define :: proc(self: inout, slot: Slot_Id, from: Held, span: source.Span) {
+		self.emit(span, .define({slot, Loan_Id(0), from}));
+	}
+
+	/**
+		Puts a value of `value_type` that `held` describes at `path` of the variable whose slots are
+		`into`. What is not known to be replaced stays beside it, and all does where the value only
+		joins what is there.
+	*/
+	store :: proc(self: inout, into, held: Held, value_type: program.Type_Id, path: Path, span: source.Span, joins: bool = false) {
+		wild := self.paths.is_wild(path);
+		parts: [dynamic]Held = {};
+		foreach (at in 0 ..< int(into.count)) {
+			id := self.slot_in(into, at);
+			slot := self.slots[int(id)];
+			part := self.selected(held, value_type, below(slot.path, path.count));
+			replaced := !wild && self.paths.starts_with(slot.path, path);
+			unsure := wild || self.paths.is_wild(slot.path) || slot.merged && path.count > slot.path.count;
+			if (joins || !replaced && unsure) {
+				itself := self.list([]Slot_Id{id});
+				part = self.joined(itself, part);
+			}
+			parts.append(part);
+		}
+		foreach (part, at in parts.indexed()) { self.define(self.slot_in(into, at), part, span); }
+	}
+
+	used :: proc(self: inout, held: Held, span: source.Span) { if (held.count > 0) { self.emit(span, .live({held, {}, false})); } }
+
+	kept :: proc(self: inout, held: Held, span: source.Span) { if (held.count > 0) { self.emit(span, .live({{}, held, false})); } }
+
+	// ----------------------------------------------- roots and loans --
+
+	/// The storage that `symbol` names.
+	root_of :: proc(self: inout, symbol: program.Symbol_Id) -> Root_Id {
+		if (case .some(known) = self.places.find(symbol)) { return known^; }
+		named := self.program.symbol(symbol);
+		kind := Root_Kind.Local;
+		if (case .variable = named.meaning) { if (named.place == .file) { kind = .Static; } }
+		if (case .parameter(parameter) = named.meaning) { if (parameter.mode == .Inout) { kind = .Parameter; } }
+		position := u32(0);
+		if (case .procedure(owner) = self.program.symbol(self.body.owner).meaning) {
+			foreach (parameter, at in syntax.part(self.program.symbol_lists[:], owner.parameters).indexed()) { if (parameter == symbol) { position = u32(at); } }
+		}
+		self.roots.append({kind = kind, symbol = symbol, span = named.span, position = position});
+		root := Root_Id(self.roots.len() - 1);
+		self.places[symbol] = root;
+		return root;
+	}
+
+	/// Whether `root` is the storage of a name itself, and not what is lent through a parameter.
+	is_storage :: proc(self: ^, root: Root_Id) -> bool {
+		if (case .some(known) = self.places.find(self.roots[int(root)].symbol)) { return known^ == root; }
+		return false;
+	}
+
+	/// The storage of the value at `span` that no name holds, which ends with its statement, or
+	/// with its block where `extended`.
+	temporary :: proc(self: inout, span: source.Span, extended: bool) -> Root_Id {
+		self.roots.append({kind = .Temporary, span = span, extended = extended});
+		root := Root_Id(self.roots.len() - 1);
+		if (extended) { self.clean_later(.root(root)); } else { self.temporaries.append(root); }
+		return root;
+	}
+
+	/// Notes that the body itself reads, or `writes`, the storage where that is a variable at
+	/// file scope.
+	touched :: proc(self: inout, id: Root_Id, writes: bool) {
+		root := self.roots[int(id)];
+		if (root.kind != .Static) { return; }
+		if (writes) { add(inout self.writes, root.symbol); } else { add(inout self.reads, root.symbol); }
+	}
+
+	access :: proc(self: inout, place: Place, kind: Access, span: source.Span, verb: Verb = .plain, starts: Access = .Read) {
+		if (kind != .Read || starts == .Read) { self.touched(place.root, kind != .Read); }
+		self.emit(span, .access({place.root, place.path, kind, starts, verb}));
+	}
+
+	/// A new loan, and the slot that holds it once that is defined.
+	loan :: proc(self: inout, loan: Loan) -> Slot_Id {
+		self.touched(loan.root, loan.mutable);
+		id := Loan_Id(self.loans.len());
+		if (self.deferred != program.Statement_Id(0)) {
+			self.deferred_loans += 1;
+			key := Deferred_Loan{self.deferred, self.deferred_loans};
+			if (case .some(made) = self.loan_of.find(key)) {
+				before := self.loans[int(made^)];
+				if (before.root == loan.root && before.span == loan.span && before.noun == loan.noun && self.same(before.path, loan.path)) { id = made^; }
+			}
+			self.loan_of[key] = id;
+		}
+		if (int(id) == self.loans.len()) { self.loans.append(loan); } else { self.loans[int(id)] = loan; }
+		return self.new_slot({lends = id});
+	}
+
+	same :: proc(self: ^, a, b: Path) -> bool { return a.count == b.count && self.paths.starts_with(a, b); }
+
+	/// What holds a new borrow of `place` that only reads.
+	lent :: proc(self: inout, place: Place, noun: Noun, span: source.Span, reserved: Reservation = .None) -> Held {
+		slot := self.loan({root = place.root, path = place.path, reserved = reserved, span = span, noun = noun});
+		self.emit(span, .define({slot, self.slots[int(slot)].lends, {}}));
+		return self.list([]Slot_Id{slot});
+	}
+
+	// -------------------------------------------------------- cleanups --
+
+	clean_later :: proc(self: inout, runs: Cleaned) { self.in_scope.append({self.outside, runs}); }
+
+	enter :: proc(self: inout) { self.scopes.append(self.in_scope.len()); }
+
+	leave :: proc(self: inout) {
+		from := self.scopes.pop() or_else 0;
+		self.clean_up(from);
+		program.cut(inout self.in_scope, from);
+	}
+
+	// Ends the temporaries after the first `down_to`, newest first.
+	end_temporaries :: proc(self: inout, down_to: int) {
+		for (self.temporaries.len() > down_to) {
+			root := self.temporaries.pop() or_else break;
+			self.emit({}, .end(root));
+		}
+	}
+
+	// An exit leaves the temporaries of the statements it is in, those of each before what was
+	// registered before it.
+	exit :: proc(self: inout, down_to: int, temporaries: int) {
+		held := self.temporaries.clone();
+		self.end_temporaries(self.outside);
+		self.clean_up(down_to, exits = true);
+		self.end_temporaries(temporaries);
+		self.temporaries = move(held);
+	}
+
+	// Runs what was registered after the first `down_to`, newest first. Each is gone while it
+	// runs, and all are there again afterwards for another exit.
+	clean_up :: proc(self: inout, down_to: int, exits: bool = false) {
+		if (down_to >= self.in_scope.len()) { return; }
+		tail: [dynamic]Cleanup = {};
+		foreach (cleanup in self.in_scope[down_to:]) { tail.append(cleanup); }
+		for (at := tail.len() - 1; at >= 0; at -= 1) {
+			program.cut(inout self.in_scope, down_to + at);
+			if (exits) { self.end_temporaries(tail[at].temporaries); }
+			switch (tail[at].runs) {
+			case .root(root): self.emit(self.roots[int(root)].span, .end(root));
+			case .deferred(statement):
+				outer, loans := exchange(inout self.deferred, statement), exchange(inout self.deferred_loans, 0);
+				self.enter();
+				self.in_turn([]program.Statement_Id{statement}, lends = false);
+				self.leave();
+				self.deferred, self.deferred_loans = outer, loans;
+			}
+		}
+		program.cut(inout self.in_scope, down_to);
+		foreach (cleanup in tail) { self.in_scope.append(cleanup); }
+	}
+}
+
+/// Adds `item` where it is not there yet.
+@(private)
+add :: proc(items: inout [dynamic]$T, item: T) { if (!slice.contains(items[:], item)) { items.append(item); } }

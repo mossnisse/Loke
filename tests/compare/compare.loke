@@ -22,9 +22,9 @@ import "core:time";
 // replaced in what is compared, as is each compiler's version.
 //
 // The other compiler may be the one written in Loke, which exits `NOT_PORTED` where it
-// lacks a part and ends with a line `not ported: ` and which. Such a run is counted and not compared, and is a difference only where
-// `PORTED` says that it has the part. A checked dump may mark a package, which is counted
-// too, and compared by its name alone.
+// lacks a part and ends with a line `not ported: ` and which. Such a run is counted and not
+// compared, and is a difference only where `PORTED` says that it has the part. A checked dump
+// may mark a package, which is counted too, and compared by its name alone.
 //
 // Usage: compare <compiler> <other compiler> <scratch directory>
 //                [-phases=syntax,format,check,emit,settings,api] [-only=<text>]

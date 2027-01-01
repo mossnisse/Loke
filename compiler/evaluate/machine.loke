@@ -504,7 +504,7 @@ impl Machine {
 				sign := source.Span{file = span.file, lo = at, hi = at + u32(syntax.spelling(op).len())};
 				// It is read after the right operand is.
 				current := self.copied(&place);
-				result := self.operated(simple(op), &current, &operand, self.node(target).type, sign) or_return;
+				result := self.operated(syntax.plain_operator(op), &current, &operand, self.node(target).type, sign) or_return;
 				self.write(&place, move(result)) or_return;
 			}
 		case .evaluate(value): _ = self.expression(value) or_return;
@@ -527,6 +527,7 @@ impl Machine {
 				if (inside == .Return || inside == .Break) { break; }
 				if (post != program.Statement_Id(0)) { _ = self.statement(post) or_return; }
 			}
+		case .foreach: return .err(self.lacks(span, "a `foreach` at compile time"));
 		case .defer(deferred): self.frames[self.frames.len() - 1].deferred.append(deferred);
 		case .return(value):
 			if (value != program.Node_Id(0)) {
@@ -652,24 +653,4 @@ truth :: proc(held: ^Held) -> bool {
 number_of :: proc(held: ^Held) -> number.Integer {
 	if (case .integer(known) = held^) { return known.clone(); }
 	return {};
-}
-
-// The operator that a compound assignment applies.
-@(private)
-simple :: proc(op: syntax.Kind) -> syntax.Kind {
-	switch (op) {
-	case .Plus_Eq:       return .Plus;
-	case .Minus_Eq:      return .Minus;
-	case .Star_Eq:       return .Star;
-	case .Slash_Eq:      return .Slash;
-	case .Percent_Eq:    return .Percent;
-	case .Plus_Wrap_Eq:  return .Plus_Wrap;
-	case .Minus_Wrap_Eq: return .Minus_Wrap;
-	case .Star_Wrap_Eq:  return .Star_Wrap;
-	case .Amp_Eq:        return .Amp;
-	case .Pipe_Eq:       return .Pipe;
-	case .Tilde_Eq:      return .Tilde;
-	case .Amp_Tilde_Eq:  return .Amp_Tilde;
-	case:                return op;
-	}
 }

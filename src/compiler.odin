@@ -129,12 +129,9 @@ Type_Caches :: struct {
 	may_hold_address:   map[Type_Id]bool,
 	// Per type, `region_field_shape` with every region empty.
 	region_shapes:      map[Type_Id][]Prov_Region_Content,
-	// Whether a map type's shape gives constant keys entries of their own; the
-	// maps still being decided, outermost first; and the lowest of those a walk
-	// reached again (`map_shape_is_keyed`).
+	// Whether a map type's shape gives constant keys entries of their own
+	// (`map_shape_is_keyed`).
 	map_keyed:          map[Type_Id]bool,
-	map_keying:         [dynamic]Type_Id,
-	map_keying_cycle:   Maybe(int),
 	// `transfer_facts` by type and whether views are followed, asked only by the
 	// provenance walks, once the witnesses a view may hold are known.
 	transfer_facts_of:  map[Transfer_Key]Transfer_Facts,

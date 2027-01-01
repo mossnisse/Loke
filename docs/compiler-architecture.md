@@ -928,7 +928,9 @@ Keep these contracts:
   moved (`Prov_Reserved.kept`). A lifted event that runs after other code carries
   the call's span (`Prov_Event.reserved_call`), so its diagnostic gets a note at
   the call, and it reports nothing when a diagnostic was already reported inside
-  the call, as a later argument's conflict with the hold is.
+  the call, as a later argument's conflict with the hold is. What the result has of
+  such a loan is a second one, read-only where the result only reads
+  (`prov_handed_back`), so that weakening it says nothing of the argument.
   `provenance_reserve.odin` owns this. A place reached through carriers is found
   again where the call starts (`prov_place_reservable`): the named carrier is
   read again and the others loaded through it, and no index is evaluated twice

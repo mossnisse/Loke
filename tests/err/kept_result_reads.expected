@@ -1,0 +1,44 @@
+L0511
+@38:12
+`COUNTS` cannot be read by `read_counts` here: a mutable slice of it is still in use
+kept_result_reads.loke:8:1: `COUNTS` is the static-duration storage this slice borrows
+kept_result_reads.loke:38:24: the slice is created here
+kept_result_reads.loke:38:12: and is still used here, which keeps it live
+
+L0511
+@39:10
+`NAME` cannot be read by `read_name` here: a mutable borrow of it is still in use
+kept_result_reads.loke:9:1: `NAME` is the static-duration storage borrowed
+kept_result_reads.loke:39:26: the borrow is created here
+kept_result_reads.loke:39:10: and is still used here, which keeps it live
+
+L0511
+@40:12
+`BOX` cannot be read by `read_box` here: a mutable borrow of it is still in use
+kept_result_reads.loke:13:1: `BOX` is the static-duration storage borrowed
+kept_result_reads.loke:40:12: the borrow is created here
+kept_result_reads.loke:40:12: and is still used here, which keeps it live
+
+L0511
+@47:18
+`values` cannot be borrowed mutably here: a read-only slice of it is still in use
+kept_result_reads.loke:46:2: `values` is the local this slice borrows
+kept_result_reads.loke:47:33: the slice is created here
+kept_result_reads.loke:47:10: and is still used here, which keeps it live
+kept_result_reads.loke:47:10: this call takes its borrow when it starts, after its later arguments are evaluated
+
+L0511
+@49:18
+`number` cannot be borrowed mutably here: a read-only pointer of it is still in use
+kept_result_reads.loke:48:2: `number` is the local this pointer borrows
+kept_result_reads.loke:49:31: the pointer is created here
+kept_result_reads.loke:49:10: and is still used here, which keeps it live
+kept_result_reads.loke:49:10: this call takes its borrow when it starts, after its later arguments are evaluated
+
+L0511
+@51:20
+`values` cannot be borrowed mutably here: a read-only slice of it is still in use
+kept_result_reads.loke:46:2: `values` is the local this slice borrows
+kept_result_reads.loke:51:35: the slice is created here
+kept_result_reads.loke:51:11: and is still used here, which keeps it live
+kept_result_reads.loke:51:11: this call takes its borrow when it starts, after its later arguments are evaluated

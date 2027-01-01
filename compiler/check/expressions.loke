@@ -77,7 +77,10 @@ impl Checker {
 		meaning := self.known(symbol, node.span) or_return;
 		switch (meaning) {
 		case .variable(known):  return self.add(node, known, .symbol(symbol));
-		case .parameter(known): return self.add(node, known.type, .symbol(symbol));
+		case .parameter(known):
+			held := known.type;
+			if (known.mode == .Variadic) { held = self.program.shaped(.slice(held)); }
+			return self.add(node, held, .symbol(symbol));
 		case .constant(known):
 			if (known.type != program.TYPE) { return self.add(node, known.type, .symbol(symbol), known.value); }
 		case .refused:
@@ -113,6 +116,7 @@ impl Checker {
 		of := self.expression(operand, use = .Place if use != .Value else .Value) or_return;
 		if (case .map(keys, values) = self.program.type(self.here.body.node(of).type)) {
 			at := self.key(key, keys, use != .Insert) or_return;
+			self.copies(values);
 			if (use == .Insert && !self.is_assignable(of)) { return .err(self.lacks(node.span, "an entry made in a map that is read-only")); }
 			return self.add(node, values, .entry({of, at, use == .Insert}));
 		}
@@ -414,6 +418,7 @@ impl Checker {
 		node := self.here.body.node(id);
 		allocates := self.program.clone_may_allocate(node.type);
 		if (!allocates && self.program.layout(node.type).size >= COSTLY_COPY) { return .err(self.lacks(node.span, "a copy of this many bytes")); }
+		self.copies(node.type);
 		copy := self.here.body.wrap(id, node.type, .copy({id, self.program.is_managed(node.type)}));
 		if (allocates && self.trials == 0) {
 			named := self.here.body.named(id);
@@ -422,6 +427,19 @@ impl Checker {
 			self.here.owns = true;
 		}
 		return copy;
+	}
+
+	// Notes that what is managed in a value of type `held` has its copies: the record itself,
+	// and then what it holds.
+	copies :: proc(self: inout, held: program.Type_Id) {
+		if (self.trials > 0 || !self.program.is_managed(held)) { return; }
+		switch (self.program.type(held)) {
+		case .map(_, value): self.copies(value);
+		case .struct(known):
+			if (!self.program.contribute(held, .Copy)) { return; }
+			foreach (at in 0 ..< int(known.fields.count)) { self.copies(self.program.type_of(self.program.fields(held)[at])); }
+		case:
+		}
 	}
 
 	// Whether what a `return` returns names `symbol` once.
@@ -460,7 +478,8 @@ impl Checker {
 		if (case .symbol(symbol) = known.form) {
 			if (self.program.is_owned(symbol)) {
 				self.here.owns = true;
-				return self.add(node, known.type, .move({of, .Written}));
+				returned := self.here.returned != syntax.Expr_Id(0) && self.here.constructs == node.syntax;
+				return self.add(node, known.type, .move({of, .Written_Return if returned else .Written}));
 			}
 		}
 		return .err(self.lacks(node.span, "a `move` of what is no local"));
@@ -471,6 +490,7 @@ impl Checker {
 	composite :: proc(self: inout, node: program.Node, written: syntax.Expr_Id, elements: syntax.Range, expected: program.Type_Id) -> Checked(program.Node_Id) {
 		target := expected;
 		if (written != syntax.Expr_Id(0)) { target = self.written_type(written) or_return; }
+		self.copies(target);
 		if (case .map = self.program.type(target)) {
 			if (elements.count > 0) { return .err(self.lacks(node.span, "a map with elements")); }
 			value := self.program.add_value(.zero);
@@ -510,6 +530,10 @@ impl Checker {
 			made.append({key = key, field = u32(index), value = value});
 		}
 		if (refused) { return .err({}); }
+		foreach (field, at in fields.indexed()) {
+			if (!self.is_filled(made[:], u32(at))) { refused = !self.has_zero_for(field, node.span) || refused; }
+		}
+		if (refused) { return .err({}); }
 		value := program.Value_Id(0);
 		if (constant) {
 			foreach (at in 0 ..< fields.len()) { if (filled[at] == program.Value_Id(0)) { filled[at] = self.zero_of(self.program.type_of(fields[at])); } }
@@ -531,6 +555,17 @@ impl Checker {
 			}
 		}
 		return self.taken(node, site);
+	}
+
+	// Whether a literal at `span` may leave out `field` (design.md "Types with no zero value").
+	has_zero_for :: proc(self: inout, field: program.Symbol_Id, span: source.Span) -> bool {
+		held := self.program.type_of(field);
+		if (self.program.has_zero(held)) { return true; }
+		_ = self.refuse(span, "L0424", source.say(
+			"`", self.program.type_name(held), "` has no zero value, so it cannot be produced by the omitted field `", self.program.name_of(field), "`",
+		));
+		self.reports.note(span, "construct the value explicitly, or provide a zero variant (an enum member represented by 0, or a union's `@(zero=first_variant)`)");
+		return false;
 	}
 
 	is_filled :: proc(self: ^, elements: []program.Element, field: u32) -> bool {

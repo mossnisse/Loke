@@ -14,3 +14,10 @@ L0513
 @40:15
 this pointer is used after this temporary has ended
 this temporary ends with the statement that created it
+L0647
+@49:2
+this string view borrows the temporary it borrows
+L0513
+@50:14
+this string view is used after this temporary has ended
+this temporary ends with the statement that created it

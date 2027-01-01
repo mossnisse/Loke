@@ -1,6 +1,7 @@
 @(stack_size=64 * 1024 * 1024)
 package main;
 
+import "../build";
 import "../program";
 import "../session";
 import "../source";
@@ -17,33 +18,48 @@ import "core:strings";
 VERSION :: "0.0.0-" + "loke";
 NOT_PORTED :: 3;
 
-Action :: enum { Build, Parse_Only, Dump_Ast, Dump_Checked, Dump_Tokens }
+// Of a command line that is wrong, or an executable that could not be made though its program
+// is right (compiler-guide.md "Inspecting a compilation").
+NOT_BUILT :: 2;
 
-Options :: struct { action: Action, input: string, collections: [dynamic]session.Collection }
+Action :: enum { Build, Emit_Ll, Parse_Only, Dump_Ast, Dump_Checked, Dump_Tokens }
+
+// `flag` is the option that chose the action, if one did.
+Options :: struct { action: Action, flag: string, input: string, artifact: build.Options, collections: [dynamic]session.Collection }
 
 main :: proc() -> i32 {
 	options := Options{};
 	for (at := 1; at < os.args.len(); at += 1) {
 		argument := os.args[at];
+		if (case .some(action) = action_of(argument)) {
+			if (options.flag.len() > 0 && options.flag != argument) { return misused(options.flag, " and ", argument, " cannot be combined"); }
+			options.action = action;
+			options.flag = argument.copy();
+			continue;
+		}
 		switch (argument) {
 		case "-version":
 			fmt.println("lokec", VERSION);
 			return 0;
-		case "-parse-only":   options.action = .Parse_Only;
-		case "-dump-ast":     options.action = .Dump_Ast;
-		case "-dump-checked": options.action = .Dump_Checked;
-		case "-dump-tokens":  options.action = .Dump_Tokens;
-		case "-collection", "-o":
+		case "-keep-temps": options.artifact.keep_temps = true;
+		case "-o":
 			at += 1;
-			if (at == os.args.len()) { return not_ported("an option without its value"); }
-			// Nothing is written yet, wherever `-o` says.
-			if (argument == "-o") { continue; }
+			if (at == os.args.len()) { return misused("-o needs a path"); }
+			options.artifact.output = os.args[at].copy();
+		case "-collection":
+			at += 1;
+			if (at == os.args.len()) { return misused("-collection needs name=path"); }
 			named := os.args[at];
 			parts := strings.cut(named, "=") or_else return not_ported("a collection without a directory");
 			if (parts.before != "base" && parts.before != "core") { return not_ported("a collection of the program's own"); }
 			foreach (known in options.collections) { if (known.name == parts.before) { return not_ported("a collection named twice"); } }
 			options.collections.append({name = parts.before.copy(), directory = parts.after.copy()});
 		case:
+			if (case .some(directory) = strings.cut_prefix(argument, "-runtime=")) {
+				if (directory.len() == 0) { return misused("-runtime needs a directory"); }
+				options.artifact.runtime = directory.copy();
+				continue;
+			}
 			if (strings.starts_with(argument, "-")) {
 				return not_ported(source.say("the option ", argument));
 			}
@@ -53,12 +69,28 @@ main :: proc() -> i32 {
 	}
 	if (options.input.len() == 0) { return not_ported("a command line without an input"); }
 	compilation := session.Session{collections = exchange(inout options.collections, {})};
-	passed := run(inout compilation, &options);
+	status := run(inout compilation, inout options);
 	fmt.eprint(compilation.report());
-	if (case .some(missing) = compilation.reports.missing) {
-		return not_ported(missing.message);
+	if (case .some(missing) = compilation.reports.missing) { return not_ported(missing.message); }
+	return status;
+}
+
+action_of :: proc(argument: string_view) -> Option(Action) {
+	switch (argument) {
+	case "-emit-ll":      return .some(.Emit_Ll);
+	case "-parse-only":   return .some(.Parse_Only);
+	case "-dump-ast":     return .some(.Dump_Ast);
+	case "-dump-checked": return .some(.Dump_Checked);
+	case "-dump-tokens":  return .some(.Dump_Tokens);
+	case:                 return .none;
 	}
-	return 0 if passed && !compilation.reports.failed() else 1;
+}
+
+misused :: proc(what: ..string_view) -> i32 {
+	fmt.eprint("error: ");
+	foreach (part in what) { fmt.eprint(part); }
+	fmt.eprintln("\n`lokec -help` lists the options");
+	return NOT_BUILT;
 }
 
 not_ported :: proc(what: string_view) -> i32 {
@@ -66,26 +98,50 @@ not_ported :: proc(what: string_view) -> i32 {
 	return NOT_PORTED;
 }
 
-// Whether it got to the end; an error is among the reports.
-run :: proc(compilation: inout session.Session, options: ^Options) -> bool {
-	if (options.action == .Dump_Checked) {
-		compilation.check(options.input);
-		// A dump is of a program that has one meaning.
-		if (!compilation.reports.failed() && compilation.reports.missing == .none) { fmt.print(program.dump(&compilation.program)); }
-		return true;
-	}
-	file := compilation.load(options.input) or_else return false;
-	if (options.action == .Dump_Tokens) {
-		out: strings.String_Builder = {};
-		foreach (token in compilation.tokens(file)) { out.append(source.say(token.lo, " ", token.hi, " ", token.kind, "\n")); }
-		fmt.print(out.view());
-		return true;
-	}
-	tree := compilation.parse(file);
+// The exit status, unless the program needs something that is not ported.
+run :: proc(compilation: inout session.Session, options: inout Options) -> i32 {
 	switch (options.action) {
-	case .Dump_Ast: fmt.print(syntax.dump(&compilation.trees[tree], &compilation.sources));
-	case .Build:    compilation.reports.not_ported({}, "what follows parsing");
-	case:
+	case .Build, .Emit_Ll, .Dump_Checked:
+		compilation.check(options.input, runs = options.action != .Dump_Checked);
+		if (compilation.reports.failed()) { return 1; }
+		// A dump is of a program that has one meaning.
+		if (compilation.reports.missing != .none) { return NOT_PORTED; }
+		if (options.action != .Dump_Checked) { return make(inout compilation, inout options); }
+		fmt.print(program.dump(&compilation.program));
+		return 0;
+	case .Parse_Only, .Dump_Ast, .Dump_Tokens:
+		file := compilation.load(options.input) or_else return 1;
+		if (options.action == .Dump_Tokens) {
+			out: strings.String_Builder = {};
+			foreach (token in compilation.tokens(file)) { out.append(source.say(token.lo, " ", token.hi, " ", token.kind, "\n")); }
+			fmt.print(out.view());
+		} else {
+			tree := compilation.parse(file);
+			if (options.action == .Dump_Ast) { fmt.print(syntax.dump(&compilation.trees[tree], &compilation.sources)); }
+		}
+		return 1 if compilation.reports.failed() else 0;
 	}
-	return true;
+}
+
+// Writes the module of the program that was checked, or makes its executable.
+make :: proc(compilation: inout session.Session, options: inout Options) -> i32 {
+	target := source.host();
+	if (options.artifact.output.len() == 0) {
+		switch (build.default_output(options.input, &target)) {
+		case .some(output): options.artifact.output = output;
+		case .none:
+			fmt.eprintln(source.say("error: `", options.input, "` has no default output path; pass -o"));
+			return NOT_BUILT;
+		}
+	} else if (build.replaces(options.artifact.output, options.input)) {
+		fmt.eprintln(source.say("error: a build to `", options.artifact.output, "` would replace its input `", options.input, "`; pass another -o"));
+		return NOT_BUILT;
+	}
+	module := compilation.emit(&target) or_else return NOT_PORTED;
+	if (options.action == .Emit_Ll) {
+		file := build.write_module(module, options.artifact.output, inout compilation.reports) or_else return NOT_BUILT;
+		fmt.println("wrote", file);
+		return 0;
+	}
+	return 0 if build.executable(module, &options.artifact, &target, inout compilation.reports) else NOT_BUILT;
 }

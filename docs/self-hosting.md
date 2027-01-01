@@ -36,7 +36,7 @@ milestone has shipped.
 | # | Milestone | Replaces | Status |
 | --- | --- | ---: | --- |
 | 0 | [Groundwork](#0-groundwork) | | Built, and its check passes on Windows and Linux; to pass in CI on both |
-| 1 | [Thin slice](#1-thin-slice) | | Started: [source to checked bodies that run at compile time, with their moves and drops](#built-so-far) |
+| 1 | [Thin slice](#1-thin-slice) | | [Built](#built-so-far) and [measured](#what-the-slice-measured), and its check passes on Windows and Linux; to pass in CI on both |
 | 2 | [Source and syntax](#2-source-and-syntax) | 9,800 | Not started |
 | 3 | [Checking, generics, and evaluation](#3-checking-generics-and-evaluation) | 39,600 | Not started |
 | 4 | [Ownership](#4-ownership) | 5,300 | Not started |
@@ -112,11 +112,11 @@ included (the repository's `bench/baselines/README.md`, "Passes over the bodies
 on several threads"). An executable of the generated program took 5.7 s at
 `-opt=none` and 17 s at `-opt=speed`, 1.8 s of each before Clang.
 
-Two shapes were not tried: the borrow solver's own records, which are
+Two shapes were not tried here: the borrow solver's own records, which are
 [ported rather than redesigned](#what-is-not-redesigned), and a
 [pass over the bodies](compiler-architecture.md#passes-over-the-bodies) in which
-each task of a `parallel` block fills caches of its own. Both are in the
-[thin slice](#1-thin-slice).
+each task of a `parallel` block fills caches of its own. The
+[thin slice](#built-so-far) has both, and the borrow checker accepts them.
 
 ## The new structure
 
@@ -172,7 +172,8 @@ package of 100,000 lines would be checked whole after every edit.
   and lies in a table owned by one record. Zero names nothing.
 - A package checkpoint saves the lengths of append-only tables and the position
   in a journal of changes to older entries and indexes. Restore it by undoing
-  those changes and truncating the tables.
+  those changes and truncating the tables. The [slice](#what-the-slice-measured) has no
+  journal yet, but shows that it would be short.
 - A **trial** checks something whose ids and reports are then dropped, as the signature that
   a generic procedure would have for a call. It only appends, so truncating the tables undoes
   it, and an index loses the keys of the entries that go. It needs no journal.
@@ -201,7 +202,9 @@ produces a **checked body**: a tree of its own in which
 - calls name the selected procedure, with their arguments in parameter order and
   the order of evaluation recorded;
 - each node keeps the span and id of the syntax it came from, for diagnostics,
-  debug information, and queries.
+  debug information, and queries;
+- a list, as a call's arguments, is a range of a table of the body, and no array in the
+  node, which would be [larger and slower](#what-the-slice-measured).
 
 A generic instance or an unrolled loop step checks the one syntax tree with other
 bindings and gets a body of its own, so syntax cloning, about 800 lines and a
@@ -301,7 +304,7 @@ the code, is the main cost of the plan, so:
   soundness first. Library work and the unported analysis are not affected.
   The hold spans the porting of some 98,000 of the 108,000 lines in the
   [status table](#status), so its length is the plan's largest unknown.
-  [Milestone 1](#1-thin-slice) measures the rate that estimates it.
+  The thin slice was written to estimate it: [two to three weeks](#the-length-of-the-hold).
 - **No mixed compiler.** Linking Loke phases into the Odin compiler would need
   both trees across a C ABI and a translation that is thrown away.
 
@@ -386,7 +389,7 @@ hello world. Code outside the slice stops with "not ported".
 
 This is where the design is allowed to change. Write down what the packages export
 and how a snapshot is taken, and measure. Measure the rate of the work as well,
-in lines ported and compared a week, and write the expected length of the
+in lines ported and compared, and write the expected length of the
 [hold on language features](#while-there-are-two-compilers) into this file
 before milestone 3 starts.
 
@@ -409,9 +412,10 @@ in the bodies' order.
 #### Built so far
 
 The way from a file to its syntax tree, in `source` and `syntax`, with `-parse-only`,
-`-dump-ast`, and `-dump-tokens`, and from there to the checked dump of the slice, in
-`program`, `evaluate`, `ownership`, and `check`, with `-dump-checked`. `session` loads and orders,
-and `lokec` takes the options.
+`-dump-ast`, and `-dump-tokens`, from there to the checked dump of the slice, in
+`program`, `evaluate`, `ownership`, and `check`, with `-dump-checked`, and from there, past
+`borrow`, to its LLVM IR, in `llvm`, with `-emit-ll`, and its executable, in `build`. `session`
+loads and orders, and `lokec` takes the options.
 
 - [The tree](../compiler/syntax/tree.loke) is tables of nodes that name each other by id and
   text by span. A list is a range of a table for its kind of entry.
@@ -422,8 +426,7 @@ and `lokec` takes the options.
   350 shapes of type, expression, and statement.
 - What the compiler lacks it reports as not ported and exits 3, which no `lokec` does but in a panic.
   The [driver](compiler-architecture.md#comparing-two-compilers) counts such runs apart, and
-  `the_compiler_in_loke_agrees` compares the rest. Without an option that stops at one of
-  the dumps, every run ends so.
+  `the_compiler_in_loke_agrees` compares the rest.
 - [The program](../compiler/program/program.loke) is tables of types, symbols, and values, and
   a [body](../compiler/program/body.loke) is a tree of nodes in tables of its own, with every
   conversion, copy, borrow, and omitted argument a node.
@@ -435,7 +438,9 @@ and `lokec` takes the options.
   of the [rejected one](../tests/err/thin_slice_refusals.loke): a constant or value of another
   type, a constant that does not fit, an overflow, a division by zero, a missing `return`,
   and a destination in [what an earlier one
-  replaces](../tests/err/thin_slice_replaced_destination.loke). Any other error is not ported.
+  replaces](../tests/err/thin_slice_replaced_destination.loke). [Of types](../tests/err/thin_slice_types.loke),
+  it refuses a variadic parameter before another, a field left out whose type has no zero, and a
+  `dyn` of what is no interface. Any other error is not ported.
 - [The evaluator](../compiler/evaluate/machine.loke) walks the checked body itself, where every copy
   and move is a node already. A place is a slot and the way from it, and no pointer, so nothing that
   grows can move it. It counts the steps that `lokec` does, one by one, and so [stops a run at the
@@ -464,29 +469,47 @@ and `lokec` takes the options.
   deep instances are in each other decides which program is refused. `lokec` counts them along
   the way it first comes by each, up to 64. Past that they are not ported.
 
-Over the repository's 3,196 sources, 9,588 runs, nothing differs and 191 runs are not ported.
-Over the mutation fuzzer's 2,850 programs, 8,550 runs, nothing differs and 340 are not ported.
+- [The IR](../compiler/llvm/module.loke) is written as text, a function at a time, from the first
+  that the entry names on. What nothing reaches is cut out of the finished text, and types get
+  their numbers in the order that the text names them. It is that of `lokec` byte for byte, so it
+  is compared as it stands. How each type lies in memory is
+  [settled for all of them](../compiler/llvm/shapes.loke) before the first function.
+- A function that owes a drop or a `defer` [records what it
+  owes](../compiler/llvm/frame.loke) for a panic, and leaves by [shared code](../compiler/llvm/cleanup.loke)
+  where it has many exits. A [program](../tests/run/thin_slice_emission.loke) has these and the
+  integers, maps, and moves that the others of the slice do not.
+- [The build](../compiler/build/build.loke) finds Clang and the MSVC toolset as `lokec` does, writes
+  the module, and links it. The [runtime's objects](../compiler/build/runtime.loke) are compiled once and
+  named by the digest of what they were built from, so the two compilers share a set where they
+  are installed side by side. The executables are equal as well. It takes `-o`, `-keep-temps`, and
+  `-runtime=`, and has no NASM, foreign inputs, optimization levels, or test runs yet.
+- [The borrow pass](../compiler/borrow/borrow.loke) judges every body that has no error of its own,
+  also where others have one. It makes a [graph](../compiler/borrow/graph.loke) of the body, with the
+  Odin compiler's roots, loans, slots, and events, [solves](../compiler/borrow/solver.loke) it, and
+  drops it with all but its [reports](../compiler/borrow/report.loke). What a call does to borrows is
+  a [summary](../compiler/borrow/summaries.loke) of the callee's body, settled for all bodies first,
+  on one thread. The bodies are then taken by up to eight tasks of a `parallel` block, each with
+  caches of its own, and what they report is put in the bodies' order.
+  It has a [rejected program](../tests/err/thin_slice_borrows.loke), an [accepted
+  one](../tests/run/thin_slice_borrows.loke), and a [test](../compiler/session/packages_test.loke) that
+  one, two, three, and eight threads report the same.
+- The pass knows views of text, what holds them, and `inout` arguments. It takes the libraries' bodies
+  to be right, as `lokec` has checked them. The rest is not ported: a call that leaves a borrow
+  in what it writes, a borrow of one variable at file scope that another keeps, a second use of a
+  `dyn mut`, a report on borrows that `lokec` too only tells apart in part, and one in the body of
+  an instance. [Allocator
+  regions](design.md#allocator-regions-and-region-provenance) are not either, so
+  a [body that may store its caller's memory](../compiler/borrow/regions.loke) in what outlives
+  that has no answer.
+
+Over the repository's 3,232 sources, 9,696 runs, nothing differs and 191 runs are not ported.
+Over the mutation fuzzer's 2,853 programs, 8,559 runs, nothing differs and 340 are not ported.
 `compare_test.odin` keeps both counts from rising. All of those are on files with a lexical or syntax error, which the driver checks: every file
 that Odin parses gives the same tokens and the same tree. Lexical errors, the other syntax
 errors, and `-fmt` are not ported, and belong to [milestone 2](#2-source-and-syntax).
 
-| Measured on 2026-12-31 | | Limit |
-| --- | ---: | ---: |
-| Checking all of `compiler/`, beyond its imports | 53 µs a line | 60 |
-| Of that, `source` | 29 µs a line | |
-| `syntax` | 35 µs a line | |
-| `program` | 37 µs a line | |
-| `ownership` | 24 µs a line | |
-| `evaluate` | 124 µs a line | |
-| `check` | 59 µs a line | |
-| Parsing 117,000 lines, to Odin's 158 ms (both `speed`) | 136 ms | 237 |
-
-The lines are those that are not blank. The Odin parser interns names and looks for hints as
-well, so the last row will move. The slice's checked dump takes 12 ms, to Odin's 20 ms, but Odin
-also checks every body of the libraries, so that says nothing yet about the limit of 1.5 times.
-
-Of the 2,718 programs and packages in the repository, the compiler has an answer for 38, and
-each is Odin's. That few say little of the checker, so it was also compared on some 30,000 small
+Of the 2,727 programs and packages in the repository, the compiler has an answer for 43, and
+each is Odin's. Of the 2,677 that are programs, 37 are answered with IR or an error. That few say little of the checker, so it was also compared on some 30,000 small
 changes to the slice's own programs, of which it answers about 8,000. They found an order, a
 suppressed error, and a hang that the corpus did not. Some 2,900 changes to the programs with
 trials, 800 of them answered, found that a constant with an error had lost its type, which decides
@@ -505,11 +528,45 @@ ended the new compiler with a panic, which exits 3 as well, so the driver took i
 asks for the message now. The storage that a run is taken to need was a guess, and too low. It is now
 measured against what `lokec` holds, over 50 loops of one kind of statement each and 1,000 random runs.
 
+The IR was compared on 4,000 random programs of the same kinds. Of 3,234 it is identical, 111 are not
+ported, and of the rest all but about 50 are refused with the same errors. Those 50 had errors that
+only the borrow solver finds, which was not there yet. The one change this asked of the Odin
+compiler was to write no blank line for a package without variables, since the new compiler does
+not know of those that nothing uses.
+
+A review then found what those programs had no shape for: variables used before they are declared,
+the outcome of a copy that is larger than what is copied, a float in a record, and `fmt.stdout()`
+in a variable. The last was a rule taken from the wrong place: whether a type has a zero is a
+question for the checker alone, since the emitter clears storage of every type.
+
+A second review found a local that only a deferred statement declares, of which the frame told what a
+panic runs, though that declares its own. The IR was not Odin's, but the program did the same. 4,000 random
+programs whose deferred statements have locals, branches, and loops were compared after that. Of the
+3,983 answered all are identical, 157 of them refusals. It also found that both compilers wrote over a source
+named `src.ll` with `-o src.exe`, and removed it.
+
 The Odin compiler had five mistakes, which are fixed there. The key of a type with a long name depended
 on where in another key it stood. A record literal after a move was taken for something that may
 panic. Of several `return`s that hand over one local, only the last was called one. A `switch`
 on a part of a call's result that takes a payload apart, which `ownership` is the first code to have,
 gave IR that Clang refuses. And an operator on a constant that has an error gave a second one.
+
+Borrows were compared on some 16,000 random programs of one to four procedures, with views in
+records and maps, `inout` and `move` parameters, loops, `defer`, and variables at file scope. At first
+one in ten differed, and of the last 4,800 none does. 875 of those are not ported, and three quarters of
+the rest are refused. They showed that `lokec` judges the bodies
+beside one with an error, that a call's conflict with its own arguments stays when its result only
+reads, and that what `false && x` never evaluates counts as used. One mistake was in `ownership`: the
+note on a local that a `return` takes, where `move` is written.
+
+A review then found what those programs had no shape for: records that lead back to themselves, maps
+of wide values, and a view of one variable at file scope that another keeps. What the pass knew of a map
+depended on which type it met first, so that threads disagreed. Whether a record borrows was
+settled before the records it leads to were. `lokec` had the first mistake too, and accepted a call that
+reads what it was lent to write, if its result was kept. Some 6,800 random programs with
+these shapes were compared after that. At first six differed, by a third mistake of `lokec`: it took a
+temporary stored at file scope to last until the block ends. Of the last 2,700 none does, and
+some 1,200 of those are not ported.
 
 The borrow checker refused one natural shape in the 1,800 lines of the parser: a method that reads
 `self`, given what one that changes `self` returns, as in `self.span_of(self.advance())`. The
@@ -518,6 +575,12 @@ than a local for each, so this is no reason to stop, but a checker will write th
 It does: `check` needed a local about 20 times in 1,500 lines where one method that changes
 `self` takes what another returns. The local usually has a name worth giving. No code
 needed `core:unsafe`.
+
+The solver was the code it was likeliest to refuse, and it refused little there. Its records name each
+other by index, as the Odin ones do, and a graph borrows only the program and the summaries. The builder needs
+the same local as `check`, and as often. The pass lends each task its caches by `chunks_mut(1)`, as the
+[specification's example](design.md#allocators-and-tasks) does, and the counter of the bodies
+is an atomic.
 
 One shape made `check` slow to check, at 60 µs a line for all of it: a method in the middle of
 its recursion that put a table held by a record of its own back into the checker. The borrow
@@ -528,14 +591,120 @@ numbers, or a table moved by one `exchange`.
 Another made `evaluate` slow, at 970 µs a line: a value that holds the values in it in three lists, a
 record's fields and a map's keys and values. The analysis follows where each list may have been
 allocated, through each value in it, so the paths triple with each level. With one list for all three,
-as the Odin compiler has, it costs 124 µs. So a type that contains itself should do so in one place.
+as the Odin compiler has, it costs 114 µs. So a type that contains itself should do so in one place.
 The rest is a recursion of eight procedures through all of the evaluator's state, each analysed six
-times. No one field or call of it stands out. The slice as a whole is within the limit, but not by
-much, so `evaluate` is to be measured again as [milestone 3](#3-checking-generics-and-evaluation)
-makes it grow.
+times. No one field or call of it stands out. So `evaluate` is to be measured again as
+[milestone 3](#3-checking-generics-and-evaluation) makes it grow.
 
-Still to come, in this order: `llvm` and `build`; the borrow solver's pass; then the
-measurements that end the milestone.
+A third made `llvm` slow, at 114 µs a line, and all of `compiler/` 67: a pointer in a record that is
+moved. The function being written held a `^Body`, and one that is begun inside another takes its
+place in the emitter until it is finished. Each move then carried what the pointer may lead to
+into all that the emitter holds, and every call cost four times what it does elsewhere. With the
+body's index in its place `llvm` costs 49 µs. So the rule for [nodes](#what-was-tried) holds
+for any record that is moved, exchanged, or kept in a list: ids, and no pointer.
+
+#### What the slice measured
+
+On 2027-01-01, on Windows with six cores and both compilers optimized, the fastest of several runs
+taken in turn. Lines are those that are not blank.
+
+**What the packages export.** Each phase is one or two procedures over tables that the next one reads:
+
+| Package | Gives |
+| --- | --- |
+| `source` | `Sources`, `Span`, `Diagnostics`, `Target` |
+| `syntax` | `lex`, `parse` to a `Tree`, `dump` |
+| `program` | `Program` and `Body` with their ids, `mark` and `restore`, `dump` |
+| `evaluate` | `value_of`, given `Bodies`, the interface that asks for a checked body |
+| `ownership` | `settle` for one body |
+| `check` | `check_package` |
+| `borrow` | `check_borrows` |
+| `llvm` | `emit` to text |
+| `build` | `write_module`, `executable` |
+| `session` | `Session`, with `check`, `emit`, and `report` |
+
+The two widest are `syntax` and `program`, whose tables are all public, as every later phase reads them.
+
+**Checking the compiler's own source** takes 49 µs a line beyond its imports, where the limit is 60:
+
+| Package | µs a line | Package | µs a line |
+| --- | ---: | --- | ---: |
+| `source` | 30 | `check` | 62 |
+| `syntax` | 34 | `borrow` | 34 |
+| `program` | 33 | `llvm` | 55 |
+| `evaluate` | 117 | `build` | 41 |
+| `ownership` | 26 | `session` | 37 |
+
+With each package as large as the [part of the Odin compiler](#where-it-starts) that it replaces, and at the
+same cost a line, the whole would take 50 µs a line. `check` is over the limit by itself and is to be
+fifteen times as long, and nothing here shows that its cost a line stays the same. So measure it after each part of
+[milestone 3](#3-checking-generics-and-evaluation).
+
+**Speed.** Odin checks every body of the libraries, which the slice does not, so whole runs of a small
+program cannot be compared. Instead, six of the slice's programs were put into one package 2 and 20 times over, each copy
+with names of its own. What the added 7,380 lines cost is the same work in both. The IR is the same too.
+
+| | Odin | Loke | Ratio | Limit |
+| --- | ---: | ---: | ---: | ---: |
+| Checked dump, a line more | 14.2 µs | 15.3 µs | 1.08 | 1.5 |
+| IR, a line more | 29.6 µs | 26.0 µs | 0.88 | 1.5 |
+| IR of 32,800 lines | 1,230 ms | 1,016 ms | 0.83 | 1.5 |
+| Memory for that, at most | 411 MiB | 224 MiB | 0.55 | |
+| Parsing 117,000 lines, the day before | 158 ms | 136 ms | 0.86 | 1.5 |
+
+The Odin compiler still does some work in these lines that the new one lacks, such as interning names while it
+parses, looking for hints, and following allocator regions. So the ratios will rise. More than half of
+the new compiler's time is emission.
+
+**The borrow pass on several threads** takes 92 ms on one for 6,089 bodies, 54 on two, 34 on four, and 30 on
+six. The summaries, which are settled on one thread first, keep it from more.
+
+**A snapshot** for a [trial](#ids-and-tables) is the lengths of 19 tables, which are read in 0.2 µs at most. The
+largest program made 1,360 trials, which dropped 5,123 entries. A package checkpoint would need a journal as well.
+Checking that package changed six entries that were there before it, each the meaning of a library's symbol that
+was settled on demand, in 64 bytes. Copying the whole program instead takes 12 ms for 32,800 lines, 3% of the time to check it.
+
+**Lists in checked bodies.** The nodes of 6,089 bodies were built with their 16,970 lists, of which 88% have one to
+three entries, in three ways:
+
+| A list is | Node | Building | Reading | Dropping |
+| --- | ---: | ---: | ---: | ---: |
+| A range of the body's table | 40 bytes | 2.7 ms | 0.32 ms | 0.3 ms |
+| An array of its own | 64 bytes | 5.1 ms | 0.43 ms | 1.7 ms |
+| Up to four entries in the node, or a range | 52 bytes | 3.0 ms | 0.36 ms | 0.6 ms |
+
+So they stay ranges. None of it is 2% of the time to check those bodies, but a node with an array could not be
+copied freely either, and undoing a trial would have to drop each.
+
+#### The length of the hold
+
+The slice was written and compared in one day, from 09:54 to 00:49, by one agent session with a review of each
+step: 13,500 lines without blanks and comments, 900 an hour. A quarter of the time went to fixing what the reviews found.
+
+The [hold](#while-there-are-two-compilers) spans 97,800 lines of Odin. Exact integers, the one part that is ported
+whole, took 0.8 lines of Loke for each of Odin. The lexer, tree, parser, and dump, which still lack recovery and corrections,
+take 0.4. That makes 39,000 to 78,000 lines, of which 10,000 are in the slice, and so two to five days like that one.
+
+It will take longer. The slice chose what it covers and could answer "not ported" to the rest, and did for all but 43 of
+2,727 programs. From milestone 3 the whole corpus has to agree, and the last differences cost more than the first lines. Allowing three
+times as long, which is a judgment and no measurement, the hold is **two to three weeks** of such days.
+Measure the rate again after the first two parts of milestone 3, the first that are compared over the whole corpus, and
+before the hold begins to matter to anyone. In December 2026, `src/` changed in 364 commits, so a hold of months would be a
+reason to [stop](#risks-and-when-to-stop), and one of weeks is not.
+
+#### The reasons to stop
+
+None [holds](#risks-and-when-to-stop):
+
+- **The borrow checker** asked for a local where one method that changes `self` takes what another returns, and for ids in place of
+  pointers in what is moved. No code needs `core:unsafe`, the solver's included.
+- **Checking** and **speed** are within their limits, as above.
+- **Identical IR** forced one piece of code whose only purpose is a number. `lokec` numbers the values and texts of a module
+  also in functions that nothing reaches, which it then cuts out. So `count_format_thunks` in
+  [module.loke](../compiler/llvm/module.loke) counts those without writing any. [Milestone 5](#5-emission-and-the-first-self-build) changes the Odin emitter instead.
+- **The language** did not move while the slice was written, which says nothing of a longer port.
+
+So nothing measured here speaks against going on with [milestone 2](#2-source-and-syntax), which needs no hold.
 
 **Check:** both rollback cases pass, the slice's IR is identical, each rejected
 program gives the Odin compiler's diagnostics and exit status, the pass gives
@@ -587,7 +756,8 @@ including the predicate above, with cleanup enabled.
 
 Port the emitter and the toolchain driver. A small builder that takes typed values
 writes each instruction, where some 540 `sbprint` calls with positional formats do
-now. The text stays the same.
+now. The text stays the same, but for one change that is made in the Odin emitter first: number
+the values and texts in the finished module, as [types](#0-groundwork) are, so that what is cut out of it leaves no gap to count.
 
 For the first self-build, stage 0 is the Odin `lokec` from the same checkout.
 It builds stage 1, and stage 1 builds stage 2. Use the checkout's libraries and
@@ -708,10 +878,8 @@ milestone 1 estimates.
   this phase after dependencies and incremental equivalence, so that shared
   contracts are stable. Milestones 0 and 1 depend on neither and can start at any
   time. Milestone 3 should wait until language features can be held.
-- **Whether lists in checked bodies are ranges of a shared table**, as in the
-  prototypes and in the slice, or small arrays in the node. Decide by measuring at
-  the end of milestone 1.
 - **Whether one body or one package is the unit of a checked table.** The slice has
   tables per body, and nothing in it names another body's node yet. That
   allows checking bodies on several threads later, and costs an id pair wherever
-  one body does. Evaluation and the borrow pass will tell.
+  one body does. Evaluation and the borrow pass needed no other: a call is an evaluation
+  of the other body, or its summary.

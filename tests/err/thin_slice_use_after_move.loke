@@ -50,6 +50,13 @@ handed_over :: proc(early: bool) -> Box {
 	return Box{"late", stock};
 }
 
+// So it is where the `return` writes the move itself.
+handed_over_by_name :: proc() -> Box {
+	stock: map[string]int = {};
+	defer fmt.println(stock.len());
+	return Box{"late", move(stock)};
+}
+
 // The call may panic once `stock` is gone, and the deferred statement reads it then.
 on_a_panic :: proc() {
 	stock: map[string]int = {};

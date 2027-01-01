@@ -27,10 +27,13 @@ NOT_PORTED_AT_MOST := [?]struct { run: string, corpus, mutants: int } {
 	{"parse", 91, 168},
 }
 
-// Of the runs of phase `check` over the same, the programs that it does not answer as not
-// ported, as nearly all reach what the thin slice lacks. Raise it as the compiler grows.
+// How many programs of the corpus it answers at least in each run of the phases `check` and
+// `emit`, as nearly all reach what the thin slice lacks. Raise them as it grows.
 @(private = "file")
-CHECKED_AT_LEAST :: 38
+ANSWERED_AT_LEAST := [?]struct { run: string, programs: int } {
+	{"check", 43},
+	{"emit", 37},
+}
 
 // Builds the program at `source`, a directory, and answers where it is.
 @(private = "file")
@@ -81,6 +84,24 @@ mutants_option :: proc() -> string {
 	return fmt.tprintf("-mutants=%s", directory)
 }
 
+// Neither compiler writes over what it is given to build.
+@(private = "file")
+refuses_to_replace_its_input :: proc(t: ^testing.T, other: string) {
+	SOURCE :: COMPARE_DIR + "/given.ll"
+	ensure(os.copy_file(SOURCE, "examples/hello.loke") == nil)
+	refused: [2]string
+	for compiler, at in ([2]string{compiler_path(), other}) {
+		command := []string{compiler, SOURCE, "-collection", "base=base", "-collection", "core=core", "-o", COMPARE_DIR + "/../compare/given.exe"}
+		state, _, said, err := exec(os.Process_Desc{command = command}, context.temp_allocator)
+		testing.expectf(t, err == nil && state.exit_code == 2, "%s builds over its input: %d\n%s", compiler, state.exit_code, string(said))
+		refused[at] = normalise(string(said))
+	}
+	testing.expectf(t, refused[0] == refused[1] && strings.contains(refused[0], "would replace its input"), "refused with:\n%s\nand:\n%s", refused[0], refused[1])
+	kept, _ := os.read_entire_file(SOURCE, context.temp_allocator)
+	given, _ := os.read_entire_file("examples/hello.loke", context.temp_allocator)
+	testing.expect(t, len(given) > 0 && string(kept) == string(given), "the input was replaced")
+}
+
 // Two runs of one compiler agree: on a sample of the corpus, or with
 // LOKE_TEST_FULL on all of it, the mutation fuzzer's programs included. The
 // settings multiply the emission, so even then they take a sample.
@@ -109,9 +130,8 @@ the_compiler_in_loke_agrees :: proc(t: ^testing.T) {
 	driver, built := build_compare_program(t, "tests/compare", "compare-loke")
 	other, other_built := build_compare_program(t, "compiler/lokec", "lokec-in-loke")
 	if !built || !other_built { return }
-	// It cannot build yet, and must not pass for having built.
-	built_nothing, _, said, ran := exec(os.Process_Desc{command = []string{launch_path(other), "examples/hello.loke"}}, context.temp_allocator)
-	testing.expectf(t, ran == nil && built_nothing.exit_code == 3 && strings.has_prefix(string(said), "not ported: "), "a build exits %d: %s", built_nothing.exit_code, string(said))
+	builds_as_lokec(t, other)
+	refuses_to_replace_its_input(t, other)
 
 	agrees :: proc(t: ^testing.T, driver, other: string, options: []string) -> (output: string) {
 		exit_code: int
@@ -120,7 +140,7 @@ the_compiler_in_loke_agrees :: proc(t: ^testing.T) {
 		return
 	}
 	// `-fmt` is not ported, and is compared from the day that it is.
-	PHASES :: "-phases=syntax,format,check"
+	PHASES :: "-phases=syntax,format,check,emit"
 	if os.get_env("LOKE_TEST_FULL", context.temp_allocator) == "" {
 		agrees(t, driver, other, {PHASES, "-sample=60", "-also=thin_slice"})
 		return
@@ -136,8 +156,85 @@ the_compiler_in_loke_agrees :: proc(t: ^testing.T) {
 			limit.run, in_corpus, in_mutants, limit.corpus, limit.mutants,
 		)
 	}
-	not_ported, programs := unanswered(corpus, "check")
-	testing.expectf(t, programs - not_ported >= CHECKED_AT_LEAST, "%d programs are checked, of at least %d", programs - not_ported, CHECKED_AT_LEAST)
+	for limit in ANSWERED_AT_LEAST {
+		not_ported, programs := unanswered(corpus, limit.run)
+		testing.expectf(t, programs - not_ported >= limit.programs, "%s: %d programs are answered, of at least %d", limit.run, programs - not_ported, limit.programs)
+	}
+}
+
+// The compiler at `built` makes the executable that `lokec` does, of each program of the thin
+// slice and of hello world, compiles the runtime beside it once, and refuses the command lines
+// that `lokec` does.
+@(private = "file")
+builds_as_lokec :: proc(t: ^testing.T, built: string) {
+	INSTALLED :: COMPARE_DIR + "/installed"
+	remove_tree(INSTALLED)
+	ensure(os.make_directory(INSTALLED) == nil && os.make_directory(INSTALLED + "/runtime") == nil)
+	other := launch_path(INSTALLED + "/lokec.exe")
+	ensure(os.copy_file(other, built) == nil)
+	runtime, _ := filepath.glob("runtime/*.[ch]", context.temp_allocator)
+	for source in runtime {
+		ensure(os.copy_file(fmt.tprintf("%s/runtime/%s", INSTALLED, filepath.base(source)), source) == nil, source)
+	}
+
+	// One name for all, since a Linux executable has that of its module in it.
+	EXE :: INSTALLED + "/program.exe"
+	build :: proc(t: ^testing.T, compiler, source: string) -> (executable: []byte) {
+		// One that says it built and did not would leave the other's.
+		os.remove(EXE)
+		command := []string{compiler, source, "-collection", "base=base", "-collection", "core=core", "-o", EXE}
+		state, _, said, err := exec(os.Process_Desc{command = command}, context.temp_allocator)
+		testing.expectf(t, err == nil && state.exit_code == 0, "%s does not build %s: %d\n%s", compiler, source, state.exit_code, string(said))
+		executable, _ = os.read_entire_file(EXE, context.temp_allocator)
+		return
+	}
+	programs, _ := filepath.glob("tests/run/thin_slice*.loke", context.temp_allocator)
+	for source in programs {
+		theirs := build(t, compiler_path(), source)
+		ours := build(t, other, source)
+		testing.expectf(t, len(ours) > 0 && string(ours) == string(theirs), "%s is another executable", source)
+		state, printed, _, err := exec(os.Process_Desc{command = []string{launch_path(EXE)}}, context.temp_allocator)
+		expected, _ := os.read_entire_file(fmt.tprintf("tests/run/%s.expected", filepath.stem(source)), context.temp_allocator)
+		testing.expectf(
+			t, err == nil && state.exit_code == 0 && normalise(string(printed)) == normalise(string(expected)), "%s exits %d and prints:\n%s",
+			source, state.exit_code, string(printed),
+		)
+	}
+	testing.expect(t, len(programs) > 0)
+	build(t, other, "examples/hello.loke")
+	greeted, printed, _, _ := exec(os.Process_Desc{command = []string{launch_path(EXE)}}, context.temp_allocator)
+	testing.expectf(
+		t, greeted.exit_code == 0 && strings.trim_space(string(printed)) == "The answer is 42", "hello world exits %d and prints:\n%s",
+		greeted.exit_code, string(printed),
+	)
+
+	sets, _ := filepath.glob(INSTALLED + "/runtime/prebuilt/*", context.temp_allocator)
+	if testing.expectf(t, len(sets) == 1, "the runtime was compiled more than once, or not kept: %v", sets) {
+		testing.expectf(t, os.exists(fmt.tprintf("%s/build-inputs.txt", sets[0])), "%s is no set of objects", sets[0])
+		for source in runtime {
+			if filepath.ext(source) != ".c" { continue }
+			object := fmt.tprintf("%s/%s.o", sets[0], filepath.stem(source))
+			testing.expectf(t, os.exists(object), "%s was not kept", object)
+		}
+	}
+	missing := []string{other, "examples/hello.loke", "-collection", "base=base", "-collection", "core=core", "-o", INSTALLED + "/none/a.exe"}
+	state, _, said, err := exec(os.Process_Desc{command = missing}, context.temp_allocator)
+	testing.expectf(t, err == nil && state.exit_code == 2 && strings.has_prefix(string(said), "error[L0401]"), "a build to no directory exits %d:\n%s", state.exit_code, string(said))
+
+	misused :: proc(t: ^testing.T, compiler: string, options: []string) -> string {
+		command := make([dynamic]string, context.temp_allocator)
+		append(&command, compiler, "examples/hello.loke")
+		append(&command, ..options)
+		state, _, said, err := exec(os.Process_Desc{command = command[:]}, context.temp_allocator)
+		testing.expectf(t, err == nil && state.exit_code == 2, "%s with %v exits %d", compiler, options, state.exit_code)
+		return normalise(string(said))
+	}
+	misuses := [][]string{{"-parse-only", "-emit-ll"}, {"-runtime="}, {"-o"}, {"-collection"}}
+	for options in misuses {
+		theirs := misused(t, compiler_path(), options)
+		ours := misused(t, other, options)
+		testing.expectf(t, ours == theirs, "%v is refused with:\n%s\nand not:\n%s", options, ours, theirs)
+	}
 }
 
 // The driver's line `tokens: 3 of 120 not ported`, which it leaves out where that is none.

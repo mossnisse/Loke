@@ -1,0 +1,271 @@
+@(public)
+package llvm;
+
+import "../program";
+import "../source";
+import "core:strings";
+
+// What a panic runs (design.md "What the unwind runs, and what it does not").
+// A function that owes something puts a record of itself where the runtime finds it: a
+// procedure that replays what is owed, which of that is so just now, as a byte for each
+// action, and where each thing is, as a pointer for each.
+
+/// Where a local is, among what the replay is told. It is told only what it `read`s, which a
+/// local that it `declares` itself is not: one of a deferred statement, which the body has too.
+@(private)
+Binding :: struct { symbol: program.Symbol_Id, index: int, read, declared: bool }
+
+/// Lines of the body that are dropped if the replay does not need them: the ones that tell
+/// it of a local, by its place among the bindings, or where that is under 0 the end of the
+/// frame, which one without actions does not have.
+@(private)
+Line :: struct { from, to, binding: int }
+
+@(private)
+Frame :: struct {
+	/// Zero is a function that has none.
+	id:          int,
+	live:        string,
+	environment: string,
+	replay:      string,
+	/// It is that of the replay itself, to which nothing is added.
+	replaying:   bool,
+	actions:     [dynamic]Cleanup,
+	/// Whether each was registered and not cleared since.
+	open:        [dynamic]bool,
+	/// The operands of one construction use the actions of its earlier ones again, from this
+	/// one on.
+	reusing:     bool,
+	reuse_at:    int,
+	bindings:    [dynamic]Binding,
+	/// How many pointers there are.
+	pointers:    int,
+	lines:       [dynamic]Line,
+	/// The action of each local, counted from 1.
+	slots:       map[program.Symbol_Id]int,
+}
+
+impl Frame {
+	/// Whether what is owed now has to be told.
+	is_open :: proc(self: ^) -> bool { return self.id != 0 && !self.replaying; }
+
+	/// The binding of a local, which it gets with its first place.
+	binding :: proc(self: inout, symbol: program.Symbol_Id) -> int {
+		foreach (known, at in self.bindings.indexed()) { if (known.symbol == symbol) { return at; } }
+		index := self.pointer();
+		self.bindings.append({symbol = symbol, index = index});
+		return self.bindings.len() - 1;
+	}
+
+	reads :: proc(self: inout, symbol: program.Symbol_Id) {
+		if (!self.replaying) { return; }
+		foreach (&mut known in self.bindings[mut :]) { if (known.symbol == symbol && !known.declared) { known.read = true; } }
+	}
+
+	/// Says that the replay has a place of its own for `symbol` from here on.
+	declares :: proc(self: inout, symbol: program.Symbol_Id) {
+		foreach (&mut known in self.bindings[mut :]) { if (known.symbol == symbol) { known.declared = true; } }
+	}
+
+	pointer :: proc(self: inout) -> int {
+		self.pointers += 1;
+		return self.pointers - 1;
+	}
+
+	slot_of :: proc(self: ^, symbol: program.Symbol_Id) -> int {
+		if (case .some(known) = self.slots.find(symbol)) { return known^; }
+		return 0;
+	}
+
+	next_action :: proc(self: ^) -> int { return self.reuse_at if self.reusing else self.actions.len(); }
+
+	reserve :: proc(self: inout, cleanup: inout Cleanup) {
+		if (!self.is_open()) { return; }
+		cleanup.slot = self.actions.len() + 1;
+		self.actions.append(cleanup);
+		self.open.append(false);
+		self.reusing = false;
+	}
+
+	/// Gives `cleanup` the action that an earlier operand had, if the next one is like it.
+	reuse :: proc(self: inout, cleanup: inout Cleanup) -> bool {
+		if (!self.reusing || self.reuse_at >= self.actions.len()) { return false; }
+		kept := &self.actions[self.reuse_at];
+		if (!kept.is_plain() || kept.type != cleanup.type) {
+			self.reusing = false;
+			return false;
+		}
+		cleanup.slot = self.reuse_at + 1;
+		cleanup.pointer = kept.pointer;
+		self.reuse_at += 1;
+		return true;
+	}
+
+	/// Lets what follows use the actions from `from` on again, where none of them is open.
+	rewind :: proc(self: inout, from: int) {
+		if (!self.is_open() || from > self.actions.len()) { return; }
+		foreach (at in from ..< self.actions.len()) { if (!self.actions[at].is_plain() || self.open[at]) { return; } }
+		self.reusing, self.reuse_at = true, from;
+	}
+}
+
+impl Emitter {
+	open_frame :: proc(self: inout, name: string_view) {
+		id := self.fresh();
+		self.here.frame = {
+			id = id, live = source.say("%ulive.", id), environment = source.say("%uenv.", id),
+			replay = self.claimed(source.say("@loke.u", id, ".", name[1:])),
+		};
+	}
+
+	/// Whether an action is owed just now is in this byte.
+	live_at :: proc(self: inout, slot: int) -> string {
+		live := self.here.frame.live;
+		return self.made(PTR, "getelementptr i8, ptr ", live, ", i64 ", source.say(slot - 1)).text;
+	}
+
+	register :: proc(self: inout, slot: int) {
+		if (slot == 0 || self.here.frame.id == 0) { return; }
+		if (!self.here.frame.replaying) { self.here.frame.open[slot - 1] = true; }
+		live := self.live_at(slot);
+		self.put({I8, "1"}, live);
+	}
+
+	clear :: proc(self: inout, slot: int) {
+		if (slot == 0) { return; }
+		if (!self.here.frame.replaying) { self.here.frame.open[slot - 1] = false; }
+		live := self.live_at(slot);
+		self.put({I8, "0"}, live);
+	}
+
+	/// Tells the frame where the thing of the pointer `index` is.
+	publish :: proc(self: inout, index: int, place: string) {
+		environment := self.here.frame.environment;
+		at := self.made(PTR, "getelementptr ptr, ptr ", environment, ", i64 ", source.say(index));
+		self.put(address(place), at.text);
+	}
+
+	pop_frame :: proc(self: inout) {
+		if (!self.here.frame.is_open()) { return; }
+		from := self.here.text.len();
+		self.emit("  call void @loke_rt_v1_frame_pop(ptr %uframe.", source.say(self.here.frame.id), ")\n");
+		self.here.frame.lines.append({from, self.here.text.len(), -1});
+	}
+
+	/// Puts what begins the frame before the finished body, and makes its replay.
+	close_frame :: proc(self: inout, $defers: bool) {
+		if (!self.here.frame.is_open()) { return; }
+		if (self.here.frame.actions.len() > 0) { self.write_replay(defers); }
+		body := exchange(inout self.here.text, {});
+		if (self.here.frame.actions.len() > 0) { self.begin_frame(); }
+		kept := 0;
+		foreach (line in self.here.frame.lines) {
+			needed := self.here.frame.actions.len() > 0 if line.binding < 0 else self.here.frame.bindings[line.binding].read;
+			if (needed) { continue; }
+			self.here.text.append(body.view()[kept:line.from]);
+			kept = line.to;
+		}
+		self.here.text.append(body.view()[kept:]);
+	}
+
+	@(private)
+	begin_frame :: proc(self: inout) {
+		id, actions := source.say(self.here.frame.id), self.here.frame.actions.len();
+		frame, context := source.say("%uframe.", id), source.say("%uctx.", id);
+		live, environment := self.here.frame.live, self.here.frame.environment;
+		self.alloca_named(frame, "{ ptr, ptr, ptr }");
+		self.alloca_named(live, source.say("[", actions, " x i8]"));
+		self.zero_bytes(live, u64(actions));
+		self.alloca_named(environment, source.say("[", self.here.frame.pointers if self.here.frame.pointers > 0 else 1, " x ptr]"));
+		foreach (binding in self.here.frame.bindings.clone()) {
+			if (!binding.read) { continue; }
+			index := source.say(binding.index);
+			self.emit("  ", environment, ".", index, " = getelementptr ptr, ptr ", environment, ", i64 ", index, "\n");
+		}
+		self.alloca_named(context, "[2 x ptr]");
+		self.put(address(live), context);
+		second := self.made(PTR, "getelementptr ptr, ptr ", context, ", i64 1");
+		self.put(address(environment), second.text);
+		_ = self.call(VOID, "@loke_rt_v1_frame_push", address(frame), address(self.here.frame.replay), address(context));
+	}
+
+	/// What the runtime calls on the way of a panic: every action that is owed, newest first.
+	@(private)
+	write_replay :: proc(self: inout, $defers: bool) {
+		replay, live := self.here.frame.replay, self.here.frame.live;
+		replayed := exchange(inout self.here.frame, {});
+		self.begin("define private void ", replay, "(ptr %ctx)");
+		self.here.frame = move(replayed);
+		self.here.frame.replaying = true;
+		self.here.frame.live = self.load(PTR, "%ctx").text;
+		second := self.made(PTR, "getelementptr ptr, ptr %ctx, i64 1");
+		environment := self.made(PTR, "load ptr, ptr ", second.text).text;
+		// Which of the locals it reads is known at the end.
+		before := exchange(inout self.here.text, {});
+		self.here.loaded.end = -1;
+		places: [dynamic]string = {};
+		foreach (at in 0 ..< self.here.frame.bindings.len()) {
+			places.append(self.numbered("%t"));
+			self.here.places[self.here.frame.bindings[at].symbol] = places[at];
+		}
+		self.open_flags("%udropflag");
+		foreach (flag in self.here.flags.clone()) { self.put(truth(true), flag.place); }
+		self.here.chains = 1;
+
+		for (last := self.here.frame.actions.len() - 1; last >= 0; last -= 1) {
+			first := last + 1;
+			for (first > 0 && self.here.frame.actions[first - 1].kind != .Written) { first -= 1; }
+			if (first <= last) {
+				self.replay_drops(first, last, environment);
+				last = first;
+				continue;
+			}
+			when (defers) {
+				owed := self.live_at(last + 1);
+				is_owed := self.load(I1, owed);
+				after := self.enter_if(is_owed, "unwind.run", "unwind.skip");
+				self.put(truth(false), owed);
+				self.scoped_statement(self.here.frame.actions[last].statement);
+				self.place(after);
+			}
+		}
+		self.emit("  ret void\n");
+
+		rest := exchange(inout self.here.text, move(before));
+		foreach (place, at in places.indexed()) {
+			binding := self.here.frame.bindings[at];
+			if (!binding.read) { continue; }
+			from := self.made(PTR, "getelementptr ptr, ptr ", environment, ", i64 ", source.say(binding.index));
+			self.emit("  ", place, " = load ptr, ptr ", from.text, "\n");
+		}
+		self.here.text.append(rest.view());
+		replayed = exchange(inout self.here.frame, {});
+		done := self.finish(defers = false);
+		self.here.frame = move(replayed);
+		self.here.frame.replaying = false;
+		self.here.frame.live = live;
+		self.pending.append(done);
+	}
+
+	/// Has the runtime run the actions from `first` to `last`, which only drop something.
+	@(private)
+	replay_drops :: proc(self: inout, first, last: int, environment: string) {
+		table := self.numbered("@.loke.drops.");
+		count := last - first + 1;
+		rows: strings.String_Builder = {};
+		foreach (at in first ..= last) {
+			action := self.here.frame.actions[at];
+			index := action.pointer;
+			if (action.kind == .Local) {
+				// The body's, also where the replay has declared one.
+				binding := self.here.frame.binding(action.symbol);
+				self.here.frame.bindings[binding].read = true;
+				index = self.here.frame.bindings[binding].index;
+			}
+			rows.append(source.say(", " if at > first else "", "{ ptr, i64 } { ptr ", self.thunk(.Drop, action.type), ", i64 ", index, " }"));
+		}
+		self.globals.append(source.say(table, " = private unnamed_addr constant [", count, " x { ptr, i64 }] [", rows.view(), "]\n"));
+		live := self.live_at(first + 1);
+		_ = self.call(VOID, "@loke_rt_v1_replay_drops", address(live), address(environment), address(table), number(count));
+	}
+}

@@ -881,6 +881,15 @@ checklist.
   parameter, as a generic type's is ([Interface bodies](docs/design.md#interface-bodies)). `Q ::
   interface($Self: type, $P: Nowhere)` was accepted as long as nothing applied `Q`; it is `L0306`.
   Upgrade by declaring the type or by removing the interface, which no program could apply.
+- An argument lent mutably for a call stays so until the call ends, also where the call's result only
+  reads and is kept ([Weakening and reborrows](docs/design.md#weakening-and-reborrows)). With `first ::
+  proc(xs: []mut int, ys: []int) -> []int`, `v := first(a[mut :], a[:]);` was accepted, though
+  `_ = first(a[mut :], a[:]);` was not. So was `v := mark(inout name);` where `mark` reads the global
+  `name`. It is `L0511`. Upgrade by giving the call a copy of what it reads, as `b := a;` and
+  `first(a[mut :], b[:])`, or by passing the procedure what it read from the global.
+- An `-o` whose build would write over the input is refused, with exit status 2 ([Inputs and output
+  paths](docs/compiler-guide.md#inputs-and-output-paths)). `lokec src.ll -o src.exe` wrote its module to
+  `src.ll`, the source, and then removed it. Upgrade by passing an `-o` of another name or directory.
 
 ### Added
 
@@ -1414,6 +1423,14 @@ checklist.
 
 ### Fixed
 
+- Constant keys of a map are told apart whatever other types the program has ([Minimum provenance
+  precision](docs/design.md#minimum-provenance-precision)). A record such as
+  `R :: struct { nested: map[int]R, other: map[int]string_view }`, used in an earlier procedure, made a write
+  to what `m[1]` borrows an `L0512` where only `m[2]` is read later, for any `m` of type
+  `map[int]string_view`.
+- The error on a file-scope variable that is given a view of a temporary says that the temporary ends with its
+  statement ([Temporaries and procedure boundaries](docs/design.md#temporaries-and-procedure-boundaries)),
+  and a later use of the variable is an `L0513` as well. The temporary was said to last until the end of the block.
 - A `switch` on a part of a call's result, as `switch (make().form)`, may take a payload apart, as in
   `case .unary(op, operand):`. The compiler wrote LLVM IR that Clang refused.
 - A move followed in the same statement by a record literal, `box, mark = move(box), Mark{2, false};`, is

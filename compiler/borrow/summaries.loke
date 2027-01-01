@@ -1,0 +1,290 @@
+@(public)
+package borrow;
+
+import "../program";
+import "core:slice";
+import "core:strings";
+
+/// What of one argument a borrow may be of.
+@(private)
+@(zero=none)
+From :: union {
+	none, whole,
+	/// Which of the borrows that the argument holds, by the shape of its type.
+	parts: [dynamic]bool,
+}
+
+/// What one borrow in the result of a procedure may be of: its arguments, variables at file
+/// scope, and what no caller can name.
+@(private)
+Sources :: struct { parameters: [dynamic]From, variables: [dynamic]program.Symbol_Id, unknown: bool }
+
+/**
+	What a call of a procedure does to borrows, as its body shows (design.md "Procedure result
+	contracts", "Global write effects"). `holds` is what each borrow in its result is of, by the
+	shape of that. `writes` and `reads` are the variables at file scope that it, or what it calls,
+	does that to. `keeps` is that it leaves a borrow in what the caller lends, and `merged` that
+	something is taken for more than it may be.
+*/
+@(private)
+Summary :: struct { holds: [dynamic]Sources, writes, reads: [dynamic]program.Symbol_Id, keeps, merged: bool }
+
+@(private)
+Summaries :: struct {
+	by_procedure: map[program.Symbol_Id]int,
+	entries:      [dynamic]Summary,
+}
+
+impl Summaries {
+	/// Whether the package `id` is one of the compiler's libraries, whose bodies the Odin
+	/// compiler has checked.
+	trusts :: proc(self: ^, known: ^program.Program, id: program.Package_Id) -> bool {
+		key := &known.packages[int(id)].key;
+		return strings.starts_with(key^, "core:") || strings.starts_with(key^, "base:");
+	}
+
+	/// Whether `body` is a procedure's, and not a library's.
+	judges :: proc(self: ^, known: ^program.Program, body: ^program.Body) -> bool {
+		return body^.root != program.Statement_Id(0) && !self.trusts(known, known.symbol(body^.owner).package);
+	}
+
+	of :: proc(self: ^, procedure: program.Symbol_Id) -> Option(Summary) {
+		if (case .some(at) = self.by_procedure.find(procedure)) { return .some(self.entries[at^].clone()); }
+		return .none;
+	}
+
+	keeps :: proc(self: ^, procedure: program.Symbol_Id) -> bool {
+		if (case .some(at) = self.by_procedure.find(procedure)) { return self.entries[at^].keeps; }
+		return false;
+	}
+
+	/// The summaries of all the bodies without an error, each settled after those it calls, but
+	/// for what calls itself, which is gone over until nothing changes. A call of any other says
+	/// nothing.
+	of_program :: proc(known: ^program.Program, paths: inout Paths) -> Summaries {
+		made := Summaries{};
+		bodies: [dynamic]int = {};
+		foreach (body, at in known.bodies.indexed()) {
+			if (body.failed || !made.judges(known, &body)) { continue; }
+			made.by_procedure[body.owner] = made.entries.len();
+			made.entries.append({});
+			bodies.append(at);
+		}
+		calls: [dynamic][dynamic]int = {};
+		foreach (at in bodies) { calls.append(made.called_by(&known.bodies[at])); }
+		order := callees_first(calls[:]);
+
+		foreach (at in order) {
+			if (!names_variable(known, &known.bodies[bodies[at]])) { continue; }
+			graph := Graph.of_body(known, &known.bodies[bodies[at]], &made, exchange(inout paths, {}));
+			made.entries[at].writes = exchange(inout graph.writes, {});
+			made.entries[at].reads = exchange(inout graph.reads, {});
+			paths = exchange(inout graph.paths, {});
+		}
+		changed := true;
+		for (changed) {
+			changed = false;
+			foreach (at in order) { foreach (callee in calls[at]) { changed = made.take_effects(at, callee) || changed; } }
+		}
+
+		changed = true;
+		for (changed) {
+			changed = false;
+			foreach (at in order) {
+				body := &known.bodies[bodies[at]];
+				if (!has_more(known, body.owner)) { continue; }
+				graph := Graph.of_body(known, body, &made, exchange(inout paths, {}));
+				found := graph.summary();
+				paths = exchange(inout graph.paths, {});
+				changed = made.entries[at].take(found) || changed;
+			}
+		}
+		return made;
+	}
+
+	// The entries of the procedures that `body` calls.
+	called_by :: proc(self: ^, body: ^program.Body) -> [dynamic]int {
+		called: [dynamic]int = {};
+		foreach (node in body.nodes) {
+			call := node.form.as(.call) or_else continue;
+			if (case .some(at) = self.by_procedure.find(call.procedure)) { add(inout called, at^); }
+		}
+		return called;
+	}
+
+	take_effects :: proc(self: inout, at, callee: int) -> bool {
+		if (at == callee) { return false; }
+		before := self.entries[at].writes.len() + self.entries[at].reads.len();
+		foreach (symbol in self.entries[callee].writes.clone()) { add(inout self.entries[at].writes, symbol); }
+		foreach (symbol in self.entries[callee].reads.clone()) { add(inout self.entries[at].reads, symbol); }
+		return self.entries[at].writes.len() + self.entries[at].reads.len() > before;
+	}
+}
+
+// Whether a summary may say more of `procedure` than its effects: it gives a borrow, or may leave
+// one.
+@(private)
+has_more :: proc(known: ^program.Program, procedure: program.Symbol_Id) -> bool {
+	signature := known.type(known.type_of(procedure)).as(.procedure) or_else return false;
+	if (signature.result != program.Type_Id(0) && known.carries_borrow(signature.result)) { return true; }
+	foreach (parameter in known.parameters_of(known.type_of(procedure))) { if (parameter.mode == .Inout && known.carries_borrow(parameter.type)) { return true; } }
+	return false;
+}
+
+@(private)
+names_variable :: proc(known: ^program.Program, body: ^program.Body) -> bool {
+	foreach (node in body.nodes) {
+		symbol := node.form.as(.symbol) or_else continue;
+		named := &known.symbols[int(symbol)];
+		if (named.meaning.as(.variable) != .none && named.place == .file) { return true; }
+	}
+	return false;
+}
+
+// Every index of `calls`, after those that it has there, but for a way back to itself.
+@(private)
+callees_first :: proc(calls: [][dynamic]int) -> [dynamic]int {
+	order: [dynamic]int = {};
+	met: [dynamic]bool = {};
+	met.resize(calls.len());
+	open: [dynamic](at, next: int) = {};
+	foreach (_, from in calls.indexed()) {
+		if (met[from]) { continue; }
+		met[from] = true;
+		open.append({from, 0});
+		for (open.len() > 0) {
+			last := &mut open[open.len() - 1];
+			if (last^.next == calls[last^.at].len()) {
+				order.append(last^.at);
+				_ = open.pop();
+				continue;
+			}
+			callee := calls[last^.at][last^.next];
+			last^.next += 1;
+			if (!met[callee]) {
+				met[callee] = true;
+				open.append({callee, 0});
+			}
+		}
+	}
+	return order;
+}
+
+impl Summary {
+	/// Adds what `found` has, and answers whether that is anything new.
+	take :: proc(self: inout, found: Summary) -> bool {
+		grew := found.keeps && !self.keeps || found.merged && !self.merged || self.holds.len() < found.holds.len();
+		self.keeps = self.keeps || found.keeps;
+		self.merged = self.merged || found.merged;
+		self.holds.resize(found.holds.len());
+		foreach (sources, at in found.holds.indexed()) {
+			into := &mut self.holds[at];
+			grew = grew || sources.unknown && !into^.unknown;
+			into^.unknown = into^.unknown || sources.unknown;
+			foreach (symbol in sources.variables) {
+				if (!slice.contains(into^.variables[:], symbol)) {
+					into^.variables.append(symbol);
+					grew = true;
+				}
+			}
+			foreach (from, position in sources.parameters.indexed()) {
+				if (position == into^.parameters.len()) { into^.parameters.append(.none); }
+				grew = into^.parameters[position].take(from) || grew;
+			}
+		}
+		return grew;
+	}
+}
+
+impl From {
+	take :: proc(self: inout, found: From) -> bool {
+		before := self.clone();
+		if (case .whole = before) { return false; }
+		switch (found) {
+		case .none: return false;
+		case .whole:
+			self = .whole;
+			return true;
+		case .parts(parts):
+			known := before.as(.parts) or_else {};
+			known.resize(parts.len());
+			grew := false;
+			foreach (named, at in parts.indexed()) {
+				if (named && !known[at]) {
+					known[at] = true;
+					grew = true;
+				}
+			}
+			self = .parts(known);
+			return grew;
+		}
+	}
+}
+
+impl Graph {
+	/// What a call of the body does, as far as the summaries of what it calls say already.
+	summary :: proc(self: inout) -> Summary {
+		made := Summary{};
+		signature := self.program.type(self.program.type_of(self.body.owner)).as(.procedure) or_else return made;
+		if (signature.result != program.Type_Id(0) && self.program.carries_borrow(signature.result)) {
+			shape := self.paths.shape(self.program, signature.result);
+			made.holds.resize(int(shape.count));
+			foreach (&mut sources in made.holds[mut :]) { foreach (_ in 0 ..< int(signature.parameters.count)) { sources.parameters.append(.none); } }
+		}
+		if (self.loans.len() < 2) { return made; }
+		solver := Solver.of_graph(inout self);
+		foreach (index in 1 ..< self.blocks.len()) {
+			if (!solver.exits[index].visited) { continue; }
+			solver.enter(Block_Id(index));
+			foreach (at in 0 ..< self.blocks[index].events.len()) {
+				event := self.blocks[index].events[at];
+				switch (event.action) {
+				case .escape(held): self.returns(inout made, &solver, held, signature.result);
+				case .retain(root, held):
+					foreach (slot in self.in_list(held)) { made.keeps = made.keeps || solver.loans_of(slot).len() > 0; }
+				case .nothing, .access, .live, .define, .end:
+				}
+				solver.run(&self, event);
+			}
+		}
+		made.merged = made.merged || self.merged;
+		return made;
+	}
+
+	// The result holds what `held` does.
+	returns :: proc(self: inout, made: inout Summary, solver: ^Solver, held: Held, result: program.Type_Id) {
+		shape := self.paths.shape(self.program, result);
+		foreach (index in 0 ..< int(held.count)) {
+			id := self.slot_in(held, index);
+			slot := self.slots[int(id)];
+			loans := solver.loans_of(id);
+			foreach (position in 0 ..< int(shape.count)) {
+				path := self.paths.without_keys(self.paths.carriers[int(shape.from) + position].path);
+				made.merged = made.merged || path.merged;
+				if (slot.whole == result && !self.paths.overlap(slot.path, path.path)) { continue; }
+				foreach (loan in loans) { self.derives(inout made.holds[position], self.loans[int(loan)], inout made.merged); }
+			}
+		}
+	}
+
+	derives :: proc(self: inout, into: inout Sources, loan: Loan, merged: inout bool) {
+		root := self.roots[int(loan.root)];
+		switch (root.kind) {
+		case .Static: add(inout into.variables, root.symbol);
+		case .Local, .Temporary, .Unknown: into.unknown = true;
+		case .Parameter:
+			from := From.whole;
+			// What is of the parameter's own storage may be of all that this holds.
+			if (loan.content) {
+				value_type := self.program.type_of(root.symbol);
+				shape := self.paths.shape(self.program, value_type);
+				path := self.paths.without_keys(loan.path);
+				merged = merged || path.merged;
+				parts: [dynamic]bool = {};
+				foreach (at in 0 ..< int(shape.count)) { parts.append(self.paths.overlap(self.paths.carriers[int(shape.from) + at].path, path.path)); }
+				from = .parts(parts);
+			}
+			_ = into.parameters[int(root.position)].take(from);
+		}
+	}
+}

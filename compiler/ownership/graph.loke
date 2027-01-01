@@ -294,7 +294,10 @@ impl Graph {
 			self.link(self.current, after);
 			self.current = after;
 			self.end_header(initial);
-		case .for(initial, condition, post, body): self.loop(initial, condition, post, body);
+		case .for(initial, condition, post, body): self.loop(initial, condition, post, body, condition != program.Node_Id(0));
+		case .foreach(over, _, _, body):
+			self.expression(over);
+			self.loop(program.Statement_Id(0), program.Node_Id(0), program.Statement_Id(0), body, true);
 		case .defer(statement): self.in_scope.append(.deferred(statement));
 		case .return(value):
 			if (value != program.Node_Id(0)) { self.returned(value); }
@@ -323,7 +326,8 @@ impl Graph {
 		if (initial != program.Statement_Id(0)) { self.leave(); }
 	}
 
-	loop :: proc(self: inout, initial: program.Statement_Id, condition: program.Node_Id, post, body: program.Statement_Id) {
+	// `ends` is whether it may without a `break`.
+	loop :: proc(self: inout, initial: program.Statement_Id, condition: program.Node_Id, post, body: program.Statement_Id, ends: bool) {
 		self.header(initial);
 		self.next_block();
 		head := self.current;
@@ -334,7 +338,7 @@ impl Graph {
 		}
 		tested := self.current;
 		done := self.block();
-		if (condition != program.Node_Id(0)) { self.link(tested, done); }
+		if (ends) { self.link(tested, done); }
 		update := self.block();
 		self.next_block();
 		leaves, repeats := exchange(inout self.leaves, done), exchange(inout self.repeats, update);
@@ -462,6 +466,8 @@ impl Graph {
 			foreach (element in syntax.part(self.body.elements[:], elements)) { count += self.uses(element.value, symbol); }
 			return count;
 		case .call(called): return self.uses_in(called.arguments, symbol);
+		case .slot(called): return self.uses(called.view, symbol) + self.uses_in(called.arguments, symbol);
+		case .intrinsic(called): return self.uses_in(called.arguments, symbol);
 		case .pack(values): return self.uses_in(values, symbol);
 		case .missing, .literal, .omitted, .discard: return 0;
 		}
@@ -529,7 +535,7 @@ impl Graph {
 		case .text_copy(of): self.expression(of);
 		case .move(moved):
 			slot := self.slot_of(self.body.named(moved.of)) or_else return;
-			self.emit({kind = .Kill, slot = slot, span = node.span, written = true, returned = moved.by == .Return});
+			self.emit({kind = .Kill, slot = slot, span = node.span, written = true, returned = moved.by == .Return || moved.by == .Written_Return});
 		case .record(elements): foreach (element in syntax.part(self.body.elements[:], elements)) { self.expression(element.value); }
 		case .call(called):
 			keeps := false;
@@ -537,6 +543,10 @@ impl Graph {
 			passed := self.body.nodes_in(called.arguments);
 			steps := syntax.part(self.body.orders[:], called.order);
 			foreach (at in 0 ..< passed.len()) { self.argument(passed[int(steps[at]) if steps.len() > 0 else at], keeps); }
+		case .slot(called):
+			self.expression(called.view);
+			foreach (argument in self.body.nodes_in(called.arguments)) { self.expression(argument); }
+		case .intrinsic(called): foreach (argument in self.body.nodes_in(called.arguments)) { self.expression(argument); }
 		case .missing, .literal, .symbol, .convert, .copy, .borrow, .omitted, .pack, .discard:
 		}
 		self.link_unwind_after_moves(id);

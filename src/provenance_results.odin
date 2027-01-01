@@ -255,6 +255,11 @@ prov_call_result :: proc(
 			copied = result_type
 		}
 		escaping := prov_escaping_actuals(graph, v, actuals, copied)
+		if copied != INVALID_TYPE {
+			for &argument in escaping {
+				argument.kept = prov_handed_back(graph, argument.kept, type_carries_borrow(c, result_type).mutable)
+			}
+		}
 		if _, is_call := v.operation.(Call_Procedure); is_call && symbol_of(c, callee) == nil {
 			append(&graph.plain_calls, v)
 		}
@@ -527,12 +532,13 @@ prov_substitute_result :: proc(
 		if !wanted || index >= len(actuals) {
 			continue
 		}
+		lent := prov_handed_back(graph, actuals[index], type_carries_borrow(graph.k.c, type).mutable)
 		paths := index < len(dependencies.param_paths) ? dependencies.param_paths[index] : nil
 		param_type := prov_parameter_type(graph, v, index)
 		shape := carrier_shape(graph.k.c, param_type)
 		if len(paths) == 0 || len(paths) != len(shape) {
 			named := prov_types_named(graph, v, index, 0)
-			out = prov_join(graph, out, prov_point_within(graph, actuals[index], named, pointee, v.span))
+			out = prov_join(graph, out, prov_point_within(graph, lent, named, pointee, v.span))
 			continue
 		}
 		// A view copied out of the place keeps no borrow of it (design.md "Weakening and
@@ -542,7 +548,7 @@ prov_substitute_result :: proc(
 			stored, copied = prov_inout_stored(graph, v, index)
 		}
 		if !copied {
-			stored = actuals[index]
+			stored = lent
 		}
 		for named, position in paths {
 			if named {
@@ -566,6 +572,23 @@ prov_substitute_result :: proc(
 		return prov_one(graph, slot)
 	}
 	return out
+}
+
+// design.md "Weakening and reborrows": what a call hands back of `lent`. A mutable borrow
+// made for the call excludes others until the call is over, whatever takes the result, which
+// holds one of its own from then on, `mutable` or not. So weakening that says nothing of
+// the call.
+@(private = "file")
+prov_handed_back :: proc(graph: ^Flow_Graph, lent: []int, mutable: bool) -> (out: []int) {
+	for slot in lent {
+		held := prov_one(graph, slot)
+		if loan := prov_slot_fresh_loan(graph, slot); loan != NO_LOAN && graph.loans[int(loan)].mutable {
+			taken := graph.loans[int(loan)]
+			held = prov_borrow(graph, taken.root, taken.path, mutable, taken.span, taken.what)
+		}
+		out = prov_join(graph, out, held)
+	}
+	return
 }
 
 // The carriers that the place given to `inout` parameter `index` stores, without the

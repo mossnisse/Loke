@@ -1,6 +1,7 @@
 @(public)
 package session;
 
+import "../borrow";
 import "../check";
 import "../program";
 import "../source";
@@ -22,8 +23,9 @@ IMPLIED :: [?]string_view{"core:thread", "core:slice", "core:strconv/decimal"};
 
 impl Session {
 	/// Loads the program that `input`, a file or a directory, is the root of, with every
-	/// package it imports, and checks the root (self-hosting.md "Thin slice").
-	check :: proc(self: inout, input: string_view) {
+	/// package it imports, and checks the root (self-hosting.md "Thin slice"), and where the
+	/// program `runs` all that it calls and what every body borrows.
+	check :: proc(self: inout, input: string_view, runs: bool) {
 		if (in_project(input)) {
 			self.reports.not_ported({}, "a `loke.project`");
 			return;
@@ -35,7 +37,8 @@ impl Session {
 		for (at := 1; at < self.program.packages.len(); at += 1) { self.load_imports(program.Package_Id(at)); }
 		if (self.reports.missing != .none) { return; }
 		// What a syntax error leaves of a source is checked as well.
-		check.check_package(&self.sources, self.trees[:], inout self.program, root, inout self.reports);
+		check.check_package(&self.sources, self.trees[:], inout self.program, root, inout self.reports, runs);
+		if (runs && self.reports.missing == .none) { borrow.check_borrows(&self.program, inout self.reports); }
 	}
 
 	@(private)

@@ -1,0 +1,19 @@
+// What the thin slice of the compiler in Loke refuses of types as `lokec` does
+// (self-hosting.md "Thin slice"): a variadic parameter before another, a field left out
+// whose type has no zero, and a `dyn` of what is no interface.
+package main;
+
+Named :: struct { name: cstring_view, size: int }
+Held :: struct { named: Named, count: int }
+
+total :: proc(values: ..int, last: int) -> int { return "its body is not checked"; }
+
+length :: proc(text: cstring_view) -> int { return 0; }
+
+main :: proc() {
+	named := Named{size = 3};
+	held: Held = {};
+	view: dyn Named;
+	count: dyn total;
+	_ = length(named.name);
+}

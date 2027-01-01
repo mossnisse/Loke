@@ -1,0 +1,31 @@
+@(public)
+package source;
+
+/// What a program is compiled for, as LLVM and Clang name it.
+Target :: struct {
+	triple, data_layout: string_view,
+	/// The instruction set that a build may use.
+	cpu:        string_view,
+	/// The procedure that the C runtime starts, which has the arguments as UTF-16 on Windows
+	/// (compiler-guide.md "C runtime").
+	entry:      string_view,
+	/// Of an executable, with its dot.
+	extension:  string_view,
+	is_windows: bool,
+}
+
+/// The machine that this compiler runs on, which is all it compiles for yet.
+host :: proc() -> Target {
+	if (LOKE_OS == .Windows) {
+		return {
+			triple = "x86_64-pc-windows-msvc",
+			data_layout = "e-m:w-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128",
+			cpu = "x86-64", entry = "wmain", extension = ".exe", is_windows = true,
+		};
+	}
+	return {
+		triple = "x86_64-pc-linux-gnu",
+		data_layout = "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128",
+		cpu = "x86-64", entry = "main", extension = "", is_windows = false,
+	};
+}

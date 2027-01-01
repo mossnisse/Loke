@@ -302,6 +302,9 @@ run_action :: proc(s: ^Compilation_Session, opts: ^Options) -> int {
 			fmt.eprintfln("error: `%s` has no default output path; pass -o", opts.input)
 			return 2
 		}
+	} else if replaces_input(opts.emission.output, opts.input) {
+		fmt.eprintfln("error: a build to `%s` would replace its input `%s`; pass another -o", opts.emission.output, opts.input)
+		return 2
 	}
 	if opts.action == .Check_Layout {
 		return check_layout_agreement(c, opts.emission)
@@ -565,8 +568,7 @@ parse_args :: proc(args: []string) -> (opts: Options, ok: bool) {
 // and a bare volume name no component until resolved, and a root has none.
 // `extension` is the artifact's (`artifact_extension`). An artifact with none, a
 // Linux executable, takes `.out` where the stem is the input itself, a
-// directory or an extensionless file, and no default may be the input, or a
-// sibling the build writes beside it, which would replace the input
+// directory or an extensionless file, and no default may replace the input
 // (compiler-guide.md "Inputs and output paths").
 default_output_path :: proc(input, extension: string) -> string {
 	stem := strings.trim_suffix(input, filepath.ext(input))
@@ -590,13 +592,17 @@ default_output_path :: proc(input, extension: string) -> string {
 		extension = ".out"
 	}
 	output := strings.concatenate({stem, extension}, context.temp_allocator)
-	if same_spelling(output, input) {
-		return ""
-	}
+	return replaces_input(output, input) ? "" : output
+}
+
+// Whether `input` is what a build to `output` writes: that, or a sibling beside it.
+@(private)
+replaces_input :: proc(output, input: string) -> bool {
+	key := path_key(input)
 	for sibling in ARTIFACT_SIBLINGS {
-		if same_spelling(replace_ext(output, sibling, context.temp_allocator), input) {
-			return ""
+		if path_key(replace_ext(output, sibling, context.temp_allocator)) == key {
+			return true
 		}
 	}
-	return output
+	return path_key(output) == key
 }

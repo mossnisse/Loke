@@ -41,7 +41,7 @@ mark_extended_temporaries :: proc(c: ^Compiler, stmt: Stmt) {
 // A procedure's own variable; a parameter, `static`, or global is not one.
 extends_into_local :: proc(c: ^Compiler, id: Symbol_Id) -> bool {
 	sym := symbol_of(c, id)
-	return sym != nil && sym.kind == .Var && sym.duration == .None
+	return sym != nil && sym.kind == .Var && !symbol_outlives_bodies(sym)
 }
 
 // The value a local receives: an implicit view conversion borrows the value it

@@ -114,6 +114,10 @@ impl Checker {
 			flow = {passes = loop.condition != syntax.Expr_Id(0) || inside.breaks};
 			self.leave(outer);
 			made = .for({first, test, post, body});
+		case .foreach(bindings, iterable, body):
+			outer := self.enter();
+			made = self.loop_over_pack(span, bindings, iterable, body) or_return;
+			self.leave(outer);
 		case .defer(on_failure, deferred):
 			if (on_failure || self.here.defers != .none) { return .err(self.lacks(span, "an `errdefer`, or a `defer` in another")); }
 			self.here.defers = .some(self.here.loops);
@@ -137,6 +141,38 @@ impl Checker {
 		case: return .err(self.lacks(span, "this kind of statement"));
 		}
 		return self.here.body.add_statement(made, span);
+	}
+
+	// `foreach (a in args)` and `foreach (a, i in args.indexed())`, for a pack.
+	loop_over_pack :: proc(self: inout, span: source.Span, bindings: syntax.Range, iterable: syntax.Expr_Id, body: syntax.Stmt_Id) -> Checked(program.Statement) {
+		self.only_in_fmt(span, "a `foreach`") or_return;
+		over := iterable;
+		if (case .call(callee, arguments) = self.tree().expr(iterable)) {
+			member := self.tree().expr(callee).as(.selector) or_else return .err(self.lacks(span, "a `foreach` over this"));
+			if (arguments.count > 0 || self.text(member.member) != "indexed") { return .err(self.lacks(span, "a `foreach` over this")); }
+			over = member.operand;
+		}
+		if (int(bindings.count) != (1 if over == iterable else 2)) { return .err(self.lacks(span, "a `foreach` with these names")); }
+		pack := self.expression(over) or_return;
+		element := self.program.type(self.here.body.node(pack).type).as(.slice) or_else return .err(self.lacks(span, "a `foreach` over what is no pack"));
+		bound: [2]program.Symbol_Id = {program.Symbol_Id(0), program.Symbol_Id(0)};
+		foreach (at in 0 ..< int(bindings.count)) {
+			binding := syntax.part(self.tree().loop_bindings[:], bindings)[at];
+			if (binding.expanded || binding.mutable || binding.group.count > 0) { return .err(self.lacks(binding.span, "this binding of a `foreach`")); }
+			self.not_in_reach(binding.span) or_return;
+			name := self.name(binding.span);
+			// The element is read where it is, and the ordinal is a value of its own. Neither is written.
+			bound[at] = self.program.add_symbol({
+				name = name, span = binding.span, package = self.here.package, place = .body,
+				meaning = .parameter({.Borrow, element, program.Value_Id(0)}) if at == 0 else .parameter({.Value, program.INT, program.Value_Id(0)}),
+			});
+			self.here.locals.append({name, bound[at]});
+		}
+		self.here.loops += 1;
+		inside := Flow{passes = true};
+		looped := self.block(body, inout inside);
+		self.here.loops -= 1;
+		return .ok(.foreach({pack, bound[0], bound[1], looped}));
 	}
 
 	local_declaration :: proc(self: inout, span: source.Span, declaration: syntax.Declaration) -> Checked(program.Statement) {

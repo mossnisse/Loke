@@ -1,0 +1,37 @@
+package main;
+
+import "core:fmt";
+
+// Constant keys of a map are told apart (design.md "Minimum provenance precision"), whatever
+// other maps the program has: `Tree` leads to `map[int]string_view` and to itself, and is met before and after `apart`.
+Tree :: struct { nested: map[int]Tree, views: map[int]string_view }
+
+before :: proc() -> int {
+	tree := Tree{};
+	tree.nested[1] = Tree{};
+	return tree.nested.len();
+}
+
+apart :: proc() {
+	name := "a" + "b";
+	views: map[int]string_view = {};
+	views[1] = name;
+	views[2] = "still";
+	name = "written";
+	fmt.println(views[2], name);
+}
+
+within :: proc() {
+	name := "a" + "b";
+	tree := Tree{};
+	tree.views[1] = name;
+	tree.views[2] = "there";
+	name = "written";
+	fmt.println(tree.views[2], name);
+}
+
+main :: proc() {
+	fmt.println(before());
+	apart();
+	within();
+}

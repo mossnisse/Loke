@@ -1,0 +1,101 @@
+package build;
+
+import "../source";
+import "core:fs";
+import "core:path";
+import "core:strings";
+
+SCRATCH :: "tests/tmp/build-package";
+
+@(test)
+an_output_is_named_after_its_input :: proc() {
+	target := source.host();
+	target.extension = ".exe";
+	assert(default_output("examples/hello.loke", &target) == .some("examples/hello.exe"));
+	assert(default_output("compiler/build/", &target) == .some("compiler/build.exe"));
+	assert(strings.ends_with(default_output(".", &target) or_else "", ".exe") && default_output(".", &target) != .some("..exe"));
+	assert(default_output("/", &target) == .none);
+	// None may be the input, or what is written beside the output.
+	foreach (input in []string_view{"hello.exe", "hello.ll", "hello.natvis", "hello.pdb"}) { assert(default_output(input, &target) == .none, "it would be replaced:", input); }
+
+	target.extension = "";
+	assert(default_output("examples/hello.loke", &target) == .some("examples/hello"));
+	assert(default_output("examples/hello", &target) == .some("examples/hello.out"));
+	assert(default_output("compiler/build", &target) == .some("compiler/build.out"));
+	assert(default_output("hello.ll", &target) == .none);
+	// Nor may one that is given, however it is spelled.
+	assert(replaces("readme", "readme.ll") && replaces("./docs/../readme.md", "readme.md") && !replaces("docs/readme.md", "readme.md"));
+}
+
+@(test)
+a_module_that_cannot_be_written_is_reported :: proc() {
+	reports := source.Diagnostics{};
+	assert(write_module("", "tests/tmp/no such directory/a.exe", inout reports) == .none);
+	assert(reports.entries.len() == 1 && reports.entries[0].code == "L0401" && reports.entries[0].notes.len() == 1);
+}
+
+@(test)
+a_runtime_without_sources_is_reported :: proc() {
+	foreach (directory in []string_view{"docs", "tests/tmp/no such directory"}) {
+		reports := source.Diagnostics{};
+		if (case .some = runtime_sources(directory, inout reports)) { panic("sources in", directory); }
+		assert(reports.entries[0].code == "L0551");
+	}
+}
+
+// Of a toolset or a kit, the newest that a link can use, and not a part of one that is newer.
+@(test)
+the_newest_whole_version_is_taken :: proc() {
+	versions := path.join([]string_view{SCRATCH, "versions"});
+	found: [dynamic]string = {};
+	foreach (version in []string_view{"14.30", "14.44", "14.51"}) {
+		found.append(path.join([]string_view{versions, version}));
+		_ = fs.create_directories(path.join([]string_view{versions, version, "include"}));
+	}
+	foreach (version in []string_view{"14.30", "14.44"}) { _ = fs.create_directories(path.join([]string_view{versions, version, "lib"})); }
+	assert(newest(found[:], "include", "lib") == .some(found[1].copy()));
+	assert(newest(found[:], "include") == .some(found[2].copy()));
+	assert(newest(found[:], "bin") == .none);
+}
+
+// A set of objects is taken for what it was built from: not after a header changed, and not
+// with one missing.
+@(test)
+objects_are_reused_until_a_source_changes :: proc() {
+	directory := path.join([]string_view{SCRATCH, "runtime"});
+	_ = fs.create_directories(directory);
+	header := path.join([]string_view{directory, "a.h"});
+	_ = fs.write_text(header, "one");
+	_ = fs.write_text(path.join([]string_view{directory, "a.c"}), "");
+	arguments := [dynamic]string{"-c"};
+	before := describe("clang", directory, arguments[:]) or_else "";
+	assert(before == (describe("clang", directory, arguments[:]) or_else "") && strings.contains(before, "\na.c cbf29ce484222325\n"));
+	_ = fs.write_text(header, "two");
+	assert(before != (describe("clang", directory, arguments[:]) or_else ""));
+
+	object := path.join([]string_view{directory, "a.o"});
+	objects := [dynamic]string{object.copy()};
+	_ = fs.write_text(object, "");
+	_ = fs.write_text(path.join([]string_view{directory, MANIFEST}), before);
+	assert(is_current(directory, objects[:], before) && !is_current(directory, objects[:], "another"));
+	_ = fs.remove(object);
+	assert(!is_current(directory, objects[:], before));
+}
+
+// Links that begin at one time each compile in a directory of their own.
+@(test)
+links_at_the_same_time_are_apart :: proc() {
+	sets := path.join([]string_view{SCRATCH, "sets"});
+	first := own_directory(sets, 1) or_else "";
+	second := own_directory(sets, 1) or_else "";
+	assert(has_kind(first, .Directory) && has_kind(second, .Directory) && first != second);
+	remove_files(first);
+	assert(!has_kind(first, .Directory) && has_kind(second, .Directory));
+	remove_files(second);
+}
+
+@(test)
+what_a_program_writes_need_not_be_text :: proc() {
+	assert(text_of("blå".bytes()) == "blå");
+	assert(text_of([]u8{'b', 'l', 0x86, '\n'}) == "bl?\n");
+}

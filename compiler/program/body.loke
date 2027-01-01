@@ -44,6 +44,10 @@ Form :: union {
 	/// indices in the order of evaluation where that is another (design.md "Evaluation
 	/// order"), and is empty where it is the same.
 	call: (procedure: Symbol_Id, arguments: Range, order: Range),
+	/// A call of the slot `index` of a borrowed interface value.
+	slot: (view: Node_Id, index: u32, arguments: Range),
+	/// A call of what `core:fmt` has from the compiler.
+	intrinsic: (which: Intrinsic, arguments: Range),
 	/// A new string of a view's text.
 	text_copy: Node_Id,
 	/// What a local held, which holds nothing afterwards.
@@ -66,9 +70,13 @@ Form :: union {
 	discard,
 }
 
+/// The two streams as writers, and a write of text to one (standard-library.md "`core:fmt`").
+Intrinsic :: enum { Stdout_Writer, Stderr_Writer, Write_Bytes }
+
 /// Why a local is moved: `move` is written, or no path reads it again (design.md "Last-use
-/// transfer"), or a `return` takes it into its result (design.md "Returned constructions").
-Mover :: enum { Written, Last_Use, Return }
+/// transfer"), or a `return` takes it into its result (design.md "Returned constructions"),
+/// which it may do of one that `move` is written for.
+Mover :: enum { Written, Last_Use, Return, Written_Return }
 
 /// A value for the field with that index. `key` is that field's name, where written.
 Element :: struct { key: source.Span, field: u32, value: Node_Id }
@@ -84,6 +92,9 @@ Statement :: union {
 	block: Range,
 	if: (initial: Statement_Id, condition: Node_Id, then, otherwise: Statement_Id),
 	for: (initial: Statement_Id, condition: Node_Id, post, body: Statement_Id),
+	/// Over a slice, whose elements are bound where they are. `ordinal` counts them. Either name
+	/// is zero where it is not written.
+	foreach: (over: Node_Id, element, ordinal: Symbol_Id, body: Statement_Id),
 	defer: Statement_Id,
 	return: Node_Id,
 	break,
@@ -120,6 +131,8 @@ Body :: struct {
 	span:            source.Span,
 	root:            Statement_Id,
 	value:           Node_Id,
+	/// An error was found in it, other than of its syntax or that it ends without a value.
+	failed:          bool,
 
 	nodes:           [dynamic]Node,
 	statements:      [dynamic]Statement,

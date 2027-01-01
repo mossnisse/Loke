@@ -1,0 +1,67 @@
+package main;
+
+import "core:fmt";
+
+// design.md "Weakening and reborrows": an argument lent mutably stays so until the call ends,
+// whether what the call gives is kept or not. That a result only reads what it was lent holds
+// from there on.
+COUNTS: [3]int;
+NAME := "name";
+
+Pair :: struct { kept: []int, size: int }
+Box :: struct { values: [3]int }
+BOX: Box;
+
+read_counts :: proc(values: []mut int) -> []int {
+	fmt.println(COUNTS[0]);
+	return values;
+}
+
+read_name :: proc(name: inout string) -> string_view {
+	name = NAME + "!";
+	return name;
+}
+
+pair_of :: proc(values: []mut int, others: []int) -> Pair { return Pair{kept = values, size = others.len()}; }
+
+through :: proc(value: ^mut int, other: ^int) -> ^int { return value; }
+
+impl Box {
+	read_box :: proc(self: inout) -> []int {
+		fmt.println(BOX.values[0]);
+		return self.values[:];
+	}
+}
+
+// What the procedure reads by name.
+by_name :: proc() {
+	counts := read_counts(COUNTS[mut :]);
+	name := read_name(inout NAME);
+	values := BOX.read_box();
+	fmt.println(counts.len(), name, values.len());
+}
+
+// What another argument reads.
+by_argument :: proc() {
+	values: [3]int = {};
+	pair := pair_of(values[mut :], values[:]);
+	number := 1;
+	same := through(&mut number, &number);
+	indirect := pair_of;
+	other := indirect(values[mut :], values[:]);
+	fmt.println(pair.size, same^, other.size);
+}
+
+// After the call a result that only reads leaves the rest free to read.
+after :: proc() {
+	values: [3]int = {};
+	others: [1]int = {};
+	pair := pair_of(values[mut :], others[:]);
+	fmt.println(values[0], pair.size);
+}
+
+main :: proc() {
+	by_name();
+	by_argument();
+	after();
+}
