@@ -1,0 +1,19 @@
+package main;
+
+// How many arguments a generic type takes is said before anything of what they are.
+One :: struct($T: type) { x: T }
+Two :: struct($T, $U: type) { x: T, y: U }
+Held :: union($T: type) { some: T }
+
+none: One();
+many: One(int, missing);
+few: Two(int);
+held: Held(int, string);
+outcome: Result(missing);
+
+take :: proc(x: []One(int, int)) { }
+
+main :: proc() {
+	made := Two(int){1, 2};
+	kept: map[string]Option(int, int) = {};
+}

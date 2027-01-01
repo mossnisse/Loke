@@ -21,6 +21,7 @@ impl Checker {
 	applied_type :: proc(self: inout, span: source.Span, callee: syntax.Expr_Id, written: syntax.Range) -> Checked(program.Type_Id) {
 		template := self.template_at(callee);
 		if (template == program.Symbol_Id(0)) { return .err(self.refuse_application(span, callee, written)); }
+		self.check_argument_count(template, span, written) or_return;
 		arguments: [dynamic]program.Type_Id = {};
 		refused := false;
 		foreach (at in 0 ..< int(written.count)) {
@@ -45,6 +46,29 @@ impl Checker {
 		self.mention(span, made, symbol);
 		self.mention_package(callee);
 		return made;
+	}
+
+	// Refuses another number of arguments than the generic record `template` takes. Those of an alias are
+	// counted where it is expanded.
+	@(private)
+	check_argument_count :: proc(self: inout, template: program.Symbol_Id, span: source.Span, written: syntax.Range) -> Status(Refused) {
+		// One that is not positional is an error of its own.
+		foreach (argument in syntax.part(self.tree().arguments[:], written)) { if (argument.name.is_some() || argument.mode != .Value) { return; } }
+		site := self.site(template) or_else return;
+		generics: syntax.Range;
+		switch (self.declared_value(&site)) {
+		case .struct(known): generics = known.generics;
+		case .union(known):  generics = known.generics;
+		case: return;
+		}
+		tree := &self.trees[int(site.tree)];
+		takes: u32 = 0;
+		foreach (group in syntax.part(tree.fields[:], generics)) {
+			foreach (name in tree.names(group.names)) { if (self.is_reserved(name)) { return; } }
+			takes += group.names.count;
+		}
+		if (takes == written.count) { return; }
+		return .err(self.refuse(span, "L0431", source.say("`", self.program.name_of(template), "` takes ", source.counted(u64(takes), "generic argument"), ", found ", written.count)));
 	}
 
 	// Says why what the callee names takes no such arguments as a type.
