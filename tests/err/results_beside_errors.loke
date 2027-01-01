@@ -1,0 +1,15 @@
+package main;
+
+Side :: union { left: int, right }
+
+need :: proc() -> Result(int, string) { return .ok(1); }
+
+Lost :: proc() -> missing;
+
+// What a result has to be used for does not depend on what is declared with it.
+main :: proc() {
+	kept, other := need(), absent;
+	made := Lost();
+	side: Side = .right;
+	taken := side.as(.);
+}

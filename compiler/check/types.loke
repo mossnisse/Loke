@@ -162,6 +162,7 @@ impl Checker {
 			return held;
 		case .call(callee, arguments):
 			if (case .some(name) = self.builtin_type(callee)) { return self.applied_builtin(span, name, arguments); }
+			if (self.tree().is_mistaken(id)) { return .err(self.lacks(span, CALLED)); }
 			return self.applied_type(span, callee, arguments);
 		case .struct, .union, .enum, .interface: return .err(self.lacks(span, "a declaration of a type in place"));
 		// The parser said what is wrong.

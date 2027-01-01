@@ -103,9 +103,11 @@ impl Checker {
 			values.append(or_no_node(made, inout refused));
 		}
 		foreach (symbol, at in symbols.indexed()) { if (at < given && symbol != program.Symbol_Id(0)) { self.program.settle(symbol, meanings[at]); } }
+		if (!declaration.constant) {
+			foreach (value, at in values.indexed()) { if (at < count && symbols[at] != program.Symbol_Id(0) && value != program.Node_Id(0)) { self.note_owed(symbols[at], value); } }
+		}
 		if (refused) { return .err({}); }
 		if (declaration.constant) { return .ok(self.defined(symbols, values[:])); }
-		foreach (value, at in values.indexed()) { if (symbols[at] != program.Symbol_Id(0)) { self.note_owed(symbols[at], value); } }
 		if (declaration.storage != .Automatic) { return .ok(self.defined(symbols, values[:], true)); }
 		locals := program.listed(inout self.here.body.locals, symbols);
 		listed := program.listed(inout self.here.body.node_lists, values[:]);
@@ -116,7 +118,9 @@ impl Checker {
 	written_with :: proc(self: inout, declaration: ^syntax.Declaration, span: source.Span) -> Checked(program.Type_Id) {
 		held := (self.named_type(declaration.type) if declaration.constant else self.type_of_declaration(declaration.type)) or_return;
 		self.is_usable(held, span) or_return;
-		return held;
+		// Of a type that a syntax error is in, `lokec` may say nothing of the value.
+		gap := self.program.gap_in(held);
+		return .err(self.depends(gap)) if gap != program.Name_Id(0) && self.tree().damaged else .ok(held);
 	}
 
 	@(private)
