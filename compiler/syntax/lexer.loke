@@ -17,6 +17,10 @@ Kind :: enum {
 	Foreach, Foreign, If, Impl, Import, In, Inout, Interface, Map, Move,
 	Mut, Or_Else, Or_Return, Package, Proc, Return, Static, Struct, Switch, Thread_Local,
 	Type, Union, When,
+	// keywords only where they stand, which the lexer takes for names and the parser retags
+	Dynamic, Hook, Operator, Parallel, Spawn, Via, Where,
+	// `move_only` before a `struct`, where it is the earlier spelling of an attribute
+	Move_Only,
 	// operators and punctuation
 	Plus, Minus, Star, Plus_Wrap, Minus_Wrap, Star_Wrap, Slash, Percent, Amp,
 	Amp_Tilde, Pipe, Tilde, Shl, Shr, And_And, Or_Or, Not, Eq_Eq, Not_Eq, Lt, Lt_Eq,
@@ -34,7 +38,7 @@ Token :: struct { kind: Kind, lo, hi: u32 }
 	token becomes an `Error`, so that parsing can go on.
 */
 lex :: proc(file: source.Source_Id, text: string_view, reports: inout source.Diagnostics) -> (tokens: [dynamic]Token, comments: [dynamic]source.Span) {
-	lexer := Lexer{file = file, bytes = text.bytes()};
+	lexer := Lexer{file = file, text = text, bytes = text.bytes(), reports = exchange(inout reports, {})};
 	lexer.reject_lone_carriage_return();
 	tokens: [dynamic]Token = {};
 	at := 0;
@@ -47,9 +51,7 @@ lex :: proc(file: source.Source_Id, text: string_view, reports: inout source.Dia
 		if (next.kind == .EOF) { break; }
 		at = int(next.hi);
 	}
-	foreach (problem in lexer.problems) {
-		reports.not_ported(problem.span, strings.join([]string_view{"the lexical error", problem.code}, " "));
-	}
+	reports = exchange(inout lexer.reports, {});
 	return {tokens, exchange(inout lexer.comments, {})};
 }
 
@@ -59,9 +61,10 @@ token :: proc(kind: Kind, lo, hi: int) -> Token { return {kind, u32(lo), u32(hi)
 @(private)
 Lexer :: struct {
 	file:       source.Source_Id,
+	text:       string_view,
 	bytes:      []u8,
 	comments:   [dynamic]source.Span,
-	problems:   [dynamic](span: source.Span, code: string),
+	reports:    source.Diagnostics,
 	// The last string literal ran on into the next line.
 	unclosed:   bool,
 	// The text ended inside a block comment.
@@ -71,7 +74,26 @@ Lexer :: struct {
 impl Lexer {
 	span :: proc(self, lo, hi: int) -> source.Span { return {file = self.file, lo = u32(lo), hi = u32(hi)}; }
 
-	error :: proc(self: inout, code: string, at: int) { self.problems.append({self.span(at, at), code}); }
+	edit :: proc(self, lo, hi: int, text: string) -> source.Edit { return {span = self.span(lo, hi), text = text}; }
+
+	error :: proc(self: inout, code: string, lo, hi: int, message: string) { self.reports.error(self.span(lo, hi), code, message); }
+
+	// Adds to what was just reported what to write instead.
+	note :: proc(self: inout, message: string) { self.reports.note({}, message); }
+
+	correct :: proc(self: inout, lo, hi: int, text: string) { self.reports.correct_to(self.span(lo, hi), text); }
+
+	// Reports over the text from `lo` to `hi`, which becomes one bad token.
+	error_token :: proc(self: inout, code: string, lo, hi: int, message: string) -> Token {
+		self.error(code, lo, hi, message);
+		return token(.Error, lo, hi);
+	}
+
+	// Reports at the opening quote of what never closes before `hi`.
+	unterminated :: proc(self: inout, code: string, lo, hi: int, what: string) -> Token {
+		self.error(code, lo, lo + 1, source.say("unterminated ", what));
+		return token(.Error, lo, hi);
+	}
 
 	// Over the whole text, comments and literals too, so that every line table, which only
 	// `\n` ends, agrees with an editor's. The first is reported, as such a file usually has
@@ -79,7 +101,7 @@ impl Lexer {
 	reject_lone_carriage_return :: proc(self: inout) {
 		foreach (at in 0 ..< self.bytes.len()) {
 			if (self.bytes[at] == '\r' && self.peek(at + 1) != '\n') {
-				self.error("L0115", at);
+				self.error("L0115", at, at + 1, "a carriage return must be followed by a newline");
 				return;
 			}
 		}
@@ -133,12 +155,10 @@ impl Lexer {
 			case '#':
 				end := self.foreign_line(at);
 				if (end == at) { return at; }
-				self.error("L0101", at);
 				at = end;
 			case 0x80 ..= 0xff:
 				end := self.stray_space(at);
 				if (end == at) { return at; }
-				self.error("L0102", at);
 				at = end;
 			case: return at;
 			}
@@ -146,22 +166,29 @@ impl Lexer {
 		return at;
 	}
 
-	// The end of the line that begins at `at` where it is a comment or a preprocessor line of
-	// another language, `# text` or `#include <stdio.h>`, and `at` where it is not.
-	foreign_line :: proc(self, at: int) -> int {
+	// `# text` and `#include <stdio.h>`, lines of other languages that hold no Loke. Each is
+	// reported and skipped whole, so that what it says is not read as tokens. The end of the
+	// line, or `at` where it is none.
+	foreign_line :: proc(self: inout, at: int) -> int {
 		end := at;
 		for (!self.at_literal_end(end)) { end += 1; }
 		word := self.ident_end(at + 1);
-		switch (string_view.from_utf8(self.bytes[at + 1:word]) or_else "") {
+		hint := "";
+		switch (self.text[at + 1:word]) {
 		case "":
 			next := self.peek(word);
-			if (self.at_literal_end(word) || next == ' ' || next == '\t' || next == '!' || next == '#') { return end; }
-			return at;
-		case "include", "define", "if", "ifdef", "ifndef", "else", "elif", "endif", "undef", "pragma":
-			return end;
-		case:
-			return at;
+			if (!self.at_literal_end(word) && next != ' ' && next != '\t' && next != '!' && next != '#') { return at; }
+			hint = "a comment is written `// ...`, or `/* ... */`";
+		case "include": hint = "a package is imported by its path: `import \"core:fmt\";`";
+		case "define":  hint = "a constant is declared `NAME :: value;`, and there are no macros";
+		case "if", "ifdef", "ifndef", "else", "elif", "endif", "undef", "pragma":
+			hint = "there is no preprocessor; `when (condition) { ... }` chooses code as the program is compiled";
+		case: return at;
 		}
+		self.error("L0101", at, word, "invalid character `#`");
+		self.note(hint);
+		if (word == at + 1) { self.correct(at, word, "//"); }
+		return end;
 	}
 
 	// The character at `at`, which starts one, and where it ends. The text is UTF-8.
@@ -174,42 +201,57 @@ impl Lexer {
 		return {value, at + count};
 	}
 
-	// The end of the spaces and invisible marks at `at`, a run of one character, or `at`.
-	stray_space :: proc(self, at: int) -> int {
+	// A space or a mark that no editor shows, pasted in from elsewhere. A run of one is
+	// reported and skipped, as it separates tokens where it stands. Its end, or `at`.
+	stray_space :: proc(self: inout, at: int) -> int {
 		first, after := self.decode_at(at);
 		switch (first) {
 		case 0xa0, 0x1680, 0x2000 ..= 0x200f, 0x2028, 0x2029, 0x202f, 0x205f, 0x2060, 0x3000, 0xfeff:
 		case: return at;
 		}
 		end := after;
-		for (end < self.bytes.len()) {
-			next, following := self.decode_at(end);
-			if (next != first) { break; }
-			end = following;
-		}
+		for (self.matches(end, self.text[at:after])) { end += after - at; }
+		self.error("L0102", at, end, source.say("non-ASCII character U+", hexadecimal(first, 4, upper = true), ", which an editor shows as a space or not at all"));
+		// Those from U+200B to U+200F, U+2060, and U+FEFF have no width.
+		empty := first >= 0x200b && first <= 0x200f || first == 0x2060 || first == 0xfeff;
+		self.reports.correct(
+			"Remove the character" if empty else "Write a space",
+			self.edit(at, end, "" if empty else " "),
+		);
 		return end;
 	}
 
-	// A token that holds a character outside ASCII at `at`: a whole name, text between
-	// typographic quotes, or that character alone.
+	// A token that holds a character outside ASCII at `at`, as only strings, comments, and
+	// character literals may. The rest of the token is what it was meant as: a whole name,
+	// or text between typographic quotes.
 	non_ascii :: proc(self: inout, lo, at: int) -> Token {
-		self.error("L0102", at);
 		first, after := self.decode_at(at);
 		end := after;
+		self.error("L0102", at, after, source.say("non-ASCII character `", self.text[at:after], "` outside a string, comment or character literal"));
 		if (foreign_letter(first)) {
+			self.note("a name holds only the letters `a` to `z` and `A` to `Z`, digits, and `_`");
 			for (end < self.bytes.len()) {
 				next, following := self.decode_at(end);
 				if (!foreign_letter(next) && !(next < 0x80 && is_ident_part(u8(next)))) { break; }
 				end = following;
 			}
 		} else if (first >= 0x201c && first <= 0x201e) {
-			for (close := end; !self.at_literal_end(close);) {
+			self.note("a string literal is written between two `\"`");
+			for (close := after; !self.at_literal_end(close);) {
 				next, following := self.decode_at(close);
-				close = following;
 				if (next == '"' || next == 0x201c || next == 0x201d) {
 					end = following;
+					text := self.text[after:close];
+					if (!strings.contains(text, "\\")) { self.correct(at, end, source.say("\"", text, "\"")); }
 					break;
 				}
+				close = following;
+			}
+		} else {
+			meant := ascii_for(first);
+			if (meant.len() > 0) {
+				self.note(source.say("here it is written `", meant, "`"));
+				self.correct(at, end, meant);
 			}
 		}
 		return token(.Error, lo, end);
@@ -232,7 +274,8 @@ impl Lexer {
 				at += 1;
 			}
 		}
-		self.error("L0103", from);
+		self.error("L0103", from, from + 2, "unterminated block comment");
+		if (strings.contains(self.text[from:], "*/")) { self.note("block comments nest, so each `/*` inside one needs a `*/` of its own"); }
 		self.in_comment = true;
 		return at;
 	}
@@ -253,8 +296,9 @@ impl Lexer {
 		if (ch == '`') { return self.raw_string_literal(lo); }
 		if (ch == '\'') { return self.rune_literal(lo); }
 		if (ch == '#') {
-			self.error("L0101", lo);
-			return token(.Error, lo, self.ident_end(lo + 1));
+			bad := self.error_token("L0101", lo, self.ident_end(lo + 1), "invalid character `#`");
+			self.note("there are no `#` directives: an attribute is written `@(name)` before a declaration, and a built-in is called by its name, as `static_assert(condition)` is");
+			return bad;
 		}
 		// Everything outside strings, comments and rune literals is ASCII.
 		if (ch >= 0x80) { return self.non_ascii(lo, lo); }
@@ -321,8 +365,7 @@ impl Lexer {
 			// With a tail still to come (`0o8`, `0xzz`) `number_end` gives the better
 			// message; L0110 is for a prefix with nothing after it at all.
 			if (digits == 0 && !is_ident_part(self.peek(at))) {
-				self.error("L0110", lo);
-				return token(.Error, lo, at);
+				return self.error_token("L0110", lo, at, source.say("expected digits after `", self.text[lo:lo + 2], "`"));
 			}
 			return self.number_end(lo, at, .Int);
 		}
@@ -340,8 +383,7 @@ impl Lexer {
 			if (self.peek(at + 1) == '+' || self.peek(at + 1) == '-') { offset = 2; }
 			if (!is_digit(self.peek(at + offset))) {
 				// Take a bad exponent as one token, like other malformed numbers.
-				self.error("L0112", lo);
-				return token(.Error, lo, self.ident_end(at + offset));
+				return self.error_token("L0112", lo, self.ident_end(at + offset), "an exponent needs at least one digit");
 			}
 			kind = .Float;
 			at += offset;
@@ -358,12 +400,39 @@ impl Lexer {
 			// `1'000`, digits grouped as another language groups them.
 			end := at;
 			for (self.peek(end) == '\'' && is_digit(self.peek(end + 1))) { end = self.ident_end(end + 1); }
-			self.error("L0113", lo);
-			return token(.Error, lo, end);
+			bad := self.error_token("L0113", lo, end, "unexpected `'` in a number");
+			self.note("its digits are grouped by `_`");
+			self.correct(lo, end, strings.replace(self.text[lo:end], "'", "_"));
+			return bad;
 		}
 		if (!is_ident_part(self.peek(at))) { return token(kind, lo, at); }
-		self.error("L0113", lo);
-		return token(.Error, lo, self.ident_end(at));
+		end := self.ident_end(at);
+		tail := self.text[at:end];
+		bad := self.error_token("L0113", lo, end, source.say("unexpected `", tail, "` in a number"));
+		digits := at;
+		for (self.bytes[digits - 1] == '_') { digits -= 1; }
+		number := self.text[lo:digits];
+		lower := strings.to_lower(tail);
+		second := self.bytes[lo + 1] if number.len() > 1 else u8(0);
+		prefixed := self.bytes[lo] == '0' && number.len() > 1 && !is_digit(second) && second != '.';
+		if (number == "0" && (lower.bytes()[0] == 'x' || lower.bytes()[0] == 'b' || lower.bytes()[0] == 'o')) {
+			self.note("the prefix of a base is in lower case: `0x`, `0o`, and `0b`");
+			if (tail.len() > 1) { self.correct(at, at + 1, lower[:1].copy()); }
+		} else if (prefixed && is_digit(self.bytes[at])) {
+			self.note("a binary digit is `0` or `1`" if second == 'b' else "an octal digit is `0` to `7`");
+		} else if (is_predeclared_type_name(tail)) {
+			written := source.say(tail, "(", number, ")");
+			self.note(source.say("a literal has no suffix; its type is written `", written, "`"));
+			self.correct(lo, end, written);
+		} else if (!prefixed) {
+			switch (lower) {
+			case "f", "d", "u", "l", "ul", "ll", "ull", "lu", "n":
+				written := "f32" if kind == .Float || lower == "f" else "u64";
+				self.note(source.say("a literal has no suffix: it takes its type from its use, or from a conversion such as `", written, "(", number, ")`"));
+			case:
+			}
+		}
+		return bad;
 	}
 
 	escape :: proc(self: inout, lo: int) -> (end: int, valid: bool) {
@@ -372,7 +441,7 @@ impl Lexer {
 		// is what lets the caller end the literal here instead of scanning into the
 		// next line looking for a closing quote.
 		if (self.at_literal_end(at)) {
-			self.error("L0105", lo);
+			self.error("L0105", lo, at, "incomplete escape sequence");
 			return {at, false};
 		}
 		ch := self.bytes[at];
@@ -385,7 +454,8 @@ impl Lexer {
 			value: u32 = 0;
 			for (i := 0; i < count; i += 1) {
 				if (!is_hex(self.peek(at))) {
-					self.error("L0105", lo);
+					self.error("L0105", lo, at, source.say("`", self.text[lo:lo + 2], "` needs ", count, " hexadecimal digits"));
+					if (i == 0) { if (self.peek(at) == '{') { self.braced_escape(lo, at); } else { self.note_backslash(); } }
 					return {at, false};
 				}
 				value = value * 16 + hex_value(self.bytes[at]);
@@ -394,25 +464,62 @@ impl Lexer {
 			// `\x` is a raw byte; `\u` and `\U` name a character, and the surrogate
 			// range has no character in it.
 			if (ch != 'x' && (value > 0x10ffff || (value >= 0xd800 && value <= 0xdfff))) {
-				self.error("L0114", lo);
+				self.error("L0114", lo, at, source.say("`", self.text[lo:at], "` is not a Unicode character"));
 				return {at, false};
 			}
 			return {at, true};
+		case '0' ..= '9':
+			// C's octal byte escape; Loke has none (comments.md "No octal escapes").
+			value: u32 = 0;
+			end := lo + 1;
+			for (end < lo + 4 && self.peek(end) >= '0' && self.peek(end) <= '7') {
+				value = value * 8 + hex_value(self.bytes[end]);
+				end += 1;
+			}
+			if (end == lo + 1 || value > 0xff) {
+				self.error("L0105", lo, at, "there are no octal escapes; write a byte as `\\xNN` or a character as `\\uNNNN`");
+				return {at, false};
+			}
+			byte := source.say("\\x", hexadecimal(value, 2));
+			self.error("L0105", lo, at, source.say(
+				"there are no octal escapes; write the byte as `", byte, "` or the character as `\\u", hexadecimal(value, 4), "`",
+			));
+			self.correct(lo, end, byte);
+			return {at, false};
 		case:
-			// A digit would be C's octal byte escape, which Loke does not have.
-			self.error("L0105", lo);
+			// The character may be longer than a byte, and the message shows all of it.
+			_, end := self.decode_at(lo + 1);
+			self.error("L0105", lo, at, source.say("unknown escape sequence `", self.text[lo:end], "`"));
+			self.note_backslash();
 			return {at, false};
 		}
+	}
+
+	note_backslash :: proc(self: inout) { self.note("a backslash itself is written `\\\\`, and in a string between backticks as it is"); }
+
+	// Corrects `\u{1f600}`, whose `{` stands at `open`.
+	braced_escape :: proc(self: inout, lo, open: int) {
+		close := open + 1;
+		for (close < open + 9 && is_hex(self.peek(close))) { close += 1; }
+		if (close == open + 1 || self.peek(close) != '}') { return; }
+		digits := self.text[open + 1:close];
+		width := 8 if digits.len() > 4 else 4;
+		written := source.say("\\U" if width == 8 else "\\u", strings.repeat("0", width - digits.len()), digits);
+		self.note(source.say("the digits take no braces: `", written, "`"));
+		self.correct(lo, close + 1, written);
 	}
 
 	string_literal :: proc(self: inout, lo: int) -> Token {
 		if (self.matches(lo, `"""`)) {
 			// `"""text"""`, which is no literal: two strings never stand side by side.
 			for (end := lo + 3; end + 3 <= self.bytes.len(); end += 1) {
-				if (self.matches(end, `"""`)) {
-					self.error("L0104", lo);
-					return token(.Error, lo, end + 3);
+				if (!self.matches(end, `"""`)) { continue; }
+				self.error("L0104", lo, lo + 3, "no string literal begins with `\"\"\"`; one that spans lines is written between backticks");
+				text := self.text[lo + 3:end];
+				if (!strings.contains(text, "`") && !strings.contains(text, "\\")) {
+					self.reports.correct("Write it between backticks", self.edit(lo, lo + 3, "`"), self.edit(end, end + 3, "`"));
 				}
+				return token(.Error, lo, end + 3);
 			}
 		}
 		at := lo + 1;
@@ -423,11 +530,11 @@ impl Lexer {
 			if (self.at_literal_end(at)) {
 				end := self.given_back(lo, at);
 				// The quote that closes a string begun on an earlier line opens none.
-				if (!after_unclosed) {
-					self.unclosed = end == at;
-					self.error("L0104", lo);
-				}
-				return token(.Error, lo, end);
+				if (after_unclosed) { return token(.Error, lo, end); }
+				self.unclosed = end == at;
+				bad := self.unterminated("L0104", lo, end, "string literal");
+				self.note("a string literal ends on the line it begins on; one between backticks may span lines");
+				return bad;
 			}
 			if (self.bytes[at] == '"') { return token(Kind.String if valid else .Error, lo, at + 1); }
 			if (self.bytes[at] == '\\') {
@@ -465,8 +572,7 @@ impl Lexer {
 		at := lo + 1;
 		for (at < self.bytes.len() && self.bytes[at] != '`') { at += 1; }
 		if (at >= self.bytes.len()) {
-			self.error("L0111", lo);
-			return token(.Error, lo, at);
+			return self.unterminated("L0111", lo, at, "raw string literal");
 		}
 		return token(.Raw_String, lo, at + 1);
 	}
@@ -474,13 +580,11 @@ impl Lexer {
 	rune_literal :: proc(self: inout, lo: int) -> Token {
 		at := lo + 1;
 		if (self.at_literal_end(at)) {
-			self.error("L0106", lo);
-			return token(.Error, lo, at);
+			return self.unterminated("L0106", lo, at, "character literal");
 		}
 		// Consume a closed but empty literal without scanning past it.
 		if (self.bytes[at] == '\'') {
-			self.error("L0107", lo);
-			return token(.Error, lo, at + 1);
+			return self.error_token("L0107", lo, at + 1, "a character literal holds exactly one character; an empty string is written `\"\"`");
 		}
 
 		valid := true;
@@ -505,9 +609,13 @@ impl Lexer {
 			}
 			if (self.peek(at) == '\'') {
 				at += 1;
-				if (valid) { self.error("L0107", lo); }
+				if (valid) {
+					self.error("L0107", lo, at, "a character literal holds exactly one character; text is written in double quotes");
+					text := self.text[lo + 1:at - 1];
+					if (!strings.contains(text, "\"") && !strings.contains(text, "\\")) { self.correct(lo, at, source.say("\"", text, "\"")); }
+				}
 			} else if (valid) {
-				self.error("L0106", lo);
+				return self.unterminated("L0106", lo, at, "character literal");
 			}
 			return token(.Error, lo, at);
 		}
@@ -518,8 +626,7 @@ impl Lexer {
 		foreach (op in OPERATORS) {
 			if (self.matches(lo, op.text)) { return token(op.kind, lo, lo + op.text.len()); }
 		}
-		self.error("L0101", lo);
-		return token(.Error, lo, lo + 1);
+		return self.error_token("L0101", lo, lo + 1, source.say("invalid character `", self.text[lo:lo + 1], "`"));
 	}
 }
 
@@ -551,6 +658,38 @@ is_ident_part :: proc(ch: u8) -> bool { return is_ident_start(ch) || is_digit(ch
 @(private)
 foreign_letter :: proc(found: u32) -> bool {
 	return (found >= 0xc0 && found < 0x2000 && found != 0xd7 && found != 0xf7) || (found >= 0x3040 && found < 0xfe00);
+}
+
+// The operator or the mark that `found` looks like or stands for, or nothing.
+@(private)
+ascii_for :: proc(found: u32) -> string {
+	switch (found) {
+	case 0x2018, 0x2019, 0xb4:                   return "'";
+	case 0x2013, 0x2014, 0x2212, 0x2010, 0x2011: return "-";
+	case 0xd7, 0x2217, 0xb7:                     return "*";
+	case 0xf7:                                   return "/";
+	case 0x2264:                                 return "<=";
+	case 0x2265:                                 return ">=";
+	case 0x2260:                                 return "!=";
+	case 0x2192:                                 return "->";
+	case 0x2227:                                 return "&&";
+	case 0x2228:                                 return "||";
+	case 0xac:                                   return "!";
+	case 0x2208:                                 return "in";
+	// The full-width forms are the ASCII ones, in the same order.
+	case 0xff01 ..= 0xff5e:                      return source.say(rune(found - 0xfee0));
+	case:                                        return "";
+	}
+}
+
+// `value` in at least `digits` hexadecimal digits.
+@(private)
+hexadecimal :: proc(value: u32, digits: int, upper := false) -> string {
+	out: strings.String_Builder = {};
+	shown := digits;
+	for (shown < 8 && value >> u32(shown * 4) > 0) { shown += 1; }
+	write_digits(inout out, value, shown);
+	return strings.to_upper(out.view()) if upper else out.finish();
 }
 
 // First match wins, so longer operators must precede their prefixes. `:` stays

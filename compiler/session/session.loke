@@ -42,6 +42,10 @@ impl Session {
 			}
 			reason := "" if (fs.exists(path) or_else false) else ": it does not exist";
 			self.reports.error({}, "L0001", source.say("cannot read file `", path, "`", reason));
+			extended := source.say(path, ".loke");
+			if (case .ok(named) = fs.metadata(extended)) {
+				if (named.kind == .File) { self.reports.note({}, source.say("did you mean `", extended, "`?")); }
+			}
 			return .none;
 		}
 		if (bytes.len() >= 3 && bytes[0] == 0xef && bytes[1] == 0xbb && bytes[2] == 0xbf) {
@@ -51,7 +55,9 @@ impl Session {
 		switch (string.from_utf8(bytes[:])) {
 		case .some(text): return .some(self.sources.add(path.copy(), move(text)));
 		case .none:
-			self.reports.not_ported({}, "a source that is not UTF-8");
+			at := u32(string_view.from_utf8_prefix(bytes[:]).len());
+			file := self.sources.add_bytes(path.copy(), move(bytes));
+			self.reports.error({file = file, lo = at, hi = at + 1}, "L0003", "source is not valid UTF-8");
 			return .none;
 		}
 	}
@@ -65,7 +71,7 @@ impl Session {
 	/// Parses `file` and adds its tree, whose index it answers.
 	parse :: proc(self: inout, file: source.Source_Id) -> int {
 		tokens := self.tokens(file);
-		self.trees.append(syntax.parse(file, self.sources.get(file).text, tokens, inout self.reports));
+		self.trees.append(syntax.parse(file, self.sources.get(file).text, inout tokens, inout self.reports));
 		return self.trees.len() - 1;
 	}
 

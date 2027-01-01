@@ -115,7 +115,9 @@ impl Dump {
 	statement :: proc(self: inout, id: Stmt_Id, depth: int) {
 		attributes := self.tree.stmt_attributes[int(id)];
 		switch (self.tree.stmt(id)) {
-		case .missing: self.line(depth, "(error)\n");
+		case .missing: self.line(depth, "(no-block)\n");
+		case .error: self.line(depth, "(error-stmt)\n");
+		case .error_item: self.line(depth, "(error-item)\n");
 		case .declaration(declaration): self.declaration(declaration, attributes, depth);
 		case .import(alias, path):
 			self.line(depth, "(import");
@@ -320,7 +322,8 @@ impl Dump {
 		foreach (value in self.tree.expr_list(values)) { self.child(value, depth); }
 	}
 
-	optional_child :: proc(self: inout, value: Expr_Id, depth: int, absent: string_view = " _") {
+	// A child that is left out with nothing in its place.
+	optional_child :: proc(self: inout, value: Expr_Id, depth: int, absent: string_view = "") {
 		if (value == Expr_Id(0)) { self.put(absent); } else { self.child(value, depth); }
 	}
 
@@ -332,7 +335,8 @@ impl Dump {
 
 	expression :: proc(self: inout, id: Expr_Id, depth: int) {
 		switch (self.tree.expr(id)) {
-		case .missing: self.put("(error)");
+		case .missing: self.put("_");
+		case .error: self.put("(error-expr)");
 		case .literal(kind):
 			self.put("(", literal_tag(kind));
 			self.quoted(self.tree.expr_span(id));
@@ -343,7 +347,7 @@ impl Dump {
 			self.put(")");
 		case .selector(operand, member):
 			self.put("(selector");
-			self.optional_child(operand, depth);
+			self.child(operand, depth);
 			self.quoted(member);
 			self.put(")");
 		case .index(operand, indices):
@@ -354,8 +358,8 @@ impl Dump {
 		case .slice(mutable, operand, low, high):
 			self.put("(slice-of mut" if mutable else "(slice-of");
 			self.child(operand, depth);
-			self.optional_child(low, depth);
-			self.optional_child(high, depth);
+			self.child(low, depth);
+			self.child(high, depth);
 			self.put(")");
 		case .call(callee, arguments):
 			self.put("(call");
@@ -368,7 +372,7 @@ impl Dump {
 		case .or_return(operand, _, failure):
 			self.put("(postfix Or_Return");
 			self.child(operand, depth);
-			self.optional_child(failure, depth, absent = "");
+			self.optional_child(failure, depth);
 			self.put(")");
 		case .unary(op, mutable, operand):
 			self.put("(unary ");
@@ -400,7 +404,7 @@ impl Dump {
 			self.finish(depth, operand);
 		case .composite(written, elements):
 			self.put("(composite");
-			self.optional_child(written, depth);
+			self.child(written, depth);
 			foreach (element in part(self.tree.elements[:], elements)) {
 				if (element.key == Expr_Id(0)) {
 					self.child(element.value, depth);
@@ -419,7 +423,8 @@ impl Dump {
 			self.put("(operator \"", symbol.text(), "\"");
 			self.finish(depth, implementation);
 		case .hook(role, implementation):
-			self.put("(hook ", self.text_of(role));
+			name := self.text_of(role);
+			if (is_hook_role(name)) { self.put("(hook ", name); } else { self.put("(operator ", quoted(name)); }
 			self.finish(depth, implementation);
 
 		case .pointer(mutable, target):
@@ -473,7 +478,7 @@ impl Dump {
 			self.put(")");
 		case .enum(backing, members):
 			self.put("(enum");
-			self.optional_child(backing, depth, absent = "");
+			self.optional_child(backing, depth);
 			self.variants("member", members, depth);
 			self.put(")");
 		case .interface(definition):
@@ -532,7 +537,7 @@ impl Dump {
 				self.put(",\"" if i > 0 else "\"", "$" if name.inferred else "", self.text_of(name.span), "\"");
 			}
 			self.put("]");
-			self.optional_child(parameter.type, depth);
+			self.child(parameter.type, depth);
 			if (parameter.default != Expr_Id(0)) {
 				self.put(" (default");
 				self.finish(depth, parameter.default);
@@ -581,7 +586,7 @@ impl Dump {
 		foreach (variant in part(self.tree.variants[:], variants)) {
 			self.put(" (", tag);
 			self.quoted(variant.name);
-			self.optional_child(variant.value, depth, absent = "");
+			self.optional_child(variant.value, depth);
 			self.put(")");
 		}
 	}
@@ -678,8 +683,14 @@ write_escaped :: proc(out: inout strings.String_Builder, text: string_view) {
 @(private)
 write_escape :: proc(out: inout strings.String_Builder, prefix: string_view, value: rune, digits: int) {
 	out.append(prefix);
+	write_digits(inout out, u32(value), digits);
+}
+
+// The last `digits` hexadecimal digits of `value`.
+@(private)
+write_digits :: proc(out: inout strings.String_Builder, value: u32, digits: int) {
 	for (at := digits - 1; at >= 0; at -= 1) {
-		digit := u32(value) >> u32(at * 4) & 15;
+		digit := value >> u32(at * 4) & 15;
 		out.append("0123456789abcdef"[int(digit):int(digit) + 1]);
 	}
 }

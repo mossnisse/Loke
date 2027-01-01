@@ -9,7 +9,7 @@ import "core:strings";
 parse_text :: proc(sources: inout source.Sources, reports: inout source.Diagnostics, text: string) -> Tree {
 	file := sources.add("a.loke", text.clone());
 	tokens, _ := lex(file, sources.get(file).text, inout reports);
-	return parse(file, sources.get(file).text, tokens, inout reports);
+	return parse(file, sources.get(file).text, inout tokens, inout reports);
 }
 
 @(test)

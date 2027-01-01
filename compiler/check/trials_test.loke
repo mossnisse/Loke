@@ -24,7 +24,7 @@ fixture :: proc(text: string = PROGRAM) -> Fixture {
 	reports := source.Diagnostics{};
 	file := made.sources.add("a.loke", text.clone());
 	tokens, _ := syntax.lex(file, made.sources.get(file).text, inout reports);
-	made.trees.append(syntax.parse(file, made.sources.get(file).text, tokens, inout reports));
+	made.trees.append(syntax.parse(file, made.sources.get(file).text, inout tokens, inout reports));
 	assert(!reports.failed() && reports.missing == .none);
 	name := made.program.names.intern("main");
 	_ = made.program.add_package({name = name, files = {{source = file, tree = 0}}});
