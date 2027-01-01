@@ -60,6 +60,8 @@ Nominal :: struct {
 	settled:   bool,
 	/// A member was refused, so those that are there are not all.
 	rejected:  bool,
+	/// It holds itself, which was said. It has room for nothing, and its members are of use only by name.
+	endless:   bool,
 	/// What this compiler lacks for its members, which are then not settled, or zero, and what for how
 	/// a value of it is copied, dropped, and moved, which the members alone do not say.
 	unported:  Name_Id,
@@ -93,8 +95,8 @@ Traits :: struct {
 }
 
 /// `contract` is the procedure whose result the type says more of (design.md "Procedure result
-/// contracts"), and `convention` the one that is written, or zero.
-Signature :: struct { parameters: Range, result: Type_Id, inout: bool, contract: Symbol_Id, convention: Name_Id, c_variadic: bool }
+/// contracts"), and `convention` the one that is written, or zero. A result that was `refused` is none.
+Signature :: struct { parameters: Range, result: Type_Id, inout, refused: bool, contract: Symbol_Id, convention: Name_Id, c_variadic: bool }
 
 /// How long what a parameter borrows may be kept (design.md "`@(escape=<level>)`"), as long as
 /// the result where nothing is written.
@@ -223,6 +225,8 @@ impl Program {
 		kept := signature;
 		kept.parameters = listed(inout self.parameter_types, parameters);
 		made := self.add_type(.procedure(kept));
+		self.has_broken = self.has_broken || signature.refused;
+		foreach (parameter in parameters) { self.has_broken = self.has_broken || parameter.type == Type_Id(0); }
 		self.signatures[key] = made;
 		return made;
 	}
@@ -303,6 +307,18 @@ impl Program {
 		known := self.nominal(id) or_else return;
 		known.members = listed(inout self.symbol_lists, members);
 		known.element = element;
+		self.replace(id, known);
+	}
+
+	/// Whether the type `id` holds itself by value.
+	is_endless :: proc(self: ^, id: Type_Id) -> bool { return (self.nominal(id) or_else {}).endless; }
+
+	/// Completes the type `id`, which holds itself, as one of no size that lacks nothing. That it does was said.
+	complete_endless :: proc(self: inout, id: Type_Id) {
+		known := self.nominal(id) or_else return;
+		known.endless, known.settled, known.zeroed, known.keyed, known.comparable = true, true, true, true, true;
+		known.layout = Layout{size = 0, align = 1};
+		foreach (held in self.parts(id)) { known.managed = known.managed || self.is_managed(held); }
 		self.replace(id, known);
 	}
 
@@ -392,6 +408,22 @@ impl Program {
 		if (case .some(known) = self.nominal(id)) { return !known.settled || slice.contains(self.waiting[:], id); }
 		held, other := self.held_by(id);
 		return held != Type_Id(0) && (self.waits(held) || self.waits(other));
+	}
+
+	/// The type whose members are being settled that `id` is, or holds or owns a value of, or none.
+	unsettled_part :: proc(self: ^, id: Type_Id) -> Option(Type_Id) {
+		held := [dynamic]Type_Id{id};
+		for (at := 0; at < held.len(); at += 1) {
+			if (case .some(known) = self.nominal(held[at])) {
+				// What is made where it is named is settled with what declares it.
+				if (!known.settled && known.symbol != Symbol_Id(0) && known.template == Symbol_Id(0)) { return .some(held[at]); }
+			}
+			one, other := self.held_by(held[at]);
+			parts := self.parts(held[at]);
+			parts.append(one, other);
+			foreach (part in parts) { if (!slice.contains(held[:], part)) { held.append(part); } }
+		}
+		return .none;
 	}
 
 	// The types of what a value of a type that is none of a declaration holds or owns, or zero.
@@ -718,6 +750,7 @@ impl Program {
 	/// (design.md "`@(require_results)`").
 	must_be_used :: proc(self: ^, id: Type_Id) -> bool {
 		if ((self.nominal(id) or_else {}).traits.required) { return true; }
+		if (self.is_endless(id)) { return false; }
 		if (case .array(of, _) = self.type(id)) { return self.must_be_used(of); }
 		foreach (held in self.parts(id)) { if (self.must_be_used(held)) { return true; } }
 		return false;
@@ -757,7 +790,7 @@ impl Program {
 		case .struct(known):   return known.layout;
 		case .union(known):    return known.layout;
 		case .enum(known):     return self.layout(known.element);
-		case .distinct(known): return self.layout(known.element);
+		case .distinct(known): return known.layout if known.endless else self.layout(known.element);
 		case .interface:       return {0, 1};
 		}
 	}
@@ -957,7 +990,7 @@ is_positional :: proc(name: string_view) -> bool { return name.len() > 0 && name
 @(private)
 signature_key :: proc(parameters: []Parameter_Type, signature: ^Signature) -> string {
 	key: strings.String_Builder = {};
-	key.append(source.say(u32(signature.result), " ", u32(signature.contract), " ", u32(signature.convention), signature.inout, signature.c_variadic));
+	key.append(source.say(u32(signature.result), " ", u32(signature.contract), " ", u32(signature.convention), signature.inout, signature.refused, signature.c_variadic));
 	foreach (parameter in parameters) {
 		key.append(source.say(" ", u32(parameter.type), parameter.mode));
 		if (parameter.escape != .Result || parameter.resets || parameter.crossing != .None || parameter.by_ptr) {

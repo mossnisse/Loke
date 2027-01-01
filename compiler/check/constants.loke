@@ -234,6 +234,7 @@ impl Checker {
 	parts_of :: proc(self: ^, id: program.Type_Id, limit: u64) -> u64 {
 		own := self.program.underlying(id);
 		if (limit == 0) { return 1; }
+		if (self.program.is_endless(id)) { return limit + 1; }
 		switch (self.program.type(own)) {
 		case .array(of, count): return self.repeated_parts(of, count, limit);
 		case .simd(of, count):  return self.repeated_parts(of, u64(count), limit);

@@ -1,0 +1,40 @@
+L0306
+@5:18
+unknown type `nope`
+L0364
+@8:1
+the layout of `Own` is written in terms of its own layout
+L0317
+@11:26
+`+` does not apply to `untyped bool`
+L0317
+@12:22
+`+` does not apply to `untyped bool`
+L0352
+@13:22
+1 is not a value of `P`
+L0352
+@14:22
+1 is not a value of `U`
+`U` holds it as `.b(value)`
+L0310
+@16:26
+a `string` constant is not a value of `int`
+L0317
+@17:25
+`+` does not apply to `untyped bool`
+L0352
+@18:31
+1 is not a value of `[dynamic]P`
+L0310
+@19:26
+a `string` constant is not a value of `int`
+L0310
+@21:10
+a `string` constant is not a value of `[0]int`
+L0315
+@23:9
+unknown name `nope`
+L0317
+@25:36
+`+` does not apply to `untyped bool`

@@ -1,0 +1,36 @@
+L0308
+@7:1
+a destructuring declaration takes each binding's type from its field; write `a, b := record`
+L0308
+@8:1
+2 names but 1 initialiser
+L0308
+@9:21
+`Pair` has 2 fields, so it fills 2 bindings, not 3
+L0304
+@10:8
+`twice` is already declared in this scope
+`twice` is declared here
+a new value is given by `twice = value;`
+L0363
+@11:14
+`Pair` has no field `third`
+it has `first`, `second`
+L0310
+@15:14
+cannot initialise `string` with `int`
+`core:fmt` writes a value as text: `fmt.to_string(allocator, value)`
+L0310
+@16:11
+cannot initialise `int` with `string`
+`core:strconv` reads a number from text, as in `strconv.parse_int(text)`
+L0310
+@19:6
+cannot assign `string` to `int`
+`core:strconv` reads a number from text, as in `strconv.parse_int(text)`
+L0308
+@20:2
+2 names but 1 initialiser
+L0308
+@21:2
+a destructuring declaration takes each binding's type from its field; write `a, b := record`

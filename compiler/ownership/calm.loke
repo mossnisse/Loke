@@ -12,7 +12,9 @@ import "../syntax";
 /// since each of those is asked where it runs.
 statement_is_calm :: proc(known: ^program.Program, body: ^program.Body, id: program.Statement_Id) -> bool {
 	switch (body.statements[int(id)]) {
-	case .missing, .block, .defer, .break, .continue, .define: return true;
+	case .missing, .block, .defer, .break, .continue: return true;
+	// `lokec` asks nothing of a variable that lasts.
+	case .define(_, _, lasts): return !lasts;
 	case .declare(symbols, values):
 		locals := syntax.part(body.locals[:], symbols);
 		foreach (value, at in body.nodes_in(values).indexed()) {
@@ -151,6 +153,6 @@ may_panic_itself :: proc(known: ^program.Program, body: ^program.Body, id: progr
 		if (!known.is_managed(own)) { return false; }
 		foreach (element in syntax.part(body.elements[:], elements)) { if (element.count > 1) { return true; } }
 		return false;
-	case .entry, .element, .slice, .entries, .conversion, .call, .invoke, .slot, .builtin, .of_each, .text, .unbox, .from_int, .as, .convert, .weaken, .copy, .borrow: return true;
+	case .entry, .element, .slice, .entries, .conversion, .call, .invoke, .slot, .builtin, .of_each, .text, .unbox, .from_int, .as, .convert, .lent, .weaken, .copy, .borrow: return true;
 	}
 }

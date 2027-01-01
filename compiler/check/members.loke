@@ -135,26 +135,24 @@ impl Checker {
 		name := self.name(member);
 		found := self.member_of(owner, name);
 		if (found == program.Symbol_Id(0)) {
-			// What the compiler makes for a container is no value.
-			if (self.supplied_as(owner, self.text(member)) == .none) {
-				if (case .some(provided) = self.program.provided_as(owner, name)) { return provided; }
-			}
+			supplied := self.supplied_value(span, owner, name) or_return;
+			if (supplied != program.Symbol_Id(0)) { return supplied; }
 			return .err(self.missing_associated(span, owner, member));
 		}
 		if (self.program.symbol(found).package != self.here.package && self.program.given.find({owner, self.here.package, name}) != .none) { return .err(self.lacks(member, "a member that two packages give")); }
 		return found;
 	}
 
-	// Every procedure that a type has as `name` where the package here looks, those of a group one by
-	// one, of which a value is called on only what are `methods`. A member that is no procedure is there
-	// alone.
-	members_called :: proc(self: inout, owner: program.Type_Id, name: program.Name_Id, methods: bool) -> Checked(syntax.Range) {
+	// Every procedure that a type has as `name`, which is asked for at `span`, where the package here looks,
+	// those of a group one by one, of which a value is called on only what are `methods`. A member that is no
+	// procedure is there alone.
+	members_called :: proc(self: inout, span: source.Span, owner: program.Type_Id, name: program.Name_Id, methods: bool) -> Checked(syntax.Range) {
 		found: [dynamic]program.Symbol_Id = {};
-		supplied := self.supplied_member(owner, name, {}) or_return;
+		supplied := self.supplied_member(owner, name, span) or_return;
 		if (supplied != program.Symbol_Id(0)) { found.append(supplied); }
 		foreach (home in [2]program.Package_Id{program.Package_Id(0), self.here.package}) {
 			member := self.member_at(owner, home, name) or_else continue;
-			if (case .group(members) = (self.known(member, self.program.symbol(member).span) or_return)) {
+			if (case .group(members) = (self.known(member, span) or_return)) {
 				foreach (one in syntax.part(self.program.symbol_lists[:], members)) { found.append(one); }
 			} else { found.append(member); }
 		}

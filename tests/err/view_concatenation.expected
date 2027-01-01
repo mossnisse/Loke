@@ -1,0 +1,33 @@
+L0417
+@7:6
+`+` produces `string`, which a compound assignment cannot borrow as `string_view`
+only a whole local variable keeps the result it views alive
+L0417
+@8:4
+`+` produces `string`, which a compound assignment cannot borrow as `string_view`
+only a whole local variable keeps the result it views alive
+L0417
+@10:4
+`+` produces `string`, which a compound assignment cannot borrow as `string_view`
+only a whole local variable keeps the result it views alive
+L0358
+@11:2
+a value parameter is immutable and cannot be an assignment destination
+copy it into a variable to change the copy, or declare it `inout` to change the caller's
+L0417
+@12:4
+`+` produces `string`, which a compound assignment cannot borrow as `string_view`
+only a whole local variable keeps the result it views alive
+L0417
+@14:7
+`+` produces `string`, which a compound assignment cannot borrow as `string_view`
+only a whole local variable keeps the result it views alive
+L0318
+@18:4
+`+` does not apply to `string_view` and `untyped rune`
+L0318
+@19:4
+`+` does not apply to `string_view` and `untyped int`
+L0318
+@20:4
+`-` does not apply to `string_view`

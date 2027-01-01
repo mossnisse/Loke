@@ -147,6 +147,8 @@ Location :: struct {
 	broken:  bool,
 	/// What is checked is the header of a loop, which no branch in it leaves.
 	in_header: bool,
+	/// What is checked is the default of a parameter.
+	in_default: bool,
 	/// The instance of a generic procedure whose body it is, if it is one.
 	within:  program.Symbol_Id,
 	/// A type that is written there is being read.
@@ -199,12 +201,18 @@ Checker :: struct {
 	branched: map[source.Span]bool,
 	/// The types that hold one that is being settled.
 	incomplete: [dynamic]program.Type_Id,
+	/// Whether a type holds itself, and whether `lokec` has measured those of the package by now.
+	has_endless, has_sizes: bool,
 	/// How many types are being settled, each asked for by the one before.
 	forming:  int,
+	/// Those whose own size their definition asks for, which was refused.
+	unsized:  [dynamic]program.Type_Id,
 	/// Those being settled now, from the outermost, or whose signature is tried.
 	settling: [dynamic]program.Symbol_Id,
-	/// The procedures of which a default is being settled whose type is written.
+	/// The parameters whose defaults are being checked, each asked for by the one before, and those whose
+	/// defaults that of a parameter evaluates.
 	defaulting: [dynamic]program.Symbol_Id,
+	reaching: map[program.Symbol_Id][dynamic]program.Symbol_Id,
 	/// Of each procedure whose body was asked for, and of what else has one.
 	bodies:   map[program.Symbol_Id]Body_State,
 	/// How many instances were made.
@@ -285,7 +293,7 @@ impl Checker {
 
 	// An error in an instance has notes on what asks for that, which are not ported.
 	only_plain_errors :: proc(self: inout, unit: Unit) {
-		if (self.reports.entries.len() > unit.reported) { _ = self.lacks({}, INSTANCE_ERROR); }
+		if (self.has_reported(unit.reported)) { _ = self.lacks({}, INSTANCE_ERROR); }
 	}
 
 	// Goes to where the declaration `id` is written, until `move_back`.
@@ -317,9 +325,11 @@ impl Checker {
 		self.check_attributes(id);
 		self.check_foreign(id);
 		declared := self.program.package(id).declared.clone();
+		self.has_sizes = false;
 		// Types and signatures come before values, so that a cycle through both is found in the latter. Those
 		// that other packages asked for are settled.
 		foreach (symbol in declared) { if (self.defines(symbol)) { _ = self.known(symbol, self.program.symbol(symbol).span); } }
+		self.has_sizes = true;
 		foreach (symbol in declared) {
 			if (symbol == program.Symbol_Id(0)) { continue; }
 			_ = self.known(symbol, self.program.symbol(symbol).span);

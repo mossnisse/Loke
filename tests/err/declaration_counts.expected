@@ -1,0 +1,50 @@
+L0308
+@3:1
+1 name but 3 initialisers
+L0315
+@3:12
+unknown name `nope`
+L0308
+@4:1
+1 name but 2 initialisers
+L0308
+@5:1
+2 names but 3 initialisers
+L0315
+@5:15
+unknown name `other`
+L0308
+@6:1
+3 names but 2 initialisers
+L0220
+@7:6
+expected an expression
+L0209
+@8:11
+expected `;` after the declaration
+L0424
+@10:1
+`^int` has no zero value, so it cannot be produced by a declaration with static duration
+a `^int` always leads to a value; one that may be absent is an `Option(^int)`, whose zero value is `.none`
+L0308
+@12:2
+1 name but 3 initialisers
+L0315
+@12:13
+unknown name `nope`
+L0308
+@13:2
+1 name but 2 initialisers
+L0308
+@14:2
+2 names but 3 initialisers
+L0315
+@14:16
+unknown name `other`
+L0308
+@15:2
+3 names but 2 initialisers
+L0310
+@20:14
+cannot initialise `string` with `int`
+`core:fmt` writes a value as text: `fmt.to_string(allocator, value)`

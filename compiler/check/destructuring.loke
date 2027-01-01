@@ -10,16 +10,38 @@ import "../syntax";
 impl Checker {
 	// The declaration of `symbols` by one value, whose fields they are.
 	taken_apart :: proc(self: inout, span: source.Span, declaration: syntax.Declaration, wanted: program.Type_Id, symbols: []program.Symbol_Id) -> Checked(program.Statement) {
-		if (declaration.constant || declaration.storage != .Automatic) { return .err(self.lacks(span, "a constant or a lasting variable that takes a record apart")); }
+		if (declaration.constant) { return .err(self.lacks(span, "a constant that takes a record apart")); }
+		what := "";
+		switch (declaration.storage) {
+		case .Automatic:
+		case .Static:       what = "a `static` initializer";
+		case .Thread_Local: what = "a `thread_local` initializer";
+		}
+		value := self.parts_bound(span, &declaration, wanted != program.Type_Id(0), symbols, what) or_return;
+		if (what != "") { return .ok(self.defined(symbols, []program.Node_Id{value}, true)); }
+		locals := program.listed(inout self.here.body.locals, symbols);
+		return .ok(.declare_parts({locals, value}));
+	}
+
+	// The record that the variables `symbols` take apart, each of which is then one of its fields. It is
+	// computed where `what` says that it has to be constant.
+	@(private)
+	parts_bound :: proc(
+		self: inout, span: source.Span, declaration: ^syntax.Declaration, typed: bool, symbols: []program.Symbol_Id, what: string,
+	) -> Checked(program.Node_Id) {
 		written := self.tree().expr_list(declaration.values)[0];
 		if (written == syntax.Expr_Id(0)) { return .err(self.lacks(span, "several names of what is left unset")); }
 		value := self.expression(written) or_return;
 		if (!self.program.is_record(self.here.body.node(value).type)) {
-			_ = self.refuse(span, "L0308", source.say(source.counted(u64(symbols.len()), "name"), " but 1 initialiser"));
+			self.refuse_count(span, declaration);
 			return .err(self.note_replacement(value));
 		}
-		if (wanted != program.Type_Id(0)) {
-			return .err(self.refuse(span, "L0308", "a destructuring declaration takes each binding's type from its field; write `a, b := record`"));
+		if (typed) {
+			return .err(self.refuse_written_parts(span));
+		}
+		if (what != "" && self.here.body.node(value).value == program.Value_Id(0)) {
+			computed := self.computed(value, what) or_return;
+			self.here.body.nodes[int(value)].value = computed;
 		}
 		fields := self.fields_taken(value, symbols.len(), "L0308", "bound by a destructuring declaration") or_return;
 		refused := false;
@@ -27,9 +49,34 @@ impl Checker {
 			if (symbol != program.Symbol_Id(0)) { self.program.settle(symbol, .variable(self.program.type_of(fields[at]))); }
 			refused = self.copied_field(value, fields[at], symbol != program.Symbol_Id(0), .Binding).as(.err) != .none || refused;
 		}
-		if (refused) { return .err({}); }
-		locals := program.listed(inout self.here.body.locals, symbols);
-		return .ok(.declare_parts({locals, value}));
+		return .err({}) if refused else .ok(value);
+	}
+
+	// The variables at file scope that the declaration at `site` takes out of one value, when the first of them
+	// is asked for.
+	settle_parts :: proc(self: inout, site: ^Site, declaration: syntax.Declaration) -> Status(Refused) {
+		if (declaration.constant) { return .err(self.lacks(self.tree().stmt_span(site.statement), "a constant that takes a record apart")); }
+		symbols := self.declared_at(site);
+		foreach (symbol in symbols) { if (symbol != symbols[0]) { self.bodies[symbol] = .skipped; } }
+		span := self.tree().stmt_span(site.statement);
+		typed := declaration.type != syntax.Expr_Id(0);
+		if (typed) { _ = self.type_of_declaration(declaration.type) or_return; }
+		self.here.body = program.new_body(symbols[0], span);
+		self.here.body.value = self.parts_bound(span, &declaration, typed, symbols[:], "a file-scope initializer") or_return;
+		if (self.lacking != program.Name_Id(0)) { return .err({}); }
+		self.keep_body(symbols[0]);
+		return;
+	}
+
+	// What the declaration at `site` declares, in the order of its names.
+	@(private)
+	declared_at :: proc(self: ^, site: ^Site) -> [dynamic]program.Symbol_Id {
+		found: [dynamic]program.Symbol_Id = {};
+		foreach (symbol in self.program.package(self.here.package).declared) {
+			known := self.site(symbol) or_else continue;
+			if (known.tree == site.tree && known.statement == site.statement) { found.append(symbol); }
+		}
+		return found;
 	}
 
 	// The assignment of one value to several places, whose fields go there, or none where it is no record.
@@ -93,6 +140,11 @@ impl Checker {
 	fields_taken :: proc(self: inout, value: program.Node_Id, count: int, code, action: string) -> Checked([dynamic]program.Symbol_Id) {
 		node := self.here.body.node(value);
 		return self.fields_of(node.type, node.span, count, code, action);
+	}
+
+	@(private)
+	refuse_written_parts :: proc(self: inout, span: source.Span) -> Refused {
+		return self.refuse(span, "L0308", "a destructuring declaration takes each binding's type from its field; write `a, b := record`");
 	}
 
 	// The fields of the type `of` that `count` names or places at `span` take.

@@ -32,6 +32,7 @@ impl Checker {
 		switch (self.program.symbol(id).meaning) {
 		case .procedure(known):
 			held := self.program.underlying(written);
+			if (self.program.is_broken(known.type)) { return; }
 			if (self.program.type(held).as(.procedure) != .none && self.program.takes(held, known.type)) { return; }
 			return .err(self.refuse(span, "L0310", source.say("`", name, "` has its signature's type `", self.program.type_name(known.type), "`, not `", wanted, "`")));
 		case .type:

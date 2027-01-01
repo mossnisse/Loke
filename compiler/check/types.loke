@@ -147,13 +147,14 @@ impl Checker {
 
 	// The type that `symbol` stands for where it is written at `span`.
 	type_called :: proc(self: inout, span: source.Span, symbol: program.Symbol_Id) -> Checked(program.Type_Id) {
-		// Nothing more is asked of a procedure, whose own signature may be what names it.
+		// Nothing more is asked of a variable or a procedure, whose own type may be what names it.
+		if (!self.is_constant(symbol)) { return .err(self.refuse_as_type(span, "a variable")); }
 		if (self.is_plain_procedure(symbol)) { return .err(self.refuse_as_type(span, "a procedure")); }
 		meaning := self.known(symbol, span) or_return;
 		if (meaning == .refused) {
 			// A variable is no type, whatever its own is.
 			place := self.program.symbol(symbol).place;
-			is_variable := place.as(.body) != .none || place.as(.within) != .none || !self.is_constant(symbol);
+			is_variable := self.site(symbol) == .none && (place.as(.body) != .none || place.as(.within) != .none);
 			return .err(self.refuse_type(span, .variable(program.Type_Id(0))) if is_variable else {});
 		}
 		denoted := self.denoted(meaning);
@@ -168,7 +169,7 @@ impl Checker {
 	refuse_type :: proc(self: inout, span: source.Span, meaning: program.Meaning) -> Refused {
 		what := "";
 		switch (meaning) {
-		case .variable:          what = "a variable";
+		case .variable, .binding: what = "a variable";
 		case .parameter:         what = "a parameter";
 		case .procedure, .group, .builtin: what = "a procedure";
 		case .package:           what = "a package";
@@ -201,11 +202,12 @@ impl Checker {
 		held := self.written_type(of) or_return;
 		known := self.program.nominal(held) or_else return held;
 		if (known.symbol != program.Symbol_Id(0)) { return held; }
-		if (!(self.can_hold(held) or_return)) { return .err(self.lacks(span, "a type that holds itself")); }
+		_ = self.can_hold(held) or_return;
 		is_record := self.program.type(held).as(.struct) != .none;
-		return .err(self.refuse(span, "L0717", source.say(
+		_ = self.refuse(span, "L0717", source.say(
 			"`distinct` does not make an anonymous ", "record" if is_record else "union", " nominal; declare a `", "struct" if is_record else "union", "` for that",
-		)));
+		));
+		return held;
 	}
 
 	// The number that `id` is, which `what` has to be. It is a node of the body here.
@@ -440,6 +442,8 @@ impl Checker {
 	// The generic record that the name `id` stands for, or zero.
 	template_at :: proc(self: inout, id: syntax.Expr_Id) -> program.Symbol_Id {
 		symbol := self.named(id) or_else return program.Symbol_Id(0);
+		// The type of a variable may be what asks.
+		if (!self.is_constant(symbol)) { return program.Symbol_Id(0); }
 		meaning := self.settled(symbol, self.tree().expr_span(id)) or_else return program.Symbol_Id(0);
 		if (case .template = meaning) { return symbol if self.procedure_literal(symbol) == .none else program.Symbol_Id(0); }
 		return program.Symbol_Id(0);

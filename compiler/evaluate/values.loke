@@ -28,6 +28,7 @@ Place :: struct { slot: int, path: [dynamic]int, owned: int }
 /// `{}` as a value of the type `id`, or none where a run has no such values.
 @(private)
 zero :: proc(known: ^program.Program, id: program.Type_Id) -> Option(Held) {
+	if (known.is_endless(id)) { return .none; }
 	switch (known.type(id)) {
 	case .map: return .some(.parts({}));
 	case .struct:

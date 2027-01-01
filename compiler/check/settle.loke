@@ -4,6 +4,7 @@ package check;
 import "../program";
 import "../source";
 import "../syntax";
+import "core:slice";
 
 impl Checker {
 	// What `id`, which is used at `span`, is, and an error where it has one of its own.
@@ -55,8 +56,6 @@ impl Checker {
 	@(private)
 	refuse_cycle :: proc(self: inout, id: program.Symbol_Id, site: ^Site, span: source.Span) -> Refused {
 		name := self.program.name_of(id);
-		// Its type is known where a default is of a written one.
-		if (slice.contains(self.defaulting[:], id)) { return self.lacks(span, "a default in terms of its procedure"); }
 		if (self.procedure_literal(id) != .none) { return self.refuse(span, "L0324", source.say("the signature of `", name, "` depends on itself")); }
 		declaration := self.trees[int(site.tree)].stmt(site.statement).as(.declaration) or_else return self.lacks(span, "a declaration in terms of itself");
 		return self.refuse(span, "L0324", source.say("constant" if declaration.constant else "global", " initialisation cycle involving `", name, "`"));
@@ -95,8 +94,16 @@ impl Checker {
 		if (case .static_assert(call) = self.tree().stmt(site.statement)) { return self.settle_assertion(id, span, call); }
 		declaration := self.tree().stmt(site.statement).as(.declaration) or_else return .err(self.lacks(span, "an item that is no declaration"));
 		if (declaration.via != syntax.Expr_Id(0)) { return .err(self.refuse_lasting_via(self.tree().expr_span(declaration.via), "file-scope storage")); }
-		if (declaration.values.count == 0 && !declaration.constant && declaration.type != syntax.Expr_Id(0)) { return self.settle_zero(id, &declaration, span); }
-		if (declaration.values.count != declaration.names.count) { return .err(self.lacks(span, "a declaration without a value for each name")); }
+		if (declaration.values.count == 0) {
+			// What is wrong with all of them is said at the first.
+			if (site.name == 0) { self.may_lack_value(span, &declaration) or_return; }
+			return .err({}) if declaration.constant || declaration.type == syntax.Expr_Id(0) else self.settle_zero(id, &declaration, span);
+		}
+		if (declaration.values.count != declaration.names.count) {
+			if (declaration.values.count == 1) { return self.settle_parts(&site, declaration); }
+			if (site.name == 0 && !self.tree().is_mistaken_stmt(site.statement)) { self.refuse_count(span, &declaration); }
+			if (site.name >= declaration.values.count) { return .err({}); }
+		}
 		value := self.tree().expr_list(declaration.values)[int(site.name)];
 		if (self.program.symbol(id).place == .discarded && self.is_definition(&site)) { return .err(self.lacks(span, "a definition that is called `_`")); }
 		if (declaration.constant) {
@@ -129,6 +136,12 @@ impl Checker {
 			wanted = (self.named_type(declaration.type) if declaration.constant else self.type_of_declaration(declaration.type)) or_return;
 			self.is_usable(wanted, span) or_return;
 		}
+		if (site.name == 0) {
+			// More values than names have errors of their own.
+			foreach (at in int(declaration.names.count) ..< int(declaration.values.count)) {
+				_ = self.initial_node(self.tree().expr_list(declaration.values)[at], wanted, "a constant initialiser", declaration.constant);
+			}
+		}
 		outcome := self.settle_value(id, declaration.constant, value, wanted);
 		if (outcome != .ok({})) { self.refused_as(id, wanted, declaration.constant); }
 		return outcome;
@@ -150,7 +163,6 @@ impl Checker {
 	}
 
 	// Keeps the finished body here as that of `id`.
-	@(private)
 	keep_body :: proc(self: inout, id: program.Symbol_Id) {
 		self.program.add_body(exchange(inout self.here.body, {}));
 		self.bodies[id] = .clean(self.program.bodies.len() - 1);
@@ -205,25 +217,35 @@ impl Checker {
 		return;
 	}
 
+	// The member of a group that is called what is written at `span`, or zero.
+	@(private)
+	grouped :: proc(self: inout, span: source.Span) -> program.Symbol_Id {
+		if (self.here.subject == program.Type_Id(0)) { return self.found(span); }
+		name := self.name(span);
+		return self.member_of(self.here.subject, name);
+	}
+
 	settle_group :: proc(self: inout, id: program.Symbol_Id, names: syntax.Range) -> Status(Refused) {
 		seen: [dynamic]program.Symbol_Id = {};
 		members: [dynamic]program.Symbol_Id = {};
+		// The default of a member may call the group, which has to have members by then.
+		foreach (at in 0 ..< int(names.count)) {
+			member := self.grouped(self.tree().names(names)[at]);
+			if (member != program.Symbol_Id(0) && self.procedure_literal(member) != .none) { members.append(member); }
+		}
+		early := program.listed(inout self.program.symbol_lists, members[:]);
+		self.program.settle(id, .group(early));
+		program.cut(inout members, 0);
 		foreach (at in 0 ..< int(names.count)) {
 			span := self.tree().names(names)[at];
-			member := program.Symbol_Id(0);
-			if (self.here.subject == program.Type_Id(0)) { member = self.found(span); } else {
-				name := self.name(span);
-				member = self.member_of(self.here.subject, name);
-			}
+			member := self.grouped(span);
 			if (member == program.Symbol_Id(0)) {
 				if (case .some(why) = self.unsaid(span)) { return .err(self.lacks(span, why)); }
 				_ = self.refuse(span, "L0395", source.say("unknown name `", self.text(span), "` in this procedure group"));
 				continue;
 			}
-			refused := false;
 			switch (self.known(member, span) or_return) {
 			case .group, .package: return .err(self.lacks(span, "a group or a package as a member"));
-			case .refused:         refused = true;
 			case:
 			}
 			if (self.program.symbol(member).marked && self.is_test(member)) {
@@ -236,11 +258,10 @@ impl Checker {
 				_ = self.refuse(span, "L0393", source.say("`", self.text(span), "` is not a procedure, so it cannot be a group member"));
 				continue;
 			}
-			repeated := false;
-			foreach (other in seen) { repeated = repeated || other == member; }
+			repeated := slice.contains(seen[:], member);
 			if (repeated) { _ = self.refuse(span, "L0394", source.say("`", self.text(span), "` is already a member of this group")); }
 			seen.append(member);
-			if (!repeated && !refused) { members.append(member); }
+			if (!repeated) { members.append(member); }
 		}
 		listed := program.listed(inout self.program.symbol_lists, members[:]);
 		self.program.settle(id, .group(listed));
