@@ -273,7 +273,7 @@ impl Checker {
 			if (case .unary(op, writes, operand) = self.tree().expr(written)) {
 				if (op == .Amp) {
 					mutable = true;
-					if (!writes) {
+					if (!writes && self.tree().expr(operand).as(.name) != .none) {
 						at := self.tree().expr_span(written);
 						_ = self.refuse({file = at.file, lo = at.lo, hi = at.lo + 1}, "L0367", "a writable payload binding is written `&mut name`");
 					}
@@ -394,10 +394,16 @@ impl Checker {
 		if (count == 0) { return .ok({{}, {}}); }
 		types: [dynamic]program.Type_Id = {};
 		fields: [dynamic]u32 = {};
+		refused := false;
 		if (nodes.len() == 1) {
 			index := self.here.body.node(nodes[0]).form.as(.variant) or_else return .err({});
 			payload := self.payload_of(held, index);
 			if (payload == program.VOID) {
+				refused = true;
+				if (count == 1) {
+					unit := self.known(self.program.of_runtime("Unit"), pattern.names[0].span) or_return;
+					types.append(self.denoted(unit));
+				}
 				_ = self.refuse(pattern.names[0].span, "L0426", source.say("the payloadless variant `.", self.variant_name(held, index), "` has nothing to bind"));
 			} else if (count == 1) { types.append(payload); } else {
 				switch (self.fields_of(payload, pattern.names[0].span, count, "L0426", "bound by a case")) {
@@ -418,7 +424,7 @@ impl Checker {
 			locals.append(symbol);
 			if (at < types.len() && !lent) { self.copies(types[at]); }
 		}
-		if (types.len() < count) { return .err({}); }
+		if (refused || types.len() < count) { return .err({}); }
 		listed := program.listed(inout self.here.body.locals, locals[:]);
 		return .ok({listed, program.listed(inout self.here.body.orders, fields[:])});
 	}

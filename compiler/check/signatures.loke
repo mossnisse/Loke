@@ -205,6 +205,7 @@ impl Checker {
 	signature_type :: proc(self: inout, span: source.Span, signature: ^syntax.Signature) -> Checked(program.Type_Id) {
 		refused := false;
 		known := self.signature_start(signature, program.Name_Id(0), span, inout refused);
+		refused = refused || signature.convention.is_some() && known.convention == program.Name_Id(0);
 		// What is wrong with it is said once. An instance has types of its own to look at.
 		first := self.trials > 0 || self.is_shared() || !(span in self.signed);
 		if (self.trials == 0) { self.signed[span] = true; }

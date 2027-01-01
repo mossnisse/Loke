@@ -1,0 +1,9 @@
+L0426
+@8:13
+the payloadless variant `.line` has nothing to bind
+L0310
+@8:27
+cannot initialise `int` with `Unit`
+L0426
+@10:12
+the payloadless variant `.dot` has nothing to bind

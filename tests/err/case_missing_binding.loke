@@ -1,0 +1,10 @@
+// A payload binding whose name is missing is reported once, whatever stands before it.
+package main;
+Shape :: union { dot, named: string }
+main :: proc() {
+	s: Shape = .dot;
+	switch (s) {
+	case .named(&):
+	case .dot:
+	}
+}
