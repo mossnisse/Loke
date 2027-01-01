@@ -1,0 +1,19 @@
+// A `.` whose name is missing is one mistake wherever a constant is asked for, also where an
+// editor checks the source between the two keystrokes.
+package main;
+
+Level: int = .;
+LIMIT: int : .;
+
+Kind :: enum { First = . }
+
+@(align=.) Aligned :: struct { bytes: [.]u8, more: [1 + .]u8 }
+
+takes :: proc(count: int = .) {}
+
+when (.) { chosen :: 1; }
+
+main :: proc() {
+	sized := [.]int{1};
+	takes();
+}

@@ -1,0 +1,21 @@
+L0310
+@9:17
+cannot initialise `bool` with `int`
+L0341
+@9:17
+`entry` is a mutable variable and cannot be read at compile time
+L0310
+@10:16
+cannot initialise `bool` with `int`
+L0341
+@10:16
+`number` is a mutable variable and cannot be read at compile time
+L0310
+@11:16
+cannot initialise `string` with `int`
+L0341
+@11:16
+`number` is a mutable variable and cannot be read at compile time
+L0352
+@12:15
+3 is not a value of `bool`

@@ -338,7 +338,7 @@ impl Checker {
 			case .Float, .Rune, .Cstring_View, .Raw_Pointer: return .err(self.lacks(node.span, "a constant of this type"));
 			case:
 			}
-		case .enum, .union: return .err(self.lacks(node.span, "a constant of this type"));
+		case .enum, .union, .simd: return .err(self.lacks(node.span, "a constant of this type"));
 		case:
 		}
 		if (!self.represents(target, node)) { return .err(self.unrepresentable(node, target)); }

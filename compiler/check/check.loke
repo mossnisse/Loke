@@ -40,6 +40,7 @@ check_program :: proc(
 	order := checker.program.order();
 	checker.declare(order[:]);
 	foreach (id in order) { checker.place_members(id); }
+	checker.refuse_misplaced();
 	foreach (id in order) {
 		if (!runs || !checker.program.is_bundled(id)) { checker.package(id); }
 		checker.note_links(id);
@@ -148,6 +149,8 @@ Checker :: struct {
 	/// Of each symbol at file scope, or in a block there.
 	sites:    map[program.Symbol_Id]Site,
 	possible: map[Possible]bool,
+	/// What an `impl` block holds that is no member, which is an error where the block is of a type.
+	misplaced: [dynamic](package: program.Package_Id, tree: u32, block: syntax.Stmt_Id, span: source.Span),
 	/// The records that an `impl` block gives a lifecycle hook.
 	hooked:   map[program.Symbol_Id]bool,
 	/// The types whose `==` or `hash` an `impl` block may give.
@@ -339,11 +342,14 @@ impl Checker {
 			foreach (item in tree.stmt_list(tree.items)) { tree.items_under(item, inout under); }
 			foreach (item in under) {
 				attributes := tree.stmt_attributes[int(item)];
-				if (tree.has_attribute(self.sources, attributes, "intrinsic")) { _ = self.lacks(tree.stmt_span(item), "an `@(intrinsic)` declaration"); }
+				intrinsic := tree.has_attribute(self.sources, attributes, "intrinsic");
 				switch (tree.stmt(item)) {
-				case .impl(block):    if (!self.is_plain_block(block.subject, block.members)) { _ = self.lacks(tree.stmt_span(item), "what an `impl` block may declare"); }
+				case .impl(block):
+					foreach (member in tree.stmt_list(block.members)) { intrinsic = intrinsic || tree.has_attribute(self.sources, tree.stmt_attributes[int(member)], "intrinsic"); }
+					if (!self.is_plain_block(block.subject, block.members)) { _ = self.lacks(tree.stmt_span(item), "what an `impl` block may declare"); }
 				case:
 				}
+				if (intrinsic) { _ = self.lacks(tree.stmt_span(item), "an `@(intrinsic)` declaration"); }
 			}
 		}
 		if (self.may_expose(id)) { _ = self.lacks({}, "the check of private names in public declarations"); }
@@ -494,6 +500,7 @@ impl Checker {
 				return;
 			case .operator, .hook:
 				literal := self.literal_at(&site) or_else return .err(self.lacks(written, "an operator that is a group"));
+				self.leave_unchecked("what an operator or a hook may be");
 				return self.settle_procedure(id, literal.procedure);
 			case:
 			}
@@ -524,7 +531,15 @@ impl Checker {
 		} else {
 			node := self.expression(value, wanted) or_return;
 			if (wanted != program.Type_Id(0)) {
-				node = self.value_into(node, wanted, .Initialise) or_return;
+				switch (self.value_into(node, wanted, .Initialise)) {
+				case .ok(made): node = made;
+				case .err(refused):
+					// That it is of another type does not say that it is a constant.
+					if (self.lacking == program.Name_Id(0) && self.here.body.node(node).value == program.Value_Id(0)) {
+						_ = self.computed(node, "a constant initialiser" if constant else "a file-scope initializer");
+					}
+					return .err(refused);
+				}
 			} else if (!constant) {
 				node = self.fixed(node) or_return;
 			}
@@ -727,15 +742,31 @@ impl Checker {
 		return .none;
 	}
 
-	// What `alias.member` is, which its package has to export.
-	member_of_package :: proc(self: inout, alias: program.Symbol_Id, member: source.Span) -> Checked(program.Symbol_Id) {
-		found := program.Symbol_Id(0);
-		name := self.name(member);
-		if (case .package(target) = self.program.symbol(alias).meaning) { found = self.program.declared(target, name); }
-		if (found != program.Symbol_Id(0) && self.program.symbol(found).package == program.Package_Id(0)) { return found; }
+	// What the `member` of the package that `alias` stands for is, which that has to export, where
+	// `span` names it.
+	member_of_package :: proc(self: inout, span: source.Span, alias: program.Symbol_Id, member: source.Span) -> Checked(program.Symbol_Id) {
+		found := self.in_package(alias, member);
+		if (self.is_exported(found)) { return found; }
 		site := self.site(found) or_else return .err(self.lacks(member, "this name of another package"));
-		if (!site.public) { return .err(self.lacks(member, "a name that its package does not export")); }
-		return found;
+		_ = self.refuse(span, "L0336", source.say("`", self.text(member), "` is not public in package `", self.program.name_of(alias), "`"));
+		declaration := self.trees[int(site.tree)].stmt(site.statement).as(.declaration) or_else return .err({});
+		self.reports.note(self.program.symbol(found).span, "declared here; add `@(public)` to export it" if declaration.constant
+			else "declared here; a variable is never public, so export a procedure that reads it");
+		return .err({});
+	}
+
+	// What the `member` of the package that `alias` stands for is, or zero.
+	in_package :: proc(self: inout, alias: program.Symbol_Id, member: source.Span) -> program.Symbol_Id {
+		target := self.program.symbol(alias).meaning.as(.package) or_else return program.Symbol_Id(0);
+		name := self.name(member);
+		return self.program.declared(target, name);
+	}
+
+	// Whether the symbol `id` of a package may be named in another, as what every package has is.
+	is_exported :: proc(self: ^, id: program.Symbol_Id) -> bool {
+		if (id == program.Symbol_Id(0)) { return false; }
+		if (self.program.symbol(id).package == program.Package_Id(0)) { return true; }
+		return (self.site(id) or_else return false).public;
 	}
 
 	// Whether the name at `span` is none that a declaration may give (design.md

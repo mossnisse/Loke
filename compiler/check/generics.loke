@@ -87,6 +87,7 @@ impl Checker {
 		foreach (at in 0 ..< int(signature.parameters.count)) {
 			parameter := syntax.part(self.tree().parameters[:], signature.parameters)[at];
 			names_bound(self.tree(), parameter.type, inout bound);
+			if (parameter.attributes.count > 0) { self.leave_unchecked("an attribute of a parameter of a generic procedure"); }
 			foreach (name in syntax.part(self.tree().parameter_names[:], parameter.names)) {
 				if (!name.inferred) { continue; }
 				bound.append(name.span);

@@ -10,6 +10,10 @@ import "core:strings";
 // What goes between a program and code that is not in Loke (design.md "Foreign system"): what
 // `foreign` blocks hold, what C can take and return, and the names that the linker sees.
 
+// `lokec` passes over a member that a syntax error is in, which the tree does not say.
+@(private)
+DAMAGED_BLOCK :: "what a syntax error leaves of a `foreign` block";
+
 /// What C takes or returns at `span`, which is asked about once every record has its fields.
 @(private)
 Foreign_Part :: struct { type: program.Type_Id, what: string, span: source.Span, package: program.Package_Id }
@@ -46,7 +50,10 @@ impl Checker {
 		span := tree.stmt_span(member);
 		declaration := tree.stmt(member).as(.declaration) or_else return;
 		if (!declaration.constant) {
-			if (declaration.values.count > 0) {
+			if (tree.damaged && (declaration.values.count > 0 || declaration.storage != .Automatic)) {
+				// It may be this that the syntax error is in, which says enough.
+				self.leave_unchecked(DAMAGED_BLOCK);
+			} else if (declaration.values.count > 0) {
 				_ = self.refuse(span, "L0625", "a foreign global is declared without an initializer");
 			} else if (declaration.storage != .Automatic) {
 				storage := "static" if declaration.storage == .Static else "thread_local";
@@ -74,6 +81,10 @@ impl Checker {
 
 	@(private)
 	refuse_foreign :: proc(self: inout, span: source.Span) {
+		if (self.tree().damaged) {
+			self.leave_unchecked(DAMAGED_BLOCK);
+			return;
+		}
 		_ = self.refuse(span, "L0625", "a foreign block declares only `---` procedures and `x: T;` variables");
 	}
 
@@ -96,7 +107,7 @@ impl Checker {
 		}
 		if (declaration.values.count > 0 || declaration.storage != .Automatic) { return .err({}); }
 		held := self.written_type(declaration.type) or_return;
-		self.foreign_part(held, "global", tree.stmt_span(site.statement));
+		if (tree.damaged) { self.leave_unchecked(DAMAGED_BLOCK); } else { self.foreign_part(held, "global", tree.stmt_span(site.statement)); }
 		self.program.settle(id, .variable(held));
 		return;
 	}

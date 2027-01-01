@@ -59,7 +59,7 @@ src/check_index.odin - check borrow
 src/check_stmt.odin - check ownership emission borrow
 src/check_types.odin - check ownership borrow
 src/checked_dump.odin - tools
-src/compiler.odin bfddd3caa2d89ebc check syntax ownership emission borrow tools
+src/compiler.odin 4deda8f9559ae9e2 check syntax ownership emission borrow tools
 src/const_float.odin - check emission
 src/const_ops.odin 314bff2cdfb3b83e check syntax emission borrow tools
 src/container.odin - check ownership emission borrow
@@ -118,7 +118,7 @@ src/eval_text.odin - check
 src/expand.odin - check ownership
 src/extended_temporaries.odin - ownership check emission borrow
 src/fact_index.odin - borrow
-src/fixes.odin 96effe9f8881d60e syntax check ownership tools
+src/fixes.odin 42a8ae07f345af81 syntax check ownership tools
 src/foreign.odin - check emission tools
 src/format.odin - check ownership emission borrow tools
 src/formatter.odin f1f759153467a89c syntax tools

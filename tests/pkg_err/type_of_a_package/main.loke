@@ -1,0 +1,13 @@
+// What another package has by a name that stands where a type belongs, and is none.
+package main;
+
+import "lib";
+
+generic: lib.Pair;
+constant: lib.LIMIT;
+Holder :: struct { procedure: [2]lib.runs, generic: lib.mapped }
+group :: proc(value: lib.either) {}
+private: lib.hidden;
+missing: lib.Nothing;
+
+main :: proc() {}

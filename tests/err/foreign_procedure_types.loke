@@ -1,0 +1,18 @@
+// design.md "Foreign-ABI-safe types": a procedure type of a foreign convention is held to what a
+// foreign procedure is, once where it is written, and has no parameter without a type.
+package main;
+
+Wide :: struct { value: string }
+
+Table :: struct {
+	first:  proc "c" (wide: Wide, text: string) -> []int,
+	second: proc "c" (moved: move ^i32, many: ..i32),
+	third:  proc "fastcall" (text: string),
+	rest:   proc "c" (count: i32, @(c_vararg) rest: ..),
+	marked: proc "c" (@(by_ptr) wide: Wide),
+	named:  proc(count, name := 3) -> int,
+}
+
+again :: proc(act: proc "c" (wide: Wide)) {}
+
+main :: proc() {}

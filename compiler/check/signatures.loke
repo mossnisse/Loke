@@ -17,15 +17,17 @@ impl Checker {
 	settle_procedure :: proc(self: inout, id: program.Symbol_Id, literal: syntax.Procedure) -> Status(Refused) {
 		span := self.program.symbol(id).span;
 		if (literal.captures.count > 0) { return .err(self.lacks(span, "a procedure with captures")); }
-		if (has_generic_parameter(self.tree(), literal.signature)) { return self.settle_template(id, literal.signature); }
 		is_foreign := self.here.convention != program.Name_Id(0);
-		if (literal.body == syntax.Stmt_Id(0) && !is_foreign) {
+		bodiless := literal.body == syntax.Stmt_Id(0);
+		if (bodiless && !is_foreign) {
 			_ = self.refuse(self.literal_span(id), "L0630", "only a foreign declaration ends with `---`; a procedure declared here needs a body");
-		} else if (literal.conditions.count > 0) {
+		}
+		if (has_generic_parameter(self.tree(), literal.signature)) { return self.settle_template(id, literal.signature); }
+		if (literal.conditions.count > 0 && !bodiless) {
 			condition := self.tree().expr_list(literal.conditions)[0];
 			_ = self.refuse(self.tree().expr_span(condition), "L0433", "a `where` clause needs a generic parameter in scope; use `if` or `assert` for a runtime precondition");
 		}
-		if (is_foreign && literal.body != syntax.Stmt_Id(0) || literal.conditions.count > 0) { self.bodies[id] = .skipped; }
+		if (is_foreign && !bodiless || literal.conditions.count > 0) { self.bodies[id] = .skipped; }
 		known := self.signature(id, literal) or_return;
 		signature := self.tree().expr(literal.signature).as(.signature) or_else return .err({});
 		diverges := signature.result != 0 && self.tree().results[int(signature.result)].form == .Diverges;
@@ -37,7 +39,9 @@ impl Checker {
 	// names stand for in reach.
 	signature :: proc(self: inout, id: program.Symbol_Id, literal: syntax.Procedure) -> Checked((type: program.Type_Id, parameters: program.Range)) {
 		signature := self.tree().expr(literal.signature).as(.signature) or_else return .err({});
-		known := self.signature_start(&signature, self.here.convention, self.literal_span(id)) or_return;
+		refused := false;
+		outer := self.here.locals.len();
+		known := self.signature_start(&signature, self.here.convention, self.literal_span(id), inout refused);
 		taken := Taken{};
 		is_foreign := self.here.convention != program.Name_Id(0);
 		foreach (at in 0 ..< int(signature.parameters.count)) {
@@ -60,7 +64,19 @@ impl Checker {
 			if (at == 0) { first = self.receiver(&parameter, inout taken) or_return; }
 			if (first == int(parameter.names.count)) { continue; }
 			written, fallback := program.Type_Id(0), program.Value_Id(0);
-			if (parameter.type != syntax.Expr_Id(0)) { written = self.written_type(parameter.type) or_return; }
+			if (parameter.type != syntax.Expr_Id(0)) {
+				// The parameters before are in reach of a default, and of no type.
+				before: [dynamic]Local = {};
+				before.append(..self.here.locals[outer:]);
+				program.cut(inout self.here.locals, outer);
+				found := self.written_type(parameter.type);
+				self.here.locals.append(..before[:]);
+				written = or_refused(found, inout refused);
+				if (written == program.Type_Id(0)) {
+					self.take_refused(&parameter, first, inout taken) or_return;
+					continue;
+				}
+			}
 			if (parameter.default != syntax.Expr_Id(0)) {
 				found := self.default_of(id, &parameter, written) or_return;
 				written, fallback = found.type, found.value;
@@ -92,6 +108,7 @@ impl Checker {
 			self.leave_unchecked("a body whose parameters are called the same");
 		}
 		if (known.convention != program.Name_Id(0)) { self.check_foreign_signature(self.literal_span(id), known, taken.types[:]); }
+		if (refused) { return .err({}); }
 		made := self.program.procedure_type(taken.types[:], known);
 		listed := program.listed(inout self.program.symbol_lists, taken.symbols[:]);
 		return .ok({made, listed});
@@ -119,6 +136,16 @@ impl Checker {
 		self.here.locals.append({local, symbol});
 		taken.symbols.append(symbol);
 		taken.types.append(of);
+		return;
+	}
+
+	// The names of `parameter`, whose type is refused, from the `first` on.
+	@(private)
+	take_refused :: proc(self: inout, parameter: ^syntax.Parameter, first: int, taken: inout Taken) -> Status(Refused) {
+		foreach (index in first ..< int(parameter.names.count)) {
+			span := syntax.part(self.tree().parameter_names[:], parameter.names)[index].span;
+			self.take(span, {mode = parameter.mode}, {parameter.mode, program.Type_Id(0), program.Value_Id(0)}, inout taken) or_return;
+		}
 		return;
 	}
 
@@ -150,24 +177,25 @@ impl Checker {
 
 	// `proc(int) -> bool` where a type is written, which is at `span`.
 	signature_type :: proc(self: inout, span: source.Span, signature: ^syntax.Signature) -> Checked(program.Type_Id) {
-		known := self.signature_start(signature, program.Name_Id(0), span) or_return;
+		refused := false;
+		known := self.signature_start(signature, program.Name_Id(0), span, inout refused);
 		// What is wrong with it is said once. An instance has types of its own to look at.
 		first := self.trials > 0 || self.is_shared() || !(span in self.signed);
 		if (self.trials == 0) { self.signed[span] = true; }
 		if (first) { self.check_parameter_attributes(signature.parameters, .Global); }
 		types: [dynamic]program.Parameter_Type = {};
-		untyped := false;
 		foreach (at in 0 ..< int(signature.parameters.count)) {
 			parameter := syntax.part(self.tree().parameters[:], signature.parameters)[at];
 			if (parameter.type == syntax.Expr_Id(0)) {
 				if (first) { self.refuse_untyped(&parameter); }
-				untyped = true;
+				refused = true;
 			} else if (parameter.default != syntax.Expr_Id(0) || parameter.mode == .Borrow) {
 				return .err(self.lacks(parameter.span, "such a parameter of a procedure type"));
 			}
 			made := program.Parameter_Type{mode = parameter.mode};
 			if (parameter.type != syntax.Expr_Id(0)) {
-				written := self.written_type(parameter.type) or_return;
+				written := or_refused(self.written_type(parameter.type), inout refused);
+				if (written == program.Type_Id(0)) { continue; }
 				made = self.parameter_type(&parameter, written, false) or_return;
 			}
 			if (made.mode == .Variadic && made.type != program.Type_Id(0) && (at + 1 != int(signature.parameters.count) || parameter.names.count > 1)) {
@@ -178,7 +206,7 @@ impl Checker {
 			foreach (_ in 1 ..< int(parameter.names.count)) { types.append(made); }
 		}
 		if (first && known.convention != program.Name_Id(0)) { self.check_foreign_signature(span, known, types[:]); }
-		if (untyped) { return .err({}); }
+		if (refused) { return .err({}); }
 		made := self.program.procedure_type(types[:], known);
 		return self.composed(span, made);
 	}
@@ -196,11 +224,11 @@ impl Checker {
 
 	// What the signature at `span` says but for its parameters, of what is called as `convention` says
 	// unless it is written.
-	signature_start :: proc(self: inout, signature: ^syntax.Signature, convention: program.Name_Id, span: source.Span) -> Checked(program.Signature) {
+	signature_start :: proc(self: inout, signature: ^syntax.Signature, convention: program.Name_Id, span: source.Span, refused: inout bool) -> program.Signature {
 		known := program.Signature{convention = convention};
 		if (signature.result != 0) {
 			written := self.tree().results[int(signature.result)];
-			if (written.form != .Diverges) { known.result = self.written_type(written.type) or_return; }
+			if (written.form != .Diverges) { known.result = or_refused(self.written_type(written.type), inout refused); }
 			known.inout = written.form == .Inout;
 		}
 		if (signature.convention.is_some()) { known.convention = self.convention(span, strings.trim(self.text(signature.convention), "\"")); }
@@ -221,13 +249,15 @@ impl Checker {
 		}
 		made.by_ptr = is_foreign && tree.has_attribute(self.sources, parameter.attributes, "by_ptr");
 		if (case .some(escape) = tree.attribute(self.sources, parameter.attributes, "escape")) {
+			known := true;
 			switch (self.text(tree.expr_span(escape.value))) {
+			case "result":
 			case "none":   made.escape = .None;
 			case "stored": made.escape = .Stored;
 			case "static": made.escape = .Static;
-			case:
+			case:          known = false;
 			}
-			if (parameter.mode == .Value || parameter.mode == .Variadic) {
+			if (known && (parameter.mode == .Value || parameter.mode == .Variadic)) {
 				// A signature that serves many types may say so of one that borrows nothing.
 				if (self.is_shared()) {
 					if (!(self.can_hold(written) or_return)) { return .err(self.lacks(parameter.span, "whether a type that is being settled borrows")); }

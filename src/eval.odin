@@ -920,6 +920,11 @@ eval_value_unviewed :: proc(ev: ^Evaluator, e: Expr) -> (out: Eval_Value, succes
 
 @(private = "file")
 eval_selector :: proc(ev: ^Evaluator, v: ^Expr_Selector) -> (out: Eval_Value, success: bool) {
+	// The parser reported the missing name, and `check_selector` let `.` pass for what is expected.
+	if v.name.text == "" {
+		ev.failed = true
+		return
+	}
 	// `Type.method` or `U.name` naming a procedure, as a value.
 	if sym := symbol_of(ev.k.c, v.resolution.symbol); v.resolution.kind == .Value && sym != nil && sym.kind == .Proc {
 		return Eval_Value{constant = procedure_const(v.resolution.symbol), type = unconverted_type(v)}, true

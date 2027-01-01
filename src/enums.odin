@@ -27,6 +27,8 @@ resolve_enum_members :: proc(k: ^Checker, type: Type_Id, value: ^Type_Enum) {
 	next := bi_from_i64(k.c, 0)
 	one := bi_from_i64(k.c, 1)
 	for &field in value.fields {
+		// The parser reported the missing name, and its place is no member.
+		if field.name.text == "" { continue }
 		discriminant := next
 		if field.value != nil {
 			if written, ok := enum_member_value(k, field.value, backing); ok {
@@ -35,7 +37,7 @@ resolve_enum_members :: proc(k: ^Checker, type: Type_Id, value: ^Type_Enum) {
 		} else if !bi_fits(discriminant, bits, signed) {
 			errorf(k.c, field.name.span, "L0352", "enum member representation does not fit `%s`", type_name(k.c, backing))
 		}
-		if field.name.text != "" && field.name.text != "_" {
+		if field.name.text != "_" {
 			name := name_identifier(k.c, field.name)
 			if name in named {
 				errorf(k.c, field.name.span, "L0304", "`%s` is already a member of this enum", field.name.text)

@@ -114,6 +114,10 @@ attribute_edit :: proc(d: ^Decl, attribute: string) -> Text_Edit {
 	name := d.names[0].span
 	last: Maybe(Span)
 	for written in d.attributes {
+		// Beside `@(private)` it would be another error.
+		if attribute == "public" && len(written.path) == 1 && written.path[0].text == "private" {
+			return Text_Edit{written.path[0].span, attribute}
+		}
 		// `-migrate` has moved here what an earlier spelling wrote after the name.
 		if written.span.lo < name.lo { last = written.span }
 	}

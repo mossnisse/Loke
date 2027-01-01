@@ -108,6 +108,8 @@ Instance :: struct {
 	// Deferred so an unselected overload never has its body diagnosed.
 	body_checked: bool,
 	span:         Span,
+	// How many instantiations it was in when it was made, with its own.
+	depth:        int,
 	// The call that selected this instance for its body to be checked, or the first use
 	// of a record, which a later diagnostic in the body or a method names
 	// (`note_instance`), and the instantiations it was itself in, outermost first: a
@@ -2429,7 +2431,7 @@ instantiate_generic :: proc(
 	if k.c.finding_instances > 0 && template.kind == .Record {
 		return nil, false
 	}
-	if len(k.c.instantiation_stack) >= MAX_INSTANTIATION_DEPTH ||
+	if instantiation_depth(k.c) >= MAX_INSTANTIATION_DEPTH ||
 	   k.c.instantiation_count >= MAX_INSTANTIATIONS {
 		report_instantiation_limit(
 			k, span, "instantiating `%s` exceeds the compiler's generic instantiation limit (%d deep, %d instances)",
@@ -2444,6 +2446,7 @@ instantiate_generic :: proc(
 	instance.bindings = slice.clone(bindings, k.c.semantic_allocator)
 	instance.scope = scope != nil ? scope : new_bound_instance_scope(k, template, bindings)
 	instance.scope.instance = instance
+	instance.depth = instantiation_depth(k.c) + 1
 	instance.provisional = true
 	instance.span = span
 	k.c.instances[key] = instance
@@ -2564,11 +2567,26 @@ report_instantiation_cycle :: proc(k: ^Checker, span: Span, template: ^Generic_T
 	note_instantiation_stack(k)
 }
 
+// How many instantiations, each asked for by the one before, lead to here.
+@(private = "file")
+instantiation_depth :: proc(c: ^Compiler) -> int {
+	return c.instantiations_below + len(c.instantiation_stack)
+}
+
+// The members of an instance's blocks are checked once what asked for it is done. What
+// they ask for is as deep as if it were not, or an associated type `Next :: Wrap(^T)` of
+// `Wrap($T)` would make instances without end. The caller restores what this returns.
+enter_instance_members :: proc(c: ^Compiler, instance: ^Instance) -> (outer: int) {
+	outer = c.instantiations_below
+	c.instantiations_below = max(outer, instance.depth - len(c.instantiation_stack))
+	return
+}
+
 // Counts a step of a type application that happens before any instance exists.
 // False, reported once, past the instantiation limit; otherwise the caller pops
 // the frame.
 push_application_frame :: proc(k: ^Checker, span: Span, symbol: Symbol_Id, bindings: []Generic_Binding, report: bool) -> bool {
-	if len(k.c.instantiation_stack) >= MAX_INSTANTIATION_DEPTH {
+	if instantiation_depth(k.c) >= MAX_INSTANTIATION_DEPTH {
 		report_instantiation_limit(
 			k, span, "expanding `%s` exceeds the compiler's generic instantiation limit (%d deep)",
 			short_instantiation_name(k.c, generic_instance_name(k.c, symbol, bindings)), MAX_INSTANTIATION_DEPTH,

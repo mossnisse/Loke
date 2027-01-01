@@ -36,11 +36,23 @@ impl Checker {
 		span := self.tree().expr_span(id);
 		switch (self.tree().expr(id)) {
 		case .name:
+			switch (self.builtin_type(id) or_else "") {
+			case "Simd": return .err(self.refuse(span, "L0681", "`Simd` needs its element type and lane count, as in `Simd(f32, 4)`"));
+			case "Box":  return .err(self.refuse(span, "L0713", "`Box` needs its element type, as in `Box(Node)`"));
+			case:
+			}
 			symbol := self.lookup(span) or_return;
 			return self.type_called(span, symbol);
 		case .selector(operand, member):
 			alias := self.package_at(operand) or_else return .err(self.lacks(span, "an associated type"));
-			symbol := self.member_of_package(alias, member) or_return;
+			symbol := self.member_of_package(span, alias, member) or_return;
+			name := self.text(member);
+			switch (self.settled(symbol, span) or_return) {
+			// `lokec` says these as of a value.
+			case .template: return .err(self.refuse(span, "L0431", source.say("`", name, "` is generic and needs its arguments; an uninstantiated generic is not a value")));
+			case .group:    return .err(self.refuse(span, "L0396", source.say("`", name, "` is a procedure group and can only be called")));
+			case:
+			}
 			made := self.type_called(span, symbol) or_return;
 			self.mention(self.tree().expr_span(operand), program.VOID, alias);
 			return made;
@@ -100,11 +112,31 @@ impl Checker {
 
 	// The type that `symbol` stands for where it is written at `span`.
 	type_called :: proc(self: inout, span: source.Span, symbol: program.Symbol_Id) -> Checked(program.Type_Id) {
-		meaning := self.settled(symbol, span) or_return;
+		meaning := self.known(symbol, span) or_return;
+		if (meaning == .refused) { return .err({}); }
 		denoted := self.denoted(meaning);
-		if (denoted == program.Type_Id(0)) { return .err(self.lacks(span, "a name that is no plain type here")); }
+		if (denoted == program.Type_Id(0)) { return .err(self.refuse_type(span, meaning)); }
+		_ = self.settled(symbol, span) or_return;
 		self.mention(span, denoted, symbol);
 		return denoted;
+	}
+
+	// Says what the name at `span` is of, which is no type.
+	@(private)
+	refuse_type :: proc(self: inout, span: source.Span, meaning: program.Meaning) -> Refused {
+		what := "";
+		switch (meaning) {
+		case .variable:          what = "a variable";
+		case .parameter:         what = "a parameter";
+		case .procedure, .group: what = "a procedure";
+		case .package:           what = "a package";
+		case .constant(known):   what = "a `typeid` value" if self.program.is_class(self.program.underlying(known.type), .Typeid) else "a constant";
+		case .template:
+			name := self.text(span);
+			return self.refuse(span, "L0431", source.say("`", name, "` is generic and needs its arguments, as in `", name, "(...)`"));
+		case: return self.lacks(span, "a name that is no plain type here");
+		}
+		return self.refuse(span, "L0306", source.say("`", self.text(span), "` is ", what, ", not a type"));
 	}
 
 	composed :: proc(self: inout, span: source.Span, made: program.Type_Id) -> program.Type_Id {
@@ -122,6 +154,7 @@ impl Checker {
 		held := self.written_type(of) or_return;
 		known := self.program.nominal(held) or_else return held;
 		if (known.symbol != program.Symbol_Id(0)) { return held; }
+		if (!(self.can_hold(held) or_return)) { return .err(self.lacks(span, "a type that holds itself")); }
 		is_record := self.program.type(held).as(.struct) != .none;
 		return .err(self.refuse(span, "L0717", source.say(
 			"`distinct` does not make an anonymous ", "record" if is_record else "union", " nominal; declare a `", "struct" if is_record else "union", "` for that",
@@ -201,7 +234,7 @@ impl Checker {
 		symbol := program.Symbol_Id(0);
 		if (case .some(alias) = self.package_at((self.tree().expr(viewed).as(.selector) or_else {}).operand)) {
 			member := (self.tree().expr(viewed).as(.selector) or_else return .err({})).member;
-			symbol = self.member_of_package(alias, member) or_return;
+			symbol = self.member_of_package(named, alias, member) or_return;
 			self.mention(self.tree().expr_span((self.tree().expr(viewed).as(.selector) or_else return .err({})).operand), program.VOID, alias);
 		} else if (self.tree().expr(viewed).as(.name) != .none) {
 			symbol = self.lookup(named) or_return;
@@ -244,9 +277,10 @@ impl Checker {
 	// "Anonymous records").
 	anonymous_record :: proc(self: inout, span: source.Span, fields: syntax.Range) -> Checked(program.Type_Id) {
 		members: [dynamic]program.Member = {};
+		refused := false;
 		foreach (at in 0 ..< int(fields.count)) {
 			group := syntax.part(self.tree().fields[:], fields)[at];
-			held := self.written_type(group.type) or_return;
+			held := or_refused(self.written_type(group.type), inout refused);
 			if (group.names.count == 0) {
 				place := self.program.names.intern(source.say(at));
 				members.append({name = place, type = held});
@@ -262,6 +296,7 @@ impl Checker {
 				members.append({name = name, type = held});
 			}
 		}
+		if (refused) { return .err({}); }
 		made := self.anonymous(.Struct, members[:]);
 		return self.composed(span, made);
 	}
@@ -286,7 +321,8 @@ impl Checker {
 			}
 			held := program.VOID;
 			if (variant.value != syntax.Expr_Id(0)) {
-				held = self.written_type(variant.value) or_return;
+				held = or_refused(self.written_type(variant.value), inout refused);
+				if (held == program.Type_Id(0)) { continue; }
 			} else if (self.is_declared_type(variant.name)) {
 				text := self.text(variant.name);
 				_ = self.refuse(variant.span, "L0422", source.say("`", text, "` is a type, so it cannot name a payloadless variant; a variant carrying it is written `name: ", text, "`"));
@@ -390,8 +426,8 @@ impl Checker {
 			return .ok(.some(found));
 		case .selector(operand, member):
 			alias := self.package_at(operand) or_else return .ok(.none);
-			found := self.member_of_package(alias, member) or_return;
-			return .ok(.some(found));
+			found := self.in_package(alias, member);
+			return .ok(.some(found) if self.is_exported(found) else .none);
 		case: return .ok(.none);
 		}
 	}
@@ -438,11 +474,11 @@ impl Checker {
 	settle_fields :: proc(self: inout, owner: program.Type_Id, written: syntax.Range) -> Status(Refused) {
 		fields: [dynamic]program.Symbol_Id = {};
 		seen: map[program.Name_Id]bool = {};
-		waits := false;
+		waits, refused := false, false;
 		foreach (at in 0 ..< int(written.count)) {
 			group := syntax.part(self.tree().fields[:], written)[at];
-			held := self.written_type(group.type) or_return;
-			waits = !(self.can_hold(held) or_return) || waits;
+			held := or_refused(self.written_type(group.type), inout refused);
+			if (!refused) { waits = !(self.can_hold(held) or_return) || waits; }
 			required := self.tree().has_attribute(self.sources, group.attributes, "required");
 			foreach (index in 0 ..< int(group.names.count)) {
 				span := self.tree().names(group.names)[index];
@@ -461,6 +497,7 @@ impl Checker {
 				}));
 			}
 		}
+		if (refused) { return .err({}); }
 		self.program.list_members(owner, fields[:]);
 		self.complete(owner, waits);
 		return;
@@ -554,6 +591,7 @@ impl Checker {
 			packed = tree.has_attribute(self.sources, attributes, "packed"), required = tree.has_attribute(self.sources, attributes, "require_results"),
 		};
 		if (tree.has_attribute(self.sources, attributes, "move_only")) { self.program.leave_lifecycle(owner, "a type that is only moved"); }
+		if (tree.has_attribute(self.sources, attributes, "fieldwise_copy")) { self.leave_unchecked("whether a record may be copied field by field"); }
 		if (tree.has_attribute(self.sources, attributes, "thread_affine") || tree.has_attribute(self.sources, attributes, "wakes_on_drop")) {
 			self.program.leave_lifecycle(owner, "a type that threads matter to");
 		}
@@ -658,6 +696,8 @@ impl Checker {
 		next := number.Integer{};
 		foreach (at in 0 ..< int(written.count)) {
 			member := syntax.part(self.tree().variants[:], written)[at];
+			// A syntax error, whose place is no member.
+			if (!member.name.is_some()) { continue; }
 			if (member.value != syntax.Expr_Id(0)) {
 				if (case .ok(value) = self.enum_value(member.value, holds, range.bits, range.signed)) { next = value; }
 				if (self.lacking != program.Name_Id(0)) { return .err({}); }
@@ -665,7 +705,7 @@ impl Checker {
 				_ = self.refuse(member.name, "L0352", source.say("enum member representation does not fit `", self.program.type_name(holds), "`"));
 			}
 			// `_` keeps its value from the others.
-			named := self.text(member.name) != "_" && member.name.is_some();
+			named := self.text(member.name) != "_";
 			name := self.name(member.name) if named else program.Name_Id(0);
 			if (named) {
 				if (name in names) {
@@ -960,4 +1000,12 @@ type_parts :: proc(tree: ^syntax.Tree, id: syntax.Expr_Id, parts: inout [dynamic
 	case .anonymous_union(variants): foreach (variant in syntax.part(tree.variants[:], variants)) { parts.append(variant.value); }
 	case:
 	}
+}
+
+// The type that was `found`, or zero, which makes what holds it `refused` and is no reason to leave the
+// rest of that unchecked.
+@(private)
+or_refused :: proc(found: Checked(program.Type_Id), refused: inout bool) -> program.Type_Id {
+	if (found == .err({})) { refused = true; }
+	return found or_else program.Type_Id(0);
 }

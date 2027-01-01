@@ -78,6 +78,7 @@ impl Checker {
 		foreach (item, at in items.indexed()) {
 			self.here = {package = id, tree = item.tree};
 			if (item.undecided) {
+				self.leave_unchecked(UNDECIDED);
 				declared.append(..possible[at][:]);
 				continue;
 			}
@@ -128,7 +129,7 @@ impl Checker {
 		declaration := self.tree().stmt(item).as(.declaration) or_else return;
 		is_member := self.tree().stmt(block).as(.impl) != .none;
 		if (is_member && (!declaration.constant || declaration.storage != .Automatic || declaration.via != syntax.Expr_Id(0))) {
-			_ = self.refuse(self.tree().stmt_span(item), "L0406", "an `impl` member is a constant, a procedure, or an associated type");
+			self.misplaced.append({self.here.package, self.here.tree, block, self.tree().stmt_span(item)});
 			return;
 		}
 		if (!declaration.constant) { self.refuse_public_variable(item); }

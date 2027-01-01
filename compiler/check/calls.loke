@@ -44,7 +44,7 @@ impl Checker {
 		case .selector(operand, member):
 			if (case .some(alias) = self.package_at(operand)) {
 				self.mention(self.tree().expr_span(operand), program.VOID, alias);
-				called = self.member_of_package(alias, member) or_return;
+				called = self.member_of_package(span, alias, member) or_return;
 			} else if (operand == syntax.Expr_Id(0)) {
 				return .err(self.lacks(span, "a `.name` without what it is of"));
 			} else if (self.names_type(operand)) {

@@ -1,0 +1,27 @@
+L0431
+@6:10
+`Pair` is generic and needs its arguments; an uninstantiated generic is not a value
+
+L0306
+@7:11
+`lib.LIMIT` is a constant, not a type
+
+L0306
+@8:34
+`lib.runs` is a procedure, not a type
+
+L0431
+@8:53
+`mapped` is generic and needs its arguments; an uninstantiated generic is not a value
+
+L0396
+@9:22
+`either` is a procedure group and can only be called
+
+L0336
+@10:10
+`hidden` is not public in package `lib`
+
+L0335
+@11:10
+package `lib` has no declaration `Nothing`

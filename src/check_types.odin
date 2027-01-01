@@ -896,7 +896,19 @@ report_unresolved_type :: proc(k: ^Checker, syntax: Expr) {
 			add_notef(k.c, NO_SPAN, "name the type first, as in `T :: %s;`, and write `T` here", written)
 			return
 		}
-		// `x.Name` where `x` is not an imported package; a package reports its own.
+		if _, alias, is_alias := selector_package_alias(k, value); is_alias {
+			target := package_of(k.c, symbol_of(k.c, alias).pkg)
+			named := symbol_of(k.c, target.scope.names[value.name.id])
+			// Reported already where the package lacks or keeps the name, or a use of it alone is wrong.
+			if named == nil || !named.public || named.generic || named.kind == .Proc_Group {
+				return
+			}
+			if what := kind_of_no_type(k, named); what != "" {
+				errorf(k.c, value.span, "L0306", "`%s` is %s, not a type", source_text(k.c, value), what)
+			}
+			return
+		}
+		// `x.Name` where `x` is not an imported package.
 		operand, operand_is_ident := value.operand.(^Expr_Ident)
 		if operand_is_ident && resolve_type_syntax(k, operand) == INVALID_TYPE {
 			if names_unbound_import(k.c, operand.name, value.span) {
@@ -966,38 +978,44 @@ report_unresolved_name :: proc(k: ^Checker, ident: ^Expr_Ident) {
 	report_name_of_no_type(k, ident)
 }
 
-// `ident` names a declaration that is no type, one that was rejected and has said
-// why, or nothing.
+// Says that a name stands for something that is no type, or for nothing.
 @(private = "file")
 report_name_of_no_type :: proc(k: ^Checker, ident: ^Expr_Ident) {
-	what := ""
-	if sym := symbol_of(k.c, lookup_symbol(k.scope, identifier_of(k.c, ident))); sym != nil {
-		#partial switch sym.kind {
-		case .Var:
-			what = "a variable"
-		case .Parameter:
-			what = "a parameter"
-		case .Proc, .Proc_Group, .Builtin:
-			what = "a procedure"
-		case .Package_Alias:
-			what = "a package"
-		case .Const:
-			// Its own declaration's error, or that of one it names, is enough.
-			if sym.type == INVALID_TYPE && sym.decl != nil && sym.decl.check_state == .Checked && any_error_reported(k.c) {
-				return
-			}
-			// design.md "`type` and `typeid`": a typeid is not usable as a type.
-			if sym.type != INVALID_TYPE {
-				what = type_underlying(k.c, sym.type) == TYPE_TYPEID ? "a `typeid` value" : "a constant"
-			}
-		}
+	sym := ident_symbol(k, ident)
+	// Its own declaration's error, or that of one it names, is enough.
+	if sym != nil && sym.kind == .Const && sym.type == INVALID_TYPE && sym.decl != nil && sym.decl.check_state == .Checked && any_error_reported(k.c) {
+		return
 	}
-	if what != "" {
+	if what := kind_of_no_type(k, sym); what != "" {
 		errorf(k.c, ident.span, "L0306", "`%s` is %s, not a type", ident.name, what)
 		return
 	}
 	errorf(k.c, ident.span, "L0306", "unknown type `%s`", ident.name)
 	note_unknown_name(k, ident.name, ident.span, types_only = true)
+}
+
+// What `symbol` is where a type belongs, or "" when that has no name.
+@(private = "file")
+kind_of_no_type :: proc(k: ^Checker, symbol: ^Symbol) -> string {
+	if symbol == nil {
+		return ""
+	}
+	#partial switch symbol.kind {
+	case .Var:
+		return "a variable"
+	case .Parameter:
+		return "a parameter"
+	case .Proc, .Proc_Group, .Builtin:
+		return "a procedure"
+	case .Package_Alias:
+		return "a package"
+	case .Const:
+		// design.md "`type` and `typeid`": a typeid is not usable as a type.
+		if symbol.type != INVALID_TYPE {
+			return type_underlying(k.c, symbol.type) == TYPE_TYPEID ? "a `typeid` value" : "a constant"
+		}
+	}
+	return ""
 }
 
 // `Name(args)` that names no type.

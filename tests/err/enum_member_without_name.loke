@@ -1,0 +1,7 @@
+// What stands where a member is to be named is one mistake, and has no representation.
+package main;
+
+Many :: enum u64 { A = 18446744073709551615, 1, C = 0 }
+Few :: enum { A, 1, C = 1 }
+
+main :: proc() {}

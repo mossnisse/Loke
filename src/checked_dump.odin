@@ -68,9 +68,10 @@ checked_dump :: proc(c: ^Compiler) -> string {
 		dump_initializers(&d, package_of(c, id))
 	}
 
-	// Writing one declaration names more types, so the instances wait.
+	// Writing one declaration names more types, whose lines are written after that.
+	Declared :: struct { symbol: Symbol_Id, line: string }
 	instances := make(map[Symbol_Id][dynamic]string)
-	listed := make(map[Package_Id][]Symbol_Id)
+	listed := make(map[Package_Id][]Declared)
 	for id in order {
 		symbols := make([dynamic]Symbol_Id)
 		for file in package_of(c, id).files {
@@ -78,13 +79,14 @@ checked_dump :: proc(c: ^Compiler) -> string {
 				list_declared(c, item, &symbols)
 			}
 		}
-		listed[id] = symbols[:]
-		for symbol in symbols {
+		lines := make([]Declared, len(symbols))
+		for symbol, at in symbols {
 			if type := declared_type_of(c, symbol); type != INVALID_TYPE {
 				d.described[type] = true
 			}
-			name_declared_types(&d, symbol)
+			lines[at] = {symbol, declaration_line(&d, symbol)}
 		}
+		listed[id] = lines
 		for instance in package_of(c, id).instances {
 			append(map_entry_of(&instances, instance.template), declaration_line(&d, instance.symbol))
 		}
@@ -102,12 +104,12 @@ checked_dump :: proc(c: ^Compiler) -> string {
 	declarations := make(map[Package_Id]string)
 	for id in order {
 		b := strings.builder_make()
-		for symbol in listed[id] {
-			strings.write_string(&b, declaration_line(&d, symbol))
+		for declared in listed[id] {
+			strings.write_string(&b, declared.line)
 			// A member of an instance has no declaration that it is of, as `_` has none.
-			if symbol != INVALID_SYMBOL {
-				write_sorted(&b, instances[symbol][:])
-				delete_key(&instances, symbol)
+			if declared.symbol != INVALID_SYMBOL {
+				write_sorted(&b, instances[declared.symbol][:])
+				delete_key(&instances, declared.symbol)
 			}
 		}
 		declarations[id] = strings.to_string(b)
@@ -182,15 +184,6 @@ declared_type_of :: proc(c: ^Compiler, symbol: Symbol_Id) -> Type_Id {
 	}
 	info := type_of(c, sym.type)
 	return info != nil && info.symbol == symbol ? sym.type : INVALID_TYPE
-}
-
-@(private = "file")
-name_declared_types :: proc(d: ^Checked_Dump, symbol: Symbol_Id) {
-	if type := declared_type_of(d.c, symbol); type != INVALID_TYPE {
-		if sym := symbol_of(d.c, symbol); !sym.generic {
-			name_parts(d, type)
-		}
-	}
 }
 
 // One declaration: a type's layout, a constant's value, a signature as resolved.

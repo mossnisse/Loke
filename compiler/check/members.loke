@@ -35,6 +35,16 @@ impl Checker {
 		}
 	}
 
+	refuse_misplaced :: proc(self: inout) {
+		foreach (one in exchange(inout self.misplaced, {})) {
+			self.here = {package = one.package, tree = one.tree};
+			unit := self.begin_unit();
+			owner := self.owner_of(one.block) or_else program.Type_Id(0);
+			if (self.end_unit(unit) != program.Name_Id(0)) { self.leave_unchecked("the members of a block of what is not known"); }
+			if (owner != program.Type_Id(0)) { _ = self.refuse(one.span, "L0406", "an `impl` member is a constant, a procedure, or an associated type"); }
+		}
+	}
+
 	// Whether nothing is left to ask of an `impl` block once its members are placed and settled: it is
 	// of a type that is no instance, and has only procedures that the language knows nothing of and
 	// plain constants.
@@ -57,7 +67,10 @@ impl Checker {
 	@(private)
 	owner_of :: proc(self: inout, block: syntax.Stmt_Id) -> Checked(program.Type_Id) {
 		written := self.tree().stmt(block).as(.impl) or_else return .err({});
-		return self.named_type(written.subject);
+		found := self.named_type(written.subject) or_else program.TYPE;
+		// `lokec` says that of all of it, but for some of what is wrong in a length.
+		if (found == program.TYPE) { return .err(self.lacks(self.tree().expr_span(written.subject), "a subject of an `impl` block that is no type")); }
+		return found;
 	}
 
 	// Whether the type `owner` takes `id` for a member, or has one of that name already.

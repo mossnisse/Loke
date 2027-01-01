@@ -216,6 +216,9 @@ Compiler :: struct {
 	// same key, so an alias names one type however often it is applied.
 	alias_expansions:      map[string]Type_Id,
 	instantiation_stack:   [dynamic]Instantiation_Frame,
+	// How much deeper than that stack the instance is whose members are being checked
+	// (`enter_instance_members`).
+	instantiations_below:  int,
 	instantiation_count:   int,
 	instantiation_limit_hit: bool,
 	// The written parameter types and `$` defaults of generic signatures being

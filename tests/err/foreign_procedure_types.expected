@@ -1,0 +1,39 @@
+L0619
+@8:10
+a foreign parameter is not ABI-safe: `string` is a managed `string`
+L0619
+@8:10
+a foreign parameter is not ABI-safe: member `value` of `Wide` is a managed `string`
+L0619
+@8:10
+a foreign result is not ABI-safe: `[]int` is a slice
+L0619
+@9:10
+a foreign parameter is not ABI-safe: a variadic `..T` is a slice, which has no C form
+L0621
+@9:10
+a foreign parameter cannot use `move`: a C call acquires no cleanup responsibility
+L0618
+@10:10
+unknown calling convention `fastcall`; the accepted conventions are `c` and `stdcall`
+L0619
+@11:10
+a foreign parameter is not ABI-safe: a variadic `..T` is a slice, which has no C form
+L0697
+@11:32
+a parameter of a procedure type needs a written type, as in `proc(rest: T)`
+L0627
+@11:34
+`@(c_vararg)` is only allowed on a foreign procedure parameter
+L0619
+@12:10
+a foreign parameter is not ABI-safe: member `value` of `Wide` is a managed `string`
+L0626
+@12:22
+`@(by_ptr)` is only allowed on a foreign procedure parameter
+L0697
+@13:15
+a parameter of a procedure type needs a written type, as in `proc(count: T)`
+L0619
+@16:20
+a foreign parameter is not ABI-safe: member `value` of `Wide` is a managed `string`

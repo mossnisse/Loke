@@ -577,6 +577,8 @@ settle_install_member :: proc(k: ^Checker, install: ^Impl_Install, index: int) {
 @(private = "file")
 resolve_impl_member :: proc(k: ^Checker, install: ^Impl_Install, d: ^Decl) {
 	saved := enter_generic_location(k, impl_install_location(install^))
+	outer := enter_instance_members(k.c, install.instance)
+	defer k.c.instantiations_below = outer
 	before := len(k.c.diagnostics)
 	resolve_declaration_signature(k, d)
 	exclude_member_on_failed_bound(k, d)
@@ -1208,6 +1210,8 @@ check_pending_impl_instances :: proc(k: ^Checker) {
 check_pending_impl_instance :: proc(k: ^Checker, pending: Pending_Impl) {
 	saved := enter_generic_location(k, pending.location)
 	defer k.location = saved
+	outer := enter_instance_members(k.c, pending.scope.instance)
+	defer k.c.instantiations_below = outer
 	before := len(k.c.diagnostics)
 	defer note_instance(k, pending.scope.instance, before)
 	report_impl_conflicts(k, pending)

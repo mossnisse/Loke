@@ -1,0 +1,14 @@
+// An initialiser at file scope has to be a constant whatever type it is of, so one of another type
+// that is none has both errors.
+package main;
+
+Entry :: struct { name: string, count: int }
+entry := Entry{name = "pears", count = 3};
+number := 3;
+
+counted: bool = entry.count;
+chosen: bool : number;
+text: string = number + 1;
+plain: bool = 1 + 2;
+
+main :: proc() {}

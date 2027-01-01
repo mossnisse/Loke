@@ -1,0 +1,8 @@
+@(public) package lib;
+
+Pair :: struct($T: type) { left, right: T }
+LIMIT :: 3;
+runs :: proc() {}
+mapped :: proc(value: $T) {}
+either :: proc{runs, mapped};
+@(private) hidden :: proc() {}

@@ -2347,10 +2347,21 @@ checklist.
   what they name was refused.
 - A procedure group whose name is already declared is reported as that alone. `a :: 1; a :: proc{main};`
   also reported the compiler defect `L0350`.
+- `-dump-checked` gives the layout of an instance of a generic type that only the type of a variable or
+  the signature of a procedure names. It was left out.
 - `-dump-checked` lists the generic members of generic instances in the package they are declared in. They
   were below the first `_ ::` of any package.
 - A `when` condition that has `true`, `false`, or `nil` no longer waits for a branch that declares that
   name, which is an error of its own, `L0700`. `when (true) { true :: 1; }` was `L0389`.
+- A generic `impl` block whose associated type names a larger instance of its own type, as
+  `impl Wrap($T) { Next :: Wrap(^T); }`, is `L0436`. It made the compiler hang.
+- The correction that makes a declaration public replaces an `@(private)` rather than stand beside it.
+- A name of another package that is no type is said to be that where a type belongs: `x: fmt.println;` was
+  "`fmt` is not an imported package".
+- An enum with something else where a member is to be named is no longer told that this member repeats
+  or exceeds a representation, at the first line of `base:runtime`.
+- A `.` whose name is missing no longer stops the compiler, or the language server while it is typed,
+  where a constant is asked for: `x: int = .;` at file scope, `[.]int`, or `when (.)`.
 - A `distinct` array of itself, as `H :: distinct [2]H;`, is reported as the type without a size that it is,
   `L0364`. A field, a key, a literal, or a comparison of it made the compiler hang or overflow its stack.
 

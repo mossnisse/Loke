@@ -1,0 +1,12 @@
+// An associated type that names a larger instance of its block's type asks for one more at every
+// instance, which ends at the limit as a field of such a type does.
+package main;
+
+Wrap :: struct($T: type) { value: T }
+
+impl Wrap($T) { Next :: Option(Wrap(^T)); }
+
+main :: proc() {
+	wrapped := Wrap(int){3};
+	assert(wrapped.value == 3);
+}
