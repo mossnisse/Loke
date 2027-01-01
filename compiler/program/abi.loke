@@ -110,7 +110,7 @@ impl Program {
 		}
 	}
 
-	@(private)
+	/// The procedure type `id` without what the body it was found in says of the result.
 	without_contract :: proc(self: inout, id: Type_Id) -> Type_Id {
 		signature := self.type(id).as(.procedure) or_else return id;
 		if (signature.contract == Symbol_Id(0)) { return id; }

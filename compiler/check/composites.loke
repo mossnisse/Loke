@@ -1,0 +1,213 @@
+@(public)
+package check;
+
+import "../program";
+import "../source";
+import "../syntax";
+import "core:math";
+
+// Composite literals of records, and which type one has (design.md "Struct literals"). The rest are in
+// sequences.loke.
+
+/// A constant made of more parts than this is made where it is used instead, as in `lokec`
+/// (`MAX_CONST_ELEMENTS`).
+@(private)
+MOST_PARTS :: 559_240;
+
+impl Checker {
+	composite :: proc(self: inout, node: program.Node, written: syntax.Expr_Id, elements: syntax.Range, expected: program.Type_Id) -> Checked(program.Node_Id) {
+		listed: [dynamic]syntax.Element = {};
+		foreach (element in syntax.part(self.tree().elements[:], elements)) { listed.append(element); }
+		target, slots := expected, [dynamic]Slots{};
+		if (written != syntax.Expr_Id(0)) { target = self.literal_type(written, listed[:], inout slots) or_return; }
+		if (target == program.Type_Id(0)) { return .err(self.refuse_typeless_literal(node.span)); }
+		gap := self.program.gap_in(target);
+		if (gap != program.Name_Id(0)) { return .err(self.depends(gap)); }
+		self.copies(target);
+		own := self.program.type(self.program.underlying(target));
+		if (listed.len() == 0) {
+			empty := false;
+			switch (own) {
+			case .dynamic_array, .map: empty = true;
+			case .slice:               empty = written == syntax.Expr_Id(0);
+			case:
+			}
+			if (empty) { return self.zero_literal(node, target); }
+		}
+		switch (own) {
+		case .struct:             return self.record_literal(node, target, listed[:]);
+		case .array(of, count):   return self.array_literal(node, target, of, count, listed[:], move(slots));
+		case .simd:               return .err(self.lacks(node.span, "a literal of a vector"));
+		case .slice(_, of):       return self.slice_literal(node, target, of, listed[:], written != syntax.Expr_Id(0));
+		case .dynamic_array(of):  return self.list_literal(node, target, of, listed[:]);
+		case .map(keys, values):  return self.map_literal(node, target, keys, values, listed[:]);
+		case .missing:            return .err(self.lacks(node.span, "a literal of this type"));
+		case:
+		}
+		if (listed.len() == 0) {
+			self.has_zero_value(target, node.span, "`{}`") or_return;
+			return self.zero_literal(node, target);
+		}
+		if (own.as(.dyn) != .none && written == syntax.Expr_Id(0)) { return .err(self.refuse_typeless_literal(node.span)); }
+		return .err(self.refuse(node.span, "L0376", source.say("`", self.program.type_name(target), "` is not made by a literal in braces")));
+	}
+
+	@(private)
+	zero_literal :: proc(self: inout, node: program.Node, target: program.Type_Id) -> program.Node_Id {
+		value := self.zero_of(target) if self.is_foldable(target) else program.Value_Id(0);
+		return self.add(node, target, .literal, value);
+	}
+
+	@(private)
+	refuse_typeless_literal :: proc(self: inout, span: source.Span) -> Refused {
+		return self.refuse(span, "L0376", "nothing here says what type this literal has; write it first, as in `Point{1, 2}`");
+	}
+
+	// The type that is written before a literal of these `elements`, which give `[?]T` its length by
+	// the `slots` they are for.
+	@(private)
+	literal_type :: proc(self: inout, written: syntax.Expr_Id, elements: []syntax.Element, slots: inout [dynamic]Slots) -> Checked(program.Type_Id) {
+		if (case .array(length, element) = self.tree().expr(written)) {
+			if (length == syntax.Expr_Id(0)) {
+				held := self.written_type(element) or_return;
+				slots = self.slots_of(elements) or_return;
+				count := i64(0);
+				foreach (taken in slots) { count = math.max(count, taken.high); }
+				made := self.program.shaped(.array({held, u64(count)}));
+				self.mention(self.tree().expr_span(written), made, program.Symbol_Id(0));
+				return made;
+			}
+		}
+		return self.written_type(written);
+	}
+
+	// The value of an element of a literal for a place of type `held`, which is `returned` with that.
+	@(private)
+	element_value :: proc(self: inout, value: syntax.Expr_Id, held: program.Type_Id, returned: bool) -> Checked(program.Node_Id) {
+		if (returned) { self.here.constructs = value; }
+		return self.kept(value, held, .Initialise, .Literal, returned);
+	}
+
+	// ---------------------------------------------------------- records --
+
+	@(private)
+	record_literal :: proc(self: inout, node: program.Node, target: program.Type_Id, elements: []syntax.Element) -> Checked(program.Node_Id) {
+		own := self.program.underlying(target);
+		if (elements.len() == 0 && self.program.is_shared_handle(own)) { self.has_zero_value(target, node.span, "`{}`") or_return; }
+		fields: [dynamic]program.Symbol_Id = {};
+		foreach (field in self.program.fields(own)) { fields.append(field); }
+		filled: [dynamic]program.Value_Id = {};
+		filled.resize(fields.len());
+		constant, named, refused := true, false, false;
+		returned := self.is_handed_on(node);
+		made: [dynamic]program.Element = {};
+		foreach (element, at in elements.indexed()) {
+			// Where one is refused, the others may have errors of their own.
+			index := self.field_for(element, at, target, made[:], inout named) or_else fields.len();
+			refused = refused || index == fields.len();
+			if (index == fields.len()) { continue; }
+			value := self.element_value(element.value, self.program.type_of(fields[index]), returned) or_else program.Node_Id(0);
+			refused = refused || value == program.Node_Id(0);
+			filled[index] = self.here.body.node(value).value;
+			constant = constant && filled[index] != program.Value_Id(0);
+			key := self.tree().expr_span(element.key) if element.key != syntax.Expr_Id(0) else source.Span{};
+			made.append({key = key, field = u32(index), count = 1, value = value});
+		}
+		if (refused) { return .err({}); }
+		if (!self.program.is_uninit(own)) {
+			foreach (field, at in fields.indexed()) { if (!is_filled(made[:], u32(at))) { refused = !self.may_omit(field, node.span) || refused; } }
+		}
+		if (refused) { return .err({}); }
+		value := program.Value_Id(0);
+		if (constant && self.is_foldable(own)) {
+			value = self.zero_of(own);
+			if (elements.len() > 0) {
+				foreach (at in 0 ..< fields.len()) { if (filled[at] == program.Value_Id(0)) { filled[at] = self.zero_of(self.program.type_of(fields[at])); } }
+				parts := program.listed(inout self.program.value_lists, filled[:]);
+				value = self.program.add_value(.aggregate(parts));
+			}
+		}
+		listed := program.listed(inout self.here.body.elements, made[:]);
+		return self.add(node, target, .record(listed), value);
+	}
+
+	// Which field the element at `index` of a literal of the record `target` is for, where `made` are
+	// those before it, and a name was given for one if `named`.
+	@(private)
+	field_for :: proc(self: inout, element: syntax.Element, index: int, target: program.Type_Id, made: []program.Element, named: inout bool) -> Checked(int) {
+		own := self.program.underlying(target);
+		if (element.key != syntax.Expr_Id(0)) {
+			if (self.tree().expr(element.key).as(.name) == .none) { return .err(self.refuse(element.span, "L0376", "a struct literal key must be a field name")); }
+			named = true;
+			key := self.tree().expr_span(element.key);
+			name := self.name(key);
+			found := self.program.field_named(own, name);
+			if (found == program.Symbol_Id(0)) {
+				refused := self.refuse(element.span, "L0363", source.say("`", self.program.type_name(target), "` has no field `", self.text(key), "`"));
+				self.note_near_member(target, key);
+				return .err(refused);
+			}
+			self.require_visible(element.span, target, found, "L0473", "initialised") or_return;
+			at := self.place_of(found);
+			if (is_filled(made, u32(at))) { return .err(self.refuse(element.span, "L0376", source.say("field `", self.text(key), "` is set twice"))); }
+			return at;
+		}
+		if (named) { return .err(self.refuse(element.span, "L0372", "a positional element cannot follow a named one")); }
+		// Padding has no name, and stays zero.
+		fields: [dynamic]program.Symbol_Id = {};
+		foreach (field in self.program.fields(own)) { if (self.program.symbol(field).name != program.Name_Id(0)) { fields.append(field); } }
+		if (index >= fields.len()) {
+			return .err(self.refuse(element.span, "L0376", source.say("`", self.program.type_name(target), "` has ", fields.len(), " field", "" if fields.len() == 1 else "s")));
+		}
+		self.require_visible(element.span, target, fields[index], "L0474", "initialised positionally") or_return;
+		if (!self.may_be_positional(own)) {
+			if (index > 0) { return .err({}); }
+			refused := self.refuse(element.span, "L0709", source.say("the fields of `", self.program.type_name(target), "` are declared in another package, so its literal must name them"));
+			self.reports.note(element.span, source.say("write `", self.program.name_of(fields[index]), " = ...`; that package may reorder its fields"));
+			return .err(refused);
+		}
+		return self.place_of(fields[index]);
+	}
+
+	@(private)
+	place_of :: proc(self: ^, field: program.Symbol_Id) -> int { return int((self.program.symbol(field).meaning.as(.field) or_else {}).index); }
+
+	// Whether the fields of the record `id` may be told by their places here (design.md "Struct
+	// literals", "`@(positional)`").
+	@(private)
+	may_be_positional :: proc(self: ^, id: program.Type_Id) -> bool {
+		known := self.program.nominal(id) or_else return true;
+		return known.symbol == program.Symbol_Id(0) || known.traits.positional || self.program.symbol(known.symbol).package == self.here.package;
+	}
+
+	// Whether a literal at `span` may leave out `field` (design.md "Required fields").
+	@(private)
+	may_omit :: proc(self: inout, field: program.Symbol_Id, span: source.Span) -> bool {
+		name := self.program.name_of(field).copy();
+		known := self.program.symbol(field).meaning.as(.field) or_else return true;
+		if (known.required) {
+			_ = self.refuse(span, "L0424", source.say("the field `", name, "` is `@(required)`, so this literal must supply it"));
+			return false;
+		}
+		return self.has_zero_value(known.type, span, source.say("the omitted field `", name, "`")).as(.err) == .none;
+	}
+
+	/// Refuses `held` at `span` where it has no zero, which `what` takes (design.md "Types with no zero
+	/// value").
+	has_zero_value :: proc(self: inout, held: program.Type_Id, span: source.Span, what: string_view) -> Status(Refused) {
+		if (self.program.has_zero(held)) { return; }
+		name := self.program.type_name(held);
+		refused := self.refuse(span, "L0424", source.say("`", name, "` has no zero value, so it cannot be produced by ", what));
+		switch (self.program.type(held)) {
+		case .pointer, .box: self.reports.note(span, source.say("a `", name, "` always leads to a value; one that may be absent is an `Option(", name, ")`, whose zero value is `.none`"));
+		case:                self.reports.note(span, "construct the value explicitly, or provide a zero variant (an enum member represented by 0, or a union's `@(zero=first_variant)`)");
+		}
+		return .err(refused);
+	}
+}
+
+@(private)
+is_filled :: proc(elements: []program.Element, field: u32) -> bool {
+	foreach (element in elements) { if (element.field == field) { return true; } }
+	return false;
+}

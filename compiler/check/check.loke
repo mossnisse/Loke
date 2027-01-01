@@ -130,6 +130,12 @@ Location :: struct {
 	/// What a `return` returns while that is checked, and the construction in it whose
 	/// operands it takes (design.md "Returned constructions").
 	returned, constructs: syntax.Expr_Id,
+	/// The result is written in terms of what the instance here is of.
+	is_generic_result: bool,
+	/// An `or_else break` that something reaches is in the loop here.
+	broken:  bool,
+	/// What is checked is the header of a loop, which no branch in it leaves.
+	in_header: bool,
 	/// The instance of a generic procedure whose body it is, if it is one.
 	within:  program.Symbol_Id,
 	/// A type that is written there is being read.
@@ -147,15 +153,6 @@ Location :: struct {
 	copies:  [dynamic]Costly_Copy,
 }
 
-/// What a place is copied for, as the warning about that names it.
-@(private)
-Copy_Site :: enum { Binding, Assignment, Argument, Literal, Return }
-
-/// The copy node `copy`, which may allocate and is warned of, unless `ownership` finds that it
-/// is a move. `once` is of a local that a returned value names once.
-@(private)
-Costly_Copy :: struct { copy: program.Node_Id, site: Copy_Site, in_loop, once: bool }
-
 @(private)
 Checker :: struct {
 	sources:  ^source.Sources,
@@ -171,6 +168,8 @@ Checker :: struct {
 	hooked:   map[program.Symbol_Id]bool,
 	/// The types whose `==` or `hash` an `impl` block may give.
 	operated: map[program.Symbol_Id]bool,
+	/// The operators that a package declares but for those of its own types, one comparison standing for all.
+	declares: map[(package: program.Package_Id, op: syntax.Kind)]bool,
 	/// What is asked once every record has its fields.
 	later:    [dynamic]Later,
 	/// Where the procedure types are written that were looked at, which are settled at each use.
@@ -584,7 +583,6 @@ impl Checker {
 			case .refused:
 				self.refused_as(id, known.type, constant);
 				return .err({});
-			case .aggregate, .zero: if (constant) { self.only_in_fmt(known.span, "a constant record or map") or_return; }
 			case:
 			}
 			self.here.body.value = node;
@@ -655,17 +653,30 @@ impl Checker {
 		literal := self.begin_body(id) or_else return false;
 		flow := Flow{passes = false};
 		self.here.body.root = self.statement_list(literal.body, inout flow);
+		if (flow.passes && !literal.cut && self.returns_bare(self.here.body.span)) {
+			self.here.body.root = self.ending_in_success(self.here.body.root, self.tree().stmt_span(literal.body));
+			flow.passes = false;
+		}
 		errors := self.here.failed;
 		self.here.failed = self.here.failed || literal.cut;
 		self.settle_ownership();
 		self.here.body.failed = errors || self.here.failed && !literal.cut;
 		if (flow.passes && self.here.result != program.Type_Id(0) && !literal.cut) {
-			// Its end may be a success (design.md "Success returns").
-			if (self.program.type(self.program.underlying(self.here.result)).as(.union) != .none) { _ = self.lacks(self.here.body.span, "the end of a procedure that returns a union"); }
 			_ = self.refuse(self.here.body.span, "L0365", "this procedure can end without returning a value");
 			if (self.ends_in_endless_loop()) { _ = self.lacks(self.here.body.span, "the note on a loop with a condition that always holds"); }
 		}
 		return true;
+	}
+
+	// Whether the result of `literal` names what an instance is made for.
+	@(private)
+	names_arguments :: proc(self: ^, literal: ^syntax.Procedure) -> bool {
+		if (self.here.within == program.Symbol_Id(0)) { return false; }
+		signature := self.tree().expr(literal.signature).as(.signature) or_else return false;
+		if (signature.result == 0) { return false; }
+		written := self.tree().results[int(signature.result)].type;
+		foreach (local in self.here.locals) { if (names_any(self.tree(), self.sources, written, self.program.names.text(local.name))) { return true; } }
+		return false;
 	}
 
 	// Makes `here` the inside of the procedure `id`, if it has one.
@@ -684,6 +695,7 @@ impl Checker {
 		self.here.body = program.new_body(id, span);
 		if (case .procedure(signature) = self.program.type(procedure.type)) {
 			self.here.result = signature.result;
+			self.here.is_generic_result = self.names_arguments(&literal);
 			if (signature.inout || procedure.diverges) { _ = self.lacks(span, "a procedure that returns a place, or never"); }
 		}
 		unknown := program.Name_Id(0);
@@ -694,46 +706,6 @@ impl Checker {
 		}
 		if (unknown != program.Name_Id(0)) { _ = self.depends(unknown); }
 		return .some(literal);
-	}
-
-	// Settles what the finished body does with what its locals own. One with an error is not
-	// asked, as what it lacks may be the use that decides.
-	settle_ownership :: proc(self: inout) {
-		if (self.here.failed || self.here.names_refused) {
-			deferred := false;
-			foreach (statement in self.here.body.statements) { deferred = deferred || statement.as(.defer) != .none; }
-			if (self.here.owns || self.here.hands_over && deferred) { _ = self.lacks(self.here.body.span, "what a body with an error owns"); }
-			return;
-		}
-		reported := self.reports.entries.len();
-		ownership.settle(&self.program, inout self.here.body, inout self.reports);
-		self.here.failed = self.reports.entries.len() > reported;
-		foreach (copy in exchange(inout self.here.copies, {})) { self.report_copy(copy); }
-	}
-
-	// Warns of a copy that may allocate, where it is one (compiler-guide.md "Copy-cost
-	// diagnostics").
-	report_copy :: proc(self: inout, costly: Costly_Copy) {
-		node := self.here.body.node(costly.copy);
-		copied := node.form.as(.copy) or_else return;
-		whole := self.here.body.node(copied.of).form.as(.symbol) != .none;
-		root := self.here.body.root_symbol(copied.of);
-		if (root == program.Symbol_Id(0) || costly.once) {
-			_ = self.lacks(node.span, "the notes on this copy");
-			return;
-		}
-		name := self.program.name_of(root);
-		site := "";
-		switch (costly.site) {
-		case .Binding:    site = "binding";
-		case .Assignment: site = "assignment";
-		case .Argument:   site = "argument";
-		case .Literal:    site = "aggregate literal";
-		case .Return:     site = "return";
-		}
-		self.reports.warning(node.span, "L0507", source.say("this ", site, " clones ", "" if whole else "part of ", "`", name, "`, which may allocate"));
-		if (costly.in_loop) { self.reports.note({}, "this runs on every iteration of the enclosing loop"); }
-		self.reports.note({}, source.say("write `", name, ".clone()` if the copy is intended") if whole else "write `.clone()` on it if the copy is intended");
 	}
 
 	// ------------------------------------------------------------ names --

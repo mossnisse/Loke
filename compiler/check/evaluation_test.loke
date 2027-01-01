@@ -24,8 +24,6 @@ f :: proc() -> int { m: map[int]map[int]int = {}; n: map[int]int = {}; n[1] = 3;
 		// An argument that is lent has moved.
 		{`add :: proc(a: inout int, b: int) -> int { return a + b; }
 f :: proc() -> int { x := 1; return add(inout x, move(x)); }`, REPLACED},
-		{`R :: struct { key: rune }
-f :: proc() -> int { r := R{}; m: map[rune]int = {}; m[r.key] = 1; m[r.key] = 2; return m.len(); }`, NO_ZERO},
 		{`R :: struct { part: f32 }
 f :: proc() -> f32 { r := R{}; return r.part; }`, NO_ZERO},
 		// Each of these has a slot in the Odin compiler, which has no room for them all.

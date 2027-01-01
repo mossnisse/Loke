@@ -50,6 +50,9 @@ impl Emitter {
 		case .pack(values):        return self.pack(values, node.type);
 		case .borrow(lent):        return address(self.address_of(lent.of));
 		case .missing, .literal, .omitted, .convert, .discard: return {self.shape(node.type), ZERO};
+		case:
+			self.lacks("this expression");
+			return {self.shape(node.type), ZERO};
 		}
 	}
 

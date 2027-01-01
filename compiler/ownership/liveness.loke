@@ -275,7 +275,7 @@ impl Graph {
 			}
 			again := ending.span.lo >= event.span.lo && (at.block == end.block && at.event <= end.event || self.leads_to(at.block, end.block));
 			step := ", on an earlier step of the loop" if again else "";
-			keep := source.say("; write `", name, ".clone()` instead to keep it") if self.program.is_managed(held) else "";
+			keep := source.say("; write `", name, ".clone()` instead to keep it") if self.program.is_managed(held) && !self.program.is_only_moved(held) else "";
 			reports.note(ending.span, source.say("`", name, "` is moved here", step, keep));
 		}
 		if (unwind) { reports.note(unwind_at, "a panic in this statement runs the deferred statement"); }

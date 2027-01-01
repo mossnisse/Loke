@@ -14,7 +14,16 @@ Fault :: union {
 	division_by_zero,
 	/// The exact result, which the type cannot hold.
 	overflow: number.Integer,
+	/// The count of a shift.
+	negative_count: number.Integer,
+	large_count: number.Integer,
+	/// An exact result of this operator that takes too much storage.
+	too_large: syntax.Kind,
 }
+
+/// The most bits that a `<<` of a constant without a type adds.
+@(private)
+LONGEST_SHIFT :: 1 << 20;
 
 /// The arithmetic or bitwise `left op right` as a value of the integer type `of`. One without
 /// a type holds any.
@@ -36,7 +45,37 @@ calculated :: proc(known: ^program.Program, op: syntax.Kind, left, right: number
 	case .Pipe:       return .ok(wrapped(known, left | right, of));
 	case .Tilde:      return .ok(wrapped(known, left ~ right, of));
 	case .Amp_Tilde:  return .ok(wrapped(known, left & ~right, of));
+	case .Shl, .Shr:  return shifted(known, op, left, right, of);
 	case:             assert(false, "no operator of integers"); return .ok({});
+	}
+}
+
+// A longer count is as the longest that changes anything (design.md "Integer operators"), and only a
+// constant without a type grows.
+@(private)
+shifted :: proc(known: ^program.Program, op: syntax.Kind, value, count: number.Integer, of: program.Type_Id) -> Result(number.Integer, Fault) {
+	if (count.sign() < 0) { return .err(.negative_count(count.clone())); }
+	bits := known.bits_of(of).bits;
+	longest := value.bit_width() if op == .Shr else LONGEST_SHIFT if bits == 0 else bits;
+	by := longest;
+	if (count <= number.Integer.from_u64(u64(longest))) { by = int(count.to_i64() or_else 0); }
+	else if (op == .Shl && bits == 0) { return .err(.large_count(count.clone())); }
+	return .ok(value.shift_right(by) if op == .Shr else wrapped(known, value.shift_left(by), of));
+}
+
+/// `left op right` of two floats of one type, or of two without one.
+calculated_float :: proc(op: syntax.Kind, left, right: number.Float) -> Result(number.Float, Fault) {
+	operation: number.Arithmetic = .Add;
+	switch (op) {
+	case .Plus:
+	case .Minus: operation = .Subtract;
+	case .Star:  operation = .Multiply;
+	case .Slash: operation = .Divide;
+	case: assert(false, "no operator of floats");
+	}
+	switch (number.Float.calculated(operation, left, right)) {
+	case .ok(value): return .ok(value.clone());
+	case .err:       return .err(.too_large(op));
 	}
 }
 
@@ -72,6 +111,9 @@ impl Fault {
 		case .overflow(result):
 			signed := (known.type(of).as(.basic) or_else return {"L0397", ""}).signed;
 			return {"L0397", source.say("signed" if signed else "unsigned", " overflow: the result ", result, " does not fit `", known.type_name(of), "`")};
+		case .negative_count(count): return {"L0356", source.say("a shift count cannot be negative, found ", count)};
+		case .large_count(count):    return {"L0356", source.say("shift count ", count, " is too large to fold")};
+		case .too_large(op):         return {"L0390", source.say("the unfixed result of `", syntax.spelling(op), "` is too large to fold exactly")};
 		}
 	}
 }

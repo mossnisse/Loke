@@ -1,0 +1,250 @@
+L0310
+@10:21
+a `string` constant is not a value of `int`
+L0353
+@10:34
+a float does not convert implicitly to `int`; an explicit `int(...)` truncates it
+L0363
+@10:39
+`P` has no field `z`
+it has `x`, `y`
+L0319
+@11:14
+division by zero
+L0352
+@12:15
+512 is not representable by `u8`
+L0354
+@14:14
+mismatched operand types `untyped rune` and `untyped float`
+L0376
+@15:28
+element 1 of `[3]int` is set twice
+L0361
+@17:17
+index 3 is out of range for `[3]int`
+L0385
+@21:6
+`.Red` names an enum's member or a union's variant, and `bool` is neither
+L0376
+@22:17
+`bool` is not made by a literal in braces
+L0385
+@24:7
+nothing here says what type `.Green` belongs to; write it first, as in `Type.Green`
+L0318
+@25:11
+`&&` does not apply to `bool` and `int`
+a number is compared, as in `value != 0`
+L0318
+@26:11
+`||` does not apply to `^int` and `bool`
+L0376
+@30:6
+nothing here says what type this literal has; write it first, as in `Point{1, 2}`
+L0376
+@31:27
+nothing here says what type this literal has; write it first, as in `Point{1, 2}`
+L0310
+@32:14
+a `string` constant is not a value of `int`
+L0376
+@32:39
+`P` has 2 fields
+L0363
+@33:27
+`E` has no member `Yellow`
+it has `Red`, `Green`, `Blue`
+L0310
+@34:14
+a `string` constant is not a value of `int`
+L0310
+@34:44
+a `bool` constant is not a value of `int`
+L0354
+@35:6
+mismatched operand types `untyped int` and `untyped string`
+L0354
+@36:6
+mismatched operand types `U` and `untyped int`
+`U` holds it as `.num(value)`
+L0363
+@37:14
+`P` has no field or member `z`
+L0385
+@37:32
+`.Red` names an enum's member or a union's variant, and `P` is neither
+L0310
+@41:21
+a `string` constant is not a value of `int`
+L0428
+@42:7
+`or_else` needs an `Option`, a `Result`, or another union with a failure variant on its left, found `int`
+L0352
+@43:21
+4 is not a value of `P`
+L0385
+@44:7
+nothing here says what type `.some` belongs to; write it first, as in `Type.some`
+L0376
+@45:6
+nothing here says what type this literal has; write it first, as in `Point{1, 2}`
+L0429
+@46:18
+`Option(int).none` carries nothing, so this `or_return` takes no failure operand
+this failure carries nothing either: write `o or_return`
+L0385
+@47:9
+nothing here says what type `.some` belongs to; write it first, as in `Type.some`
+L0354
+@51:8
+mismatched operand types `f64` and `int`
+a conversion is written: `f64(i)`
+L0318
+@52:8
+`%` does not apply to `f64` and `untyped float`
+`core:math` has the remainder of an `f64` division: `math.mod(a, b)`
+L0352
+@53:10
+256 is not representable by `u8`
+L0356
+@54:11
+a shift count cannot be negative, found -1
+L0318
+@55:8
+`<<` does not apply to `f64` and `untyped int`
+L0318
+@56:8
+`-` does not apply to `string` and `untyped string`
+L0354
+@57:8
+mismatched operand types `string` and `rune`
+`core:fmt` joins text and other values: `fmt.concat(allocator, text, value)`
+L0318
+@58:8
+`+` does not apply to `[3]int` and `[3]int`
+L0355
+@59:8
+`<` does not order `[3]int`
+L0317
+@60:12
+`~` does not apply to `f64`
+L0317
+@61:6
+`!` does not apply to `int`
+a number is compared, as in `value != 0`
+L0310
+@63:11
+an enum requires a variant; use `E.from_int(value)` to validate a backing integer
+L0310
+@64:11
+`nil` is not a value of `^P`
+a `^P` always has a value; one that may be absent is an `Option(^P)`
+L0363
+@65:6
+`P` has no field or member `z`
+L0363
+@65:13
+`int` has no field or member `y`
+L0354
+@66:12
+mismatched operand types `untyped int` and `untyped string`
+L0385
+@66:22
+`.Red` names an enum's member or a union's variant, and `bool` is neither
+L0319
+@67:8
+division by zero
+L0319
+@68:8
+division by zero
+L0361
+@72:9
+index 3 is out of range for `[3]int`
+L0358
+@73:11
+a value parameter is immutable and cannot be borrowed with `&mut`
+copy it into a variable to change the copy, or declare it `inout` to change the caller's
+L0357
+@75:6
+`&` needs an addressable operand
+L0310
+@77:8
+a `string` constant is not a value of `int`
+L0352
+@80:8
+1 is not a value of `string`
+L0363
+@81:6
+`P` has no field or member `z`
+L0362
+@82:6
+`^P` cannot be indexed
+L0355
+@83:8
+`^` needs a pointer, found `P`
+L0363
+@84:6
+`P` has no field or member `z`
+L0640
+@85:2
+this place is reached through a read-only `^T` and cannot be an assignment destination; borrow it with `&mut` for a `^mut T`
+L0478
+@86:2
+this is an element of a read-only `[]T` and cannot be an assignment destination; writing through a slice takes a `[]mut T`, which `a[mut lo:hi]` makes
+L0358
+@87:2
+a value parameter is immutable and cannot be an assignment destination
+copy it into a variable to change the copy, or declare it `inout` to change the caller's
+L0497
+@88:11
+`move` takes a whole variable, which `p^` is not
+L0497
+@89:11
+`move` takes a whole variable, which `l[0]` is not
+L0497
+@90:11
+`move` names a variable, and this is a value none holds; it is handed over as it is, without `move`
+L0712
+@94:6
+the value 300 does not fit `u8`; `math.wrap(u8, value)` keeps its low bits, and `math.to` tests whether it fits
+L0373
+@95:10
+`string` cannot be converted to `int`
+`core:strconv` reads a number from text, as in `strconv.parse_int(text)`
+L0373
+@96:13
+`int` cannot be converted to `string`
+`core:fmt` writes a value as text: `fmt.to_string(allocator, value)`
+L0410
+@97:6
+an enum is closed; use `E.from_int(value)` to validate a backing integer
+L0410
+@98:6
+an enum is closed; use `E.from_int(value)` to validate a backing integer
+L0373
+@99:8
+`int` cannot be converted to `P`
+a value of its fields is written `P{...}`
+L0373
+@100:11
+`int` cannot be converted to `bool`
+a number is compared, as in `value != 0`
+L0373
+@101:10
+`^P` cannot be converted to `int`
+L0373
+@103:11
+`untyped string` cannot be converted to `rune`
+L0373
+@104:10
+`untyped nil` cannot be converted to `f64`
+L0410
+@105:6
+a conversion to `int` takes exactly one plain value argument
+L0220
+@106:6
+parenthesise a type used as a conversion or an operand, or pass it as an argument
+L0376
+@107:10
+nothing here says what type this literal has; write it first, as in `Point{1, 2}`

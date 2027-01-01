@@ -10,20 +10,85 @@ import "../syntax";
 impl Checker {
 	field :: proc(self: inout, node: program.Node, operand: syntax.Expr_Id, member: source.Span, use: Use) -> Checked(program.Node_Id) {
 		of := self.expression(operand, use = .Place if use != .Value else .Value) or_return;
-		known := self.here.body.node(of);
+		if (self.is_typeless(of)) { return .err({}); }
+		held := self.here.body.node(of).type;
+		own := self.program.underlying(held);
 		name := self.name(member);
-		found := self.program.field_named(known.type, name);
-		if (case .field(field) = self.program.symbol(found).meaning) {
-			value := known.value;
-			if (value != program.Value_Id(0)) {
-				switch (self.program.values[int(value)]) {
-				case .aggregate(parts): value = syntax.part(self.program.value_lists[:], parts)[int(field.index)];
-				case .refused:
-				case: return .err(self.lacks(node.span, "a field of a zero"));
-				}
-			}
-			return self.add(node, field.type, .field({of, found}), value);
+		if (case .box(content) = self.program.type(own)) {
+			if (self.program.field_named(self.program.underlying(content), name) == program.Symbol_Id(0)) { return .err(self.lacks(member, "a member that is no field")); }
+			of = self.reached(of, content, .Implied);
+			held, own = content, self.program.underlying(content);
 		}
-		return .err(self.lacks(member, "a member that is no field"));
+		through := self.program.type(own).as(.pointer) or_else {mutable = false, to = program.Type_Id(0)};
+		record := own if through.to == program.Type_Id(0) else self.program.underlying(through.to);
+		found := self.program.field_named(record, name);
+		known := self.program.symbol(found).meaning.as(.field) or_else return .err(self.lacks(member, "a member that is no field"));
+		self.require_visible(node.span, held, found, "L0471", "used") or_return;
+		if (record != own) { of = self.reached(of, through.to, .Selected); }
+		whole, value := self.here.body.node(of).value, program.Value_Id(0);
+		if (whole != program.Value_Id(0)) { value = self.part_of(whole, record, int(known.index)); }
+		return self.add(node, known.type, .field({of, found}), value);
+	}
+
+	/// What the pointer or the box `of` leads to, of type `held`, which is no constant.
+	reached :: proc(self: inout, of: program.Node_Id, held: program.Type_Id, by: program.Reached) -> program.Node_Id {
+		pointer := self.here.body.node(of);
+		return self.add({span = pointer.span, syntax = pointer.syntax}, held, .dereference({of, by}));
+	}
+
+	dereference :: proc(self: inout, node: program.Node, operand: syntax.Expr_Id, at: u32, use: Use) -> Checked(program.Node_Id) {
+		of := self.expression(operand, use = .Place if use != .Value else .Value) or_return;
+		if (self.is_typeless(of)) { return .err({}); }
+		given := self.here.body.node(of).type;
+		held := program.Type_Id(0);
+		switch (self.program.type(self.program.underlying(given))) {
+		case .pointer(_, to): held = to;
+		case .box(content):   held = content;
+		case: return .err(self.refuse(sign_at(node.span, at, .Caret), "L0355", source.say("`^` needs a pointer, found `", self.program.type_name(given), "`")));
+		}
+		return self.add(node, held, .dereference({of, .Written}));
+	}
+
+	// ------------------------------------------------------- visibility --
+
+	/// Whether the package here may name `field`, which another may declare (design.md "Exported
+	/// names").
+	is_visible :: proc(self: ^, field: program.Symbol_Id) -> bool {
+		known := self.program.symbol(field);
+		return known.package == self.here.package || (known.meaning.as(.field) or_else return true).public;
+	}
+
+	/// Refuses `field` of a `held` at `span` where the package here may not name it, as it is to be
+	/// `done` there.
+	require_visible :: proc(self: inout, span: source.Span, held: program.Type_Id, field: program.Symbol_Id, code: string, done: string_view) -> Status(Refused) {
+		if (self.is_visible(field)) { return; }
+		refused := self.refuse(span, code, source.say("field `", self.program.name_of(field), "` of `", self.program.type_name(held), "` is not public, so it cannot be ", done, " here"));
+		self.reports.note(self.program.symbol(field).span, "declared here; add `@(public)` to export it");
+		return .err(refused);
+	}
+
+	/// Notes the field, the member, or the variant of `held` that is called most as is written at
+	/// `written`, or else every one where they are few.
+	note_near_member :: proc(self: inout, held: program.Type_Id, written: source.Span) {
+		own := self.program.underlying(held);
+		if (case .pointer(_, to) = self.program.type(own)) { own = self.program.underlying(to); }
+		near := source.near_name(self.text(written));
+		hidden := false;
+		names := "";
+		members: [dynamic]program.Symbol_Id = {};
+		foreach (member in self.program.members(own)) { members.append(member); }
+		foreach (member in members) {
+			hidden = hidden || !self.is_visible(member) || self.program.name_of(member) == "";
+			if (!self.is_visible(member)) { continue; }
+			near.consider(self.program.name_of(member));
+			names = source.say(names, "" if names == "" else ", ", "`", self.program.name_of(member), "`");
+		}
+		if (near.best != "") {
+			self.reports.note({}, source.say("did you mean `", near.best, "`?"));
+		} else if (!hidden && members.len() > 0 && members.len() <= MOST_NAMED) { self.reports.note({}, source.say("it has ", names)); }
 	}
 }
+
+/// How many names a note lists.
+@(private)
+MOST_NAMED :: 6;

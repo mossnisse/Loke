@@ -118,6 +118,7 @@ impl Checker {
 		name := self.name(member);
 		found := self.member_of(owner, name);
 		if (found == program.Symbol_Id(0)) { return .err(self.lacks(member, "this member of a type")); }
+		if (self.program.symbol(found).package != self.here.package && self.program.given.find({owner, self.here.package, name}) != .none) { return .err(self.lacks(member, "a member that two packages give")); }
 		return found;
 	}
 

@@ -1,0 +1,123 @@
+@(public)
+package check;
+
+import "../ownership";
+import "../program";
+import "../source";
+
+// What a finished body does with what its locals own, and the warnings of what its copies cost
+// (compiler-guide.md "Copy-cost diagnostics").
+
+/// What a copy is made for, which its warning says. One that is `.Repeated` is for several elements of
+/// an array, which is as it is written, and has none.
+@(private)
+Copy_Site :: enum { Binding, Assignment, Argument, Return, Or_Else, Or_Return, Literal, Variant, Or_Else_Fallback, Conditional, Conversion, Repeated }
+
+/// The copy of `of`, or of what of type `held` it carries, which is warned of. That by the node `copy`,
+/// if it has one, is so unless `ownership` finds that it is a move. `once` is of a local that a returned
+/// value names once.
+@(private)
+Costly_Copy :: struct { copy, of: program.Node_Id, held: program.Type_Id, site: Copy_Site, in_loop, once: bool }
+
+impl Checker {
+	/// Notes the copy of `of` that the node `copy` makes, or else one of what it carries of type `held`,
+	/// where the cost is to be warned of.
+	@(private)
+	note_cost :: proc(self: inout, copy, of: program.Node_Id, held: program.Type_Id, site: Copy_Site) {
+		costly := self.program.build.copy_cost or_else return;
+		allocates := self.program.clone_may_allocate(held);
+		cheap := !allocates && (self.program.underlying(held) == program.STRING || self.program.layout(held).size < u64(costly));
+		if (self.trials > 0 || site == .Repeated || cheap) { return; }
+		named := self.here.body.named(of);
+		once := self.program.is_owned(named) && self.is_returned_once(named);
+		self.here.copies.append({copy, of, held, site, self.here.loops > 0, once});
+		if (allocates) { self.here.owns = true; }
+	}
+
+	// Settles what the finished body does with what its locals own. One with an error is not
+	// asked, as what it lacks may be the use that decides.
+	settle_ownership :: proc(self: inout) {
+		copies := exchange(inout self.here.copies, {});
+		if (self.here.failed || self.here.names_refused) {
+			deferred := false;
+			foreach (statement in self.here.body.statements) { deferred = deferred || statement.as(.defer) != .none; }
+			if (self.here.owns || self.here.hands_over && deferred) { _ = self.lacks(self.here.body.span, "what a body with an error owns"); }
+			foreach (copy in copies) { if (!self.program.clone_may_allocate(copy.held)) { self.report_copy(copy); } }
+			return;
+		}
+		reported := self.reports.entries.len();
+		ownership.settle(&self.program, inout self.here.body, inout self.reports);
+		self.here.failed = self.reports.entries.len() > reported;
+		foreach (copy in copies) { self.report_copy(copy); }
+	}
+
+	// Warns of a copy, where it is still one.
+	@(private)
+	report_copy :: proc(self: inout, costly: Costly_Copy) {
+		if (costly.copy != program.Node_Id(0) && self.here.body.node(costly.copy).form.as(.copy) == .none) { return; }
+		node := self.here.body.node(costly.of);
+		symbol := self.here.body.root_symbol(costly.of);
+		whole := node.form.as(.symbol) != .none;
+		name := source.say("`", self.program.name_of(symbol), "`");
+		if (symbol == program.Symbol_Id(0) && self.is_part_of_value(costly.of)) {
+			_ = self.lacks(node.span, "the notes on this copy");
+			return;
+		}
+		if (self.program.clone_may_allocate(costly.held)) {
+			if (costly.once) {
+				_ = self.lacks(node.span, "the notes on this copy");
+				return;
+			}
+			object := "a value that may allocate";
+			if (symbol != program.Symbol_Id(0)) { object = source.say("" if whole else "part of ", name, ", which may allocate"); }
+			self.reports.warning(node.span, "L0507", source.say("this ", site_text(costly.site), " clones ", object));
+			if (costly.in_loop) { self.reports.note({}, "this runs on every iteration of the enclosing loop"); }
+			_ = self.note_payload_lent(costly.site, node.type);
+			self.reports.note({}, source.say("write `", self.program.name_of(symbol), ".clone()` if the copy is intended") if whole else "write `.clone()` on it if the copy is intended");
+			return;
+		}
+		if (symbol == program.Symbol_Id(0)) { name = source.say("a `", self.program.type_name(costly.held), "`"); }
+		self.reports.warning(node.span, "L0507", source.say("this ", site_text(costly.site), " copies ", self.program.layout(costly.held).size, " bytes from ", name));
+		if (costly.in_loop) { self.reports.note({}, "this runs on every iteration of the enclosing loop"); }
+		if (whole && costly.site != .Return && self.program.is_owned(symbol)) {
+			self.reports.note({}, source.say("write `move(", self.program.name_of(symbol), ")` if ", name, " is no longer needed"));
+		}
+		if (!self.note_payload_lent(costly.site, node.type)) { self.reports.note({}, "take a pointer or `Shared(T)` if the two names should share one value"); }
+	}
+
+	// Says what reads what an `or_else` or an `or_return` copies out of a `held`.
+	@(private)
+	note_payload_lent :: proc(self: inout, site: Copy_Site, held: program.Type_Id) -> bool {
+		if (site != .Or_Else && site != .Or_Return) { return false; }
+		self.reports.note({}, "`find()` on the `Option` lends what it holds without a copy" if self.program.is_option(held)
+			else source.say("a `switch` on the `", self.program.type_name(held), "` binds what it holds without a copy"));
+		return true;
+	}
+
+	// Whether the place `id` is a field of what is none, which its warning tells how to take.
+	@(private)
+	is_part_of_value :: proc(self: ^, id: program.Node_Id) -> bool {
+		at := id;
+		for (;;) {
+			selected := self.here.body.node(at).form.as(.field) or_else return at != id && !self.is_place(at);
+			at = selected.of;
+		}
+	}
+}
+
+@(private)
+site_text :: proc(site: Copy_Site) -> string {
+	switch (site) {
+	case .Binding:          return "binding";
+	case .Assignment:       return "assignment";
+	case .Argument:         return "argument";
+	case .Return:           return "return";
+	case .Or_Else:          return "`or_else`";
+	case .Or_Return:        return "`or_return`";
+	case .Literal, .Repeated: return "aggregate literal";
+	case .Variant:          return "variant construction";
+	case .Or_Else_Fallback: return "`or_else` fallback";
+	case .Conditional:      return "conditional expression";
+	case .Conversion:       return "conversion";
+	}
+}

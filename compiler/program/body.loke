@@ -38,8 +38,32 @@ Form :: union {
 	field: (of: Node_Id, field: Symbol_Id),
 	/// The value a map has for a key, which must be there unless this `inserts` it.
 	entry: (of, key: Node_Id, inserts: bool),
+	/// The element of an array, a vector, a slice, or a dynamic array, or of what a C pointer leads to.
+	element: (of, index: Node_Id),
+	/// What a pointer or a box leads to.
+	dereference: (of: Node_Id, by: Reached),
+	address: (mutable: bool, of: Node_Id),
+	/// A part of a sequence or of text. An end that is not written is zero.
+	slice: (mutable: bool, of, low, high: Node_Id),
+	conditional: (then, condition, otherwise: Node_Id),
+	/// What the success in the union `of` carries, and for a failure `fallback`, or none where the
+	/// statement `exit` leaves.
+	or_else: (of: Node_Id, copied: Copied, fallback: Node_Id, exit: Statement_Id),
+	/// The same, where a failure is returned: as that of the result, or by `exit` as another.
+	or_return: (of: Node_Id, copied: Copied, exit: Statement_Id),
+	/// Both ends, of which the last is in it by `..=` and not by `..<`.
+	range: (op: syntax.Kind, low, high: Node_Id),
 	/// A record, as `elements` in written order.
 	record: Range,
+	/// An array, a vector, a slice, or a dynamic array, as the same.
+	sequence: Range,
+	/// A map, as the same.
+	entries: Range,
+	/// The variant of that index of the union `owner`, which a call names at `named`. Its payload is zero where it has
+	/// none, or one that says nothing and is not written.
+	construct: (owner: Type_Id, index: u32, named: source.Span, payload: Node_Id),
+	/// `T(value)`, where the language has that conversion.
+	conversion: Node_Id,
 	/// `arguments` are one for each parameter, in the parameters' order. `order` has their
 	/// indices in the order of evaluation where that is another (design.md "Evaluation
 	/// order"), and is empty where it is the same.
@@ -58,6 +82,8 @@ Form :: union {
 	/// Its operand as another type, which the value takes without being written so
 	/// (design.md "Implicit type conversions").
 	convert: Node_Id,
+	/// Its operand as it stands, as a type that says less of it or lets less be done with it.
+	weaken: Node_Id,
 	/// A value of its own from a place, which `clones` what it owns.
 	copy: (of: Node_Id, clones: bool),
 	/// The place itself, for a parameter that takes it by address.
@@ -73,13 +99,23 @@ Form :: union {
 /// The two streams as writers, and a write of text to one (standard-library.md "`core:fmt`").
 Intrinsic :: enum { Stdout_Writer, Stderr_Writer, Write_Bytes }
 
+/// How a program comes by what a pointer or a box leads to: `^` is written, or an index or a method
+/// goes through it, or a selection does, which is one step with that.
+Reached :: enum { Written, Implied, Selected }
+
+/// What becomes of a union when what it carries is taken out of it: a value is gone, and a place keeps
+/// its own, of which the bits are copied, or a clone is made.
+Copied :: enum { No, Bits, Clone }
+
 /// Why a local is moved: `move` is written, or no path reads it again (design.md "Last-use
 /// transfer"), or a `return` takes it into its result (design.md "Returned constructions"),
 /// which it may do of one that `move` is written for.
 Mover :: enum { Written, Last_Use, Return, Written_Return }
 
-/// A value for the field with that index. `key` is that field's name, where written.
-Element :: struct { key: source.Span, field: u32, value: Node_Id }
+/// A value for the field with that index, whose name `key` is where that is written. Of a sequence
+/// or a map, `at` is where the element goes, or zero, and of a sequence it is for `count` of them
+/// from the index `field` on.
+Element :: struct { key: source.Span, field, count: u32, at, value: Node_Id }
 
 @(zero=missing)
 Statement :: union {
@@ -208,15 +244,81 @@ impl Body {
 		cut(inout self.orders, mark.orders);
 	}
 
+	/// What the node `id` is made of, in written order, without what a program does not write.
+	operands :: proc(self: ^, id: Node_Id) -> [dynamic]Node_Id {
+		made: [dynamic]Node_Id = {};
+		switch (self.nodes[int(id)].form) {
+		case .missing, .literal, .symbol, .omitted, .discard:
+		case .unary(_, operand):         made.append(operand);
+		case .binary(_, _, left, right): made.append(left, right);
+		case .field(selected):           made.append(selected.of);
+		case .entry(found):              made.append(found.of, found.key);
+		case .element(found):            made.append(found.of, found.index);
+		case .dereference(reached):      made.append(reached.of);
+		case .address(borrowed):         made.append(borrowed.of);
+		case .slice(_, of, low, high):   made.append(of, low, high);
+		case .conditional(then, condition, otherwise): made.append(then, condition, otherwise);
+		case .range(_, low, high): made.append(low, high);
+		case .or_else(of, _, fallback, exit): made.append(of, fallback, self.returned_by(exit));
+		case .or_return(of, _, exit):         made.append(of, self.failure_of(exit));
+		case .record(elements):   self.add_elements(elements, inout made);
+		case .sequence(elements): self.add_elements(elements, inout made);
+		case .entries(elements):  self.add_elements(elements, inout made);
+		case .construct(held):  made.append(held.payload);
+		case .conversion(of):   made.append(of);
+		case .call(called):     made.append(..self.nodes_in(called.arguments));
+		case .slot(called):
+			made.append(called.view);
+			made.append(..self.nodes_in(called.arguments));
+		case .intrinsic(called): made.append(..self.nodes_in(called.arguments));
+		case .text_copy(of):     made.append(of);
+		case .move(moved):       made.append(moved.of);
+		case .convert(of):       made.append(of);
+		case .weaken(of):        made.append(of);
+		case .copy(copied):      made.append(copied.of);
+		case .borrow(lent):      made.append(lent.of);
+		case .pack(values):      made.append(..self.nodes_in(values));
+		}
+		return made;
+	}
+
+	/// What the statement `id` returns, if it does.
+	returned_by :: proc(self: ^, id: Statement_Id) -> Node_Id { return self.statements[int(id)].as(.return) or_else Node_Id(0); }
+
+	// What is written after an `or_return`, which its `exit` returns in a failure.
+	@(private)
+	failure_of :: proc(self: ^, exit: Statement_Id) -> Node_Id {
+		if (case .construct(held) = self.nodes[int(self.returned_by(exit))].form) { return held.payload; }
+		return Node_Id(0);
+	}
+
+	@(private)
+	add_elements :: proc(self: ^, elements: Range, made: inout [dynamic]Node_Id) {
+		foreach (element in syntax.part(self.elements[:], elements)) { made.append(element.at, element.value); }
+	}
+
 	/// The node that `id` is but for conversions, copies, and borrows put around it.
 	bare :: proc(self: ^, id: Node_Id) -> Node_Id {
 		at := id;
 		for (;;) {
 			switch (self.nodes[int(at)].form) {
 			case .convert(of):  at = of;
+			case .weaken(of):   at = of;
 			case .copy(copied): at = copied.of;
 			case .borrow(lent): at = lent.of;
 			case:               return at;
+			}
+		}
+	}
+
+	/// `id` before it is made a value of another type.
+	unconverted :: proc(self: ^, id: Node_Id) -> Node_Id {
+		at := id;
+		for (;;) {
+			switch (self.nodes[int(at)].form) {
+			case .convert(of): at = of;
+			case .weaken(of):  at = of;
+			case:              return at;
 			}
 		}
 	}
@@ -234,6 +336,10 @@ impl Body {
 			switch (self.nodes[int(at)].form) {
 			case .field(selected): at = self.bare(selected.of);
 			case .entry(found):    at = self.bare(found.of);
+			case .element(found):  at = self.bare(found.of);
+			case .dereference(reached):
+				if (reached.by != .Selected) { return at; }
+				at = self.bare(reached.of);
 			case:                  return at;
 			}
 		}

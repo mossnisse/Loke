@@ -124,10 +124,8 @@ impl Checker {
 				if (self.has_reported(reported)) { _ = self.lacks(span, UNORDERED); }
 			}
 			keys, values := found or_return, self.written_type(value) or_return;
-			if (!self.program.is_key(keys)) { return .err(self.lacks(span, "a map with such a key")); }
-			made := self.shaped(span, .map({keys, values})) or_return;
-			if (!self.is_plain_key(keys)) { self.program.leave_map(made, "a value with a map of such keys"); }
-			return made;
+			if (!self.program.is_key(keys) || self.program.is_only_moved(keys)) { return .err(self.lacks(span, "a map with such a key")); }
+			return self.shaped(span, .map({keys, values}));
 		case .distinct(of):
 			// Each that is written in place is another type.
 			held := self.wrapped(span, of) or_return;
@@ -234,20 +232,6 @@ impl Checker {
 		case:
 		}
 		return .err(self.refuse(span, code, source.say(what, " must be a constant integer")));
-	}
-
-	// Whether it is known here too how such keys are compared and copied.
-	is_plain_key :: proc(self: ^, id: program.Type_Id) -> bool {
-		switch (self.program.type(id)) {
-		case .basic(basic):
-			switch (basic.class) {
-			case .Bool, .Integer, .Rune, .Raw_Pointer, .String, .String_View: return true;
-			case:                                                             return false;
-			}
-		case .enum(known):     return !known.traits.operated;
-		case .distinct(known): return !known.traits.operated && self.is_plain_key(known.element);
-		case:                  return false;
-		}
 	}
 
 	// A borrowed interface value. That the interface may have one is only known of those that the
@@ -536,7 +520,7 @@ impl Checker {
 		foreach (variant, at in variants.indexed()) {
 			waits = !(self.can_hold(variant.type) or_return) || waits;
 			span := syntax.part(self.tree().variants[:], definition.members)[at].name;
-			members.append(self.program.add_symbol({name = variant.name, span = span, package = self.here.package, meaning = .field({variant.type, u32(at), false})}));
+			members.append(self.program.add_symbol({name = variant.name, span = span, package = self.here.package, meaning = .field({variant.type, u32(at), false, true})}));
 		}
 		self.note_designated(owner, variants[:]) or_return;
 		self.program.list_members(owner, members[:]);
@@ -548,11 +532,14 @@ impl Checker {
 		fields: [dynamic]program.Symbol_Id = {};
 		seen: map[program.Name_Id]bool = {};
 		waits, refused := false, false;
+		// Nothing imports a `package main`.
+		by_default := self.text(self.tree().package_name) == "main" || visibility(self.tree(), self.sources, self.tree().attributes, false).public;
 		foreach (at in 0 ..< int(written.count)) {
 			group := syntax.part(self.tree().fields[:], written)[at];
 			held := or_refused(self.written_type(group.type), inout refused);
 			if (!refused) { waits = !(self.can_hold(held) or_return) || waits; }
 			required := self.tree().has_attribute(self.sources, group.attributes, "required");
+			public := visibility(self.tree(), self.sources, group.attributes, by_default).public;
 			foreach (index in 0 ..< int(group.names.count)) {
 				span := self.tree().names(group.names)[index];
 				name := program.Name_Id(0);
@@ -566,7 +553,8 @@ impl Checker {
 					seen[name] = true;
 				}
 				fields.append(self.program.add_symbol({
-					name = name, span = span, package = self.here.package, meaning = .field({held, u32(fields.len()), required}),
+					name = name, span = span, package = self.here.package, 
+					meaning = .field({held, u32(fields.len()), required, public && name != program.Name_Id(0)}),
 				}));
 			}
 		}
@@ -679,7 +667,8 @@ impl Checker {
 		traits := self.traits_of(owner);
 		traits.packed = tree.has_attribute(self.sources, attributes, "packed");
 		traits.required = tree.has_attribute(self.sources, attributes, "require_results");
-		if (tree.has_attribute(self.sources, attributes, "move_only")) { self.program.leave_lifecycle(owner, "a type that is only moved"); }
+		traits.only_moved = tree.has_attribute(self.sources, attributes, "move_only");
+		traits.positional = tree.has_attribute(self.sources, attributes, "positional");
 		if (tree.has_attribute(self.sources, attributes, "fieldwise_copy")) { self.leave_unchecked("whether a record may be copied field by field"); }
 		if (tree.has_attribute(self.sources, attributes, "thread_affine") || tree.has_attribute(self.sources, attributes, "wakes_on_drop")) {
 			self.program.leave_lifecycle(owner, "a type that threads matter to");

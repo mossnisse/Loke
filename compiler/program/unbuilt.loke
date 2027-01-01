@@ -1,0 +1,57 @@
+@(public)
+package program;
+
+import "../source";
+import "../syntax";
+
+// What the phases after checking take: the thin slice (self-hosting.md "Thin slice"). A program that
+// has more is checked and dumped, and is not built yet. What a phase learns to take goes from here.
+
+impl Program {
+	/// What of the bodies there is no later phase takes yet, and where the first of it is.
+	unbuilt :: proc(self: ^) -> Option(source.Note) {
+		foreach (body in self.bodies) {
+			foreach (local in body.locals) { if (!self.is_built(self.type_of(local))) { return .some({span = self.symbol(local).span, message = "a variable of this type in a build"}); } }
+			foreach (node in body.nodes) {
+				what := self.unbuilt_in(&body, &node);
+				if (what != "") { return .some({span = node.span, message = what.copy()}); }
+			}
+		}
+		return .none;
+	}
+
+	// The same of the node `node` of `body`, or "".
+	@(private)
+	unbuilt_in :: proc(self: ^, body: ^Body, node: ^Node) -> string_view {
+		if (node.type != Type_Id(0) && !self.is_built(node.type)) { return "a value of this type in a build"; }
+		switch (self.values[int(node.value)]) {
+		case .float, .nil, .variant, .procedure: return "this constant in a build";
+		case:
+		}
+		switch (node.form) {
+		case .binary(op, _, left, _):
+			if (op == .Shl || op == .Shr) { return "a shift in a build"; }
+			if (self.type(body.node(left).type).as(.struct) != .none) { return "a comparison of records in a build"; }
+			if (op != .Eq_Eq && op != .Not_Eq && op != .And_And && op != .Or_Or && op != .In && self.is_boolean(body.node(left).type)) { return "an order of `bool` in a build"; }
+		case .element, .dereference, .address, .slice, .conditional, .range, .or_else, .or_return, .sequence, .entries, .construct, .conversion, .weaken: return "this expression in a build";
+		case:
+		}
+		return "";
+	}
+
+	@(private)
+	is_built :: proc(self: ^, id: Type_Id) -> bool {
+		switch (self.type(id)) {
+		case .basic(basic):
+			switch (basic.class) {
+			case .Float, .Rune, .Raw_Pointer, .Typeid, .Allocator, .Allocator_Error: return false;
+			case:                                                                     return true;
+			}
+		case .missing, .pointer, .dyn, .procedure: return true;
+		case .map(keys, _):      return self.type(keys).as(.basic) != .none && self.is_built(keys);
+		case .slice(mutable, _): return !mutable;
+		case .struct(known):     return known.symbol != Symbol_Id(0);
+		case:                    return false;
+		}
+	}
+}

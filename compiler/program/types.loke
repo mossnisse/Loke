@@ -62,8 +62,9 @@ Nominal :: struct {
 	unhandled: Name_Id,
 	traits:    Traits,
 	layout:    Layout,
-	/// See `is_managed`, `clone_may_allocate`, `carries_borrow`, `has_zero`, and `is_key`.
-	managed, allocates, borrows, zeroed, keyed: bool,
+	/// See `is_managed`, `clone_may_allocate`, `is_only_moved`, `carries_borrow`, `has_zero`, `is_key`,
+	/// `is_comparable`, and `is_operated`.
+	managed, allocates, only_moved, borrows, zeroed, keyed, comparable, operated: bool,
 }
 
 /// What the declaration of a type says beside its members, mostly by attributes.
@@ -77,6 +78,10 @@ Traits :: struct {
 	failure:  Option(u32),
 	/// A statement may not pass over a value of it.
 	required: bool,
+	/// A value of it has no copy.
+	only_moved: bool,
+	/// A record's fields may be told by their places in another package.
+	positional: bool,
 	/// An enum says which integers hold it.
 	backed:   bool,
 	/// An `impl` block may give it an `==` or a `hash`.
@@ -111,10 +116,18 @@ BOOL           :: Type_Id(2);
 I32            :: Type_Id(5);
 U8             :: Type_Id(8);
 INT            :: Type_Id(13);
+UINT           :: Type_Id(14);
+F32            :: Type_Id(17);
+F64            :: Type_Id(18);
+RUNE           :: Type_Id(19);
+RAWPTR         :: Type_Id(20);
 TYPE           :: Type_Id(21);
 STRING         :: Type_Id(22);
 UNFIXED_INT    :: Type_Id(24);
+UNFIXED_FLOAT  :: Type_Id(25);
 UNFIXED_BOOL   :: Type_Id(26);
+UNFIXED_RUNE   :: Type_Id(27);
+UNFIXED_NIL    :: Type_Id(28);
 UNFIXED_STRING :: Type_Id(29);
 STRING_VIEW    :: Type_Id(30);
 
@@ -215,7 +228,7 @@ impl Program {
 		made := self.add_type(formed(form, {}));
 		self.instances[key] = made;
 		symbols: [dynamic]Symbol_Id = {};
-		foreach (member, at in members.indexed()) { symbols.append(self.add_symbol({name = member.name, meaning = .field({member.type, u32(at), false})})); }
+		foreach (member, at in members.indexed()) { symbols.append(self.add_symbol({name = member.name, meaning = .field({member.type, u32(at), false, true})})); }
 		known := Nominal{members = listed(inout self.symbol_lists, symbols[:])};
 		self.replace(made, known);
 		return made;
@@ -280,18 +293,25 @@ impl Program {
 		settled.layout = self.layout_of_members(id);
 		settled.zeroed = self.may_be_zeros(id);
 		settled.keyed = !settled.traits.operated && !settled.traits.packed && !self.is_uninit(id);
+		settled.comparable, settled.operated = !self.is_uninit(id), settled.traits.operated;
+		settled.only_moved = settled.traits.only_moved;
 		waits := false;
 		foreach (held in self.parts(id)) {
 			settled.managed = settled.managed || self.is_managed(held);
 			settled.allocates = settled.allocates || self.clone_may_allocate(held);
+			settled.only_moved = settled.only_moved || self.is_only_moved(held);
 			settled.borrows = settled.borrows || self.carries_borrow(held);
 			settled.keyed = settled.keyed && (held == VOID || self.is_key(held));
+			settled.comparable = settled.comparable && self.is_comparable(held);
+			settled.operated = settled.operated || self.is_operated(held);
 			if (settled.unhandled == Name_Id(0)) { settled.unhandled = self.gap_in(held); }
 			waits = waits || self.waits(held);
 		}
+		if (self.is_uninit(id)) { settled.only_moved = settled.managed; }
+		settled.managed = settled.managed || settled.only_moved;
 		self.replace(id, settled);
 		if (waits) { self.waiting.append(id); }
-		if (settled.borrows) { self.settle_waiting(); }
+		if (settled.borrows || settled.only_moved) { self.settle_waiting(); }
 	}
 
 	// What is known of the type `id` from now on, which stays of its form.
@@ -323,13 +343,9 @@ impl Program {
 		self.replace(id, known);
 	}
 
-	/// Says why it is not known how a value of the map type `id` is copied and dropped.
-	leave_map :: proc(self: inout, id: Type_Id, why: string_view) { self.odd_maps[id] = self.names.intern(why); }
-
 	/// Why it is not known what a value of the type `id` holds or how it is copied, or zero.
 	gap_in :: proc(self: ^, id: Type_Id) -> Name_Id {
 		if (case .some(known) = self.nominal(id)) { return known.unported if known.unported != Name_Id(0) else known.unhandled; }
-		if (case .some(why) = self.odd_maps.find(id)) { return why^; }
 		held, other := self.held_by(id);
 		if (held == Type_Id(0)) { return Name_Id(0); }
 		gap := self.gap_in(held);
@@ -376,19 +392,20 @@ impl Program {
 		}
 	}
 
-	// A record that may borrow, or of which something is not known, makes those so that hold it.
+	// A record that may borrow or that has no copy, or of which something is not known, makes those so that hold it.
 	@(private)
 	settle_waiting :: proc(self: inout) {
 		for (changed := true; changed;) {
 			changed = false;
 			foreach (id in self.waiting.clone()) {
 				known := self.nominal(id) or_else continue;
-				borrows, unhandled := known.borrows, known.unhandled;
+				borrows, only_moved, unhandled := known.borrows, known.only_moved, known.unhandled;
 				foreach (held in self.parts(id)) {
 					known.borrows = known.borrows || self.carries_borrow(held);
+					known.only_moved = known.only_moved || self.is_only_moved(held);
 					if (known.unhandled == Name_Id(0)) { known.unhandled = self.gap_in(held); }
 				}
-				if (known.borrows == borrows && known.unhandled == unhandled) { continue; }
+				if (known.borrows == borrows && known.only_moved == only_moved && known.unhandled == unhandled) { continue; }
 				changed = true;
 				self.replace(id, known);
 			}
@@ -413,11 +430,18 @@ impl Program {
 		return false;
 	}
 
-	/// The type a constant has where nothing asks for one (design.md "Unfixed constants").
+	/// The type a constant has where nothing asks for one (design.md "Unfixed constants"), and
+	/// zero for `nil`, which has none.
 	default_type :: proc(self: ^, id: Type_Id) -> Type_Id {
-		if (!self.is_unfixed(id)) { return id; }
-		if (self.is_class(id, .Integer)) { return INT; }
-		return BOOL if self.is_class(id, .Bool) else STRING;
+		switch (id) {
+		case UNFIXED_INT:    return INT;
+		case UNFIXED_FLOAT:  return F64;
+		case UNFIXED_BOOL:   return BOOL;
+		case UNFIXED_RUNE:   return RUNE;
+		case UNFIXED_STRING: return STRING;
+		case UNFIXED_NIL:    return Type_Id(0);
+		case:                return id;
+		}
 	}
 
 	/// What the type `id` is beneath each `distinct`.
@@ -460,11 +484,27 @@ impl Program {
 		return self.symbol_lists[0:0];
 	}
 
+	/// What the field of a record, or the element of an array or a vector, at `index` is.
+	part_type :: proc(self: ^, id: Type_Id, index: int) -> Type_Id {
+		own := self.underlying(id);
+		switch (self.type(own)) {
+		case .array(of, _): return of;
+		case .simd(of, _):  return of;
+		case:               return self.type_of(self.fields(own)[index]);
+		}
+	}
+
 	field_named :: proc(self: ^, id: Type_Id, name: Name_Id) -> Symbol_Id {
 		foreach (field in self.fields(id)) { if (self.symbol(field).name == name) { return field; } }
 		return Symbol_Id(0);
 	}
 
+	/// Which variant of the union `of`, if it is one, is called `name`.
+	variant_named :: proc(self: ^, of: Type_Id, name: Name_Id) -> Option(int) {
+		if (!self.is_union(of)) { return .none; }
+		foreach (variant, at in self.members(self.underlying(of)).indexed()) { if (self.symbol(variant).name == name) { return .some(at); } }
+		return .none;
+	}
 	parameters_of :: proc(self: ^, id: Type_Id) -> []Parameter_Type {
 		if (case .procedure(signature) = self.type(id)) { return syntax.part(self.parameter_types[:], signature.parameters); }
 		return self.parameter_types[0:0];
@@ -475,7 +515,8 @@ impl Program {
 		switch (self.type(id)) {
 		case .basic(basic):    return basic.class == .String && !basic.unfixed;
 		case .map, .dynamic_array, .box: return true;
-		case .array(of, _):    return self.is_managed(of);
+		// An array of nothing has nothing to drop.
+		case .array(of, count): return count > 0 && self.is_managed(of);
 		case .struct(known):   return known.managed;
 		case .union(known):    return known.managed;
 		case .distinct(known): return known.managed;
@@ -487,11 +528,26 @@ impl Program {
 	clone_may_allocate :: proc(self: ^, id: Type_Id) -> bool {
 		switch (self.type(id)) {
 		case .map, .dynamic_array, .box: return true;
-		case .array(of, _):    return self.clone_may_allocate(of);
+		case .array(of, count): return count > 0 && self.clone_may_allocate(of);
 		case .struct(known):   return known.allocates;
 		case .union(known):    return known.allocates;
 		case .distinct(known): return known.allocates;
 		case:                  return false;
+		}
+	}
+
+	/// Whether a value has no copy, as it is or holds one that has none (design.md "Lifecycle hooks and
+	/// resource types").
+	is_only_moved :: proc(self: ^, id: Type_Id) -> bool {
+		switch (self.type(id)) {
+		case .map(key, value):   return self.is_only_moved(key) || self.is_only_moved(value);
+		case .dynamic_array(of): return self.is_only_moved(of);
+		case .box(of):           return self.is_only_moved(of);
+		case .array(of, count):  return count > 0 && self.is_only_moved(of);
+		case .struct(known):     return known.only_moved;
+		case .union(known):      return known.only_moved;
+		case .distinct(known):   return known.only_moved;
+		case:                    return false;
 		}
 	}
 
@@ -568,14 +624,15 @@ impl Program {
 		}
 	}
 
-	// Whether `id` is an `Uninit(T)`.
-	@(private)
+	/// Whether `id` is an `Uninit(T)`, whose storage holds no value, or an `Option(T)`, or a `Shared(T)`.
 	is_uninit :: proc(self: ^, id: Type_Id) -> bool { return self.is_runtime_record(id, "Uninit"); }
+	is_option :: proc(self: ^, id: Type_Id) -> bool { return self.is_runtime_record(id, "Option"); }
+	is_shared_handle :: proc(self: ^, id: Type_Id) -> bool { return self.is_runtime_record(id, "Shared"); }
 
 	// Whether `id` is an instance of the generic record that `base:runtime` has by this name.
 	@(private)
 	is_runtime_record :: proc(self: ^, id: Type_Id, name: string_view) -> bool {
-		known := self.type(id).as(.struct) or_else return false;
+		known := self.nominal(id) or_else return false;
 		return known.template != Symbol_Id(0) && known.template == self.of_runtime(name);
 	}
 
@@ -587,7 +644,7 @@ impl Program {
 		switch (self.type(own)) {
 		case .pointer, .procedure, .dyn, .box: return true;
 		case .basic(basic): return basic.class == .Cstring_View;
-		case: return self.is_runtime_record(own, "Shared");
+		case: return self.is_shared_handle(own);
 		}
 	}
 
@@ -667,11 +724,12 @@ impl Program {
 		}
 	}
 
-	// Whether a variant of the type `id` says no more than that it is there.
-	@(private)
+	/// The type with one value, `Unit`, or zero in a program without it.
+	unit :: proc(self: ^) -> Type_Id { return self.symbol(self.of_runtime("Unit")).meaning.as(.type) or_else Type_Id(0); }
+
+	/// Whether a variant of the type `id` says no more than that it is there.
 	is_empty :: proc(self: ^, id: Type_Id) -> bool {
-		unit := self.of_runtime("Unit");
-		return id == VOID || unit != Symbol_Id(0) && self.symbol(unit).meaning == .type(id);
+		return id == VOID || id != Type_Id(0) && id == self.unit();
 	}
 
 	/// Whether `id` is a union that may be a failure, and says nothing of a success (design.md "The

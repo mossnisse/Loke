@@ -26,6 +26,17 @@ decode_string :: proc(text: string_view) -> [dynamic]u8 {
 	return decoded;
 }
 
+/// The code point that `text`, a rune literal with its quotes, stands for.
+decode_rune :: proc(text: string_view) -> u32 {
+	written := text.bytes()[1:text.len() - 1];
+	if (written[0] == '\\') { return decode_escape(written).value; }
+	lead := u32(written[0]);
+	if (lead < 0x80) { return lead; }
+	value := lead & (0x1f if lead < 0xe0 else 0x0f if lead < 0xf0 else 0x07);
+	foreach (follower in written[1:]) { value = value << 6 | u32(follower & 0x3f); }
+	return value;
+}
+
 // The code point or byte of the escape that begins `text`, and its length.
 @(private)
 decode_escape :: proc(text: []u8) -> (value: u32, width: int) {
@@ -65,4 +76,10 @@ decodes_each_escape :: proc() {
 	assert(string.from_utf8(decode_string("`a\\tb`")[:]) == .some("a\\tb"));
 	assert(decode_string(`"\xff"`)[0] == 0xff);
 	assert(decode_string(`""`).len() == 0);
+}
+
+@(test)
+decodes_a_rune_of_each_length :: proc() {
+	assert(decode_rune("'a'") == 'a' && decode_rune("'é'") == 0xe9 && decode_rune("'€'") == 0x20ac && decode_rune("'😀'") == 0x1f600);
+	assert(decode_rune(`'\''`) == '\'' && decode_rune(`'\xff'`) == 0xff && decode_rune(`'\U0001F600'`) == 0x1f600);
 }

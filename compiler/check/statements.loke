@@ -87,7 +87,7 @@ impl Checker {
 		case .expressions(range):
 			value := self.tree().expr_list(range)[0];
 			if (range.count != 1 || self.tree().expr(value).as(.call) == .none) { return .err(self.lacks(span, "an expression that is no call as a statement")); }
-			result := self.expression(value) or_return;
+			result := self.effect(value) or_return;
 			known := self.program.nominal(self.here.body.node(result).type) or_else {};
 			called := self.here.body.node(result).form.as(.call);
 			if (known.traits.required || self.requires_use((called or_else {}).procedure)) { return .err(self.lacks(span, "a result that may not be passed over")); }
@@ -107,13 +107,19 @@ impl Checker {
 			made = .if({first, test, body, rest});
 		case .for(loop):
 			outer := self.enter();
+			in_header := exchange(inout self.here.in_header, true);
 			first := self.statement(loop.initial, inout flow) or_else program.Statement_Id(0);
 			test := program.Node_Id(0);
 			if (loop.condition != syntax.Expr_Id(0)) { test = self.condition(loop.condition) or_else program.Node_Id(0); }
+			self.here.in_header = in_header;
 			self.here.loops += 1;
 			inside, after := Flow{passes = true}, Flow{passes = true};
+			broken := exchange(inout self.here.broken, false);
 			body := self.block(loop.body, inout inside);
+			inside.breaks = exchange(inout self.here.broken, broken) || inside.breaks;
+			self.here.in_header = true;
 			post := self.statement(loop.post, inout after) or_else program.Statement_Id(0);
+			self.here.in_header = in_header;
 			self.here.loops -= 1;
 			flow = {passes = loop.condition != syntax.Expr_Id(0) || inside.breaks};
 			self.leave(outer);
@@ -137,11 +143,16 @@ impl Checker {
 			flow = {breaks = breaks};
 			made = .break if breaks else .continue;
 		case .return(is_inout, value):
+			if (value == syntax.Expr_Id(0) && !is_inout && self.here.defers == .none && self.returns_bare(span)) {
+				flow = {};
+				made = .return(self.bare_success(span.file, span.hi));
+				return self.here.body.add_statement(made, span);
+			}
 			if (is_inout || self.here.defers != .none || (value == syntax.Expr_Id(0)) != (self.here.result == program.Type_Id(0))) {
 				return .err(self.lacks(span, "a `return` by `inout`, in a `defer`, or not of the result there is"));
 			}
 			flow = {};
-			made = .return(self.returned(value) or_return);
+			made = .return(self.returned(value) or_return if value != syntax.Expr_Id(0) else program.Node_Id(0));
 		case: return .err(self.lacks(span, "this kind of statement"));
 		}
 		return self.here.body.add_statement(made, span);
@@ -289,7 +300,7 @@ impl Checker {
 
 	// Whether writing `outer` may end the storage that `inner` is in, which is that of a map on
 	// the way there. An entry that is to be made ends what its map holds, and is in none yet.
-	replaces :: proc(self: ^, outer, inner: program.Node_Id) -> bool {
+	replaces :: proc(self: inout, outer, inner: program.Node_Id) -> bool {
 		replaced := self.here.body.bare(outer);
 		if (case .entry(made) = self.here.body.node(replaced).form) { if (made.inserts) { replaced = self.here.body.bare(made.of); } }
 		at := self.here.body.bare(inner);
@@ -308,7 +319,7 @@ impl Checker {
 
 	// Whether `a` and `b` may name one place: the same fields of one variable, and entries but of
 	// two different constant keys.
-	may_be_one :: proc(self: ^, a, b: program.Node_Id) -> bool {
+	may_be_one :: proc(self: inout, a, b: program.Node_Id) -> bool {
 		x, y := self.here.body.bare(a), self.here.body.bare(b);
 		second := self.here.body.node(y).form;
 		switch (self.here.body.node(x).form) {
@@ -320,7 +331,7 @@ impl Checker {
 			other := second.as(.entry) or_else return false;
 			first_key, second_key := self.here.body.node(one.key).value, self.here.body.node(other.key).value;
 			constant := first_key != program.Value_Id(0) && second_key != program.Value_Id(0);
-			return (!constant || self.compared(.Eq_Eq, first_key, second_key)) && self.may_be_one(one.of, other.of);
+			return (!constant || (self.compared(.Eq_Eq, first_key, second_key, self.here.body.node(one.key).type) or_else true)) && self.may_be_one(one.of, other.of);
 		case: return false;
 		}
 	}
@@ -339,27 +350,9 @@ impl Checker {
 	}
 
 	condition :: proc(self: inout, id: syntax.Expr_Id) -> Checked(program.Node_Id) {
-		node := self.expression(id) or_return;
+		node := self.expression(id, program.BOOL) or_return;
 		if (!self.program.is_class(self.here.body.node(node).type, .Bool)) { return .err(self.lacks(self.tree().expr_span(id), "a condition that is no `bool`")); }
 		return self.materialized(node, program.BOOL);
-	}
-
-	returned :: proc(self: inout, id: syntax.Expr_Id) -> Checked(program.Node_Id) {
-		if (id == syntax.Expr_Id(0)) { return program.Node_Id(0); }
-		self.here.returned, self.here.constructs = id, id;
-		value := self.expression(id, self.here.result);
-		self.here.returned = syntax.Expr_Id(0);
-		node := self.value_into(value or_return, self.here.result, .Return) or_return;
-		known := self.here.body.node(node);
-		// A local moves out, and a scalar is no copy worth the name.
-		if (case .symbol(symbol) = known.form) {
-			if (self.program.is_owned(symbol)) {
-				self.here.hands_over = true;
-				return node;
-			}
-		}
-		if (!self.program.is_managed(known.type) && self.program.type(known.type).as(.struct) == .none) { return node; }
-		return self.taken(node, .Return);
 	}
 
 	// Whether the body ends in `for` with a condition that is `true`.

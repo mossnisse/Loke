@@ -17,7 +17,7 @@ statement_is_calm :: proc(known: ^program.Program, body: ^program.Body, id: prog
 		locals := syntax.part(body.locals[:], symbols);
 		foreach (value, at in body.nodes_in(values).indexed()) {
 			// A whole local only moves.
-			if (body.node(value).form.as(.move) != .none) { continue; }
+			if (body.node(body.unconverted(value)).form.as(.move) != .none) { continue; }
 			if (value != program.Node_Id(0) && !is_calm(known, body, value) || !is_scalar(known, known.type_of(locals[at]))) { return false; }
 		}
 		return true;
@@ -37,18 +37,19 @@ statement_is_calm :: proc(known: ^program.Program, body: ^program.Body, id: prog
 		if (value == program.Node_Id(0) || is_calm(known, body, value)) { return true; }
 		// A bare local moves out, or is copied as its bits.
 		if (body.named(value) != program.Symbol_Id(0)) {
-			if (case .copy(copied) = body.node(value).form) { return !copied.clones; }
+			if (case .copy(copied) = body.node(body.unconverted(value)).form) { return !copied.clones; }
 			return true;
 		}
-		return body.node(value).form.as(.move) != .none;
+		return body.node(body.unconverted(value)).form.as(.move) != .none;
 	}
 }
 
 // Whether the value of `id` copies as plain bits, and its built-in comparisons call nothing.
 @(private)
 is_scalar :: proc(known: ^program.Program, id: program.Type_Id) -> bool {
-	switch (known.type(id)) {
-	case .pointer: return true;
+	own := known.underlying(id);
+	switch (known.type(own)) {
+	case .pointer, .c_pointer, .enum: return true;
 	case .basic(basic):
 		switch (basic.class) {
 		case .Bool, .Integer, .Float, .Rune, .Raw_Pointer: return true;
@@ -65,19 +66,26 @@ is_calm :: proc(known: ^program.Program, body: ^program.Body, id: program.Node_I
 	if (!is_scalar(known, outer.type)) { return false; }
 	switch (node.form) {
 	case .literal, .symbol, .omitted, .discard: return true;
-	case .field(selected): return is_named_place(body, selected.of);
-	case .unary(op, operand): return (op == .Not || op == .Tilde) && is_calm(known, body, operand);
+	case .field, .dereference: return is_reached_calmly(known, body, body.bare(id));
+	case .address(borrowed):   return is_plain_place(body, borrowed.of) && is_reached_calmly(known, body, borrowed.of);
+	case .conditional(then, condition, otherwise): return is_calm(known, body, condition) && is_calm(known, body, then) && is_calm(known, body, otherwise);
+	case .unary(op, operand): return (op == .Not || op == .Tilde || op == .Minus && known.is_float(node.type)) && is_calm(known, body, operand);
 	case .binary(op, _, left, right):
 		if (!is_calm(known, body, left) || !is_calm(known, body, right)) { return false; }
 		switch (op) {
 		case .And_And, .Or_Or, .Eq_Eq, .Not_Eq, .Lt, .Lt_Eq, .Gt, .Gt_Eq, .Amp, .Amp_Tilde, .Pipe, .Tilde, .Plus_Wrap, .Minus_Wrap, .Star_Wrap:
 			return true;
+		case .Plus, .Minus, .Star: return known.is_float(node.type);
+		case .Shl, .Shr:
+			// Only a negative count does, which no constant is.
+			count := body.node(right);
+			return count.value != program.Value_Id(0) || !known.bits_of(count.type).signed;
 		case .Slash, .Percent:
+			if (known.is_float(node.type)) { return true; }
 			// Only a zero panics, and the least value of a signed type divided by -1.
 			switch (known.values[int(body.node(right).value)]) {
 			case .integer(divisor):
-				signed := known.type(node.type).as(.basic) or_else return false;
-				return !divisor.is_zero() && (op == .Percent || !signed.signed || divisor != number.Integer.from_i64(-1));
+				return !divisor.is_zero() && (op == .Percent || !known.bits_of(node.type).signed || divisor != number.Integer.from_i64(-1));
 			case: return false;
 			}
 		case: return false;
@@ -86,15 +94,33 @@ is_calm :: proc(known: ^program.Program, body: ^program.Body, id: program.Node_I
 	}
 }
 
-// Whether `id` is a name, or a field reached from one.
+// Whether `id` names a place, or finds one from another by a field or a pointer, which is never
+// null, in what cannot panic.
 @(private)
-is_named_place :: proc(body: ^program.Body, id: program.Node_Id) -> bool {
+is_reached_calmly :: proc(known: ^program.Program, body: ^program.Body, id: program.Node_Id) -> bool {
 	switch (body.node(body.bare(id)).form) {
 	case .symbol:          return true;
-	case .field(selected): return is_named_place(body, selected.of);
-	case:                  return false;
+	case .field(selected): return is_reached_calmly(known, body, selected.of);
+	case .dereference(reached):
+		if (reached.by == .Selected) { return is_reached_calmly(known, body, reached.of); }
+		return !is_box(known, body.node(reached.of).type) && is_calm(known, body, reached.of);
+	case: return false;
 	}
 }
+
+// Whether finding the place `id` again reads the same and runs nothing.
+@(private)
+is_plain_place :: proc(body: ^program.Body, id: program.Node_Id) -> bool {
+	switch (body.node(body.bare(id)).form) {
+	case .symbol:               return true;
+	case .field(selected):      return is_plain_place(body, selected.of);
+	case .dereference(reached): return is_plain_place(body, reached.of);
+	case:                       return false;
+	}
+}
+
+@(private)
+is_box :: proc(known: ^program.Program, id: program.Type_Id) -> bool { return known.type(known.underlying(id)).as(.box) != .none; }
 
 // Whether what `id` does once its operands are evaluated may panic. A move, or a record, only
 // passes on what those made.
@@ -103,9 +129,17 @@ may_panic_itself :: proc(known: ^program.Program, body: ^program.Body, id: progr
 	outer, node := body.node(id), body.node(body.bare(id));
 	if (outer.value != program.Value_Id(0)) { return false; }
 	switch (node.form) {
-	case .missing, .literal, .move, .omitted, .discard, .record, .pack: return false;
-	case .symbol, .field: return known.is_managed(outer.type);
-	case .unary, .binary: return !is_calm(known, body, id);
-	case .entry, .call, .slot, .intrinsic, .text_copy, .convert, .copy, .borrow: return true;
+	case .missing, .literal, .move, .omitted, .discard, .record, .pack, .conditional, .range, .or_else, .construct: return false;
+	case .symbol, .field, .or_return: return known.is_managed(outer.type);
+	case .dereference(reached): return known.is_managed(outer.type) || is_box(known, body.node(reached.of).type);
+	case .unary, .binary, .address: return !is_calm(known, body, id);
+	// A list allocates, and a value for several elements is copied.
+	case .sequence(elements):
+		own := known.underlying(node.type);
+		if (known.type(own).as(.array) == .none) { return known.type(own).as(.dynamic_array) != .none; }
+		if (!known.is_managed(own)) { return false; }
+		foreach (element in syntax.part(body.elements[:], elements)) { if (element.count > 1) { return true; } }
+		return false;
+	case .entry, .element, .slice, .entries, .conversion, .call, .slot, .intrinsic, .text_copy, .convert, .weaken, .copy, .borrow: return true;
 	}
 }

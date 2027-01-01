@@ -83,7 +83,9 @@ impl Checker {
 				continue;
 			}
 			switch (self.tree().stmt(item.statement)) {
-			case .declaration, .foreign: declared.append(..named[at][:]);
+			case .declaration, .foreign:
+				_ = self.note_operators([]syntax.Stmt_Id{item.statement}, true);
+				declared.append(..named[at][:]);
 			case .impl(block):
 				members := self.tree().stmt_list(block.members).clone();
 				self.note_hooks(block.subject, members[:]);
@@ -228,22 +230,52 @@ impl Checker {
 	@(private)
 	note_hooks :: proc(self: inout, subject: syntax.Expr_Id, members: []syntax.Stmt_Id) {
 		tree := self.tree();
-		has_hook, has_operator := false, false;
+		named := subject;
+		if (case .call(callee, _) = tree.expr(subject)) { named = callee; }
+		name := self.name(tree.expr_span(named)) if tree.expr(named).as(.name) != .none else program.Name_Id(0);
+		of := self.program.declared(self.here.package, name);
+		// One that is another name for a type is of whatever has that.
+		is_made := false;
+		if (case .some(site) = self.site(of)) {
+			switch (self.declared_value(&site)) {
+			case .struct, .union, .enum, .distinct: is_made = true;
+			case:
+			}
+		}
+		has_hook, has_operator := false, self.note_operators(members, !is_made);
 		foreach (member in members) {
 			declaration := tree.stmt(member).as(.declaration) or_else continue;
 			if (declaration.values.count != 1) { continue; }
-			value := tree.expr(tree.expr_list(declaration.values)[0]);
-			has_hook = has_hook || value.as(.hook) != .none;
-			has_operator = has_operator || value.as(.operator) != .none || self.text(tree.names(declaration.names)[0]) == "hash";
+			has_hook = has_hook || tree.expr(tree.expr_list(declaration.values)[0]).as(.hook) != .none;
+			has_operator = has_operator || self.text(tree.names(declaration.names)[0]) == "hash";
 		}
-		if (!has_hook && !has_operator) { return; }
-		named := subject;
-		if (case .call(callee, _) = tree.expr(subject)) { named = callee; }
-		if (tree.expr(named).as(.name) == .none) { return; }
-		name := self.name(tree.expr_span(named));
-		of := self.program.declared(self.here.package, name);
+		if (of == program.Symbol_Id(0)) { return; }
 		if (has_hook) { self.hooked[of] = true; }
 		if (has_operator) { self.operated[of] = true; }
+	}
+
+	// Whether any of `items` is an operator. Each is noted that is `of_any` type, for all that is known
+	// of it here.
+	@(private)
+	note_operators :: proc(self: inout, items: []syntax.Stmt_Id, of_any: bool) -> bool {
+		found := false;
+		foreach (item in items) {
+			switch (self.tree().stmt(item)) {
+			case .declaration(declaration):
+				foreach (value in self.tree().expr_list(declaration.values)) {
+					operator := self.tree().expr(value).as(.operator) or_else continue;
+					if (of_any) { self.declares[{self.here.package, kind_of_operator(operator.symbol.kind)}] = true; }
+					found = true;
+				}
+			case .delegate(symbols):
+				if (of_any) { foreach (symbol in syntax.part(self.tree().operators[:], symbols)) { self.declares[{self.here.package, kind_of_operator(symbol.kind)}] = true; } }
+				found = true;
+			case .block(nested):       found = self.note_operators(self.tree().stmt_list(nested).clone()[:], of_any) || found;
+			case .when(_, then, otherwise): found = self.note_operators([]syntax.Stmt_Id{then, otherwise}, of_any) || found;
+			case:
+			}
+		}
+		return found;
 	}
 
 	@(private)

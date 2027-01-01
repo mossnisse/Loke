@@ -22,6 +22,9 @@ said :: proc(outcome: Result(number.Integer, Fault)) -> string {
 		switch (fault) {
 		case .division_by_zero: return NOTHING;
 		case .overflow(value):  return "!" + value.to_text();
+		case .negative_count(count): return "-" + count.to_text();
+		case .large_count(count):    return "+" + count.to_text();
+		case .too_large:             return NOTHING;
 		}
 	}
 }
@@ -51,4 +54,17 @@ one_operand_keeps_to_its_type :: proc() {
 	assert(said(applied(&known, .Tilde, one, program.U8)) == "254");
 	assert(said(applied(&known, .Tilde, one, program.INT)) == "-2");
 	assert(said(applied(&known, .Plus, one, program.U8)) == "1");
+}
+
+@(test)
+a_shift_goes_no_further_than_its_type :: proc() {
+	assert(result(.Shl, 1, 7, program.U8) == "128");
+	assert(result(.Shl, 255, 4, program.U8) == "240");
+	assert(result(.Shl, 255, 1000, program.U8) == "0");
+	assert(result(.Shl, 1, 63, program.INT) == "-9223372036854775808");
+	assert(result(.Shr, -5, 1, program.INT) == "-3");
+	assert(result(.Shr, -5, 9223372036854775807, program.INT) == "-1");
+	assert(result(.Shl, 1, 64, program.UNFIXED_INT) == "18446744073709551616");
+	assert(result(.Shl, 1, LONGEST_SHIFT + 1, program.UNFIXED_INT) == "+1048577");
+	assert(result(.Shr, 1, -1, program.INT) == "--1");
 }

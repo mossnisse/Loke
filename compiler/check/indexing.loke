@@ -2,20 +2,179 @@
 package check;
 
 import "../program";
+import "../source";
 import "../syntax";
 
 // Indices, keys, and what `in` asks (design.md "Indexing and slicing", "Maps").
 
 impl Checker {
-	entry :: proc(self: inout, node: program.Node, operand, key: syntax.Expr_Id, use: Use) -> Checked(program.Node_Id) {
-		of := self.expression(operand, use = .Place if use != .Value else .Value) or_return;
-		if (case .map(keys, values) = self.program.type(self.here.body.node(of).type)) {
-			at := self.key(key, keys, use != .Insert) or_return;
-			self.copies(values);
-			if (use == .Insert && !self.is_assignable(of)) { return .err(self.lacks(node.span, "an entry made in a map that is read-only")); }
-			return self.add(node, values, .entry({of, at, use == .Insert}));
+	index :: proc(self: inout, node: program.Node, operand: syntax.Expr_Id, indices: syntax.Range, use: Use) -> Checked(program.Node_Id) {
+		of := self.carrier(operand, .Place if use != .Value else .Value) or_return;
+		given := self.here.body.node(of).type;
+		if (case .box(content) = self.program.type(given)) { of = self.reached(of, content, .Implied); }
+		held := self.here.body.node(of).type;
+		through := (self.program.type(held).as(.pointer) or_else {mutable = false, to = program.Type_Id(0)}).to;
+		carrier := held if through == program.Type_Id(0) else through;
+		first := self.tree().expr_list(indices)[0];
+		own := self.program.type(carrier);
+		if (self.may_be_indexed(held) || through != program.Type_Id(0) && self.may_be_indexed(through)) { return .err(self.lacks(node.span, "an index that a program declares")); }
+		if (!is_sequence(own) && own.as(.map) == .none || indices.count != 1) { return .err(self.refuse_index(node.span, held, carrier, int(indices.count))); }
+		if (through != program.Type_Id(0)) { of = self.reached(of, through, .Implied if own.as(.array) == .none else .Selected); }
+		switch (own) {
+		case .map(keys, values): return self.entry(node, of, first, keys, values, use);
+		case .array(element, count): return self.array_element(node, of, element, count, first);
+		case .simd: return .err(self.lacks(node.span, "a lane of a vector"));
+		case .c_pointer(element):
+			at := self.index_value(first) or_return;
+			self.requires_unsafe(node.span, "indexing a C pointer") or_return;
+			return self.add(node, element, .element({of, at}));
+		case .slice(_, element): return self.element(node, of, element, first);
+		case .dynamic_array(element): return self.element(node, of, element, first);
+		case: return .err({});
 		}
-		return .err(self.lacks(node.span, "an index into what is no map"));
+	}
+
+	// What is indexed or sliced. Text without a type is a view of what the program has of it.
+	@(private)
+	carrier :: proc(self: inout, id: syntax.Expr_Id, use: Use) -> Checked(program.Node_Id) {
+		of := self.expression(id, use = use) or_return;
+		if (self.is_typeless(of)) { return .err({}); }
+		if (self.here.body.node(of).type == program.UNFIXED_STRING) { return self.materialized(of, program.STRING_VIEW); }
+		return of;
+	}
+
+	// Whether an `impl` block may say what an index into a `held` is.
+	@(private)
+	may_be_indexed :: proc(self: ^, held: program.Type_Id) -> bool {
+		foreach (symbol in [?]syntax.Kind{.Lbracket, .Colon, .Assign}) { if (self.may_be_declared(symbol, held, held)) { return true; } }
+		return false;
+	}
+
+	@(private)
+	refuse_index :: proc(self: inout, span: source.Span, held, carrier: program.Type_Id, count: int) -> Refused {
+		name := self.program.type_name(held);
+		own := self.program.type(held);
+		if (self.program.is_class(held, .String) || self.program.is_class(held, .String_View)) {
+			refused := self.refuse(span, "L0563", source.say("`", name, "` cannot be indexed by an integer, because a UTF-8 code point may span several bytes"));
+			self.reports.note(span, "use `text.bytes()[index]`, a subrange `text[low:high]`, or rune iteration");
+			return refused;
+		}
+		if (is_sequence(own) || own.as(.map) != .none) {
+			return self.refuse(span, "L0362", source.say("`", name, "` takes one index; `a[i, j]` is reserved for a user `operator([])` taking that many"));
+		}
+		refused := self.refuse(span, "L0362", source.say("`", name, "` cannot be indexed"));
+		self.note_sequence_behind(carrier, span, "index");
+		return refused;
+	}
+
+	// Names what reaches a sequence that is behind a pointer or a box.
+	@(private)
+	note_sequence_behind :: proc(self: inout, held: program.Type_Id, span: source.Span, done: string_view) {
+		behind := program.Type_Id(0);
+		switch (self.program.type(held)) {
+		case .pointer(_, to): behind = to;
+		case .box(content):   behind = content;
+		case:                 return;
+		}
+		own := self.program.type(behind);
+		if (own.as(.c_pointer) != .none || !is_sequence(own) && own.as(.map) == .none) { return; }
+		self.reports.note(span, source.say("write `p^[...]` to ", done, " the `", self.program.type_name(behind), "` it leads to"));
+	}
+
+	@(private)
+	element :: proc(self: inout, node: program.Node, of: program.Node_Id, element: program.Type_Id, index: syntax.Expr_Id) -> Checked(program.Node_Id) {
+		at := self.index_value(index) or_return;
+		return self.add(node, element, .element({of, at}));
+	}
+
+	// The element of a constant at a constant index is one too.
+	@(private)
+	array_element :: proc(self: inout, node: program.Node, of: program.Node_Id, element: program.Type_Id, count: u64, index: syntax.Expr_Id) -> Checked(program.Node_Id) {
+		at := self.index_value(index) or_return;
+		whole, place := self.here.body.node(of), self.here.body.node(at);
+		value := program.Value_Id(0);
+		if (case .integer(known) = self.program.values[int(place.value)]) {
+			wide := known.to_i64() or_else -1;
+			if (wide < 0 || u64(wide) >= count) {
+				return .err(self.refuse(place.span, "L0361", source.say("index ", known, " is out of range for `", self.program.type_name(whole.type), "`")));
+			}
+			if (whole.value != program.Value_Id(0)) { value = self.part_of(whole.value, whole.type, int(wide)); }
+		}
+		return self.add(node, element, .element({of, at}), value);
+	}
+
+	/// An index into a sequence, or the `bound` of a part of one: an integer or a rune (design.md "Fixed
+	/// arrays", "Slices").
+	index_value :: proc(self: inout, id: syntax.Expr_Id, bound := false) -> Checked(program.Node_Id) {
+		node := self.expression(id, program.INT) or_return;
+		if (self.is_typeless(node)) { return .err({}); }
+		given := self.here.body.node(node).type;
+		node = self.materialized(node, program.INT) or_return;
+		made := self.here.body.node(node);
+		if (self.program.is_integral(made.type)) { return node; }
+		if (bound) { return .err(self.refuse(made.span, "L0477", source.say("a slice bound must be an integer or rune, found `", self.program.type_name(given), "`"))); }
+		return .err(self.refuse(made.span, "L0362", source.say("an index must be an integer or rune, found `", self.program.type_name(given), "`")));
+	}
+
+	// `of[low:high]`, and `of[mut low:high]` of what may be written (design.md "Slices").
+	part :: proc(self: inout, node: program.Node, mutable: bool, operand, low, high: syntax.Expr_Id) -> Checked(program.Node_Id) {
+		of := self.carrier(operand, .Place if mutable else .Value) or_return;
+		held := self.here.body.node(of);
+		own := self.program.type(held.type);
+		is_text := self.program.is_class(held.type, .String) || self.program.is_class(held.type, .String_View);
+		if (!is_text && (!is_sequence(own) || own.as(.simd) != .none)) {
+			if (self.may_be_indexed(held.type)) { return .err(self.lacks(node.span, "a part that a program declares")); }
+			refused := self.refuse(node.span, "L0362", source.say("`", self.program.type_name(held.type), "` cannot be sliced; a user type needs an `operator([:])` overload"));
+			self.note_sequence_behind(held.type, node.span, "slice");
+			return .err(refused);
+		}
+		ends: [2]program.Node_Id = {program.Node_Id(0), program.Node_Id(0)};
+		refused := false;
+		foreach (end, at in [2]syntax.Expr_Id{low, high}.indexed()) {
+			if (end == syntax.Expr_Id(0)) { continue; }
+			ends[at] = self.index_value(end, bound = true) or_else program.Node_Id(0);
+			refused = refused || ends[at] == program.Node_Id(0);
+		}
+		// A constant has storage of its own, which is only read.
+		stored := own.as(.array) != .none && self.is_of_named_constant(of);
+		if (own.as(.array) != .none) {
+			if (!stored && !self.is_addressable(of)) {
+				_ = self.refuse(node.span, "L0477", source.say("`", self.program.type_name(held.type), "` has no storage to slice; bind it to a variable first"));
+				refused = true;
+			}
+			refused = self.refuse_packed(of, node.span, "slice") || refused;
+		}
+		if (own.as(.c_pointer) != .none) { refused = self.requires_unsafe(node.span, "slicing a C pointer").as(.err) != .none || refused; }
+		if (refused) { return .err({}); }
+		made := program.STRING_VIEW;
+		switch (own) {
+		case .array(element, _):
+			if (mutable && !self.is_assignable(of)) { return .err(self.refuse_write(of, "sliced mutably")); }
+			made = self.slice_of(mutable, element);
+		case .dynamic_array(element):
+			if (mutable && !self.is_assignable(of)) { return .err(self.refuse_write(of, "sliced mutably")); }
+			made = self.slice_of(mutable, element);
+		case .slice(writes, element):
+			if (mutable && !writes) { return .err(self.refuse(node.span, "L0478", source.say("`", self.program.type_name(held.type), "` is read-only, and a read-only slice never becomes mutable"))); }
+			made = self.slice_of(mutable, element);
+		// Without an end there is no length.
+		case .c_pointer(element): made = held.type if high == syntax.Expr_Id(0) else self.slice_of(true, element);
+		case: if (mutable) { return .err(self.refuse(node.span, "L0478", "a string is immutable and cannot be sliced mutably")); }
+		}
+		return self.add(node, made, .slice({mutable, of, ends[0], ends[1]}));
+	}
+
+	@(private)
+	slice_of :: proc(self: inout, mutable: bool, of: program.Type_Id) -> program.Type_Id { return self.program.shaped(.slice({mutable, of})); }
+
+	// The value that the map `of` has for a key, or is given for it.
+	@(private)
+	entry :: proc(self: inout, node: program.Node, of: program.Node_Id, key: syntax.Expr_Id, keys, values: program.Type_Id, use: Use) -> Checked(program.Node_Id) {
+		at := self.key(key, keys, use != .Insert) or_return;
+		self.copies(keys);
+		self.copies(values);
+		if (use == .Insert && !self.is_assignable(of)) { return .err(self.refuse_write_of(node, self.access(of).bar, "an inserting map index")); }
+		return self.add(node, values, .entry({of, at, use == .Insert}));
 	}
 
 	// A key of a map. A `string_view` finds an entry, which only a `string` can make.
@@ -24,9 +183,11 @@ impl Checker {
 		if (self.is_typeless(node)) { return .err({}); }
 		if (keys == program.STRING && self.here.body.node(node).type == program.STRING_VIEW) {
 			if (borrows) { return node; }
-			return .err(self.lacks(self.here.body.node(node).span, "an entry made for a `string_view`"));
+			refused := self.refuse(self.here.body.node(node).span, "L0310", "an inserted key must be an owned `string`, found `string_view`");
+			self.reports.note({}, "`.copy()` makes a `string` from a `string_view`");
+			return .err(refused);
 		}
-		return self.value_into(node, keys, .Key);
+		return self.value_into(node, keys, .Look_Up);
 	}
 
 	contained :: proc(self: inout, node: program.Node, at: u32, left, right: syntax.Expr_Id) -> Checked(program.Node_Id) {
@@ -36,5 +197,14 @@ impl Checker {
 			return self.add(node, program.BOOL, .binary({.In, at, key, of}));
 		}
 		return .err(self.lacks(node.span, "`in` for what is no map"));
+	}
+}
+
+/// Whether `shape` is one of elements that an integer finds.
+@(private)
+is_sequence :: proc(shape: program.Type) -> bool {
+	switch (shape) {
+	case .array, .simd, .slice, .dynamic_array, .c_pointer: return true;
+	case: return false;
 	}
 }

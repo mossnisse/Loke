@@ -1,0 +1,109 @@
+package program;
+
+import "../number";
+import "../source";
+import "../syntax";
+import "core:strings";
+
+// A constant as the dump has it, and as a key does, which tells it from every other of its type.
+
+impl Dump {
+	@(private)
+	constant :: proc(self: inout, id: Value_Id) -> string {
+		switch (self.program.values[int(id)]) {
+		case .missing, .refused, .computed: return "_";
+		case .boolean(known):  return source.say(known);
+		case .integer(known):  return integer_text(known);
+		case .float(known):    return bounded_key(known.key(integer_text)) if known.is_exact() else known.key(integer_text);
+		case .text(known):     return syntax.quoted(bounded_key(known));
+		case .type(known):     return self.type(known) if known != Type_Id(0) else "n0";
+		case .nil:             return "nil";
+		case .procedure(known): return self.keys.symbol(known);
+		case .zero, .aggregate, .variant: return "aggregate";
+		}
+	}
+
+	// A constant of type `of` as its declaration shows it, where one that is made of others has each.
+	@(private)
+	declared_constant :: proc(self: inout, id: Value_Id, of: Type_Id) -> string {
+		switch (self.program.values[int(id)]) {
+		case .aggregate, .zero, .variant: return bounded_key(self.value_key(id, of));
+		case:                             return self.constant(id);
+		}
+	}
+
+	// Of what is made of others, which variant of a union it is, and then each part. What else
+	// there is has its length, as text may hold anything a key is made of.
+	@(private)
+	value_key :: proc(self: inout, id: Value_Id, of: Type_Id) -> string {
+		switch (self.program.values[int(id)]) {
+		case .missing: return "1:?";
+		case .zero:    return self.zero_key(of);
+		case .variant(held):
+			payload := self.program.type_of(self.program.members(self.program.underlying(of))[int(held.index)]);
+			return source.say("{", held.index, ",", self.value_key(held.payload, payload), "}");
+		case .aggregate(parts):
+			text: strings.String_Builder = {};
+			text.append("{0");
+			foreach (at in 0 ..< int(parts.count)) {
+				text.append(",");
+				text.append(self.value_key(syntax.part(self.program.value_lists[:], parts)[at], self.program.part_type(of, at)));
+			}
+			text.append("}");
+			return text.finish();
+		case .type(known): return source.say("t{", self.keys.type(known), "}") if known != Type_Id(0) else "n0";
+		case .text(known): return source.say(known.len(), ":", known);
+		case .procedure(known): return self.keys.symbol(known);
+		case:
+			text := self.constant(id);
+			return source.say(text.len(), ":", text);
+		}
+	}
+
+	// The same of the zero of the type `of`.
+	@(private)
+	zero_key :: proc(self: inout, of: Type_Id) -> string {
+		own := self.program.underlying(of);
+		switch (self.program.type(own)) {
+		case .basic(basic):
+			switch (basic.class) {
+			case .Bool:                 return "5:false";
+			case .Integer, .Rune:       return "1:0";
+			case .Float:                return source.say("5:f", basic.bits, ":0");
+			case .String, .String_View: return "0:";
+			case .Typeid, .Type:        return "n0";
+			case:                       return NIL_KEY;
+			}
+		case .enum: return "1:0";
+		case .union(known):
+			if (!known.traits.zero) { return NIL_KEY; }
+			payload := self.program.type_of(self.program.members(own)[0]);
+			return source.say("{0,", "1:?" if payload == VOID else self.zero_key(payload), "}");
+		// Where the storage is, how much of it, and what gave it.
+		case .map, .dynamic_array: return source.say("{0,", NIL_KEY, ",1:0,1:0,", NIL_KEY, "}");
+		case .array(held, count): return source.say("{0", strings.repeat(source.say(",", self.zero_key(held) if count > 0 else ""), int(count)), "}");
+		case .simd(held, count):  return source.say("{0", strings.repeat(source.say(",", self.zero_key(held)), int(count)), "}");
+		case .struct:
+			if (self.program.is_uninit(own)) { return "{0,1:?}"; }
+			text: strings.String_Builder = {};
+			text.append("{0");
+			foreach (field in self.program.fields(own)) {
+				text.append(",");
+				text.append(self.zero_key(self.program.type_of(field)));
+			}
+			text.append("}");
+			return text.finish();
+		case: return NIL_KEY;
+		}
+	}
+}
+
+@(private)
+NIL_KEY :: "3:nil";
+
+// In base 16 past any width that a type has, as a long one takes long to write in base 10.
+@(private)
+integer_text :: proc(value: number.Integer) -> string {
+	if (value.bit_width() <= 128) { return value.to_text(); }
+	return bounded_key(source.say("0x", strings.to_upper(value.to_text(16))));
+}

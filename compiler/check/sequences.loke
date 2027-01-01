@@ -1,0 +1,223 @@
+@(public)
+package check;
+
+import "../program";
+import "../source";
+import "../syntax";
+import "core:math";
+import "core:slice";
+
+// Literals of arrays, slices, dynamic arrays, and maps (design.md "Fixed arrays", "Slice literals",
+// "Dynamic arrays", "Maps").
+
+/// The indices that an element of an array's literal is for, up to `high`. Its `key` is zero where
+/// it has none.
+@(private)
+Slots :: struct { low, high: i64, key: program.Node_Id }
+
+/// The same of the element `at` that index.
+@(private)
+Written_Slots :: struct { low, high: i64, at: int }
+
+/// How far on in an array a body can say that an element is.
+@(private)
+MOST_SLOTS :: 0xffff_ffff;
+
+@(private)
+LAST_INDEX :: 0x7fff_ffff_ffff_fffe;
+
+impl Checker {
+	@(private)
+	array_literal :: proc(
+		self: inout, node: program.Node, target, of: program.Type_Id, count: u64, elements: []syntax.Element, known: move [dynamic]Slots,
+	) -> Checked(program.Node_Id) {
+		// Those of `[?]T` are known by its length.
+		slots := move(known);
+		if (slots.len() == 0) { slots = self.slots_of(elements) or_return; }
+		keyed, refused, constant, filled := false, false, true, u64(0);
+		foreach (taken in slots) { keyed = keyed || taken.key != program.Node_Id(0); }
+		made: [dynamic]program.Element = {};
+		returned := self.is_handed_on(node);
+		written: [dynamic]Written_Slots = {};
+		foreach (element, at in elements.indexed()) {
+			taken := slots[at];
+			if (u64(taken.high) > count) {
+				name := self.program.type_name(target);
+				if (keyed) {
+					span := self.tree().expr_span(element.key if element.key != syntax.Expr_Id(0) else element.value);
+					_ = self.refuse(span, "L0361", source.say("index ", taken.high - 1, " is out of range for `", name, "`"));
+				} else { _ = self.refuse(element.span, "L0376", source.say("`", name, "` holds ", count, " element", "" if count == 1 else "s")); }
+				refused = true;
+				continue;
+			}
+			// Each of several is a copy of the one value.
+			size := taken.high - taken.low;
+			if (size > 1 && self.program.is_only_moved(of)) {
+				_ = self.refuse(self.tree().expr_span(element.key), "L0503", source.say(
+					"`", self.program.type_name(of), "` is move-only, so one value cannot fill the ", size, " elements of this range",
+				));
+				refused = true;
+				continue;
+			}
+			filled += u64(size);
+			written.append({taken.low, taken.high, at});
+			outcome := self.element_value(element.value, of, returned) if taken.key == program.Node_Id(0)
+				else self.kept(element.value, of, .Initialise, .Repeated if size > 1 else .Literal);
+			value := outcome or_else program.Node_Id(0);
+			refused = refused || value == program.Node_Id(0);
+			constant = constant && self.here.body.node(value).value != program.Value_Id(0);
+			if (taken.high > i64(MOST_SLOTS)) { return .err(self.lacks(element.span, "an element that far on in an array")); }
+			made.append({field = u32(taken.low), count = u32(size), at = taken.key, value = value});
+		}
+		repeated := keyed && self.is_set_twice(target, elements, move(written));
+		if (refused || repeated) { return .err({}); }
+		if (filled < count) { self.has_zero_value(of, node.span, "omitted array elements") or_return; }
+		value := program.Value_Id(0);
+		if (constant && self.is_foldable(target)) { value = self.array_constant(target, of, int(count), made[:]); }
+		listed := program.listed(inout self.here.body.elements, made[:]);
+		return self.add(node, target, .sequence(listed), value);
+	}
+
+	// The constant of an array of `count` elements, of which these are written.
+	@(private)
+	array_constant :: proc(self: inout, target, of: program.Type_Id, count: int, elements: []program.Element) -> program.Value_Id {
+		if (elements.len() == 0) { return self.zero_of(target); }
+		parts: [dynamic]program.Value_Id = {};
+		zero := self.zero_of(of);
+		foreach (_ in 0 ..< count) { parts.append(zero); }
+		foreach (element in elements) {
+			value := self.here.body.node(element.value).value;
+			foreach (at in int(element.field) ..< int(element.field + element.count)) { parts[at] = value; }
+		}
+		listed := program.listed(inout self.program.value_lists, parts[:]);
+		return self.program.add_value(.aggregate(listed));
+	}
+
+	// Which indices each of the `elements` is for: its place, or what its key says.
+	@(private)
+	slots_of :: proc(self: inout, elements: []syntax.Element) -> Checked([dynamic]Slots) {
+		made: [dynamic]Slots = {};
+		keyed, refused := false, false;
+		foreach (element, at in elements.indexed()) {
+			if (element.key != syntax.Expr_Id(0)) {
+				keyed = true;
+				switch (self.keyed_slots(element.key)) {
+				case .ok(taken): made.append(taken);
+				case .err:       refused = true;
+				}
+			} else if (keyed) {
+				_ = self.refuse(element.span, "L0372", "a positional element cannot follow a designated one");
+				refused = true;
+			} else { made.append({i64(at), i64(at) + 1, program.Node_Id(0)}); }
+		}
+		if (refused) { return .err({}); }
+		return .ok(move(made));
+	}
+
+	// The indices of the key `id`: one constant, or a range of them, which is no value.
+	@(private)
+	keyed_slots :: proc(self: inout, id: syntax.Expr_Id) -> Checked(Slots) {
+		span := self.tree().expr_span(id);
+		if (case .range(op, at, low, high) = self.tree().expr(id)) {
+			sign := sign_at(span, at, op);
+			if (op != .Range_Incl && op != .Range_Excl) { return .err(self.refuse(sign, "L0372", "an index range is written `lo ..= hi` or `lo ..< hi`")); }
+			first := self.constant_index(low, LAST_INDEX) or_return;
+			last := self.constant_index(high, LAST_INDEX if op == .Range_Incl else LAST_INDEX + 1) or_return;
+			end := last.index + 1 if op == .Range_Incl else last.index;
+			if (end <= first.index) { return .err(self.refuse(sign, "L0372", "this index range is empty")); }
+			return .ok({first.index, end, self.add({span = span, syntax = id}, program.INT, .range({op, first.node, last.node}))});
+		}
+		known := self.constant_index(id, LAST_INDEX) or_return;
+		return .ok({known.index, known.index + 1, known.node});
+	}
+
+	@(private)
+	constant_index :: proc(self: inout, id: syntax.Expr_Id, limit: i64) -> Checked((node: program.Node_Id, index: i64)) {
+		made := self.index_value(id) or_return;
+		node := self.here.body.node(made);
+		index := self.program.values[int(node.value)].as(.integer) or_else return .err(self.refuse(node.span, "L0372", "an array element index must be a constant integer"));
+		known := index.to_i64() or_else -1;
+		if (known < 0 || known > limit) { return .err(self.refuse(node.span, "L0361", source.say("index ", index, " is out of range"))); }
+		return .ok({made, known});
+	}
+
+	// Whether two of the `elements` are for one index, which each pair of them is refused for. The
+	// `slots` are those that are in the array.
+	@(private)
+	is_set_twice :: proc(self: inout, target: program.Type_Id, elements: []syntax.Element, slots: move [dynamic]Written_Slots) -> bool {
+		slice.sort_by(slots[mut :], proc(a, b: Written_Slots) -> bool { return a.low < b.low; });
+		repeated, covered := false, Written_Slots{};
+		foreach (taken in slots) {
+			if (taken.low < covered.high) {
+				_ = self.refuse(elements[math.max(taken.at, covered.at)].span, "L0376", source.say("element ", taken.low, " of `", self.program.type_name(target), "` is set twice"));
+				repeated = true;
+			}
+			if (taken.high > covered.high) { covered = taken; }
+		}
+		return repeated;
+	}
+
+	// A slice literal has the type that is written before it, and views an array of its own (design.md
+	// "Slice literals").
+	@(private)
+	slice_literal :: proc(self: inout, node: program.Node, target, of: program.Type_Id, elements: []syntax.Element, typed: bool) -> Checked(program.Node_Id) {
+		if (!typed) { return .err(self.refuse(node.span, "L0479", source.say("a slice literal must be written with its type, as in `", self.program.type_name(target), "{ ... }`"))); }
+		_ = self.program.shaped(.array({of, u64(elements.len())}));
+		made: [dynamic]program.Element = {};
+		returned := self.is_handed_on(node);
+		refused := false;
+		foreach (element, at in elements.indexed()) {
+			if (element.key != syntax.Expr_Id(0)) {
+				_ = self.refuse(element.span, "L0479", "a slice literal has no keyed elements");
+				refused = true;
+				continue;
+			}
+			value := self.element_value(element.value, of, returned) or_else program.Node_Id(0);
+			refused = refused || value == program.Node_Id(0);
+			made.append({field = u32(at), count = 1, value = value});
+		}
+		if (refused) { return .err({}); }
+		listed := program.listed(inout self.here.body.elements, made[:]);
+		return self.add(node, target, .sequence(listed));
+	}
+
+	// One with an element that is refused is a value all the same.
+	@(private)
+	list_literal :: proc(self: inout, node: program.Node, target, of: program.Type_Id, elements: []syntax.Element) -> Checked(program.Node_Id) {
+		self.copies(of);
+		made: [dynamic]program.Element = {};
+		returned := self.is_handed_on(node);
+		reported := false;
+		foreach (element, at in elements.indexed()) {
+			if (element.key != syntax.Expr_Id(0)) {
+				if (!reported) { _ = self.refuse(element.span, "L0372", source.say("a `", self.program.type_name(target), "` literal lists its elements positionally")); }
+				reported = true;
+				continue;
+			}
+			value := self.element_value(element.value, of, returned) or_else continue;
+			made.append({field = u32(at), count = 1, value = value});
+		}
+		listed := program.listed(inout self.here.body.elements, made[:]);
+		return self.add(node, target, .sequence(listed));
+	}
+
+	@(private)
+	map_literal :: proc(self: inout, node: program.Node, target, keys, values: program.Type_Id, elements: []syntax.Element) -> Checked(program.Node_Id) {
+		self.copies(keys);
+		self.copies(values);
+		made: [dynamic]program.Element = {};
+		returned := self.is_handed_on(node);
+		foreach (element in elements) {
+			if (element.key == syntax.Expr_Id(0)) {
+				_ = self.refuse(element.span, "L0376", source.say("a `", self.program.type_name(target), "` literal writes each entry as `key = value`"));
+				continue;
+			}
+			key := self.expression(element.key, keys) or_else continue;
+			key = self.value_into(key, keys, .Key) or_else continue;
+			value := self.element_value(element.value, values, returned) or_else continue;
+			made.append({count = 1, at = key, value = value});
+		}
+		listed := program.listed(inout self.here.body.elements, made[:]);
+		return self.add(node, target, .entries(listed));
+	}
+}

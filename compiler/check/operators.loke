@@ -1,48 +1,67 @@
 @(public)
 package check;
 
-import "../evaluate";
 import "../program";
 import "../source";
 import "../syntax";
 
 // The operators that the language has for its own types (design.md "Operators").
 
+@(private)
+DECLARED_OPERATOR :: "an operator that a program declares";
+
+@(private)
+Two :: struct { a, b: program.Node_Id }
+
 impl Checker {
 	unary :: proc(self: inout, node: program.Node, op: syntax.Kind, operand: syntax.Expr_Id, expected: program.Type_Id) -> Checked(program.Node_Id) {
 		of := self.expression(operand, expected) or_return;
+		if (self.is_typeless(of)) { return .err({}); }
 		known := self.here.body.node(of);
-		wanted: program.Class = .Bool if op == .Not else .Integer;
-		if (!self.program.is_class(known.type, wanted)) { return .err(self.lacks(node.span, "this operator for its operand")); }
-		value := program.Value_Id(0);
-		if (self.is_refused(known.value)) {
-			value = known.value;
-		} else if (known.value != program.Value_Id(0)) {
-			switch (op) {
-			case .Not:
-				negated := !self.boolean(known.value);
-				value = self.program.add_value(.boolean(negated));
-			case .Plus, .Minus, .Tilde:
-				value = self.folded(evaluate.applied(&self.program, op, self.integer(known.value), known.type), known.type, node.span) or_return;
-			case: return .err(self.lacks(node.span, "this operator"));
-			}
-		} else if (op == .Amp) {
-			return .err(self.lacks(node.span, "an address"));
+		sign := sign_at(node.span, node.span.lo, op);
+		if (!self.program.is_builtin(known.type) || !self.program.operates_alone(op, known.type)) {
+			if (self.may_be_declared(op, known.type, known.type)) { return .err(self.lacks(sign, DECLARED_OPERATOR)); }
+			return .err(self.inapplicable_alone(sign, op, known.type));
 		}
+		value := program.Value_Id(0);
+		if (known.value != program.Value_Id(0)) { value = self.applied_alone(op, known.value, known.type, sign) or_return; }
 		return self.add(node, known.type, .unary({op, of}), value);
 	}
 
 	// Two operands, of which the second may have errors of its own where the first is refused.
-	both :: proc(self: inout, left, right: syntax.Expr_Id) -> Checked((a: program.Node_Id, b: program.Node_Id)) {
-		first, second := self.expression(left), self.expression(right);
-		return .ok({first or_return, second or_return});
+	both :: proc(self: inout, left, right: syntax.Expr_Id, expected := program.Type_Id(0), expected_right := program.Type_Id(0)) -> Checked(Two) {
+		first, second := self.expression(left, expected), self.expression(right, expected_right);
+		made := Two{first or_return, second or_return};
+		if (self.is_typeless(made.a) || self.is_typeless(made.b)) { return .err({}); }
+		return .ok(made);
+	}
+
+	// `.Red` or `.some(3)` takes the type of what it is compared with, which is then checked first,
+	// and has no error of its own where that has one (design.md "Comparison operators").
+	compared_operands :: proc(self: inout, span: source.Span, left, right: syntax.Expr_Id) -> Checked(Two) {
+		left_waits, right_waits := self.is_contextual(left), self.is_contextual(right);
+		if (left_waits && right_waits) {
+			return .err(self.refuse(span, "L0385", "neither side of this comparison has a type of its own; name the type on one side, as in `Colour.Red` or `Option(int).some(3)`"));
+		}
+		if (!left_waits && !right_waits) { return self.both(left, right); }
+		known := self.expression(left if right_waits else right) or_return;
+		other := self.expression(right if right_waits else left, self.here.body.node(known).type) or_return;
+		if (self.is_typeless(known) || self.is_typeless(other)) { return .err({}); }
+		return .ok({known, other} if right_waits else {other, known});
+	}
+
+	// Whether `id` is `.name`, or a call of that.
+	is_contextual :: proc(self: ^, id: syntax.Expr_Id) -> bool {
+		named := (self.tree().expr(id).as(.call) or_else {callee = id, arguments = {}}).callee;
+		selector := self.tree().expr(named).as(.selector) or_else return false;
+		return selector.operand == syntax.Expr_Id(0);
 	}
 
 	logical :: proc(self: inout, node: program.Node, op: syntax.Kind, at: u32, left, right: syntax.Expr_Id) -> Checked(program.Node_Id) {
-		a, b := self.both(left, right) or_return;
+		a, b := self.both(left, right, program.BOOL, program.BOOL) or_return;
 		first, second := self.here.body.node(a), self.here.body.node(b);
 		if (!self.program.is_class(first.type, .Bool) || !self.program.is_class(second.type, .Bool)) {
-			return .err(self.lacks(node.span, "a logical operator for what is no `bool`"));
+			return .err(self.inapplicable(sign_at(node.span, at, op), op, first.type, second.type));
 		}
 		unfixed := self.program.is_unfixed(first.type) && self.program.is_unfixed(second.type);
 		if (!unfixed) { a, b = self.materialized(a, program.BOOL) or_return, self.materialized(b, program.BOOL) or_return; }
@@ -55,65 +74,232 @@ impl Checker {
 		return self.add(node, program.UNFIXED_BOOL if unfixed else program.BOOL, .binary({op, at, a, b}), value);
 	}
 
-	binary :: proc(self: inout, node: program.Node, op: syntax.Kind, at: u32, left, right: syntax.Expr_Id) -> Checked(program.Node_Id) {
-		a, b := self.both(left, right) or_return;
-		sign := source.Span{file = node.span.file, lo = at, hi = at + u32(syntax.spelling(op).len())};
-		met := self.meeting(a, b) or_else return .err(self.lacks(sign, "an operator for these two types"));
-		a, b = self.materialized(a, met) or_return, self.materialized(b, met) or_return;
-		x, y := self.here.body.node(a).value, self.here.body.node(b).value;
-		constant := x != program.Value_Id(0) && y != program.Value_Id(0);
-		refused := self.is_refused(x) || self.is_refused(y);
-		class := self.program.class_of(met) or_else return .err(self.lacks(sign, "an operator for what is no number, `bool`, or text"));
-
-		if (is_comparison(op)) {
-			equality := op == .Eq_Eq || op == .Not_Eq;
-			switch (class) {
-			case .Integer, .String, .String_View:
-			case .Bool: if (!equality) { return .err(self.lacks(sign, "an order of `bool`")); }
-			case: return .err(self.lacks(sign, "a comparison of these"));
+	binary :: proc(self: inout, node: program.Node, op: syntax.Kind, at: u32, left, right: syntax.Expr_Id, expected: program.Type_Id) -> Checked(program.Node_Id) {
+		shifts := op == .Shl || op == .Shr;
+		operands := (self.compared_operands(node.span, left, right) if is_comparison(op)
+			else self.both(left, right, expected, program.Type_Id(0) if shifts else expected)) or_return;
+		x, y := self.here.body.node(operands.a).type, self.here.body.node(operands.b).type;
+		sign := sign_at(node.span, at, op);
+		if (!self.is_defined(op, x, y) && self.may_be_declared(op, x, y)) { return .err(self.lacks(sign, DECLARED_OPERATOR)); }
+		if (self.program.type(x).as(.simd) != .none || self.program.type(y).as(.simd) != .none) { return .err(self.lacks(sign, "an operator of vectors")); }
+		if (shifts) { return self.shift(node, op, at, operands, sign); }
+		met := self.unified(inout operands, sign, op) or_return;
+		if (is_comparison(op)) { return self.comparison(node, op, at, operands, met, sign); }
+		if (!self.program.operates(op, met)) { return .err(self.inapplicable(sign, op, x, y)); }
+		first, second := self.here.body.node(operands.a), self.here.body.node(operands.b);
+		constant := first.value != program.Value_Id(0) && second.value != program.Value_Id(0);
+		made := met;
+		if (self.program.is_text(met)) {
+			// It is new text, but for that of two constants.
+			if (met == program.UNFIXED_STRING && !constant) {
+				operands = {self.materialized(operands.a, program.STRING_VIEW) or_return, self.materialized(operands.b, program.STRING_VIEW) or_return};
 			}
-			if (!constant) { return self.add(node, program.BOOL, .binary({op, at, a, b})); }
-			holds := self.compared(op, x, y);
-			value := self.program.add_value(.boolean(holds) if !refused else .refused);
-			return self.add(node, program.UNFIXED_BOOL, .binary({op, at, a, b}), value);
+			if (met != program.UNFIXED_STRING || !constant) { made = program.STRING; }
 		}
-		if (op == .Plus && (class == .String || class == .String_View)) {
-			value := program.Value_Id(0);
-			if (constant) {
-				joined := source.say(self.string_of(x), self.string_of(y));
-				value = self.program.add_value(.text(move(joined)) if !refused else .refused);
-			}
-			return self.add(node, met if self.program.is_unfixed(met) else program.STRING, .binary({op, at, a, b}), value);
-		}
-		if (class != .Integer) { return .err(self.lacks(sign, "this operator for these")); }
-		if ((op == .Slash || op == .Percent) && self.is_zero(b)) { return .err(self.refuse(sign, "L0319", "division by zero")); }
-		switch (op) {
-		case .Shl, .Shr: return .err(self.lacks(sign, "a shift"));
-		case:
-		}
+		if ((op == .Slash || op == .Percent) && self.is_zero(operands.b)) { return .err(self.refuse(sign, "L0319", "division by zero")); }
 		value := program.Value_Id(0);
-		if (constant && refused) {
-			value = self.program.add_value(.refused);
-		} else if (constant) {
-			value = self.folded(evaluate.calculated(&self.program, op, self.integer(x), self.integer(y), met), met, sign) or_return;
-		}
-		return self.add(node, met, .binary({op, at, a, b}), value);
+		if (constant) { value = self.calculated(op, first.value, second.value, met, sign) or_return; }
+		return self.add(node, made, .binary({op, at, operands.a, operands.b}), value);
 	}
 
-	// The type at which two operands meet (design.md "Arithmetic operators"): a constant
-	// without a type takes the other's, and a `string` is read as a `string_view`.
-	meeting :: proc(self: ^, a, b: program.Node_Id) -> Option(program.Type_Id) {
-		x, y := self.here.body.node(a).type, self.here.body.node(b).type;
-		if (x == y) { return .some(x); }
-		first, second := self.program.type(x).as(.basic) or_else return .none, self.program.type(y).as(.basic) or_else return .none;
-		if (first.unfixed != second.unfixed) {
-			suits := first.class == second.class || first.unfixed && first.class == .String && second.class == .String_View
-				|| second.unfixed && second.class == .String && first.class == .String_View;
-			if (!suits) { return .none; }
-			return .some(y if first.unfixed else x);
+	// Each arm has a value of its own, which the result takes.
+	conditional :: proc(self: inout, node: program.Node, then, condition, otherwise: syntax.Expr_Id, expected: program.Type_Id) -> Checked(program.Node_Id) {
+		tested := self.condition(condition);
+		returned := self.is_handed_on(node);
+		if (returned) { self.here.constructs = then; }
+		first := self.expression(then, expected);
+		if (returned) { self.here.constructs = otherwise; }
+		second := self.expression(otherwise, expected);
+		test := tested or_return;
+		operands := Two{first or_return, second or_return};
+		if (self.is_typeless(operands.a) || self.is_typeless(operands.b)) { return .err({}); }
+		x, y := self.here.body.node(operands.a).type, self.here.body.node(operands.b).type;
+		if (self.program.type(expected).as(.procedure) != .none && self.program.takes(expected, x) && self.program.takes(expected, y)) {
+			operands = {self.materialized(operands.a, expected) or_return, self.materialized(operands.b, expected) or_return};
+			return self.add(node, expected, .conditional({operands.a, test, operands.b}));
 		}
-		if ((x == program.STRING && y == program.STRING_VIEW) || (x == program.STRING_VIEW && y == program.STRING)) { return .some(program.STRING_VIEW); }
+		met := self.unified(inout operands, node.span, .Question) or_return;
+		operands.a = self.handed(operands.a, .Conditional, returned) or_return;
+		operands.b = self.handed(operands.b, .Conditional, returned) or_return;
+		value := program.Value_Id(0);
+		decides := self.here.body.node(test).value;
+		if (decides != program.Value_Id(0) && !self.is_refused(decides)) { value = self.here.body.node(operands.a if self.boolean(decides) else operands.b).value; }
+		return self.add(node, met, .conditional({operands.a, test, operands.b}), value);
+	}
+
+	comparison :: proc(self: inout, node: program.Node, op: syntax.Kind, at: u32, operands: Two, met: program.Type_Id, sign: source.Span) -> Checked(program.Node_Id) {
+		self.may_compare(op, operands, met, sign) or_return;
+		first, second := self.here.body.node(operands.a), self.here.body.node(operands.b);
+		if (first.value != program.Value_Id(0) && second.value != program.Value_Id(0)) {
+			refused := self.is_refused(first.value) || self.is_refused(second.value);
+			if (refused || !self.program.is_operated(met)) {
+				found := Option(bool).some(false) if refused else self.compared(op, first.value, second.value, met);
+				if (case .some(holds) = found) {
+					value := self.program.add_value(.boolean(holds) if !refused else .refused);
+					return self.add(node, program.UNFIXED_BOOL, .binary({op, at, operands.a, operands.b}), value);
+				}
+			}
+		} else if (self.program.is_unfixed(met)) {
+			// What is known only at run time has a type.
+			target := self.receiver_type(met);
+			if (target == program.Type_Id(0)) { return .err(self.refuse_untyped_nil((second if first.value != program.Value_Id(0) else first).span)); }
+			a := self.materialized(operands.a, target) or_return;
+			b := self.materialized(operands.b, target) or_return;
+			return self.add(node, program.BOOL, .binary({op, at, a, b}));
+		}
+		return self.add(node, program.BOOL, .binary({op, at, operands.a, operands.b}));
+	}
+
+	// Whether two values of the type `met` may be compared by `op`, or an error at `sign`.
+	@(private)
+	may_compare :: proc(self: inout, op: syntax.Kind, operands: Two, met: program.Type_Id, sign: source.Span) -> Status(Refused) {
+		if (self.program.is_operated(met)) { return .err(self.lacks(sign, DECLARED_OPERATOR)); }
+		name := self.program.type_name(met);
+		if (op != .Eq_Eq && op != .Not_Eq) {
+			if (self.program.is_ordered(met)) { return; }
+			_ = self.refuse(sign, "L0355", source.say("`", syntax.spelling(op), "` does not order `", name, "`"));
+			self.note_unordered_field(sign, met);
+			self.note_own_operator(.Lt, met);
+			return .err({});
+		}
+		if (self.program.is_comparable(met)) { return; }
+		_ = self.refuse(sign, "L0355", source.say("`", name, "` is not comparable"));
+		self.note_variant_test(op, operands, met);
+		if (self.program.type(self.program.underlying(met)).as(.slice) != .none) { self.reports.note({}, "`core:slice` compares the elements: `slice.equal(a, b)`"); }
+		self.note_incomparable_field(met);
+		self.note_own_operator(.Eq_Eq, met);
+		return .err({});
+	}
+
+	// design.md "Integer operators": the left operand alone gives the type.
+	@(private)
+	shift :: proc(self: inout, node: program.Node, op: syntax.Kind, at: u32, operands: Two, sign: source.Span) -> Checked(program.Node_Id) {
+		of := self.here.body.node(operands.a);
+		if (self.program.is_distinct(of.type) || !self.program.is_integral(of.type)) {
+			return .err(self.inapplicable(sign, op, of.type, self.here.body.node(operands.b).type));
+		}
+		by := self.shift_count(operands.b) or_return;
+		count := self.here.body.node(by).value;
+		value := program.Value_Id(0);
+		if (of.value != program.Value_Id(0) && count != program.Value_Id(0)) { value = self.calculated(op, of.value, count, of.type, sign) or_return; }
+		return self.add(node, of.type, .binary({op, at, operands.a, by}), value);
+	}
+
+	// The count `id` of a shift, which is of any integer type.
+	shift_count :: proc(self: inout, id: program.Node_Id) -> Checked(program.Node_Id) {
+		count := id;
+		node := self.here.body.node(count);
+		if (self.program.is_unfixed(node.type) && node.value == program.Value_Id(0)) {
+			count = self.fixed(count) or_return;
+			node = self.here.body.node(count);
+		}
+		unfixed := self.program.is_unfixed(node.type);
+		if (!self.program.is_integer(node.type) && !(unfixed && self.program.is_rune(node.type))) {
+			return .err(self.refuse(node.span, "L0356", source.say("a shift count must have an integer type, found `", self.program.type_name(node.type), "`")));
+		}
+		if (self.integer(node.value).sign() < 0) {
+			return .err(self.refuse(node.span, "L0356", source.say("a shift count cannot be negative, found ", self.integer(node.value))));
+		}
+		return self.materialized(count, program.UINT) if unfixed else .ok(count);
+	}
+
+	// --------------------------------------------- where operands meet --
+
+	// Whether the language itself has `op` for operands of these types, before any that a program
+	// declares.
+	@(private)
+	is_defined :: proc(self: inout, op: syntax.Kind, x, y: program.Type_Id) -> bool {
+		if (!self.program.is_builtin(x) || !self.program.is_builtin(y)) { return false; }
+		if (op == .Shl || op == .Shr) { return self.program.operates(op, x) && (self.program.is_integer(y) || self.program.is_unfixed(y) && self.program.is_rune(y)); }
+		met := self.joined(x, y) or_else return false;
+		if (op == .Eq_Eq || op == .Not_Eq) { return self.program.is_comparable(met); }
+		return self.program.is_ordered(met) if is_comparison(op) else self.program.operates(op, met);
+	}
+
+	// Whether an operator that the package here declares, or an `impl` block of one of these types,
+	// may be what `op` is for them.
+	may_be_declared :: proc(self: ^, op: syntax.Kind, x, y: program.Type_Id) -> bool {
+		if (self.program.has_own_operator(x) || self.program.has_own_operator(y)) { return true; }
+		return self.declares.find({self.here.package, kind_of_operator(op)}) != .none;
+	}
+
+	// Converts two operands to the type at which they meet, or says why there is none. Those of a
+	// conditional expression meet by its `?`.
+	unified :: proc(self: inout, operands: inout Two, span: source.Span, op: syntax.Kind) -> Checked(program.Type_Id) {
+		first, second := self.here.body.node(operands.a), self.here.body.node(operands.b);
+		x, y := first.type, second.type;
+		found := self.joined(x, y);
+		met := found or_else program.Type_Id(0);
+		left_unfixed := self.program.is_unfixed(x);
+		if (left_unfixed != self.program.is_unfixed(y)) {
+			met = y if left_unfixed else x;
+			// One that does not fit says why where it is converted, and what is of another kind that
+			// the two do not meet.
+			if (found == .none && !self.suits(x if left_unfixed else y, met)) { return .err(self.mismatched(operands, span, op)); }
+		} else if (found == .none) {
+			if (self.is_constant_procedure_for(operands.b, x)) { return x; }
+			if (self.is_constant_procedure_for(operands.a, y)) { return y; }
+			return .err(self.mismatched(operands, span, op));
+		} else if (self.program.type(met).as(.procedure) != .none) {
+			return met;
+		} else if (is_comparison(op) && met == program.UNFIXED_FLOAT && self.program.is_integer(x) != self.program.is_integer(y)) {
+			// Whole numbers compare with others whatever their size.
+			if (self.program.value(first.value)^.as(.integer) != .none || self.program.value(second.value)^.as(.integer) != .none) { return met; }
+		}
+		operands = {self.materialized(operands.a, met) or_return, self.materialized(operands.b, met) or_return};
+		return met;
+	}
+
+	// The type at which two operands meet (design.md "Arithmetic operators"), before any constant is
+	// asked whether it fits.
+	joined :: proc(self: inout, x, y: program.Type_Id) -> Option(program.Type_Id) {
+		if (x == y) { return .some(x); }
+		if (self.program.type(x).as(.procedure) != .none && self.program.type(y).as(.procedure) != .none) {
+			plain := self.program.without_contract(x);
+			return .some(plain) if plain == self.program.without_contract(y) else .none;
+		}
+		first, second := self.program.is_unfixed(x), self.program.is_unfixed(y);
+		if (first && second) { return wider(x, y); }
+		if ((first || !second) && self.program.takes(y, x)) { return .some(y); }
+		if ((second || !first) && self.program.takes(x, y)) { return .some(x); }
 		return .none;
+	}
+
+	// Whether an unfixed constant and a value of `target` are of one kind, so that only its value may
+	// keep it from being one.
+	suits :: proc(self: ^, constant, target: program.Type_Id) -> bool {
+		if (constant == program.UNFIXED_NIL || self.program.is_enum(target) || self.may_be(constant, target)) { return true; }
+		return constant == program.UNFIXED_FLOAT && self.program.is_number(target);
+	}
+
+	// Whether a value of type `given`, an unfixed constant's among them, may be a `target` as it is
+	// written, for the notes that say what else to write.
+	may_be :: proc(self: ^, given, target: program.Type_Id) -> bool {
+		switch (given) {
+		case program.UNFIXED_INT, program.UNFIXED_RUNE: return self.program.is_number(target);
+		case program.UNFIXED_FLOAT:  return self.program.is_float(target);
+		case program.UNFIXED_STRING: return self.program.is_text(target);
+		case program.UNFIXED_BOOL:   return self.program.is_boolean(target);
+		case:                        return self.program.takes(target, given);
+		}
+	}
+
+	// The type that an unfixed value of type `id` has where it is asked for a member, indexed, or
+	// compared, in which text is a view.
+	receiver_type :: proc(self: ^, id: program.Type_Id) -> program.Type_Id {
+		return program.STRING_VIEW if id == program.UNFIXED_STRING else self.program.default_type(id);
+	}
+}
+
+// Of two types of unfixed numbers the one that holds both. A rune is never a float.
+@(private)
+wider :: proc(x, y: program.Type_Id) -> Option(program.Type_Id) {
+	switch (x) {
+	case y: return .some(x);
+	case program.UNFIXED_INT:   return .some(y) if y == program.UNFIXED_RUNE || y == program.UNFIXED_FLOAT else .none;
+	case program.UNFIXED_RUNE:  return .some(x) if y == program.UNFIXED_INT else .none;
+	case program.UNFIXED_FLOAT: return .some(x) if y == program.UNFIXED_INT else .none;
+	case:                       return .none;
 	}
 }
 
@@ -123,4 +309,14 @@ is_comparison :: proc(op: syntax.Kind) -> bool {
 	case .Eq_Eq, .Not_Eq, .Lt, .Lt_Eq, .Gt, .Gt_Eq: return true;
 	case:                                           return false;
 	}
+}
+
+// What stands for `op` among those that a package declares, where one comparison may stand for
+// another (design.md "Operator declarations").
+@(private)
+kind_of_operator :: proc(op: syntax.Kind) -> syntax.Kind { return .Eq_Eq if is_comparison(op) else op; }
+
+@(private)
+sign_at :: proc(within: source.Span, at: u32, op: syntax.Kind) -> source.Span {
+	return {file = within.file, lo = at, hi = at + u32(syntax.spelling(op).len())};
 }

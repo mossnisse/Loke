@@ -190,6 +190,7 @@ impl Checker {
 		refused := false;
 		foreach (&mut argument in written[mut :]) {
 			if (argument.mode == .Spread) { return .err(self.lacks(argument.span, "a spread")); }
+			if (self.waits_for_type(argument.value)) { return .err(self.lacks(argument.span, "an argument that one of several procedures gives its type")); }
 			switch (self.expression(argument.value, use = .Place if argument.mode == .Inout else .Value)) {
 			case .ok(node): argument.node = node;
 			case .err:      refused = true;
@@ -256,13 +257,7 @@ impl Checker {
 		if (parameter.mode == .Inout) { return .ok(.none); }
 		if (node.type == program.STRING && parameter.type == program.STRING_VIEW) { return .ok(.some(BUILT_IN)); }
 		if (!self.program.is_unfixed(node.type)) { return .ok(.none); }
-		if (case .some(class) = self.program.class_of(parameter.type)) {
-			switch (class) {
-			case .Float, .Rune, .Cstring_View, .Raw_Pointer: return .err(self.lacks(node.span, "a constant for a parameter of this type"));
-			case:
-			}
-		}
-		if (!self.represents(parameter.type, node)) { return .ok(.none); }
+		if (self.represented(node.value, node.type, parameter.type, false) == .none) { return .ok(.none); }
 		return .ok(.some(BUILT_IN if parameter.type == program.STRING_VIEW else OF_ITS_KIND));
 	}
 
@@ -346,7 +341,7 @@ impl Checker {
 			if (parameter.default == program.Value_Id(0)) { return .err(self.lacks(node.span, "a call without an argument for each parameter")); }
 			omitted := syntax.part(self.program.symbol_lists[:], procedure.parameters)[slot];
 			passed[slot] = self.add(node, parameter.type, .omitted(omitted), parameter.default);
-			if (self.program.values[int(parameter.default)] == .computed) { return .err(self.lacks(node.span, "a default that is not constant")); }
+			if (self.program.value(parameter.default)^.as(.computed) != .none) { return .err(self.lacks(node.span, "a default that is not constant")); }
 			order.append(u32(slot));
 		}
 		sorted := true;
@@ -366,19 +361,21 @@ impl Checker {
 			if (!self.is_assignable(node) || self.here.body.node(node).type != parameter.type) { return .err(self.lacks(argument.span, "an `inout` argument that is no such place")); }
 			return self.here.body.wrap(node, parameter.type, .borrow({true, node}));
 		}
+		if (self.program.is_unfixed(self.here.body.node(node).type) && self.program.type(parameter.type).as(.pointer) != .none) { return .err(self.lacks(argument.span, "a constant for a parameter that is a pointer")); }
 		value := self.value_into(node, parameter.type, .Pass) or_return;
 		if (parameter.mode == .Move) {
 			if (self.is_place(value)) { return .err(self.lacks(argument.span, "a place for a `move` parameter")); }
 			return value;
 		}
 		// What owns something is lent for the call, and a scalar is no copy worth the name.
-		if (self.program.type(parameter.type).as(.struct) == .none || self.program.is_managed(parameter.type)) { return value; }
+		if (!self.program.is_aggregate(parameter.type) || self.program.is_managed(parameter.type)) { return value; }
 		return self.taken(value, .Argument);
 	}
 
 	// An element of a pack of borrowed interface values. The scalars and text print
 	// themselves, which `core:fmt` asks of it.
 	viewed :: proc(self: inout, id: syntax.Expr_Id, element: program.Type_Id) -> Checked(program.Node_Id) {
+		if (self.waits_for_type(id)) { return .err(self.lacks(self.tree().expr_span(id), "an argument without a type as an interface")); }
 		node := self.expression(id) or_return;
 		node = self.fixed(node) or_return;
 		known := self.here.body.node(node);
