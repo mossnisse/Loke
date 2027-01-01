@@ -1,0 +1,13 @@
+package main;
+
+// An attribute without its parentheses is one all the same, so what is wrong with it is said too.
+@tset
+first :: proc() {}
+
+@test
+Second :: struct {}
+
+@public @public
+third :: proc() {}
+
+main :: proc() {}

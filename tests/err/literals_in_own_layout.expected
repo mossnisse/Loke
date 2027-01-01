@@ -1,0 +1,13 @@
+L0364
+@5:1
+the layout of `Point` is written in terms of its own layout
+L0364
+@7:1
+the layout of `Listed` is written in terms of its own layout
+L0306
+@11:26
+unknown type `missing`
+L0315
+@14:11
+unknown name `absent`
+did you mean `assert`?

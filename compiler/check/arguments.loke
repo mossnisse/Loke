@@ -78,7 +78,8 @@ impl Checker {
 	@(private)
 	finished :: proc(self: inout, node: program.Node, called: ^Called, arguments: []program.Node_Id, order: []u32) -> Checked(program.Node_Id) {
 		signature := self.program.type(called.type).as(.procedure) or_else return .err({});
-		if (signature.refused) { return .err({}); }
+		// `lokec` finds what the result was to be in the declaration, which a value does not have.
+		if (signature.refused && called.symbol != program.Symbol_Id(0)) { return .err({}); }
 		result := signature.result;
 		if (result == program.Type_Id(0)) { result = program.VOID; }
 		values := program.listed(inout self.here.body.node_lists, arguments);

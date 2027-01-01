@@ -116,7 +116,7 @@ impl Machine {
 		name := self.name(symbol);
 		switch (self.known().symbol(symbol).meaning) {
 		case .procedure: return .ok({node.type, .procedure(symbol)});
-		case .variable:
+		case .variable, .binding:
 			return .err(self.fail(node.span, "L0341", source.say("`", name, "` is a mutable variable and cannot be read at compile time")));
 		case: return .err(self.fail(node.span, "L0341", source.say("`", name, "` has no compile-time value")));
 		}

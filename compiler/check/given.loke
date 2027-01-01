@@ -69,8 +69,9 @@ impl Checker {
 	inspected :: proc(self: inout, node: program.Node, of: program.Node_Id, written: []Written) -> Checked(program.Node_Id) {
 		held := self.here.body.node(of).type;
 		plain := written.len() == 1 && written[0].name == program.Name_Id(0) && written[0].mode == .Value;
-		operand, member := self.tree().expr(written[0].value if plain else syntax.Expr_Id(0)).as(.selector) or_else {operand = syntax.Expr_Id(0), member = {}};
-		if (operand != syntax.Expr_Id(0) || !member.is_some()) { return .err(self.refuse(node.span, "L0425", "`as` on a union names one variant as `.name`")); }
+		chosen := self.tree().expr(written[0].value if plain else syntax.Expr_Id(0)).as(.selector);
+		operand, member := chosen or_else {operand = syntax.Expr_Id(0), member = {}};
+		if (chosen == .none || operand != syntax.Expr_Id(0)) { return .err(self.refuse(node.span, "L0425", "`as` on a union names one variant as `.name`")); }
 		named := self.tree().expr_span(written[0].value);
 		index := self.variant_at(held, member) or_else return .err(self.refuse_variant(named, held, member));
 		carried := self.value_of_payload(self.payload_of(held, u32(index)));

@@ -1,0 +1,15 @@
+package main;
+
+// A name that `::` gives to a type is a constant, and a type that a declaration makes is none.
+Count :: int;
+Thing :: struct {}
+impl Thing { Own :: int; }
+
+main :: proc() {
+	Count = 1;
+	Thing.Own = 1;
+	Thing = 1;
+	int = 1;
+	Local :: string;
+	Local = "";
+}

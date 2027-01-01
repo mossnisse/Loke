@@ -77,7 +77,6 @@ impl Checker {
 	}
 
 	// Whether `id` is declared as a variable, whatever is wrong with that or still to be read of it.
-	@(private)
 	is_variable :: proc(self: ^, id: program.Symbol_Id) -> bool {
 		if (id == program.Symbol_Id(0)) { return false; }
 		switch (self.program.symbol(id).meaning) {

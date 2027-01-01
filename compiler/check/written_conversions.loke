@@ -10,8 +10,14 @@ import "../syntax";
 
 impl Checker {
 	written_conversion :: proc(self: inout, node: program.Node, callee: syntax.Expr_Id, arguments: syntax.Range) -> Checked(program.Node_Id) {
-		target := self.named_type(callee) or_return;
-		if (self.program.is_broken(target)) { return .err({}); }
+		found := self.named_type(callee);
+		target := found or_else program.Type_Id(0);
+		// Nothing is converted to a procedure type whose result is refused either.
+		returns := self.program.type(self.program.underlying(target)).as(.procedure) or_else {};
+		if (found.as(.err) != .none || self.program.is_broken(target) || returns.refused) {
+			self.check_what_is_spread(arguments) or_return;
+			return .err({});
+		}
 		name := self.program.type_name(target);
 		gap := self.program.gap_in(target);
 		if (gap != program.Name_Id(0)) { return .err(self.depends(gap)); }
@@ -21,12 +27,7 @@ impl Checker {
 		}
 		self.is_usable(target, node.span) or_return;
 		if (arguments.count != 1 || !is_plain(syntax.part(self.tree().arguments[:], arguments)[0])) {
-			// A union that is spread would make a conversion of each of its variants.
-			written := self.written_arguments(arguments);
-			self.check_spread(inout written) or_return;
-			foreach (argument in written) {
-				if (self.program.is_union(self.here.body.node(argument.node).type)) { return .err(self.lacks(node.span, "a conversion of each variant of a union")); }
-			}
+			self.check_what_is_spread(arguments) or_return;
 			refused := self.refuse(node.span, "L0410", source.say("a conversion to `", name, "` takes exactly one plain value argument"));
 			if (self.program.is_record(target)) { self.reports.note({}, source.say("a value of its fields is written `", name, "{...}`")); }
 			return .err(refused);

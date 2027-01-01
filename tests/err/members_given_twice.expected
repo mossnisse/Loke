@@ -1,0 +1,21 @@
+L0409
+@7:2
+`Point` already has a field `x`
+L0409
+@8:2
+`Point` already has a member `x`
+L0409
+@12:2
+`Point` already has a member `x`
+L0409
+@18:2
+`Colour` already has a built-in member `from_int`
+L0409
+@19:2
+`Colour` already has a field `red`
+L0409
+@20:2
+`Colour` already has a built-in member `from_int`
+L0409
+@21:2
+`Colour` already has a member `red`

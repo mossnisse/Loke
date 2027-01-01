@@ -1,0 +1,18 @@
+L0358
+@9:2
+a constant cannot be an assignment destination
+`::` declares `Count` a constant here; a variable is declared by `Count := value;`
+L0358
+@10:2
+a constant cannot be an assignment destination
+`::` declares `Own` a constant here; a variable is declared by `Own := value;`
+L0359
+@11:2
+the type `Thing` cannot be an assignment destination
+L0359
+@12:2
+the type `int` cannot be an assignment destination
+L0358
+@14:2
+a constant cannot be an assignment destination
+`::` declares `Local` a constant here; a variable is declared by `Local := value;`

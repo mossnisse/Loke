@@ -1,0 +1,13 @@
+package main;
+
+@(move_only)
+Chain :: struct { next: Chain }
+
+Held :: struct { chain: Chain }
+
+// What is wrong with a type does not make it one that is copied.
+main :: proc() {
+	chain: Chain = {};
+	held: Held = {chain = chain};
+	other := held;
+}

@@ -1,0 +1,12 @@
+L0315
+@11:11
+unknown name `unknown`
+L0503
+@12:16
+`Owner` is move-only, so this binding cannot copy it; write `move(owner)` to transfer ownership instead
+L0503
+@13:9
+`Owner` is move-only, so this assignment cannot copy it; write `move(owner)` to transfer ownership instead
+L0503
+@14:19
+`Owner` is move-only, so this variadic argument cannot copy it; write `move(owner)` to transfer ownership instead

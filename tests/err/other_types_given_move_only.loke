@@ -1,0 +1,21 @@
+package main;
+
+@(move_only)
+Ticket :: struct { number: int }
+
+Held :: struct { ticket: Ticket }
+
+// A value of another type is none of a move-only one, and a place would be copied as well.
+main :: proc() {
+	number: int = 1;
+	first: Ticket = number;
+	second: Ticket = {};
+	second = number;
+	second = number + 1;
+	held: Held = {ticket = number};
+	held.ticket = number;
+	tickets: map[int]Ticket = {};
+	tickets[1] = number;
+	maybe: Option(Ticket) = {};
+	maybe = second;
+}

@@ -1,0 +1,8 @@
+package main;
+
+// The type of a field that is none is said once, and so is a type in the length of a damaged one.
+Empty :: struct { value: }
+EMPTY : Empty : 1;
+Sized :: struct { value: [size_of(^Missing]int }
+
+main :: proc() {}

@@ -101,7 +101,8 @@ impl Checker {
 		loops, looped, defers, in_header := self.here.loops, self.here.looped, self.here.defers, self.here.in_header;
 		self.here.loops, self.here.looped, self.here.in_header = 0, looped + loops, false;
 		if (defers != .none) { self.here.defers = .some(0); }
-		done := self.block(body, inout flow);
+		// What the header binds is of the scope of the body.
+		done := self.statement_list(body, inout flow);
 		self.here.loops, self.here.looped, self.here.defers, self.here.in_header = loops, looped, defers, in_header;
 		return done;
 	}

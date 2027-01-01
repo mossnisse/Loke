@@ -122,8 +122,8 @@ impl Checker {
 		held := self.here.body.node(place).type;
 		self.check_written(place, self.here.body.node(place).span, "the destination of an `exchange`") or_return;
 		value := self.expression(written[1].value, held) or_return;
-		if (self.is_typeless(value)) { return .err({}); }
 		value = self.value_into(value, held, .Exchange) or_return;
+		if (self.is_typeless(value)) { return .err({}); }
 		if (self.is_place(value) && self.program.is_managed(self.here.body.node(value).type)) {
 			known := self.here.body.node(value);
 			return .err(self.refuse(known.span, "L0501", source.say(
@@ -166,8 +166,8 @@ impl Checker {
 			return self.supplied(call, [1]program.Node_Id{place}[:], held);
 		}
 		value := self.expression(written[1].value, held) or_return;
-		if (self.is_typeless(value)) { return .err({}); }
 		value = self.value_into(value, held, .Write) or_return;
+		if (self.is_typeless(value)) { return .err({}); }
 		value = self.taken(value, .Write);
 		return self.supplied(call, [2]program.Node_Id{place, value}[:], program.VOID);
 	}

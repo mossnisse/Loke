@@ -1,0 +1,15 @@
+package main;
+
+Colour :: enum { red }
+
+take :: proc(maybe: Option(int)) {}
+
+// What is spread is checked, whatever it is that does not take it.
+main :: proc() {
+	take(.some(..first));
+	take(.lost(..second));
+	maybe := Option(int).some(..third);
+	number: int = .some(..fourth);
+	colour: Colour = .red(..fifth);
+	.some(..sixth);
+}

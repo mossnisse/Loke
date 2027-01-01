@@ -1,0 +1,18 @@
+L0304
+@5:31
+`step` is already declared in this scope
+`step` is declared here
+in static expansion 0, for `0`
+L0305
+@6:33
+`step` shadows an outer declaration
+`step` is declared here
+in static expansion 0, for `0`
+L0305
+@7:30
+`step` shadows an outer declaration
+`step` is declared here
+L0437
+@8:47
+`$step` is not bound here
+in static expansion 0, for `0`

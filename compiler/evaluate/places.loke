@@ -108,10 +108,11 @@ impl Machine {
 	place_of_name :: proc(self: inout, node: program.Node, symbol: program.Symbol_Id) -> Run(Cell) {
 		if (case .some(cell) = self.local(symbol)) { return .ok(cell); }
 		name := self.name(symbol);
-		if (self.known().symbol(symbol).meaning.as(.variable) != .none) {
+		switch (self.known().symbol(symbol).meaning) {
+		case .variable, .binding:
 			return .err(self.fail(node.span, "L0341", source.say("`", name, "` is a mutable variable and cannot be used at compile time")));
+		case: return .err(self.fail(node.span, "L0341", source.say("`", name, "` is not compile-time storage")));
 		}
-		return .err(self.fail(node.span, "L0341", source.say("`", name, "` is not compile-time storage")));
 	}
 
 	// Where the local `symbol` is, if the frame here has it.

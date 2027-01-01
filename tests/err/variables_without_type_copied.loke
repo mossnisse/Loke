@@ -1,0 +1,20 @@
+package main;
+
+// A variable with an error passes for one of the type that is wanted, which is not copied even so.
+@(move_only)
+Owner :: struct { value: int }
+
+count :: proc(all: ..Owner) -> int { return 1; }
+lend :: proc(all: ..^Owner) -> int { return 1; }
+
+main :: proc() {
+	owner := unknown;
+	kept: Owner = owner;
+	kept = owner;
+	counted := count(owner);
+	// Nor has a call of it a type.
+	counted = "";
+	lent := lend(owner);
+	lent = "";
+	whole := Option(Owner).some(owner);
+}
