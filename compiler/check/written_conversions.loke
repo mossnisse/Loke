@@ -48,13 +48,15 @@ impl Checker {
 		views := self.program.views_as(given.type, target);
 		value := program.Value_Id(0);
 		// An array with a name is viewed in the storage that it has.
-		if (given.value != program.Value_Id(0) && !(views && self.program.type(target).as(.slice) != .none)) {
+		folds := given.value != program.Value_Id(0) && !(views && self.program.type(target).as(.slice) != .none);
+		if (folds) {
 			if (given.type != program.UNFIXED_NIL || self.program.takes_nil(target)) { value = self.represented(given.value, given.type, target, true) or_else value; }
 			if (value == program.Value_Id(0)) {
 				if (self.program.is_text(target) && self.refuse_bytes(given, target) || self.refuse_out_of_range(node.span, given, target)) { return .err({}); }
 				return .err(self.refuse_conversion(node.span, of, target));
 			}
-		} else if (views) {
+		}
+		if (views && !folds) {
 			of = self.materialized(of, target) or_return;
 		} else if (self.program.is_managed(given.type)) {
 			// It would own what the place does.
@@ -79,11 +81,12 @@ impl Checker {
 	// Whether the constant `given` is a number that `target` has no room for.
 	@(private)
 	refuse_out_of_range :: proc(self: inout, span: source.Span, given: program.Node, target: program.Type_Id) -> bool {
-		if (self.program.is_unfixed(target) || !self.program.converts(self.program.default_type(given.type), target)) { return false; }
+		lane := self.program.part_type(target, 0) if self.program.is_vector(target) else target;
+		if (self.program.is_unfixed(lane) || !self.program.converts(self.program.default_type(given.type), lane)) { return false; }
 		name := self.program.type_name(target);
 		switch (self.program.values[int(given.value)]) {
 		case .integer(known):
-			hint := source.say("; `math.wrap(", name, ", value)` keeps its low bits, and `math.to` tests whether it fits") if self.program.is_integral(target) else "";
+			hint := source.say("; `math.wrap(", name, ", value)` keeps its low bits, and `math.to` tests whether it fits") if self.program.is_integral(lane) else "";
 			_ = self.refuse(span, "L0712", source.say("the value ", known, " does not fit `", name, "`", hint));
 			return true;
 		case .float(known):

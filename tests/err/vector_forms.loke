@@ -62,4 +62,12 @@ Wide :: Simd(i128, 2);
 Alone :: Simd(f32);
 Named :: Simd(f32, n = 4);
 
+literals :: proc() {
+	unknown := "text" / 2;
+	_ = !V{unknown, 1};
+	_ = V(1 << 40);
+	_ = V(1.5);
+	_ = V("text");
+}
+
 main :: proc() { }

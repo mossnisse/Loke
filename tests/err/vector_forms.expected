@@ -146,3 +146,12 @@ L0681
 L0681
 @63:10
 `Simd` takes an element type and a lane count, as in `Simd(f32, 4)`
+L0354
+@66:20
+mismatched operand types `untyped string` and `untyped int`
+L0712
+@68:6
+the value 1099511627776 does not fit `Simd(i32, 4)`; `math.wrap(Simd(i32, 4), value)` keeps its low bits, and `math.to` tests whether it fits
+L0373
+@70:8
+`untyped string` cannot be converted to `Simd(i32, 4)`

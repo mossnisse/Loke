@@ -89,7 +89,8 @@ impl Checker {
 	@(private)
 	element_value :: proc(self: inout, value: syntax.Expr_Id, held: program.Type_Id, returned: bool) -> Checked(program.Node_Id) {
 		if (returned) { self.here.constructs = value; }
-		return self.kept(value, held, .Initialise, .Literal, returned);
+		made := self.kept(value, held, .Initialise, .Literal, returned) or_return;
+		return .err({}) if self.is_typeless(made) else .ok(made);
 	}
 
 	// ---------------------------------------------------------- records --
