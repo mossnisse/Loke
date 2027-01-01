@@ -68,7 +68,7 @@ impl Checker {
 		if (arguments.len() != 1 || arguments[0].name.is_some() || arguments[0].mode != .Value) {
 			return .err(self.refuse(span, "L0689", "`Range` takes one endpoint type, as in `Range(int)`"));
 		}
-		of := self.written_type(arguments[0].value) or_return;
+		of := self.type_argument(arguments[0].value) or_return;
 		if (!self.is_countable(of)) { return .err(self.refuse_endpoint(of, self.tree().expr_span(arguments[0].value))); }
 		held := self.program.range_of(of);
 		return self.composed(span, held);

@@ -1,0 +1,79 @@
+L0364
+@5:1
+`A` contains itself by value: A -> A
+an owned value of its own type is held through a box, as in `Option(Box(A))`
+L0364
+@6:1
+`B` contains itself by value: B -> B
+an owned value of its own type is held through a box, as in `Option(Box(B))`
+L0364
+@7:1
+`C` contains itself by value: C -> C
+an owned value of its own type is held through a box, as in `Option(Box(C))`
+L0364
+@8:1
+`D` contains itself by value: D -> D
+an owned value of its own type is held through a box, as in `Option(Box(D))`
+L0423
+@8:3
+`@(zero=none)` must name the first variant, so the zero value stays all-zero
+L0364
+@10:1
+`F` contains itself by value: F -> F
+an owned value of its own type is held through a box, as in `Option(Box(F))`
+L0364
+@11:1
+`G` contains itself by value: G -> G
+an owned value of its own type is held through a box, as in `Option(Box(G))`
+L0364
+@12:1
+`H` contains itself by value: H -> [2]H -> H
+an owned value of its own type is held through a box, as in `Option(Box(H))`
+L0364
+@13:1
+`I` contains itself by value: I -> I
+an owned value of its own type is held through a box, as in `Option(Box(I))`
+L0364
+@14:1
+`M` contains itself by value: M -> [2]M -> M
+an owned value of its own type is held through a box, as in `Option(Box(M))`
+L0424
+@16:9
+`A` has no zero value, so it cannot be produced by `{}`
+construct the value explicitly, or provide a zero variant (an enum member represented by 0, or a union's `@(zero=first_variant)`)
+L0424
+@17:9
+`B` has no zero value, so it cannot be produced by `{}`
+construct the value explicitly, or provide a zero variant (an enum member represented by 0, or a union's `@(zero=first_variant)`)
+L0424
+@18:9
+`C` has no zero value, so it cannot be produced by `{}`
+construct the value explicitly, or provide a zero variant (an enum member represented by 0, or a union's `@(zero=first_variant)`)
+L0424
+@19:9
+`D` has no zero value, so it cannot be produced by `{}`
+construct the value explicitly, or provide a zero variant (an enum member represented by 0, or a union's `@(zero=first_variant)`)
+L0424
+@20:9
+`E` has no zero value, so it cannot be produced by the omitted field `e`
+construct the value explicitly, or provide a zero variant (an enum member represented by 0, or a union's `@(zero=first_variant)`)
+L0424
+@20:9
+`F` has no zero value, so it cannot be produced by the omitted field `f`
+construct the value explicitly, or provide a zero variant (an enum member represented by 0, or a union's `@(zero=first_variant)`)
+L0424
+@22:9
+`A` has no zero value, so it cannot be produced by the omitted field `c`
+construct the value explicitly, or provide a zero variant (an enum member represented by 0, or a union's `@(zero=first_variant)`)
+L0424
+@22:9
+`[2]H` has no zero value, so it cannot be produced by the omitted field `a`
+construct the value explicitly, or provide a zero variant (an enum member represented by 0, or a union's `@(zero=first_variant)`)
+L0424
+@23:9
+`B` has no zero value, so it cannot be produced by the omitted field `c`
+construct the value explicitly, or provide a zero variant (an enum member represented by 0, or a union's `@(zero=first_variant)`)
+L0424
+@23:9
+`I` has no zero value, so it cannot be produced by the omitted field `b`
+construct the value explicitly, or provide a zero variant (an enum member represented by 0, or a union's `@(zero=first_variant)`)

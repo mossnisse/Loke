@@ -18,8 +18,7 @@ impl Checker {
 		if (arguments.len() != 2 || !is_plain(arguments[0]) || !is_plain(arguments[1])) {
 			return .err(self.refuse(span, "L0681", "`Simd` takes an element type and a lane count, as in `Simd(f32, 4)`"));
 		}
-		if (!self.names_type(arguments[0].value)) { return .err(self.lacks(arguments[0].span, "an argument that is no type")); }
-		held := self.written_type(arguments[0].value) or_return;
+		held := self.type_argument(arguments[0].value) or_return;
 		if (!self.is_lane(held)) {
 			gap := self.program.gap_in(held);
 			if (gap != program.Name_Id(0)) { return .err(self.depends(gap)); }

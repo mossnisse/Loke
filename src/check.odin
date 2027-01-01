@@ -1998,9 +1998,9 @@ check_decl_value :: proc(k: ^Checker, d: ^Decl, value: Expr, declared: Type_Id, 
 		return
 	}
 
-	final := declared
+	final, fits := declared, true
 	if declared != INVALID_TYPE {
-		materialize_value_expr(k, value, declared, .Initialise)
+		fits = materialize_value_expr(k, value, declared, .Initialise)
 	} else if d.kind == .Const && type_is_untyped(k.c, type) {
 		// An untyped constant stays untyped (design.md "Unfixed constants").
 		final = type
@@ -2039,7 +2039,8 @@ check_decl_value :: proc(k: ^Checker, d: ^Decl, value: Expr, declared: Type_Id, 
 	}
 	if symbol := symbol_of(k.c, symbol_id); symbol != nil {
 		symbol.type = final
-		if evaluated {
+		// One of another type is no value of the constant's, and its error is reported.
+		if evaluated && fits {
 			symbol.const_value = folded
 			// A type-valued constant is an alias, and names a type.
 			if const_names_type(k.c, folded, final) {

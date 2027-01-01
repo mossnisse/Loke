@@ -402,9 +402,18 @@ impl Checker {
 		if (name == "Simd") { return self.vector_type(span, arguments[:]); }
 		foreach (argument in arguments) { if (argument.name.is_some() || argument.mode != .Value) { return .err(self.lacks(argument.span, "such an argument of a type")); } }
 		if (arguments.len() != 1) { return .err(self.lacks(span, source.say("the name `", name, "`"))); }
-		if (!self.names_type(arguments[0].value)) { return .err(self.lacks(arguments[0].span, "an argument that is no type")); }
-		held := self.written_type(arguments[0].value) or_return;
+		held := self.type_argument(arguments[0].value) or_return;
 		return self.shaped(span, .box(held));
+	}
+
+	// The type `id`, which a type of the language's is given, and which is read as a value where it is none.
+	type_argument :: proc(self: inout, id: syntax.Expr_Id) -> Checked(program.Type_Id) {
+		if (self.names_type(id)) { return self.written_type(id); }
+		node := self.expression(id) or_return;
+		if (self.is_typeless(node)) { return .err({}); }
+		span := self.tree().expr_span(id);
+		if (self.program.type(self.here.body.node(node).type).as(.procedure) != .none) { return .err(self.lacks(span, "a procedure for a type")); }
+		return .err(self.refuse(span, "L0432", "a generic `type` parameter needs a type argument"));
 	}
 
 	// The type that a name with this meaning stands for, or zero.

@@ -1,0 +1,26 @@
+package main;
+
+// design.md "Generic types": what `Box`, `Range`, and `Simd` are given is read as a value
+// where it names no type, and is then refused as none.
+COUNT :: 3;
+
+f :: proc(p: int) {
+	v := 3;
+	a: Range(nope);
+	b: Box(v);
+	c: Box(3);
+	d: Range(p);
+	e: Range([]nope);
+	g: Box([]nope);
+	h: Simd(nope, 4);
+	i: Simd(v, 4);
+	j: Box(Nope(3));
+	k: Box(v(3));
+	l: Range(nope.x);
+	m: Box(COUNT + 2);
+	n: Range(COUNT);
+}
+
+g :: proc(p: int, q: Range(p)) {}
+
+main :: proc() {}

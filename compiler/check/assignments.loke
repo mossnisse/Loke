@@ -44,8 +44,11 @@ impl Checker {
 		}
 		if (self.is_discard(target)) { return .err(self.joined_operand(op, program.VOID, value, sign_at(span, at, op), false).as(.err) or_else {}); }
 		found := self.destination(target, .Insert if op == .Assign else .Place);
-		// The value may have errors of its own.
-		if (case .err = found) { _ = self.expression(value); }
+		if (case .err = found) {
+			// The value may have errors of its own, and `lokec` still says what a copy of it costs.
+			given := self.expression(value) or_return;
+			self.here.owns = self.here.owns || self.is_place(given) && self.program.clone_may_allocate(self.here.body.node(given).type);
+		}
 		place := found or_return;
 		held := self.here.body.node(place).type;
 		if (op == .Assign) {
