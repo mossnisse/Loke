@@ -228,11 +228,11 @@ resolve_type_reporting :: proc(k: ^Checker, syntax: Expr) -> Type_Id {
 resolve_type_expression :: proc(k: ^Checker, e: Expr) -> (type: Type_Id, checked: bool) {
 	// The type reading comes first. It is silent for non-type syntax, so an
 	// error means broken type syntax, which the value reading would report again.
-	before := k.c.error_count
+	mark := len(k.c.diagnostics)
 	if denoted := resolve_type_syntax(k, e); denoted != INVALID_TYPE {
 		return denoted, true
 	}
-	if k.c.error_count != before || check_single_expr(k, e) == INVALID_TYPE {
+	if own_errors_since(k.c, mark) || check_single_expr(k, e) == INVALID_TYPE {
 		return INVALID_TYPE, false
 	}
 	base := expr_base(e)
@@ -1044,6 +1044,10 @@ report_unresolved_call :: proc(k: ^Checker, call: ^Expr_Call) {
 				report_unresolved_type(k, poly)
 			}
 		}
+		return
+	}
+	// An argument that names what has an error in its own declaration was no reason to say more.
+	if predeclared_callee(k, call.callee, "Box") || predeclared_callee(k, call.callee, "Range") {
 		return
 	}
 	name := source_text(k.c, call.callee)

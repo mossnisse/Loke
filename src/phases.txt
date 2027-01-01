@@ -50,7 +50,7 @@ src/capture.odin - check ownership borrow
 src/carrier_shape.odin - borrow check ownership emission tools
 src/cfg.odin - ownership check borrow
 src/cfg_provenance.odin - borrow ownership
-src/check.odin f8913e2aa0712623 check syntax ownership emission borrow tools
+src/check.odin 9074475aba22222b check syntax ownership emission borrow tools
 src/check_builtin.odin - check ownership emission borrow
 src/check_calls.odin - check ownership emission borrow
 src/check_composite.odin - check

@@ -766,6 +766,9 @@ eval_expr :: proc(ev: ^Evaluator, e: Expr) -> (out: Eval_Value, success: bool) {
 	if base == nil {
 		return Eval_Value{}, eval_fail(ev, ev.origin, "L0341", "this expression has no compile-time meaning")
 	}
+	if eval_lacks_type(ev, base) {
+		return {}, false
+	}
 	// design.md "Borrowed callable views" and "Variadic parameters": a view is
 	// built at run time.
 	if base.erased_from != INVALID_TYPE && type_is_dyn(ev.k.c, base.type) {
@@ -787,6 +790,17 @@ eval_expr :: proc(ev: ^Evaluator, e: Expr) -> (out: Eval_Value, success: bool) {
 		return eval_simd_splat(ev, value, base.type)
 	}
 	return eval_value_unviewed(ev, e)
+}
+
+// Whether the expression has no type, as it names what has an error in its own declaration.
+// That is reported there, and is why this has no value.
+@(private = "file")
+eval_lacks_type :: proc(ev: ^Evaluator, base: ^Expr_Base) -> bool {
+	if base == nil || base.type != INVALID_TYPE || !any_error_reported(ev.k.c) {
+		return false
+	}
+	ev.failed = true
+	return true
 }
 
 // The `from` that `e` gives, lent as the `into` its node's implicit view makes of it.
@@ -1540,6 +1554,9 @@ eval_place :: proc(ev: ^Evaluator, e: Expr) -> (out: ^Eval_Value, success: bool)
 			if slot, ok := frame.locals[v.symbol]; ok {
 				return slot, true
 			}
+		}
+		if eval_lacks_type(ev, &v.base) {
+			return nil, false
 		}
 		symbol := symbol_of(ev.k.c, v.symbol)
 		if symbol != nil && symbol.kind == .Var {

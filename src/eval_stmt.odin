@@ -185,6 +185,9 @@ eval_local_decl :: proc(ev: ^Evaluator, d: ^Decl) -> Eval_Flow {
 			ok = eval_hooks_supported(ev, symbol.type, d.span)
 			if ok {
 				value, ok = zero_value(ev, symbol.type)
+				if !ok && any_error_reported(ev.k.c) {
+					ev.failed = true // what is wrong with its type is said there
+				}
 			}
 		}
 		if !ok || !eval_bind_local(ev, frame, symbol_id, value) {

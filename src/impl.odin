@@ -319,9 +319,9 @@ reject_shell_clashes :: proc(k: ^Checker, item: ^Item_Impl) {
 // `resolve_type_syntax` reports nothing for a subject that names no type at all.
 @(private = "file")
 resolve_impl_subject :: proc(k: ^Checker, item: ^Item_Impl) -> Type_Id {
-	errors := k.c.error_count
+	mark := len(k.c.diagnostics)
 	subject := resolve_type_syntax(k, item.type)
-	if subject == INVALID_TYPE && k.c.error_count == errors && !expr_has_error(item.type) {
+	if subject == INVALID_TYPE && !own_errors_since(k.c, mark) && !expr_has_error(item.type) {
 		errorf(k.c, expr_span(item.type), "L0406", "this `impl` subject does not name a type")
 		if name, is_name := item.type.(^Expr_Ident); is_name && lookup_symbol(k.scope, name.name_id) == INVALID_SYMBOL {
 			note_unknown_name(k, name.name, name.span, types_only = true)

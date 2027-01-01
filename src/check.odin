@@ -1701,7 +1701,7 @@ check_decl :: proc(k: ^Checker, d: ^Decl) {
 	mark := len(k.c.diagnostics)
 	check_decl_inner(k, d)
 	d.check_state = .Checked
-	d.check_failed = errors_since(k.c, mark)
+	d.check_failed = own_errors_since(k.c, mark)
 	if d.duration != .None && !d.top_level && d.kind == .Var {
 		record_static_local(k, d)
 	}
@@ -1821,7 +1821,7 @@ check_decl_inner :: proc(k: ^Checker, d: ^Decl) {
 		value_mark := len(k.c.diagnostics)
 		check_expr(k, d.values[0])
 		// An initializer that failed has no type to say how many it fills.
-		if !check_decl_destructure(k, d, value_mark) && !errors_since(k.c, value_mark) {
+		if !check_decl_destructure(k, d, value_mark) && !own_errors_since(k.c, value_mark) {
 			report_decl_arity(k, d)
 			note_optional_replacement(k, d.values[0])
 		}
@@ -1919,7 +1919,7 @@ check_decl_destructure :: proc(k: ^Checker, d: ^Decl, value_mark: int) -> bool {
 		)
 		return true
 	}
-	if !errors_since(k.c, value_mark) && !require_static_initializer(k, d, value) {
+	if !own_errors_since(k.c, value_mark) && !require_static_initializer(k, d, value) {
 		return true
 	}
 	retained := make([]bool, len(d.names), k.c.semantic_allocator)

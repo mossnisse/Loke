@@ -129,9 +129,9 @@ check_expr :: proc(
 	     ^Type_Array, ^Type_Map, ^Type_Distinct, ^Type_Dyn, ^Type_Type,
 	     ^Type_Poly, ^Type_Proc, ^Type_Record, ^Type_Anon_Record, ^Type_Anon_Union, ^Type_Enum, ^Type_Interface:
 		// A type in expression position, such as a conversion callee.
-		reported := k.c.error_count
+		mark := len(k.c.diagnostics)
 		denoted := resolve_type_syntax(k, e)
-		if k.c.error_count > reported {
+		if own_errors_since(k.c, mark) {
 			break
 		}
 		if denoted != INVALID_TYPE {

@@ -31,3 +31,13 @@ main :: proc() {
 	copied: string = value;
 	entry: string = given(Typeless) + 1;
 }
+
+// Nor is there a value of what reads one, and nothing more to say of that.
+reads :: proc() -> int { return Typeless; }
+Read :: reads();
+writes :: proc() -> int {
+	held: Typeless;
+	variable = 1;
+	return 1;
+}
+Written :: writes();

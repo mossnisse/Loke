@@ -128,6 +128,8 @@ Location :: struct {
 	gives_twice: bool,
 	/// An error was reported here.
 	failed:  bool,
+	/// What is there names something that is refused, so that it is not whole either.
+	names_refused: bool,
 	/// The body moves a local, leaves one without a value, or copies one where that may allocate.
 	owns:    bool,
 	/// A `return` hands over a local.
@@ -435,8 +437,7 @@ impl Checker {
 		meaning := self.program.symbol(id).meaning;
 		if (case .unported(mark) = meaning) { return .err(self.depends(mark.why)); }
 		if (meaning != .unsettled) {
-			// What is made of it is not whole either.
-			if (meaning == .refused) { self.here.failed = true; }
+			if (meaning == .refused) { self.here.names_refused = true; }
 			return meaning;
 		}
 		site := self.site(id) or_else return .err(self.lacks(span, source.say("the name `", self.program.name_of(id), "`")));
@@ -679,7 +680,7 @@ impl Checker {
 	// Settles what the finished body does with what its locals own. One with an error is not
 	// asked, as what it lacks may be the use that decides.
 	settle_ownership :: proc(self: inout) {
-		if (self.here.failed) {
+		if (self.here.failed || self.here.names_refused) {
 			deferred := false;
 			foreach (statement in self.here.body.statements) { deferred = deferred || statement.as(.defer) != .none; }
 			if (self.here.owns || self.here.hands_over && deferred) { _ = self.lacks(self.here.body.span, "what a body with an error owns"); }

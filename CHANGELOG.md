@@ -2372,6 +2372,8 @@ checklist.
 - What is reported of a use of a constant with an error no longer depends on whether the use or the constant is
   checked first. With `Q :: R; R :: v;` for a variable `v`, `[]Q` is no type and `text: string = Q;` is of another
   type, as they are with the two the other way round.
+- A constant whose value reads something with an error in its own declaration, in a procedure it calls too, is no
+  longer reported as not being a compile-time constant, `L0311`: that error is the reason.
 
 ## [0.11.0] - 2026-12-06
 
