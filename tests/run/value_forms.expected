@@ -1,0 +1,7 @@
+4 4 b b 4 4 -128
+true false true 1.0
+6 yes true .n(4) N{name = "one", at = P{x = 0, y = 2}, e = Red} [Green, Green, Red, Blue, Red]
+N{name = "first", at = P{x = 1, y = 0}, e = Red} N{name = "second", at = P{x = 2, y = 3}, e = Green}
+P{x = 1, y = 2} P{x = 9, y = 0} .some(P{x = 3, y = 1}) .none .none
+true ("b", 2, 1, true) (P{x = 4, y = 3}, true) [6, 4] true [P{x = 7, y = 8}, P{x = 5, y = 6}]
+.some(Blue) 7 A -2 1

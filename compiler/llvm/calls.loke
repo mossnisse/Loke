@@ -10,6 +10,10 @@ impl Emitter {
 	@(private)
 	called :: proc(self: inout, procedure: program.Symbol_Id, arguments, order: program.Range) -> Value {
 		signature := self.program.type(self.program.type_of(procedure)).as(.procedure) or_else return {VOID, "0"};
+		if (!self.program.is_called_simply(procedure)) {
+			self.lacks("a call of such a procedure");
+			return {self.shape(signature.result), ZERO};
+		}
 		callee := self.global(procedure);
 		values: [dynamic]Value = {};
 		values.resize(int(arguments.count));
@@ -65,6 +69,7 @@ impl Emitter {
 		shape := self.shape(of);
 		if (values.count == 0) { return {shape, ZERO}; }
 		_, held := self.program.type(of).as(.slice) or_else {false, program.Type_Id(0)};
+		if (self.program.is_managed(held)) { self.lacks("a variadic argument that is copied"); }
 		element := self.shape(held);
 		array := Shape{source.say("[", values.count, " x ", element.name, "]"), u64(values.count) * element.size};
 		if (array.size > LARGEST) { self.lacks("a call with more than 8 variadic arguments"); }
@@ -78,16 +83,21 @@ impl Emitter {
 	}
 
 	@(private)
-	intrinsic :: proc(self: inout, which: program.Intrinsic, arguments: program.Range) -> Value {
-		if (which == .Write_Bytes) {
+	builtin :: proc(self: inout, which: program.Builtin, arguments: program.Range, of: program.Type_Id) -> Value {
+		switch (which) {
+		case .Write_Bytes:
 			written_to := self.value(self.body().nodes_in(arguments)[0]);
 			writer := self.spill(written_to);
 			text := self.text_of(self.body().nodes_in(arguments)[1]);
 			return self.call(VOID, WRITE_BYTES, address(writer), text.data, text.length);
+		case .Stdout_Writer, .Stderr_Writer:
+			// The runtime knows the two streams by these addresses.
+			stream := "inttoptr (i64 1 to ptr)" if which == .Stdout_Writer else "inttoptr (i64 2 to ptr)";
+			return self.built(self.shape(self.program.printing.writer), address(stream), address("@loke.fmt.std_sink"));
+		case:
+			self.lacks("a call of this built-in procedure");
+			return {self.shape(of), ZERO};
 		}
-		// The runtime knows the two streams by these addresses.
-		stream := "inttoptr (i64 1 to ptr)" if which == .Stdout_Writer else "inttoptr (i64 2 to ptr)";
-		return self.built(self.shape(self.program.printing.writer), address(stream), address("@loke.fmt.std_sink"));
 	}
 
 	// ------------------------------------ members no program declares --

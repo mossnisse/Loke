@@ -1,0 +1,97 @@
+@(public)
+package program;
+
+import "../number";
+import "core:slice";
+import "core:strings";
+
+// The region provider that the compiler gives `core:mem` (design.md "Allocators"), as what borrows from
+// one has to recognise it.
+
+impl Program {
+	/**
+		Declares `Arena` and `Failure_Policy` in the scope `at`, and what an arena has: `init`,
+		`from_buffer`, and `allocator`. Gives the type of an arena, and the parameters of what makes one
+		out of another allocator, with their names.
+	*/
+	supply_arena :: proc(self: inout, at: Package_Id) -> (arena: Type_Id, parameters: [2]Parameter_Type, named: [2]Symbol_Id) {
+		control := self.names.intern("control");
+		held := self.add_symbol({name = control, meaning = .field({RAWPTR, 0, false, false})});
+		arena := self.supplied_type(.Struct, "mem.Arena");
+		self.types[int(arena)] = formed(.Struct, {symbol = (self.nominal(arena) or_else {}).symbol, traits = {only_moved = true}});
+		self.settle_members(arena, []Symbol_Id{held});
+		policy := self.supplied_enum("mem.Failure_Policy", "Panic Trap");
+		self.arena = arena;
+		self.export(at, "Arena", .type(arena));
+		self.export(at, "Failure_Policy", .type(policy));
+
+		first, computed := self.add_value(.integer({})), self.add_value(.computed);
+		buffer := self.shaped(.slice({true, U8}));
+		chosen := self.parameter(arena, "policy", policy, first);
+		handed := self.parameter(arena, "buffer", buffer, Value_Id(0));
+		parent := self.parameter(arena, "parent", ALLOCATOR, computed);
+		opens := [2]Parameter_Type{{type = ALLOCATOR}, {type = policy}};
+		fixed := [2]Parameter_Type{{type = buffer}, {type = policy}};
+		lent := [1]Parameter_Type{{type = arena}};
+		opening, filling, handle := self.names.intern("init"), self.names.intern("from_buffer"), self.names.intern("allocator");
+		_ = self.provide(arena, opening, opens[:], arena, []Symbol_Id{parent, chosen});
+		_ = self.provide(arena, filling, fixed[:], arena, []Symbol_Id{handed, chosen});
+		_ = self.provide(arena, handle, lent[:], ALLOCATOR, []Symbol_Id{Symbol_Id(0)});
+		return {arena, opens, {parent, chosen}};
+	}
+
+	/// Whether the end of a value of type `id` ends an arena.
+	holds_arena :: proc(self: ^, id: Type_Id) -> bool {
+		if (self.arena == Type_Id(0)) { return false; }
+		seen: [dynamic]Type_Id = {id};
+		for (at := 0; at < seen.len(); at += 1) {
+			if (seen[at] == self.arena) { return true; }
+			held: [dynamic]Type_Id = {};
+			switch (self.type(seen[at])) {
+			case .array(of, _):      held.append(of);
+			case .dynamic_array(of): held.append(of);
+			case .box(of):           held.append(of);
+			case .map(key, value):   held.append(key, value);
+			case:                    held = self.parts(seen[at]);
+			}
+			foreach (part in held) { if (!slice.contains(seen[:], part)) { seen.append(part); } }
+		}
+		return false;
+	}
+
+	/// Gives the package `at` the public name `name`, which no source declares.
+	export :: proc(self: inout, at: Package_Id, name: string_view, meaning: Meaning, place := Place.file) {
+		called := self.names.intern(name);
+		self.packages[int(at)].scope[called] = self.add_symbol({name = called, place = place, meaning = meaning});
+	}
+
+	@(private)
+	parameter :: proc(self: inout, owner: Type_Id, name: string_view, held: Type_Id, fallback: Value_Id) -> Symbol_Id {
+		called := self.names.intern(name);
+		return self.add_symbol({name = called, place = .provided(owner), meaning = .parameter({.Value, held, fallback})});
+	}
+
+	// A type of the compiler's that goes by `name` and has no members yet.
+	@(private)
+	supplied_type :: proc(self: inout, form: Form_Of_Type, name: string_view) -> Type_Id {
+		called := self.names.intern(name);
+		symbol := self.add_symbol({name = called});
+		made := self.declared_type(form, symbol);
+		self.settle(symbol, .type(made));
+		return made;
+	}
+
+	// The same of an enum, whose members are words in `members`.
+	@(private)
+	supplied_enum :: proc(self: inout, name, members: string_view) -> Type_Id {
+		made := self.supplied_type(.Enum, name);
+		listed: [dynamic]Symbol_Id = {};
+		foreach (member in strings.fields(members)) {
+			value := self.add_value(.integer(number.Integer.from_i64(i64(listed.len()))));
+			called := self.names.intern(member);
+			listed.append(self.add_symbol({name = called, meaning = .constant({made, value})}));
+		}
+		self.settle_members(made, listed[:], INT);
+		return made;
+	}
+}

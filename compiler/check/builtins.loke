@@ -1,0 +1,277 @@
+@(public)
+package check;
+
+import "../program";
+import "../source";
+import "../syntax";
+import "core:strings";
+
+// Calls of what the compiler supplies, each of which has rules of its own (design.md "Built-in
+// procedures").
+
+impl Checker {
+	// The call of the built-in procedure `called`, which is named `at`.
+	builtin_call :: proc(
+		self: inout, node: program.Node, at: Naming, called: program.Symbol_Id, which: program.Builtin, written: []Written,
+	) -> Checked(program.Node_Id) {
+		self.mention(at.span, self.program.type_of(called), called);
+		call := Supplied_Call{node, at.callee, called, which, at.expected};
+		switch (which) {
+		case .Assert, .Panic:                              return self.assertion(call, written);
+		case .Static_Assert:                               return self.static_assertion(call, written);
+		case .Build_Config:                                return self.configured(call, written);
+		case .Source_Location, .Caller_Location:           return self.location(call, written);
+		case .Size_Of, .Align_Of, .Offset_Of:              return self.measured(call, written);
+		case .Is_Copyable, .Is_Union:                      return self.type_predicate(call, written);
+		case .Type_Of, .Typeid_Of:                         return self.reflected(call, written);
+		case .Make, .Try_Make:                             return self.made_container(call, written);
+		case .Box, .Try_Box, .New, .Try_New:               return self.allocated(call, written);
+		case .Free, .Free_All:                             return self.freed(call, written);
+		case .Default_Allocator:
+			if (written.len() != 0) { return .err(self.refuse(node.span, "L0490", "`default_allocator` takes no arguments")); }
+			return self.supplied(call, {}, program.ALLOCATOR);
+		case .Allocation_Failed:
+			made := self.typed_call(call, written, "L0322", "an `Allocator_Error` and an `Allocator`", [2]program.Type_Id{program.ALLOCATOR_ERROR, program.ALLOCATOR}[:], program.VOID);
+			self.here.diverges = true;
+			return made;
+		case .View_Of_Valid:
+			bytes := self.program.shaped(.slice({false, program.U8}));
+			return self.typed_call(call, written, "L0637", "a `[]u8`", [1]program.Type_Id{bytes}[:], program.STRING_VIEW);
+		case .Allocate_String:
+			made := self.result_of(program.STRING, node.span) or_return;
+			return self.typed_call(call, written, "L0637", "a `string_view` and an `Allocator`", [2]program.Type_Id{program.STRING_VIEW, program.ALLOCATOR}[:], made);
+		case .Drop:                                        return self.dropped(call, written);
+		case .Forget:                                      return self.forgotten(call, written);
+		case .Exchange:                                    return self.exchanged(call, written);
+		case .Take, .Write:                                return self.raw_transfer(call, written);
+		case .Storage:                                     return self.storage(call, written);
+		case .Raw_Data, .String_View, .Cstring_View:       return self.raw_view(call, written);
+		case .Transmute:                                   return self.transmuted(call, written);
+		case .Wrap:                                        return self.low_bits(call, written);
+		case .Count_Ones, .Leading_Zeros, .Trailing_Zeros, .Bit_Width, .Reverse_Bits, .Rotate_Left, .Rotate_Right: return self.bits_read(call, written);
+		case .Is_Power_Of_Two, .Next_Power_Of_Two, .Checked_Next_Power_Of_Two: return self.power_of_two(call, written);
+		case .Fma_Available:
+			self.takes_count(node.span, self.program.name_of(called).copy(), "L0738", written.len(), 0) or_return;
+			return self.supplied(call, {}, program.BOOL);
+		case .Fma_Instruction, .Sqrt_Instruction, .Floor_Instruction, .Ceil_Instruction, .Trunc_Instruction, .Round_Instruction, .Mod_Instruction:
+			return self.float_instruction(call, written);
+		case .Stdout_Writer, .Stderr_Writer, .Write_Bytes: return self.write_call(call, written);
+		case: return .err(self.lacks(node.span, source.say("the built-in procedure `", self.program.name_of(called), "`")));
+		}
+	}
+
+	// A call of what `core:fmt` writes by (standard-library.md "`core:fmt`").
+	@(private)
+	write_call :: proc(self: inout, call: Supplied_Call, written: []Written) -> Checked(program.Node_Id) {
+		self.printing(self.here.package, call.node.span) or_return;
+		writer := self.program.printing.writer;
+		if (call.which != .Write_Bytes) { return self.supplied(call, {}, writer); }
+		if (written.len() != 2) { return .err(self.lacks(call.node.span, "this call of `write_bytes`")); }
+		to := self.passed(written[0], {type = writer}) or_return;
+		text := self.passed(written[1], {type = program.STRING_VIEW}) or_return;
+		return self.supplied(call, [2]program.Node_Id{to, text}[:], program.VOID);
+	}
+
+	// The node of such a call with these arguments, whose result is of type `held`.
+	supplied :: proc(
+		self: inout, call: Supplied_Call, arguments: []program.Node_Id, held: program.Type_Id, value := program.Value_Id(0),
+	) -> program.Node_Id {
+		listed := program.listed(inout self.here.body.node_lists, arguments);
+		return self.add(call.node, held, .builtin({call.called, call.which, listed}), value);
+	}
+
+	// ------------------------------------------------------- arguments --
+
+	// Refuses what is no value by its place.
+	takes_plain :: proc(self: inout, written: []Written) -> Status(Refused) {
+		foreach (argument in written) { self.takes_value(argument.span, argument.name, argument.mode) or_return; }
+		return;
+	}
+
+	@(private)
+	takes_value :: proc(self: inout, span: source.Span, name: program.Name_Id, mode: syntax.Argument_Mode) -> Status(Refused) {
+		if (name != program.Name_Id(0)) { return .err(self.refuse(span, "L0371", "a built-in takes positional arguments only")); }
+		if (mode != .Value) { return .err(self.refuse(span, "L0370", "a built-in takes value arguments only")); }
+		return;
+	}
+
+	// Refuses any other count of arguments than `wanted`, which are what `shape` says.
+	takes_count :: proc(self: inout, span: source.Span, name: string, code: string, found, wanted: int, shape := "") -> Status(Refused) {
+		if (found == wanted) { return; }
+		said := source.say("`", name, "` takes ", shape, ", found ", source.counted(u64(found), "argument")) if shape != ""
+			else source.say("`", name, "` takes ", source.counted(u64(wanted), "argument"), ", found ", found);
+		return .err(self.refuse(span, code, said));
+	}
+
+	// A call of what takes a value of each of `types`, which `shape` says together.
+	@(private)
+	typed_call :: proc(
+		self: inout, call: Supplied_Call, written: []Written, code, shape: string, types: []program.Type_Id, held: program.Type_Id,
+	) -> Checked(program.Node_Id) {
+		name := self.program.name_of(call.called).copy();
+		self.takes_count(call.node.span, name, code, written.len(), types.len(), shape) or_return;
+		self.takes_plain(written) or_return;
+		passed: [dynamic]program.Node_Id = {};
+		foreach (wanted, at in types.indexed()) { passed.append(self.argument_value(written[at].value, wanted) or_return); }
+		return self.supplied(call, passed[:], held);
+	}
+
+	// What is written at `id` as the argument for something of type `wanted`.
+	argument_value :: proc(self: inout, id: syntax.Expr_Id, wanted: program.Type_Id) -> Checked(program.Node_Id) {
+		node := self.expression(id, wanted) or_return;
+		return self.value_into(node, wanted, .Pass);
+	}
+
+	// ------------------------------------------------------ assertions --
+
+	// `assert` and `panic`. Each argument after the message is printed as its type is.
+	@(private)
+	assertion :: proc(self: inout, call: Supplied_Call, written: []Written) -> Checked(program.Node_Id) {
+		message := 1 if call.which == .Assert else 0;
+		if (written.len() < message) {
+			return .err(self.refuse(call.node.span, "L0322", source.say("`assert` takes a condition and an optional message, found ", written.len())));
+		}
+		self.takes_plain(written) or_return;
+		passed: [dynamic]program.Node_Id = {};
+		refused, diverges := false, self.here.diverges;
+		foreach (argument, at in written.indexed()) {
+			made := self.condition(argument.value) if at < message else self.message(argument.value, true) if at == message else self.printed(argument.value);
+			switch (made) {
+			case .ok(node): passed.append(node);
+			case .err:      refused = true;
+			}
+			// The rest is only for a condition that does not hold.
+			if (at < message) { diverges = self.here.diverges; }
+		}
+		self.here.diverges = diverges || call.which == .Panic;
+		// It is a call without a value all the same.
+		self.here.names_refused = self.here.names_refused || refused;
+		return self.supplied(call, passed[:], program.VOID);
+	}
+
+	// What an assertion says, which has to be known while compiling.
+	@(private)
+	message :: proc(self: inout, id: syntax.Expr_Id, prints: bool) -> Checked(program.Node_Id) {
+		node := self.expression(id) or_return;
+		value := self.here.body.node(node).value;
+		if (self.is_refused(value)) { return .err({}); }
+		if (self.program.value(value)^.as(.text) != .none) { return node; }
+		refused := self.refuse(self.tree().expr_span(id), "L0345", "this message must be a compile-time string");
+		if (prints) { self.reports.note(self.tree().expr_span(id), "print a runtime value after a constant message: `panic(\"failed:\", value)`"); }
+		return .err(refused);
+	}
+
+	// A value that a report shows beside its message.
+	@(private)
+	printed :: proc(self: inout, id: syntax.Expr_Id) -> Checked(program.Node_Id) {
+		span := self.tree().expr_span(id);
+		node := self.expression(id) or_return;
+		held := self.here.body.node(node).type;
+		if (self.program.is_class(held, .Nil)) { return .err(self.refuse(span, "L0310", "`nil` has no type, so it has no printed form")); }
+		node = self.fixed(node) or_return;
+		self.has_storage(self.here.body.node(node).type, span) or_return;
+		return node;
+	}
+
+	// `static_assert`, which answers while the program is checked.
+	@(private)
+	static_assertion :: proc(self: inout, call: Supplied_Call, written: []Written) -> Checked(program.Node_Id) {
+		if (written.len() < 1 || written.len() > 2) { return .err(self.refuse(call.node.span, "L0387", "`static_assert` takes a condition and an optional message")); }
+		self.takes_plain(written) or_return;
+		tested := self.condition(written[0].value);
+		said := "";
+		passed: [dynamic]program.Node_Id = {};
+		told := true;
+		if (written.len() == 2) {
+			if (case .ok(node) = self.message(written[1].value, false)) {
+				said = source.say(": ", self.string_of(self.here.body.node(node).value));
+				passed.append(node);
+			} else { told = false; }
+		}
+		condition := tested or_return;
+		value := self.constant_of(condition, "a `static_assert` condition") or_return;
+		if (self.boolean(value)) {
+			if (!told) { return .err({}); }
+			passed.insert(0, condition);
+			return self.supplied(call, passed[:], program.VOID);
+		}
+		if (self.tree().expr(written[0].value).as(.call) != .none) { return .err(self.lacks(call.node.span, "an assertion of an interface that is not met")); }
+		refused := self.refuse(call.node.span, "L0387", source.say("static assertion failed", said));
+		self.note_compared(condition);
+		return .err(refused);
+	}
+
+	// What the sides of the failed comparison `id` are, where one is no literal.
+	@(private)
+	note_compared :: proc(self: inout, id: program.Node_Id) {
+		comparison := self.here.body.node(id).form.as(.binary) or_else return;
+		if (!is_comparison(comparison.op)) { return; }
+		foreach (side in [2]program.Node_Id{comparison.left, comparison.right}) {
+			node := self.here.body.node(side);
+			if (self.tree().expr(node.syntax).as(.literal) != .none) { continue; }
+			own := self.program.type(self.program.underlying(node.type));
+			if (own.as(.enum) == .none) {
+				basic := own.as(.basic) or_else continue;
+				if (basic.class == .Float) {
+					_ = self.lacks(node.span, "the value of a float in a note");
+					continue;
+				}
+				if (basic.class != .Integer && basic.class != .Rune && basic.class != .Bool) { continue; }
+			}
+			value := self.constant_of(side, "a `static_assert` condition") or_else continue;
+			text := self.shown(value, node.type);
+			written := self.excerpt(node.syntax);
+			if (!strings.ends_with(written, text)) { self.reports.note({}, source.say("`", written, "` is `", text, "`")); }
+		}
+	}
+
+	// The integer, the variant, or the boolean `value` of type `held`, as a note shows it.
+	@(private)
+	shown :: proc(self: ^, value: program.Value_Id, held: program.Type_Id) -> string {
+		if (case .boolean(known) = self.program.value(value)^) { return source.say(known); }
+		if (self.program.is_enum(held)) {
+			foreach (member in self.program.members(self.program.underlying(held))) {
+				known := self.program.symbol(member).meaning.as(.constant) or_else continue;
+				if (self.integer(known.value) == self.integer(value)) { return source.say(".", self.program.name_of(member)); }
+			}
+		}
+		return source.say(self.integer(value));
+	}
+
+	// The value of `id`, which `what` needs while compiling. The node has it from then on.
+	constant_of :: proc(self: inout, id: program.Node_Id, what: string) -> Checked(program.Value_Id) {
+		if (self.here.body.node(id).value == program.Value_Id(0)) {
+			known := self.computed(id, what) or_return;
+			self.here.body.nodes[int(id)].value = known;
+		}
+		value := self.here.body.node(id).value;
+		if (self.is_refused(value)) { return .err({}); }
+		return value;
+	}
+
+	// ------------------------------------------------------- printing --
+
+	is_formattable :: proc(self: ^, id: program.Symbol_Id) -> bool {
+		symbol := self.program.symbol(id);
+		return self.program.package(symbol.package).key == "core:fmt" && self.program.names.text(symbol.name) == "Formattable";
+	}
+
+	// Finds the types that printing is in terms of, in the package `fmt`.
+	printing :: proc(self: inout, fmt: program.Package_Id, span: source.Span) -> Status(Refused) {
+		if (self.trials > 0 || self.program.printing.writer != program.Type_Id(0)) { return; }
+		found: [2]program.Type_Id = {program.Type_Id(0), program.Type_Id(0)};
+		foreach (name, at in [2]string_view{"Writer", "Options"}[:].indexed()) {
+			wanted := self.program.names.intern(name);
+			meaning := self.known(self.program.declared(fmt, wanted), span) or_return;
+			found[at] = self.denoted(meaning);
+			if (found[at] == program.Type_Id(0)) { return .err(self.lacks(span, "a `core:fmt` without its types")); }
+		}
+		self.program.printing = {found[0], found[1]};
+		return;
+	}
+}
+
+/// A call of what the compiler supplies, which has its node once its arguments are checked. Its value is
+/// for something of type `expected`, if that is not zero.
+@(private)
+Supplied_Call :: struct { node: program.Node, callee: syntax.Expr_Id, called: program.Symbol_Id, which: program.Builtin, expected: program.Type_Id }

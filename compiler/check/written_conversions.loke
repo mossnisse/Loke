@@ -1,0 +1,136 @@
+@(public)
+package check;
+
+import "../program";
+import "../source";
+import "../syntax";
+
+// `T(value)`, as far as the language has that (design.md "Type conversion"). What an `impl` block
+// says of it is not ported.
+
+impl Checker {
+	written_conversion :: proc(self: inout, node: program.Node, callee: syntax.Expr_Id, arguments: syntax.Range) -> Checked(program.Node_Id) {
+		target := self.named_type(callee) or_return;
+		if (self.program.is_broken(target)) { return .err({}); }
+		name := self.program.type_name(target);
+		gap := self.program.gap_in(target);
+		if (gap != program.Name_Id(0)) { return .err(self.depends(gap)); }
+		switch (self.program.type(target)) {
+		case .dyn, .interface: return .err(self.lacks(node.span, "a conversion to such a type"));
+		case: if (target == program.TYPE) { return .err(self.lacks(node.span, "a conversion to such a type")); }
+		}
+		self.is_usable(target, node.span) or_return;
+		if (arguments.count != 1 || !is_plain(syntax.part(self.tree().arguments[:], arguments)[0])) {
+			refused := self.refuse(node.span, "L0410", source.say("a conversion to `", name, "` takes exactly one plain value argument"));
+			if (self.program.is_record(target)) { self.reports.note({}, source.say("a value of its fields is written `", name, "{...}`")); }
+			return .err(refused);
+		}
+		// The conversion has the type, and not what it is of.
+		of := self.expression(syntax.part(self.tree().arguments[:], arguments)[0].value) or_return;
+		return .err({}) if self.is_typeless(of) else self.converted(node, target, of);
+	}
+
+	/// The value `id` as a `target`, which `node` converts it to.
+	converted :: proc(self: inout, node: program.Node, target: program.Type_Id, id: program.Node_Id) -> Checked(program.Node_Id) {
+		of, name := id, self.program.type_name(target);
+		given := self.here.body.node(of);
+		if (self.program.gap_in(given.type) != program.Name_Id(0)) { return .err(self.depends(self.program.gap_in(given.type))); }
+		numbered := self.program.is_number(given.type) || self.program.is_enum(given.type);
+		if (self.program.is_enum(target) && numbered && self.program.underlying(given.type) != self.program.underlying(target)) {
+			return .err(self.refuse(node.span, "L0410", source.say("an enum is closed; use `", name, ".from_int(value)` to validate a backing integer")));
+		}
+		if (given.value == program.Value_Id(0) && self.program.is_unfixed(given.type)) {
+			// A shift by what is known only at run time has nothing to be of.
+			fixed := target if self.program.takes(target, given.type) && !self.is_unfixed_shift(of) else self.program.default_type(given.type);
+			if (fixed == program.Type_Id(0) || !self.program.converts(fixed, target)) { return .err(self.refuse_conversion(node.span, of, target)); }
+			of = self.materialized(of, fixed) or_return;
+			given = self.here.body.node(of);
+		}
+		unfixed := given.value != program.Value_Id(0) && self.program.is_unfixed(given.type);
+		if (!unfixed) {
+			if (!self.program.converts(given.type, target)) { return .err(self.refuse_conversion(node.span, of, target)); }
+			if (self.program.is_unchecked(given.type, target)) { self.requires_unsafe(node.span, source.say("converting to `", name, "`")) or_return; }
+		}
+		views := self.program.views_as(given.type, target);
+		value := program.Value_Id(0);
+		// An array with a name is viewed in the storage that it has.
+		folds := given.value != program.Value_Id(0) && !(views && self.program.type(target).as(.slice) != .none);
+		if (folds) {
+			if (given.type != program.UNFIXED_NIL || self.program.takes_nil(target)) { value = self.represented(given.value, given.type, target, true) or_else value; }
+			if (value == program.Value_Id(0)) {
+				if (self.program.is_text(target) && self.refuse_bytes(given, target) || self.refuse_out_of_range(node.span, given, target)) { return .err({}); }
+				return .err(self.refuse_conversion(node.span, of, target));
+			}
+		}
+		splats := self.program.is_vector(target) && !self.program.is_vector(given.type);
+		if ((views || splats) && !folds) {
+			of = self.materialized(of, target) or_return;
+		} else if (self.program.is_managed(given.type)) {
+			// It would own what the place does.
+			of = self.taken(of, .Conversion);
+		}
+		return self.add(node, target, .conversion(of), value);
+	}
+
+	// Whether the value `id`, which has no type and is no constant, is that of a shift.
+	@(private)
+	is_unfixed_shift :: proc(self: ^, id: program.Node_Id) -> bool {
+		node := self.here.body.node(id);
+		if (node.value != program.Value_Id(0)) { return false; }
+		switch (node.form) {
+		case .conditional(then, _, otherwise): return self.is_unfixed_shift(then) || self.is_unfixed_shift(otherwise);
+		case .unary(_, operand):        return self.is_unfixed_shift(operand);
+		case .binary(op, _, left, right): return op == .Shl || op == .Shr || self.is_unfixed_shift(left) || self.is_unfixed_shift(right);
+		case:                           return false;
+		}
+	}
+
+	// Whether the constant `given` is a number that `target` has no room for.
+	@(private)
+	refuse_out_of_range :: proc(self: inout, span: source.Span, given: program.Node, target: program.Type_Id) -> bool {
+		lane := self.program.part_type(target, 0) if self.program.is_vector(target) else target;
+		if (self.program.is_unfixed(lane) || !self.program.converts(self.program.default_type(given.type), lane)) { return false; }
+		name := self.program.type_name(target);
+		switch (self.program.values[int(given.value)]) {
+		case .integer(known):
+			hint := source.say("; `math.wrap(", name, ", value)` keeps its low bits, and `math.to` tests whether it fits") if self.program.is_integral(lane) else "";
+			_ = self.refuse(span, "L0712", source.say("the value ", known, " does not fit `", name, "`", hint));
+			return true;
+		case .float(known):
+			text := known.to_text();
+			if (known.is_exact() && is_infinite(text)) { _ = self.refuse(span, "L0712", source.say("the constant is too large for `", name, "`")); }
+			else { _ = self.refuse(span, "L0712", source.say("the value ", text, " does not fit `", name, "`")); }
+			return true;
+		case: return false;
+		}
+	}
+
+	@(private)
+	refuse_conversion :: proc(self: inout, span: source.Span, of: program.Node_Id, target: program.Type_Id) -> Refused {
+		given := self.here.body.node(of);
+		name := self.program.type_name(target);
+		refused := self.refuse(given.span, "L0373", source.say("`", self.program.type_name(given.type), "` cannot be converted to `", name, "`"));
+		self.note_named_alike(given.type, target);
+		self.note_read_only_slice(given, self.program.underlying(target));
+		bytes := self.program.type(self.program.underlying(given.type)).as(.slice) or_else {mutable = false, of = program.Type_Id(0)};
+		of_bytes := bytes.of == program.U8 && (target == program.STRING || target == program.STRING_VIEW);
+		if (of_bytes || target == program.STRING && self.program.beneath(given.type) == .some(.Cstring_View)) {
+			self.reports.note(span, source.say("use `", name, ".from_utf8(bytes)`, which returns `Option(", name, ")`"));
+			return refused;
+		}
+		self.note_text_conversion(given.type, target);
+		if (self.program.is_boolean(target)) {
+			self.note_number_tested(given.type);
+		} else if (self.program.is_boolean(given.type) && (self.program.is_integer(target) || self.program.is_float(target))) {
+			self.reports.note({}, "a number is chosen by the `bool`: `1 if value else 0`");
+		} else if (self.program.is_record(target)) { self.reports.note({}, source.say("a value of its fields is written `", name, "{...}`")); }
+		return refused;
+	}
+}
+
+// Whether the argument is one value and nothing more.
+@(private)
+is_plain :: proc(argument: syntax.Argument) -> bool { return !argument.name.is_some() && argument.mode == .Value && argument.value != syntax.Expr_Id(0); }
+
+@(private)
+is_infinite :: proc(text: string_view) -> bool { return text == "+Inf" || text == "-Inf"; }

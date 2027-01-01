@@ -1,0 +1,176 @@
+@(public)
+package check;
+
+import "../program";
+import "../source";
+import "../syntax";
+
+// Members of an enum and variants of a union, by themselves and with what they carry (design.md
+// "Enumerations", "Unions", "Constructing a variant").
+
+impl Checker {
+	/// `.name`, which is of the type `expected`.
+	contextual :: proc(self: inout, node: program.Node, member: source.Span, expected: program.Type_Id) -> Checked(program.Node_Id) {
+		name := self.text(member).copy();
+		if (expected == program.Type_Id(0) || self.program.is_unfixed(expected)) {
+			return .err(self.refuse(node.span, "L0385", source.say("nothing here says what type `.", name, "` belongs to; write it first, as in `Type.", name, "`")));
+		}
+		gap := self.program.gap_in(expected);
+		if (gap != program.Name_Id(0)) { return .err(self.depends(gap)); }
+		if (case .some(index) = self.variant_at(expected, member)) {
+			if (self.is_bare(expected, index)) { return self.bare_variant(node, expected, index); }
+			return .err(self.refuse(node.span, "L0425", source.say("`", self.program.type_name(expected), ".", name, "` carries a payload: write `.", name, "(value)`")));
+		}
+		if (self.program.is_union(expected)) { return .err(self.refuse_variant(node.span, expected, member)); }
+		if (!self.program.is_enum(expected)) {
+			result := (self.program.type(self.program.underlying(expected)).as(.procedure) or_else {}).result;
+			if (self.variant_at(result, member) != .none) {
+				return .err(self.refuse(node.span, "L0425", source.say("a variant used as a procedure names its union: write `", self.program.type_name(result), ".", name, "`")));
+			}
+			return .err(self.refuse(node.span, "L0385", source.say("`.", name, "` names an enum's member or a union's variant, and `", self.program.type_name(expected), "` is neither")));
+		}
+		if (case .some(known) = self.enum_member(expected, member)) { return self.add(node, expected, .symbol(known.symbol), known.value); }
+		refused := self.refuse(node.span, "L0363", source.say("`", self.program.type_name(expected), "` has no member `", name, "`"));
+		self.note_near_member(expected, member);
+		return .err(refused);
+	}
+
+	// What `member` is of the enum or the union `owner`, whose name is before it, or none.
+	@(private)
+	own_member :: proc(self: inout, node: program.Node, owner: program.Type_Id, member: source.Span) -> Option(Checked(program.Node_Id)) {
+		if (case .some(index) = self.variant_at(owner, member)) {
+			if (self.is_bare(owner, index)) { return .some(.ok(self.bare_variant(node, owner, index))); }
+			return .some(self.variant_maker(node, owner, member, index));
+		}
+		known := self.enum_member(owner, member) or_else return .none;
+		return .some(.ok(self.add(node, owner, .symbol(known.symbol), known.value)));
+	}
+
+	// The variant at `index` of `owner` as the procedure that makes one of what it carries (design.md
+	// "Constructing a variant").
+	@(private)
+	variant_maker :: proc(self: inout, node: program.Node, owner: program.Type_Id, member: source.Span, index: int) -> Checked(program.Node_Id) {
+		name := self.name(member);
+		maker := self.program.provide(owner, name, []program.Parameter_Type{{mode = .Move, type = self.payload_of(owner, u32(index))}}, owner);
+		return self.named_value(node, maker, member, program.Type_Id(0));
+	}
+
+	// Whether the value `id` is what its syntax says alone, a variant of `owner` as a procedure.
+	makes_variant :: proc(self: ^, id: program.Node_Id, owner: program.Type_Id) -> bool {
+		node := self.here.body.node(id);
+		named := self.program.symbol(node.form.as(.symbol) or_else return false);
+		return named.place == .provided(owner) && self.program.is_union(owner) && self.tree().expr(node.syntax).as(.selector) != .none;
+	}
+
+	@(private)
+	variant_at :: proc(self: inout, owner: program.Type_Id, member: source.Span) -> Option(int) {
+		name := self.name(member);
+		return self.program.variant_named(owner, name);
+	}
+
+	@(private)
+	enum_member :: proc(self: inout, owner: program.Type_Id, member: source.Span) -> Option((symbol: program.Symbol_Id, value: program.Value_Id)) {
+		if (!self.program.is_enum(owner)) { return .none; }
+		name := self.name(member);
+		foreach (symbol in self.program.members(self.program.underlying(owner))) {
+			known := self.program.symbol(symbol);
+			if (known.name == name) { return .some({symbol, (known.meaning.as(.constant) or_else {}).value}); }
+		}
+		return .none;
+	}
+
+	// Whether the variant at `index` of `owner` says no more than that it is there.
+	@(private)
+	is_bare :: proc(self: ^, owner: program.Type_Id, index: int) -> bool { return self.program.is_empty(self.payload_of(owner, u32(index))); }
+
+	@(private)
+	bare_variant :: proc(self: inout, node: program.Node, owner: program.Type_Id, index: int) -> program.Node_Id {
+		payload := self.payload_of(owner, u32(index));
+		held := self.zero_of(payload) if payload != program.VOID else program.Value_Id(0);
+		value := self.program.add_value(.variant({u32(index), held}));
+		return self.add(node, owner, .construct({owner, u32(index), {}, program.Node_Id(0)}), value);
+	}
+
+	@(private)
+	refuse_variant :: proc(self: inout, span: source.Span, owner: program.Type_Id, member: source.Span) -> Refused {
+		if (self.program.may_lack_member(owner)) { return {}; }
+		refused := self.refuse(span, "L0425", source.say("`", self.program.type_name(owner), "` has no variant `", self.text(member), "`"));
+		self.note_near_member(owner, member);
+		return refused;
+	}
+
+	/// A call of the variant `member` of `owner`, which carries nothing.
+	refuse_payload :: proc(self: inout, span: source.Span, owner: program.Type_Id, member: source.Span) -> Refused {
+		return self.refuse(span, "L0425", source.say("`", self.program.type_name(owner), ".", self.text(member), "` carries no payload: write it without a call"));
+	}
+
+	/// A call of `.name`, which is of the type `expected`, or of `U.name`, or none where that is some
+	/// other call.
+	variant_called :: proc(self: inout, node: program.Node, callee: syntax.Expr_Id, arguments: syntax.Range, expected: program.Type_Id) -> Option(Checked(program.Node_Id)) {
+		operand, member := self.tree().expr(callee).as(.selector) or_else return .none;
+		if (self.text(member) == "") {
+			if (operand != syntax.Expr_Id(0) || expected == program.Type_Id(0)) { return .none; }
+			span := self.tree().expr_span(callee);
+			of := self.unnamed({span = span, syntax = callee}, operand, expected) or_else return .none;
+			return .some(.err(self.refuse_called({callee = callee, span = span, member = member}, of, int(arguments.count))));
+		}
+		owner, mentioned := expected, self.here.body.mentions.len();
+		if (operand != syntax.Expr_Id(0)) {
+			if (self.package_at(operand) != .none || !self.names_type(operand)) { return .none; }
+			switch (self.named_type(operand)) {
+			case .ok(named):    owner = named;
+			case .err(refused): return .some(.err(refused));
+			}
+		}
+		if (case .some(index) = self.variant_at(owner, member)) {
+			if (self.payload_of(owner, u32(index)) == program.VOID) { return .some(.err(self.refuse_payload(node.span, owner, member))); }
+			return .some(self.made_variant(node, owner, u32(index), self.tree().expr_span(callee), arguments));
+		}
+		if (operand == syntax.Expr_Id(0)) {
+			span := self.tree().expr_span(callee);
+			switch (self.contextual({span = span, syntax = callee}, member, owner)) {
+			case .err(refused): return .some(.err(refused));
+			case .ok(of):       return .some(.err(self.refuse_called({callee = callee, span = span, member = member}, of, int(arguments.count))));
+			}
+		}
+		// Whatever it calls looks the type up again.
+		program.cut(inout self.here.body.mentions, mentioned);
+		return .none;
+	}
+
+	// The variant at `index` of `owner`, which carries what is written in `arguments`.
+	@(private)
+	made_variant :: proc(self: inout, node: program.Node, owner: program.Type_Id, index: u32, named: source.Span, arguments: syntax.Range) -> Checked(program.Node_Id) {
+		called := source.say("`", self.program.type_name(owner), ".", self.program.name_of(self.program.members(self.program.underlying(owner))[int(index)]), "`");
+		if (arguments.count != 1) { return .err(self.refuse(node.span, "L0425", source.say(called, " takes exactly one payload argument, found ", arguments.count))); }
+		argument := syntax.part(self.tree().arguments[:], arguments)[0];
+		if (argument.name.is_some() || argument.mode != .Value) { return .err(self.refuse(argument.span, "L0425", source.say(called, " takes its payload as one unnamed value"))); }
+		returned := self.is_handed_on(node);
+		if (returned) { self.here.constructs = argument.value; }
+		payload := self.kept(argument.value, self.payload_of(owner, index), .Supply, .Variant, returned) or_return;
+		return .err({}) if self.is_typeless(payload) else .ok(self.constructed(node, owner, index, named, payload));
+	}
+
+	/// The variant at `index` of `owner`, which is called by its name at `named`, with the value `payload`.
+	constructed :: proc(self: inout, node: program.Node, owner: program.Type_Id, index: u32, named: source.Span, payload: program.Node_Id) -> program.Node_Id {
+		held := self.here.body.node(payload).value;
+		value := self.program.add_value(.variant({index, held})) if held != program.Value_Id(0) else program.Value_Id(0);
+		return self.add(node, owner, .construct({owner, index, named, payload}), value);
+	}
+
+	/// Whether `id` has no type until what it is for gives it one.
+	waits_for_type :: proc(self: ^, id: syntax.Expr_Id) -> bool {
+		switch (self.tree().expr(id)) {
+		case .conditional(then, _, otherwise): return self.waits_for_type(then) || self.waits_for_type(otherwise);
+		case .unary(_, _, operand):   return self.waits_for_type(operand);
+		case .binary(op, _, left, right):
+			if (is_comparison(op) || op == .And_And || op == .Or_Or || op == .In) { return false; }
+			// The count of a shift has a type of its own.
+			return self.waits_for_type(left) || op != .Shl && op != .Shr && self.waits_for_type(right);
+		case .composite(written, _):  return written == syntax.Expr_Id(0);
+		case .selector(operand, _):   return operand == syntax.Expr_Id(0);
+		case .call:                   return self.is_contextual(id);
+		case:                         return false;
+		}
+	}
+}

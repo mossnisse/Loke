@@ -1,0 +1,32 @@
+package main;
+
+// A call that never returns ends its procedure, whatever is wrong with the call or around it: no result is
+// missing after it.
+never :: proc(x: int) -> ! { panic("never"); }
+returns :: proc(x: int) { }
+
+type_of_argument :: proc() -> string { never(""); }
+no_argument :: proc() -> string { never(); }
+too_many :: proc() -> string { never(1, 2); }
+unknown_name :: proc() -> string { never(y = 1); }
+twice :: proc() -> string { never(1, x = 1); }
+operand :: proc() -> string { x := 1; x = true + never(4); }
+traversed :: proc() -> string { foreach (x in never(1)) { _ = x; } }
+several :: proc() -> string { x := 1; x, x = never(1); }
+unknown_place :: proc() -> string { unknown = never(1); }
+
+// These return, so that a result is missing too.
+of_another :: proc() -> string { returns(""); }
+unknown_call :: proc() -> string { unknown(never(1)); }
+
+// An assertion is a call without a value, whatever is wrong with its arguments.
+as_values :: proc() {
+	first := panic(1);
+	second := assert(unknown);
+	third := assert(true, unknown);
+	_ = first;
+	_ = second;
+	_ = third;
+}
+
+main :: proc() { }

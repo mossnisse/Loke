@@ -1,0 +1,562 @@
+@(public)
+package check;
+
+import "../program";
+import "../source";
+import "../syntax";
+
+// What a body declares (design.md "Variable declarations" and "Constant declarations").
+
+/// The call `value`, whose result has to be used (design.md "`@(require_results)`") as the procedure
+/// or the group `by` says, or as its type does where that is zero. The `local` is the one that is
+/// declared with it, if any is, and `named` whether its scope names that again.
+@(private)
+Owed :: struct { value: program.Node_Id, by, local: program.Symbol_Id, named: bool }
+
+/// The `call` of a procedure that a group chose, which says that its results are to be used.
+@(private)
+Demanding :: struct { call: program.Node_Id, group: program.Symbol_Id }
+
+impl Checker {
+	local_declaration :: proc(self: inout, id: syntax.Stmt_Id, span: source.Span, declaration: syntax.Declaration) -> Checked(program.Statement) {
+		// The names are declared whatever is wrong with what they are.
+		if (declaration.constant && self.is_local_definition(declaration)) { return .ok(self.local_definition(id, span, declaration) or_else .missing); }
+		// Each is in reach of its own value, and has none yet there.
+		symbols := self.declare_names(id, declaration);
+		made := self.local_values(span, declaration, symbols[:], self.tree().is_mistaken_stmt(id));
+		foreach (symbol in symbols) {
+			if (symbol != program.Symbol_Id(0) && self.program.symbol(symbol).meaning == .unsettled) { self.program.settle(symbol, .refused); }
+		}
+		return .ok(made or_else .missing);
+	}
+
+	@(private)
+	declare_names :: proc(self: inout, id: syntax.Stmt_Id, declaration: syntax.Declaration) -> [dynamic]program.Symbol_Id {
+		symbols: [dynamic]program.Symbol_Id = {};
+		foreach (at in 0 ..< int(declaration.names.count)) {
+			symbol := self.declare_local(self.tree().names(declaration.names)[at], .unsettled);
+			if (symbol != program.Symbol_Id(0)) {
+				self.program.symbols[int(symbol)].storage = declaration.storage;
+				if (declaration.constant) { self.sites[symbol] = {tree = self.here.tree, statement = id, name = u32(at)}; }
+			}
+			symbols.append(symbol);
+		}
+		return symbols;
+	}
+
+	// The allocator that a declaration of something of type `held` says its values are made with (design.md
+	// "Allocators").
+	@(private)
+	selected :: proc(self: inout, declaration: syntax.Declaration, held: program.Type_Id) -> Checked(program.Node_Id) {
+		span := self.tree().expr_span(declaration.via);
+		if (declaration.storage != .Automatic) { return .err(self.refuse_lasting_via(span, storage_text(declaration.storage))); }
+		if (held == program.Type_Id(0)) { return .err({}); }
+		gap := self.program.gap_in(held);
+		if (gap != program.Name_Id(0)) { return .err(self.depends(gap)); }
+		if (self.program.is_shared_handle(held)) {
+			_ = self.refuse(span, "L0671", source.say("`", self.program.type_name(held), "` stores its allocator in the control block, so a declaration cannot select one with `via`"));
+			self.reports.note({}, "select it where the value is made: `shared(value, allocator=...)` or `try_shared(value, allocator)`");
+			return .err({});
+		}
+		keeps := self.program.is_managed(held) && !self.program.is_only_moved(held) && self.program.underlying(held) != program.STRING;
+		if (!keeps && !self.program.is_container(held)) {
+			_ = self.refuse(span, "L0577", source.say("`via` selects the provider a value is built with, and `", self.program.type_name(held), "` has no destination allocation to select"));
+			self.reports.note({}, "`via` applies to a managed owner whose storage is allocated as it grows, such as `[dynamic]T`, `map[K]V`, or a record with a `try_clone`");
+			return .err({});
+		}
+		node := self.expression(declaration.via, program.ALLOCATOR) or_return;
+		given := self.here.body.node(node).type;
+		if (given != program.ALLOCATOR) { return .err(self.refuse(span, "L0578", source.say("a `via` policy names an `Allocator`, found `", self.program.type_name(given), "`"))); }
+		self.copies(held);
+		return node;
+	}
+
+	// An allocator at `span` for what lasts in `storage`.
+	refuse_lasting_via :: proc(self: inout, span: source.Span, storage: string) -> Refused {
+		return self.refuse(span, "L0576", source.say("`via` selects a provider by running an expression, which ", storage, " cannot do; it starts allocator-unbound and binds on first use"));
+	}
+
+	// Gives the `symbols` of a variable or a constant their types and values. A `mistaken` declaration has a
+	// syntax error in it.
+	@(private)
+	local_values :: proc(self: inout, span: source.Span, declaration: syntax.Declaration, symbols: []program.Symbol_Id, mistaken: bool) -> Checked(program.Statement) {
+		wanted := program.Type_Id(0);
+		if (declaration.type != syntax.Expr_Id(0)) { wanted = self.written_with(&declaration, span) or_return; }
+		via := program.Node_Id(0);
+		if (declaration.via != syntax.Expr_Id(0)) { via = self.selected(declaration, wanted) or_return; }
+		count, given := int(declaration.names.count), int(declaration.values.count);
+		if (given == 0) {
+			self.may_lack_value(span, &declaration) or_return;
+			return self.local_without_values(span, declaration.storage, wanted, symbols, via);
+		}
+		if (given == 1 && count > 1) { return self.taken_apart(span, declaration, wanted, symbols, mistaken); }
+		if (given != count) { self.refuse_count(span, &declaration, mistaken); }
+		refused := given != count;
+		what := "a constant initialiser" if declaration.constant else starts_as(declaration.storage);
+		values: [dynamic]program.Node_Id = {};
+		meanings: [dynamic]program.Meaning = {};
+		foreach (at in 0 ..< given) {
+			value := self.tree().expr_list(declaration.values)[at];
+			keeps := at < count && symbols[at] != program.Symbol_Id(0);
+			made := self.initial_value(span, value, wanted, what, declaration.constant, keeps);
+			meanings.append(self.initial_meaning(made, declaration.constant, wanted));
+			values.append(or_no_node(made, inout refused));
+		}
+		foreach (symbol, at in symbols.indexed()) { if (at < given && symbol != program.Symbol_Id(0)) { self.program.settle(symbol, meanings[at]); } }
+		if (refused) { return .err({}); }
+		if (declaration.constant) { return .ok(self.defined(symbols, values[:])); }
+		foreach (value, at in values.indexed()) { if (symbols[at] != program.Symbol_Id(0)) { self.note_owed(symbols[at], value); } }
+		if (declaration.storage != .Automatic) { return .ok(self.defined(symbols, values[:], true)); }
+		locals := program.listed(inout self.here.body.locals, symbols);
+		listed := program.listed(inout self.here.body.node_lists, values[:]);
+		return .ok(.declare({locals, listed}) if via == program.Node_Id(0) else .declare_via({locals, listed, via}));
+	}
+
+	// The type that the `declaration` at `span` is written with.
+	written_with :: proc(self: inout, declaration: ^syntax.Declaration, span: source.Span) -> Checked(program.Type_Id) {
+		held := (self.named_type(declaration.type) if declaration.constant else self.type_of_declaration(declaration.type)) or_return;
+		self.is_usable(held, span) or_return;
+		return held;
+	}
+
+	@(private)
+	defined :: proc(self: inout, symbols: []program.Symbol_Id, values: []program.Node_Id, lasts := false) -> program.Statement {
+		locals := program.listed(inout self.here.body.locals, symbols);
+		listed := program.listed(inout self.here.body.node_lists, values);
+		return .define({locals, listed, lasts});
+	}
+
+	// Variables of type `held` without a value, which one that lasts has as its zero. Another has none
+	// until an assignment.
+	@(private)
+	local_without_values :: proc(self: inout, span: source.Span, storage: syntax.Storage, held: program.Type_Id, symbols: []program.Symbol_Id, via: program.Node_Id) -> Checked(program.Statement) {
+		foreach (symbol in symbols) { if (symbol != program.Symbol_Id(0)) { self.program.settle(symbol, .variable(held)); } }
+		if (storage != .Automatic) {
+			self.lasts_as_zero(held, span) or_return;
+			return .ok(self.defined(symbols, []program.Node_Id{}, true));
+		}
+		self.here.owns = true;
+		values: [dynamic]program.Node_Id = {};
+		values.resize(symbols.len());
+		locals := program.listed(inout self.here.body.locals, symbols);
+		listed := program.listed(inout self.here.body.node_lists, values[:]);
+		return .ok(.declare({locals, listed}) if via == program.Node_Id(0) else .declare_via({locals, listed, via}));
+	}
+
+	// Refuses a variable of type `held` that lasts and is written without a value, which is then its zero,
+	// where there is none. It is a variable of that type even so.
+	lasts_as_zero :: proc(self: inout, held: program.Type_Id, span: source.Span) -> Status(Refused) {
+		if (self.program.has_zero(held)) { return; }
+		gap := self.program.gap_in(held);
+		if (gap != program.Name_Id(0)) { return .err(self.depends(gap)); }
+		_ = self.has_zero_value(held, span, "a declaration with static duration");
+		return;
+	}
+
+	// The value that was `made` for a variable or a constant whose declaration is at `span`.
+	stored :: proc(self: inout, made: Checked(program.Node_Id), span: source.Span, constant: bool) -> Checked(program.Node_Id) {
+		node := made or_return;
+		if (constant) { return .err({}) if self.program.is_broken(self.here.body.node(node).type) else .ok(node); }
+		self.has_storage(self.here.body.node(node).type, span) or_return;
+		return node;
+	}
+
+	// Whether a declaration without any value has a type at least, and is of a variable.
+	may_lack_value :: proc(self: inout, span: source.Span, declaration: ^syntax.Declaration) -> Status(Refused) {
+		if (declaration.constant) { return .err(self.refuse(span, "L0307", "a constant needs an initialiser")); }
+		if (declaration.type == syntax.Expr_Id(0)) { return .err(self.refuse(span, "L0306", "this declaration needs a type or an initialiser")); }
+		return;
+	}
+
+	refuse_count :: proc(self: inout, span: source.Span, declaration: ^syntax.Declaration, mistaken: bool) {
+		// A syntax error says enough of what is not there.
+		if (mistaken) { return; }
+		foreach (value in self.tree().expr_list(declaration.values)) { if (self.tree().is_mistaken(value)) { return; } }
+		_ = self.refuse(span, "L0308", source.say(
+			source.counted(u64(declaration.names.count), "name"), " but ", source.counted(u64(declaration.values.count), "initialiser"),
+		));
+	}
+
+	// What a name is whose value was `made` so. Its type is `wanted` where that is written, whatever the
+	// value is.
+	@(private)
+	initial_meaning :: proc(self: inout, made: Checked(program.Node_Id), constant: bool, wanted: program.Type_Id) -> program.Meaning {
+		known := self.here.body.node(made or_else program.Node_Id(0));
+		held := known.type if wanted == program.Type_Id(0) else wanted;
+		if (held == program.Type_Id(0)) { return .refused; }
+		if (!constant) { return .variable(held); }
+		value := self.program.add_value(.refused) if made.as(.err) != .none else known.value;
+		return .constant({held, value});
+	}
+
+	// The `value` of a name whose declaration is at `span`, of type `wanted` where that is written. It is
+	// computed where that is to be `what`, and nothing `keeps` it under `_`.
+	initial_value :: proc(
+		self: inout, span: source.Span, value: syntax.Expr_Id, wanted: program.Type_Id, what: string, constant: bool, keeps: bool,
+	) -> Checked(program.Node_Id) {
+		if (value == syntax.Expr_Id(0)) { return self.unset_value(span, constant, wanted); }
+		made := self.initial(value, wanted, keeps) if what == "" else self.initial_node(value, wanted, what, constant);
+		if (wanted == program.Type_Id(0)) { made = self.stored(made, span, constant); }
+		node := made or_return;
+		if (what != "" && self.fold(node, what).as(.err) != .none) {
+			// It has the type all the same.
+			refused := self.program.add_value(.refused);
+			self.here.body.nodes[int(node)].value = refused;
+		}
+		// What outlives its procedure is given a copy like any other variable, of what is known or not.
+		if (what == "" || constant || !keeps) { return node; }
+		return self.taken(node, .Binding);
+	}
+
+	// The value `id` of a variable that a body starts.
+	@(private)
+	initial :: proc(self: inout, id: syntax.Expr_Id, wanted: program.Type_Id, keeps: bool) -> Checked(program.Node_Id) {
+		if (wanted != program.Type_Id(0) && keeps) { return self.kept(id, wanted, .Initialise, .Binding); }
+		node := self.expression(id, wanted) or_return;
+		if (wanted != program.Type_Id(0)) { return self.value_into(node, wanted, .Initialise); }
+		node = self.kept_type(node) or_return;
+		return self.taken(node, .Binding) if keeps else node;
+	}
+
+	// The value `id` of a variable whose type is not written. That has the type of the value even where this
+	// does not fit it.
+	@(private)
+	kept_type :: proc(self: inout, id: program.Node_Id) -> Checked(program.Node_Id) {
+		made := self.fixed(id);
+		given := self.here.body.node(id);
+		held := self.program.default_type(given.type);
+		if (made.as(.err) == .none || held == program.Type_Id(0)) { return made; }
+		value := self.program.add_value(.refused);
+		return self.add(given, held, .missing, value);
+	}
+
+	// What stands for `---` (design.md "Built-in values").
+	unset_value :: proc(self: inout, span: source.Span, constant: bool, wanted: program.Type_Id) -> Checked(program.Node_Id) {
+		if (wanted == program.Type_Id(0)) { return .err(self.refuse(span, "L0381", "`---` needs an explicitly written type")); }
+		if (constant) { return .err(self.refuse(span, "L0381", "a constant cannot be left uninitialised")); }
+		gap := self.program.gap_in(wanted);
+		if (gap != program.Name_Id(0)) { return .err(self.depends(gap)); }
+		managed := self.program.is_managed(wanted);
+		if (managed || self.program.carries_borrow(wanted)) {
+			why := "has a lifecycle" if managed else "is or contains a reference";
+			refused := self.refuse(span, "L0381", source.say("`", self.program.type_name(wanted), "` ", why, ", so it cannot be left uninitialised with `---`"));
+			self.reports.note(span, "declare it without an initializer, or give it `{}` or `nil`");
+			return .err(refused);
+		}
+		self.requires_unsafe(span, "leaving a variable uninitialised with `---`") or_return;
+		return self.add({span = span}, wanted, .unset);
+	}
+
+	/// Gives the node `id` the value it has at compile time, which `what` has to be.
+	fold :: proc(self: inout, id: program.Node_Id, what: string) -> Status(Refused) {
+		if (self.here.body.node(id).value != program.Value_Id(0)) { return; }
+		value := self.computed(id, what) or_return;
+		self.here.body.nodes[int(id)].value = value;
+		return;
+	}
+
+	/// The value `id`, of type `wanted` where that is written, which `what` has to be at compile time. It is
+	/// still to be computed where it is no constant, whose type it `keeps` though that is not fixed. What has an
+	/// error in it is not computed, and a constant of it has no type of its own.
+	initial_node :: proc(self: inout, id: syntax.Expr_Id, wanted: program.Type_Id, what: string, keeps: bool) -> Checked(program.Node_Id) {
+		reported := self.reports.entries.len();
+		node := self.expression(id, wanted) or_return;
+		failed := self.has_reported(reported);
+		if (failed && keeps) { return .err({}); }
+		made := Checked(program.Node_Id).ok(node);
+		if (wanted != program.Type_Id(0)) { made = self.value_into(node, wanted, .Initialise); } else if (!keeps) { made = self.kept_type(node); }
+		if (failed) {
+			value := self.program.add_value(.refused);
+			self.here.body.nodes[int(made or_return)].value = value;
+		} else if (made.as(.err) != .none && self.lacking == program.Name_Id(0) && self.here.body.node(node).value == program.Value_Id(0)) {
+			// That it is of another type does not say that it is a constant.
+			_ = self.computed(node, what);
+		}
+		return made;
+	}
+
+	// ----------------------------------------------------- definitions --
+
+	// Whether the constant is a type, a procedure, or a group of those, whose value is no node.
+	@(private)
+	is_local_definition :: proc(self: inout, declaration: syntax.Declaration) -> bool {
+		if (declaration.names.count != 1 || declaration.values.count != 1) { return false; }
+		value := self.tree().expr_list(declaration.values)[0];
+		switch (self.tree().expr(value)) {
+		case .procedure, .procedure_group, .struct, .union, .enum, .distinct, .interface, .operator, .hook: return true;
+		// One that is called as its value is only leads to itself.
+		case .name: if (self.text(self.tree().expr_span(value)) == self.text(self.tree().names(declaration.names)[0])) { return false; }
+		case:
+		}
+		return declaration.type == syntax.Expr_Id(0) && self.names_type(value);
+	}
+
+	@(private)
+	local_definition :: proc(self: inout, id: syntax.Stmt_Id, span: source.Span, declaration: syntax.Declaration) -> Checked(program.Statement) {
+		value := self.tree().expr_list(declaration.values)[0];
+		written := self.tree().expr_span(value);
+		site := Site{tree = self.here.tree, statement = id};
+		if (has_generic(self.tree(), value)) { return .err(self.refuse(span, "L0741", "a parametric alias is declared at package scope, not in a procedure")); }
+		if (self.is_generic(&site)) { return .err(self.lacks(span, "a generic declaration in a body")); }
+		name := self.tree().names(declaration.names)[0];
+		symbol := self.declare_local(name, .unsettled);
+		if (symbol == program.Symbol_Id(0)) { return .err(self.lacks(span, "what a definition without a name has")); }
+		self.sites[symbol] = site;
+		switch (self.tree().expr(value)) {
+		case .struct, .union, .enum: self.settle_enclosed(symbol, span) or_return;
+		case .procedure, .procedure_group:
+			self.settle_enclosed(symbol, span) or_return;
+			values: [dynamic]program.Node_Id = {};
+			if (self.program.symbol(symbol).meaning.as(.procedure) != .none) {
+				self.check_enclosed(symbol);
+				held := self.program.type_of(symbol);
+				values.append(self.add({span = written, syntax = value}, held, .procedure(symbol)));
+			}
+			_ = self.judge_written_type(symbol, declaration);
+			return .ok(self.defined([]program.Symbol_Id{symbol}, values[:]));
+		case .distinct(of):
+			outer := exchange(inout self.here.body, {});
+			outcome := self.settle_distinct(symbol, written, of);
+			mentions := exchange(inout self.here.body, move(outer)).mentions;
+			self.here.body.mentions.append(..mentions[:]);
+			outcome or_return;
+		case .interface, .operator, .hook: return .err(self.lacks(span, "this definition in a body"));
+		case:
+			named := self.named_type(value) or_else program.Type_Id(0);
+			if (named == program.Type_Id(0)) {
+				self.program.settle(symbol, .refused);
+				return .err({});
+			}
+			denoted := self.program.add_value(.type(named));
+			self.program.settle(symbol, .constant({program.TYPE, denoted}));
+			return .ok(self.defined([]program.Symbol_Id{symbol}, []program.Node_Id{}));
+		}
+		if (case .type(made) = self.program.symbol(symbol).meaning) { self.mention(written, made, symbol); }
+		self.check_keys_of(symbol);
+		_ = self.judge_written_type(symbol, declaration);
+		return .ok(self.defined([]program.Symbol_Id{symbol}, []program.Node_Id{}));
+	}
+
+	// A procedure that is written where its value is.
+	written_procedure :: proc(self: inout, node: program.Node, literal: syntax.Procedure) -> Checked(program.Node_Id) {
+		if (literal.body == syntax.Stmt_Id(0)) { return .err(self.refuse(node.span, "L0630", "only a foreign declaration ends with `---`; a procedure value needs a body")); }
+		if (has_generic_parameter(self.tree(), literal.signature)) {
+			return .err(self.refuse(node.span, "L0431", "a procedure literal is a value, and a generic procedure is not one; declare it with `::` and call it"));
+		}
+		if (literal.conditions.count > 0) {
+			condition := self.tree().expr_span(self.tree().expr_list(literal.conditions)[0]);
+			return .err(self.refuse(condition, "L0433", "a procedure literal has no generic parameters, so it cannot have a `where` clause; bound the enclosing declaration"));
+		}
+		if (literal.captures.count > 0) { return .err(self.lacks(node.span, "a procedure with captures")); }
+		if (self.trials > 0) { return .err(self.lacks(node.span, "a procedure in what is only tried")); }
+		if (case .signature(signature) = self.tree().expr(literal.signature)) { self.check_parameter_attributes(signature.parameters, .Global); }
+		name := self.program.names.intern("proc$literal");
+		place: program.Place = .within(self.here.within) if self.here.within != program.Symbol_Id(0) else .body if self.is_in_procedure() else .file;
+		symbol := self.program.add_symbol({name = name, span = node.span, package = self.here.package, place = place, step = self.here.step});
+		self.sites[symbol] = {tree = self.here.tree, literal = node.syntax};
+		self.settle_enclosed(symbol, node.span) or_return;
+		self.check_enclosed(symbol);
+		held := self.program.lending(self.program.type_of(symbol));
+		if (held == program.Type_Id(0)) { return .err({}); }
+		return self.add(node, held, .procedure(symbol));
+	}
+
+	// Whether the body here is one of a procedure, or of what is declared in one.
+	@(private)
+	is_in_procedure :: proc(self: ^) -> bool {
+		owner := self.program.symbol(self.here.body.owner);
+		return owner.place == .body || owner.meaning.as(.procedure) != .none || self.procedure_literal(self.here.body.owner) != .none;
+	}
+
+	// Settles what the body here declares as `id`, which may name what is in reach there.
+	@(private)
+	settle_enclosed :: proc(self: inout, id: program.Symbol_Id, span: source.Span) -> Status(Refused) {
+		self.enclosed[id] = self.here.locals.clone();
+		settled := self.known(id, span);
+		gap := self.program.gap_of(id);
+		if (gap != program.Name_Id(0)) { return .err(self.depends(gap)); }
+		meaning := settled or_return;
+		// Its error is one in this body too, but its own.
+		if (meaning == .refused) { self.here.body.failed = true; }
+		return;
+	}
+
+	// Checks the body of the procedure `id`, which is written in the one here.
+	@(private)
+	check_enclosed :: proc(self: inout, id: program.Symbol_Id) {
+		self.check_body(id);
+		if (self.bodies.find(id) == .none) { return; }
+		switch (self.bodies[id]) {
+		case .failed, .skipped: self.here.body.failed = true;
+		case .unported(why):    _ = self.depends(why);
+		case .checking, .clean:
+		}
+	}
+
+	// ----------------------------------------------------------- names --
+
+	// Declares the name at `span` in the body, at the `place` of its variables where none is given, or
+	// answers zero where it declares none. The caller says what it is, which may be later.
+	declare_local :: proc(self: inout, span: source.Span, meaning: program.Meaning, place := program.Place.body) -> program.Symbol_Id {
+		return self.add_local(span, meaning, place) if self.may_declare(span) else program.Symbol_Id(0);
+	}
+
+	// The same where `may_declare` was asked already.
+	@(private)
+	add_local :: proc(self: inout, span: source.Span, meaning: program.Meaning, place := program.Place.body) -> program.Symbol_Id {
+		name := self.name(span);
+		where := place;
+		if (place.as(.body) != .none && self.here.within != program.Symbol_Id(0)) { where = .within(self.here.within); }
+		symbol := self.program.add_symbol({name = name, span = span, package = self.here.package, place = where, meaning = meaning, step = self.here.step});
+		self.here.locals.append({name = name, symbol = symbol});
+		return symbol;
+	}
+
+	// The same of what a loop or a `case` binds.
+	bind_local :: proc(self: inout, span: source.Span, meaning: program.Meaning) -> program.Symbol_Id {
+		symbol := self.declare_local(span, meaning);
+		if (symbol != program.Symbol_Id(0)) { self.program.symbols[int(symbol)].bound = true; }
+		return symbol;
+	}
+
+	// Whether the name at `span` declares something in the scope there is, or an error that says why
+	// not. One that hides another is an error too, and is declared all the same.
+	@(private)
+	may_declare :: proc(self: inout, span: source.Span) -> bool {
+		text := self.text(span).copy();
+		if (text == "_") { return false; }
+		at := self.local_called(span) or_else return !self.refuse_literal(span, span);
+		found := self.here.locals[at].symbol;
+		if (at >= self.here.outer) {
+			_ = self.refuse(span, "L0304", source.say("`", text, "` is already declared in this scope"));
+			if (found == program.Symbol_Id(0)) { return false; }
+			self.note_declared(found, text);
+			if (self.is_written_to(found)) { self.reports.note({}, source.say("a new value is given by `", text, " = value;`")); }
+			return false;
+		}
+		_ = self.refuse(span, "L0305", source.say("`", text, "` shadows an outer declaration"));
+		self.note_declared(found, text);
+		return true;
+	}
+
+	@(private)
+	note_declared :: proc(self: inout, id: program.Symbol_Id, text: string_view) {
+		self.reports.note(self.program.symbol(id).span, source.say("`", text, "` is declared here"));
+	}
+
+	// Whether the local `id` is a variable, and none that a loop or a `case` binds.
+	@(private)
+	is_written_to :: proc(self: ^, id: program.Symbol_Id) -> bool {
+		switch (self.program.symbol(id).meaning) {
+		case .variable:            return true;
+		case .unsettled, .refused: return self.site(id) == .none;
+		case:                      return false;
+		}
+	}
+
+	// Which of `here.locals` the name at `span` is of: the innermost that is called so.
+	local_called :: proc(self: inout, span: source.Span) -> Option(int) {
+		name := self.name(span);
+		for (at := self.here.locals.len() - 1; at >= 0; at -= 1) { if (self.here.locals[at].name == name) { return .some(at); } }
+		return .none;
+	}
+
+	// ------------------------------------------------- required results --
+
+	// Notes that a local, which is declared as `id` unless that is zero, holds `value` where that has
+	// to be used.
+	note_owed :: proc(self: inout, id: program.Symbol_Id, value: program.Node_Id) {
+		if (case .some(by) = self.owed_for(value)) {
+			self.here.owed.append({value = value, by = by, local = id});
+			self.here.owns = true;
+		}
+	}
+
+	// The procedure that says that its result, which `value` is, has to be used, or zero where the type
+	// of it does, or none. No call returned a variant built in place.
+	owed_for :: proc(self: ^, value: program.Node_Id) -> Option(program.Symbol_Id) {
+		node := self.here.body.node(value);
+		foreach (known in self.here.demanding) { if (known.call == value) { return .some(known.group); } }
+		switch (node.form) {
+		case .call(called): if (self.requires_use(called.procedure)) { return .some(called.procedure); }
+		case .slot, .builtin, .invoke:
+		case .conversion: if (!self.is_written_call(node)) { return .none; }
+		case .of_each(_, arms):
+			foreach (arm in syntax.part(self.here.body.steps[:], arms)) {
+				made := self.here.body.statements[int(arm.body)].as(.evaluate) or_else continue;
+				if (case .some(by) = self.owed_for(made)) { return .some(by); }
+			}
+			return .none;
+		case: return .none;
+		}
+		return self.owed_for_type(node.type);
+	}
+
+	owed_for_type :: proc(self: ^, type_id: program.Type_Id) -> Option(program.Symbol_Id) {
+		return .some(program.Symbol_Id(0)) if self.program.must_be_used(type_id) else .none;
+	}
+
+	is_written_call :: proc(self: ^, node: program.Node) -> bool { return self.tree().expr(node.syntax).as(.call) != .none; }
+
+	// Refuses the statement that is the call `value`, whose result has to be used: that of a variant
+	// built in place too, which no call returned.
+	refuse_unused :: proc(self: inout, value: program.Node_Id) {
+		node := self.here.body.node(value);
+		if (node.type == program.VOID) { return; }
+		built := node.form.as(.construct) != .none && self.is_written_call(node);
+		by := (self.owed_for_type(node.type) if built else self.owed_for(value)) or_else return;
+		_ = self.refuse(node.span, "L0612", source.say("the result of `", self.program.name_of(by), "` must be used or discarded with `_ = ...`") if by != program.Symbol_Id(0)
+			else source.say("this call produces `", self.program.type_name(node.type), "`, which must be used or discarded with `_ = ...`"));
+	}
+
+	// Refuses what a scope declared from the `first` of `here.owed` on, and nothing in it named.
+	report_unread :: proc(self: inout, first: int) {
+		foreach (at in first ..< self.here.owed.len()) {
+			owed := self.here.owed[at];
+			// That of a scope in this one is told already.
+			known := false;
+			foreach (local in self.here.locals[self.here.outer:]) {
+				if (owed.local == program.Symbol_Id(0) || local.symbol != owed.local) { continue; }
+				known = !local.named;
+				self.here.owed[at].named = local.named;
+			}
+			if (!known) { continue; }
+			held := source.say("the result of `", self.program.name_of(owed.by), "`, which") if owed.by != program.Symbol_Id(0)
+				else source.say("a `", self.program.type_name(self.program.type_of(owed.local)), "` that");
+			_ = self.refuse(self.program.symbol(owed.local).span, "L0698", source.say(
+				"`", self.program.name_of(owed.local), "` holds ", held, " is never used: inspect it, or discard it with `_ = ...`",
+			));
+		}
+	}
+}
+
+// The node that was made, or zero and that one was `refused`.
+@(private)
+or_no_node :: proc(made: Checked(program.Node_Id), refused: inout bool) -> program.Node_Id {
+	switch (made) {
+	case .ok(node): return node;
+	case .err:
+		refused = true;
+		return program.Node_Id(0);
+	}
+}
+
+// What storage of this duration is called in a report.
+@(private)
+storage_text :: proc(storage: syntax.Storage) -> string {
+	switch (storage) {
+	case .Automatic:    return "file-scope storage";
+	case .Static:       return "`static` storage";
+	case .Thread_Local: return "`thread_local` storage";
+	}
+}
+
+// What the first value of a local that lasts in `storage` is called, or nothing for one that does not.
+@(private)
+starts_as :: proc(storage: syntax.Storage) -> string {
+	switch (storage) {
+	case .Automatic:    return "";
+	case .Static:       return "a `static` initializer";
+	case .Thread_Local: return "a `thread_local` initializer";
+	}
+}

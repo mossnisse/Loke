@@ -1,0 +1,11 @@
+package main;
+
+// What a variant written with its union carries is asked about though the type of it has an error.
+Partly :: struct { x: int, y: Missing }
+Held :: union { a: Partly, b: int }
+
+main :: proc() {
+	x := Held.a(.Low);
+	y := Held.a(.Low(3));
+	z: Held = .a(.Low);
+}

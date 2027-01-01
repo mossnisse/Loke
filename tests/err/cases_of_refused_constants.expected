@@ -1,0 +1,6 @@
+L0310
+@8:16
+an enum requires a variant; use `Shade.from_int(value)` to validate a backing integer
+L0366
+@15:2
+this switch over `Shade` does not cover Dark

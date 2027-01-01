@@ -1,0 +1,53 @@
+@(public)
+package check;
+
+import "../program";
+import "../source";
+import "../syntax";
+
+// The type that is written for a constant whose value is a definition, which has its own (design.md
+// "Constant declarations").
+
+impl Checker {
+	// Asks whether that of the declaration `id` at file scope, if there is one, is the one that it has.
+	check_written_type :: proc(self: inout, id: program.Symbol_Id) {
+		site := self.site(id) or_else return;
+		declaration := self.trees[int(site.tree)].stmt(site.statement).as(.declaration) or_else return;
+		if (declaration.type == syntax.Expr_Id(0) || site.literal != syntax.Expr_Id(0) || !self.defines(id)) { return; }
+		self.move_to(id);
+		unit := self.begin_unit();
+		_ = self.judge_written_type(id, declaration);
+		lacked := self.end_unit_of(unit, id);
+		if (lacked != program.Name_Id(0)) { self.leave_package(lacked); }
+		self.move_back();
+	}
+
+	// The same of the `declaration` of `id`, where it is. A definition of a type is a `type`, and a procedure
+	// converts as a named one does. A group or what is generic has no type to write.
+	judge_written_type :: proc(self: inout, id: program.Symbol_Id, declaration: syntax.Declaration) -> Status(Refused) {
+		if (declaration.type == syntax.Expr_Id(0)) { return; }
+		written := self.named_type(declaration.type) or_return;
+		span, name := self.tree().expr_span(declaration.type), self.program.name_of(id).copy();
+		wanted := self.program.type_name(written);
+		switch (self.program.symbol(id).meaning) {
+		case .procedure(known):
+			if (self.program.is_broken(known.type)) { return; }
+			held := self.program.underlying(written);
+			if (self.program.is_broken(known.type)) { return; }
+			if (self.program.type(held).as(.procedure) != .none && self.program.takes(held, known.type)) { return; }
+			return .err(self.refuse(span, "L0310", source.say("`", name, "` has its signature's type `", self.program.type_name(known.type), "`, not `", wanted, "`")));
+		case .type:
+		case .template:
+			if (self.procedure_literal(id) != .none) { return .err(self.refuse_no_type(span, name)); }
+		case .group: return .err(self.refuse_no_type(span, name));
+		case:        return;
+		}
+		if (written == program.TYPE) { return; }
+		return .err(self.refuse(span, "L0310", source.say("`", name, "` is a type, so its declaration cannot give it the type `", wanted, "`")));
+	}
+
+	@(private)
+	refuse_no_type :: proc(self: inout, span: source.Span, name: string) -> Refused {
+		return self.refuse(span, "L0310", source.say("`", name, "` has no type to write: declare it with `::`"));
+	}
+}

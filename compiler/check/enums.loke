@@ -1,0 +1,136 @@
+@(public)
+package check;
+
+import "../number";
+import "../program";
+import "../source";
+import "../syntax";
+
+impl Checker {
+	// design.md "Enumerations".
+	settle_enum :: proc(self: inout, id: program.Symbol_Id, span: source.Span, backing: syntax.Expr_Id, written: syntax.Range) -> Status(Refused) {
+		made := self.declared_type(.Enum, id);
+		self.here.body = program.new_body(id, self.tree().stmt_span(self.sites[id].statement));
+		self.note_traits(made) or_return;
+		holds := program.INT;
+		if (backing != syntax.Expr_Id(0)) {
+			traits := self.traits_of(made);
+			traits.backed = true;
+			self.program.note_traits(made, traits);
+			if (case .ok(named) = self.type_of_declaration(backing)) { holds = named; }
+			if (self.lacking != program.Name_Id(0)) { return .err({}); }
+			if (!self.program.is_class(self.program.underlying(holds), .Integer)) {
+				_ = self.refuse(self.tree().expr_span(backing), "L0380", "an enum's backing type must be an integer type");
+				holds = program.INT;
+			}
+		}
+		range := self.program.type(self.program.underlying(holds)).as(.basic) or_else return .err({});
+		members: [dynamic]program.Symbol_Id = {};
+		names: map[program.Name_Id]bool = {};
+		holders: map[number.Integer]program.Symbol_Id = {};
+		next := number.Integer{};
+		foreach (at in 0 ..< int(written.count)) {
+			member := syntax.part(self.tree().variants[:], written)[at];
+			// A syntax error, whose place is no member.
+			if (!member.name.is_some()) { continue; }
+			if (member.value != syntax.Expr_Id(0)) {
+				if (case .ok(value) = self.enum_value(member.value, holds, range.bits, range.signed)) { next = value; }
+				if (self.lacking != program.Name_Id(0)) { return .err({}); }
+			} else if (!next.fits(int(range.bits), range.signed)) {
+				_ = self.refuse(member.name, "L0352", source.say("enum member representation does not fit `", self.program.type_name(holds), "`"));
+			}
+			// `_` keeps its value from the others.
+			named := self.text(member.name) != "_";
+			name := self.name(member.name) if named else program.Name_Id(0);
+			if (named) {
+				if (name in names) {
+					_ = self.refuse(member.name, "L0304", source.say("`", self.text(member.name), "` is already a member of this enum"));
+					continue;
+				}
+				names[name] = true;
+				if (self.is_reserved(member.name)) { return .err(self.lacks(member.name, "a member that spells a literal")); }
+			}
+			value := self.program.add_value(.integer(next.clone()));
+			symbol := program.Symbol_Id(0);
+			if (named) {
+				symbol = self.program.add_symbol({name = name, span = member.name, package = self.here.package, meaning = .constant({made, value})});
+			}
+			if (case .some(other) = holders.find(next)) {
+				_ = self.refuse(member.name, "L0380", "enum variants must have distinct integer representations");
+				if (other^ != program.Symbol_Id(0)) {
+					self.reports.note(self.program.symbol(other^).span, source.say("`", self.program.name_of(other^), "` is ", next.to_text(), " too"));
+				}
+			} else { holders[next.clone()] = symbol; }
+			if (named) { members.append(symbol); }
+			next = next + number.Integer.from_i64(1);
+		}
+		self.program.settle_members(made, members[:], holds);
+		// What its members are written to be is no part of its body.
+		self.here.body = program.new_body(id, self.here.body.span);
+		self.keep_definition(id, span, made);
+		return;
+	}
+
+	// What a member of an enum is written to be.
+	enum_value :: proc(self: inout, id: syntax.Expr_Id, holds: program.Type_Id, bits: u32, signed: bool) -> Checked(number.Integer) {
+		span := self.tree().expr_span(id);
+		node := self.expression(id, holds) or_return;
+		value := self.here.body.node(node).value;
+		if (value == program.Value_Id(0)) { value = self.computed(node, "an enum member's value") or_return; }
+		if (case .integer(written) = self.program.values[int(value)]) {
+			if (written.fits(int(bits), signed)) { return written.clone(); }
+			return .err(self.refuse(span, "L0352", source.say(written.to_text(), " is not representable by `", self.program.type_name(holds), "`")));
+		}
+		if (self.is_refused(value)) { return .err({}); }
+		return .err(self.refuse(span, "L0380", "an enum member's value must be a constant integer"));
+	}
+
+	settle_distinct :: proc(self: inout, id: program.Symbol_Id, span: source.Span, of: syntax.Expr_Id) -> Status(Refused) {
+		made := self.declared_type(.Distinct, id);
+		self.here.body = program.new_body(id, self.tree().stmt_span(self.sites[id].statement));
+		self.forming += 1;
+		held := self.wrapped(span, of);
+		if (case .ok(element) = held) {
+			self.wrap_element(made, element);
+		} else {
+			self.program.has_broken = true;
+			self.finish(made);
+		}
+		self.finish_forming();
+		_ = held or_return;
+		self.keep_definition(id, span, made);
+		return;
+	}
+
+	@(private)
+	wrap_element :: proc(self: inout, owner, element: program.Type_Id) {
+		waits := !(self.can_hold(element) or_else return);
+		_ = self.note_traits(owner) or_else return;
+		cycle := [dynamic]program.Type_Id{owner};
+		for (at := element; at != program.Type_Id(0); at = (self.program.type(at).as(.distinct) or_else {}).element) {
+			if (at == owner) {
+				self.close_wrapped(cycle[:]);
+				return;
+			}
+			cycle.append(at);
+		}
+		self.program.list_members(owner, {}, element);
+		self.complete(owner, waits);
+	}
+
+	// What its requirements are is not ported.
+	settle_interface :: proc(self: inout, id: program.Symbol_Id) {
+		made := self.program.shaped(.interface(id));
+		self.program.settle(id, .type(made));
+		self.leave_unchecked("the requirements of an interface");
+	}
+
+	// Keeps the body of a type that is the value of a declaration, which says what that is called.
+	keep_definition :: proc(self: inout, id: program.Symbol_Id, span: source.Span, made: program.Type_Id) {
+		// The body that declares a local one shows it.
+		if (self.lacking != program.Name_Id(0) || self.program.symbol(id).place != .file) { return; }
+		self.mention(span, made, id);
+		self.program.add_body(exchange(inout self.here.body, {}));
+		self.bodies[id] = .clean(self.program.bodies.len() - 1);
+	}
+}

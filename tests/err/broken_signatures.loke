@@ -1,0 +1,10 @@
+package main;
+
+// A type with a syntax error says nothing of the names in it; each part of a procedure type is a type of its
+// own. A body is not checked where its signature has an error.
+in_type :: proc() { x: [dynamic unknown]absent; }
+in_result :: proc() -> [dynamic unknown]absent { return 1; }
+in_part :: proc(x: proc(a: absent), b: proc(a: absent, b: missing) -> lacking) { }
+twice :: proc(s: (a: int, a: int)) -> (b: int, b: string) { return s; }
+
+main :: proc() { }

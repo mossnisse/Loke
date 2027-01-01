@@ -205,6 +205,12 @@ impl Integer {
 		return low;
 	}
 
+	/// The low `bits` bits, of which there are at most 128.
+	pattern :: proc(self, bits: int) -> u128 {
+		low := self.wrap(bits, false);
+		return u128(low.limb(1)) << 64 | u128(low.limb(0));
+	}
+
 	to_i64 :: proc(self) -> Option(i64) {
 		if (!self.fits(64, true)) { return .none; }
 		magnitude := self.limb(0);

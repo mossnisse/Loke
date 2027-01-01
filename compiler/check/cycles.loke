@@ -1,0 +1,149 @@
+@(public)
+package check;
+
+import "../program";
+import "../source";
+import "core:slice";
+import "core:strings";
+
+// Types that hold themselves, and so have no size.
+
+impl Checker {
+	// Reports those of `waiting` that hold themselves, and gives them their members all the same, as if they
+	// held nothing. What holds one of them is as it is.
+	close_cycles :: proc(self: inout, waiting: [dynamic]program.Type_Id) {
+		ordered := waiting.clone();
+		slice.sort_by(ordered[mut :], proc(a, b: program.Type_Id) -> bool capture(self) { return self.is_declared_before(a, b); });
+		walk := Walk{};
+		foreach (id in ordered) { self.walk_parts(id, inout walk); }
+		foreach (id in walk.endless) {
+			self.program.complete_endless(id);
+			self.has_endless = true;
+		}
+		self.program.settle_zeros(walk.endless[:]);
+		foreach (cycle in walk.cycles) { self.found_endless(cycle[:]); }
+	}
+
+	// The same of `distinct` types of which each wraps the next. The last wraps none.
+	close_wrapped :: proc(self: inout, cycle: []program.Type_Id) {
+		first := 0;
+		foreach (id, at in cycle.indexed()) { if (self.is_declared_before(id, cycle[first])) { first = at; } }
+		turned: [dynamic]program.Type_Id = {};
+		foreach (at in 0 ..< cycle.len()) { turned.append(cycle[(first + at) % cycle.len()]); }
+		self.found_endless(turned[:]);
+		self.has_endless = true;
+		foreach (id in cycle) { self.program.complete_endless(id); }
+		self.program.settle_zeros(cycle);
+	}
+
+	// Says what is wrong with the types that hold themselves and were found before `lokec` measures those of
+	// the package, which it does now.
+	report_endless :: proc(self: inout) {
+		self.has_sizes = true;
+		found := exchange(inout self.endless, {});
+		foreach (cycle in found) { if (!slice.contains(self.held[:], cycle[0])) { self.refuse_endless(cycle[:]); } }
+	}
+
+	@(private)
+	found_endless :: proc(self: inout, cycle: []program.Type_Id) {
+		if (self.has_sizes) { self.refuse_endless(cycle); return; }
+		kept: [dynamic]program.Type_Id = {};
+		kept.append(..cycle);
+		self.endless.append(move(kept));
+	}
+
+	// Notes that `lokec` finds what is wrong with a type that the new instance `id` holds while it makes that,
+	// which it does before it measures the types of the package, and says so there.
+	check_held :: proc(self: inout, id: program.Type_Id) {
+		if (!self.has_endless || self.has_sizes) { return; }
+		count := self.held.len();
+		self.hold_endless(id);
+		if (self.held.len() == count) { return; }
+		_ = self.lacks({}, INSTANCE_ERROR);
+		self.leave_unchecked(INSTANCE_ERROR);
+	}
+
+	// Notes which types that hold themselves the type `id` is or holds.
+	@(private)
+	hold_endless :: proc(self: inout, id: program.Type_Id) {
+		of := self.element_of(id);
+		if (self.program.is_endless(of)) {
+			if (slice.contains(self.held[:], of)) { return; }
+			self.held.append(of);
+		}
+		foreach (part in self.program.parts(of)) { self.hold_endless(part); }
+	}
+
+	// Follows what a value of the type `id` holds.
+	@(private)
+	walk_parts :: proc(self: inout, id: program.Type_Id, walk: inout Walk) {
+		if (walk.seen.find(id) != .none) { return; }
+		foreach (met, at in walk.path.clone().indexed()) {
+			if (met != id) { continue; }
+			cycle: [dynamic]program.Type_Id = {};
+			cycle.append(..walk.path[at:]);
+			foreach (held in cycle) { if (!slice.contains(walk.endless[:], held)) { walk.endless.append(held); } }
+			walk.cycles.append(move(cycle));
+			return;
+		}
+		parts: [dynamic]program.Type_Id = {};
+		if (case .array(element, _) = self.program.type(id)) { parts.append(element); } else {
+			known := self.program.nominal(id) or_else return;
+			if (known.settled || known.unported != program.Name_Id(0)) { return; }
+			parts = self.program.parts(id);
+		}
+		walk.path.append(id);
+		foreach (part in parts) { self.walk_parts(part, inout walk); }
+		_ = walk.path.pop();
+		walk.seen[id] = true;
+	}
+
+	// Reports the types of `cycle`, each of which holds the next, where the first is that the program declares:
+	// `Option` is no place to break one.
+	@(private)
+	refuse_endless :: proc(self: inout, cycle: []program.Type_Id) {
+		head := 0;
+		foreach (id, at in cycle.indexed()) { if (self.is_own(id)) { head = at; break; } }
+		first := self.program.type_name(cycle[head]);
+		foreach (id in cycle) {
+			known := self.program.nominal(id) or_else continue;
+			// A copy of one that owns something is a `Result`, whose making may be where `lokec` finds this.
+			if (known.template != program.Symbol_Id(0) || known.managed) { self.leave_unchecked(INSTANCE_ERROR); return; }
+		}
+		names: strings.String_Builder = {};
+		names.append(first);
+		foreach (offset in 1 ..= cycle.len()) { names.append(source.say(" -> ", self.program.type_name(cycle[(head + offset) % cycle.len()]))); }
+		site := self.site(self.declared_as(cycle[head])) or_else return;
+		_ = self.refuse(self.trees[int(site.tree)].stmt_span(site.statement), "L0364", source.say("`", first, "` contains itself by value: ", names.finish()));
+		self.reports.note({}, source.say("an owned value of its own type is held through a box, as in `Option(Box(", first, "))`"));
+	}
+
+	// What declares the type `id`, or what it is an instance of.
+	@(private)
+	declared_as :: proc(self: ^, id: program.Type_Id) -> program.Symbol_Id {
+		known := self.program.nominal(id) or_else return program.Symbol_Id(0);
+		return known.symbol if known.template == program.Symbol_Id(0) else known.template;
+	}
+
+	// Whether the type `id` is declared, and not in a package that comes with the compiler.
+	@(private)
+	is_own :: proc(self: ^, id: program.Type_Id) -> bool {
+		declared := self.declared_as(id);
+		return declared != program.Symbol_Id(0) && !self.program.is_bundled(self.program.symbol(declared).package);
+	}
+
+	// Whether `lokec` measures the type `a` before `b`, which it does of each as it stands in the source, and of
+	// an instance as it is made.
+	@(private)
+	is_declared_before :: proc(self: ^, a, b: program.Type_Id) -> bool {
+		first, second := self.program.nominal(a) or_else return false, self.program.nominal(b) or_else return true;
+		if (first.template != program.Symbol_Id(0) || second.template != program.Symbol_Id(0) || first.symbol == program.Symbol_Id(0) || second.symbol == program.Symbol_Id(0)) { return u32(a) < u32(b); }
+		x, y := self.program.symbol(first.symbol).span, self.program.symbol(second.symbol).span;
+		return x.lo < y.lo if x.file == y.file else u32(x.file) < u32(y.file);
+	}
+}
+
+/// How far the parts of types were followed: the types that led here, those done with, those that hold
+/// themselves, and how they do.
+@(private)
+Walk :: struct { path: [dynamic]program.Type_Id, seen: map[program.Type_Id]bool, endless: [dynamic]program.Type_Id, cycles: [dynamic][dynamic]program.Type_Id }

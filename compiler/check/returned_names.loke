@@ -1,0 +1,152 @@
+@(public)
+package check;
+
+import "../program";
+import "../syntax";
+
+// How often the value of a `return` names a local, which is moved into it where that is once (design.md
+// "Returned constructions").
+
+/// Whose name a bare key in a literal is: that of a field alone, or of a value too. Nothing may say
+/// what the literal is of, as in an argument that has no type yet.
+@(private)
+Key_Use :: enum { Field, Either, Value }
+
+impl Checker {
+	// Whether what a `return` returns names `symbol` once, and no key may do so too.
+	is_returned_once :: proc(self: inout, symbol: program.Symbol_Id) -> bool { return self.returned_use(symbol) == .Field; }
+
+	// What the most is that a bare key with the name of `symbol` is in what a `return` returns. A second
+	// value of that name is one too.
+	returned_use :: proc(self: inout, symbol: program.Symbol_Id) -> Key_Use {
+		if (self.here.returned == syntax.Expr_Id(0) || symbol == program.Symbol_Id(0)) { return .Value; }
+		name := self.program.name_of(symbol).copy();
+		keys := 0;
+		if (self.names_in(self.here.returned, name, inout keys) != 1) { return .Value; }
+		if (keys == 0) { return .Field; }
+		for (;;) {
+			trial := self.begin();
+			use := self.key_use(self.here.returned, name, self.here.returned_as);
+			if (!self.end(&trial)) { return use; }
+		}
+	}
+
+	// How often the syntax `id` has `name` for a value, beside the `keys` that are no more than that.
+	@(private)
+	names_in :: proc(self: ^, id: syntax.Expr_Id, name: string_view, keys: inout int) -> int {
+		if (id == syntax.Expr_Id(0)) { return 0; }
+		if (self.is_named(id, name)) { return 1; }
+		count := 0;
+		if (case .composite(_, elements) = self.tree().expr(id)) {
+			foreach (element in syntax.part(self.tree().elements[:], elements)) {
+				if (self.is_named(element.key, name)) { keys += 1; } else { count += self.names_in(element.key, name, inout keys); }
+				count += self.names_in(element.value, name, inout keys);
+			}
+			return count;
+		}
+		foreach (child in values_in(self.tree(), id)) { count += self.names_in(child, name, inout keys); }
+		return count;
+	}
+
+	@(private)
+	is_named :: proc(self: ^, id: syntax.Expr_Id, name: string_view) -> bool { return self.tree().expr(id).as(.name) != .none && self.text(self.tree().expr_span(id)) == name; }
+
+	// The most that a bare key `name` is in the syntax `id`, which is for a place of type `expected`.
+	@(private)
+	key_use :: proc(self: inout, id: syntax.Expr_Id, name: string_view, expected: program.Type_Id) -> Key_Use {
+		switch (self.tree().expr(id)) {
+		case .composite(written, elements): return self.key_use_in(written, elements, name, expected);
+		case .conditional(then, condition, otherwise):
+			use := larger(self.key_use(then, name, expected), self.key_use(otherwise, name, expected));
+			return larger(use, self.key_use(condition, name, program.Type_Id(0)));
+		case .call(callee, arguments):
+			if (arguments.count == 1 && self.is_contextual(callee)) {
+				member := (self.tree().expr(callee).as(.selector) or_else {operand = callee, member = {}}).member;
+				if (case .some(index) = self.variant_at(expected, member)) {
+					return self.key_use(syntax.part(self.tree().arguments[:], arguments)[0].value, name, self.payload_of(expected, u32(index)));
+				}
+			}
+		case:
+		}
+		use := Key_Use.Field;
+		foreach (child in values_in(self.tree(), id)) { use = larger(use, self.key_use(child, name, program.Type_Id(0))); }
+		return use;
+	}
+
+	// The same of a literal of the type that is `written`, or else `expected`.
+	@(private)
+	key_use_in :: proc(self: inout, written: syntax.Expr_Id, elements: syntax.Range, name: string_view, expected: program.Type_Id) -> Key_Use {
+		of := expected;
+		if (written != syntax.Expr_Id(0)) { of = self.named_type(written) or_else program.Type_Id(0); }
+		use, as_key := Key_Use.Field, Key_Use.Value;
+		keys, values := program.Type_Id(0), program.Type_Id(0);
+		switch (self.program.type(self.program.underlying(of))) {
+		case .struct:             as_key = .Field;
+		case .map(key, value):    keys, values = key, value;
+		case .array(element, _):  values = element;
+		case .simd(element, _):   values = element;
+		case .slice(_, element):  values = element;
+		case .dynamic_array(element): values = element;
+		// `[?]T` has no length yet.
+		case: if (self.tree().expr(written).as(.array) == .none) { as_key = .Either; }
+		}
+		foreach (at in 0 ..< int(elements.count)) {
+			element := syntax.part(self.tree().elements[:], elements)[at];
+			use = larger(use, as_key if self.is_named(element.key, name) else self.key_use(element.key, name, keys));
+			held := self.filled_type(of, element.key, at) if as_key == .Field else values;
+			use = larger(use, self.key_use(element.value, name, held));
+		}
+		return use;
+	}
+
+	// The type of the field of the record `of` that the element at `index`, with that `key`, is for, or
+	// zero.
+	@(private)
+	filled_type :: proc(self: inout, of: program.Type_Id, key: syntax.Expr_Id, index: int) -> program.Type_Id {
+		own := self.program.underlying(of);
+		if (key != syntax.Expr_Id(0)) {
+			if (self.tree().expr(key).as(.name) == .none) { return program.Type_Id(0); }
+			named := self.name(self.tree().expr_span(key));
+			return self.program.type_of(self.program.field_named(own, named));
+		}
+		place := 0;
+		foreach (field in self.program.fields(own)) {
+			if (self.program.symbol(field).name == program.Name_Id(0)) { continue; }
+			if (place == index) { return self.program.type_of(field); }
+			place += 1;
+		}
+		return program.Type_Id(0);
+	}
+}
+
+@(private)
+larger :: proc(a, b: Key_Use) -> Key_Use { return a if int(a) > int(b) else b; }
+
+// The expressions that the value `id` is made of, but for a literal in braces.
+@(private)
+values_in :: proc(tree: ^syntax.Tree, id: syntax.Expr_Id) -> [dynamic]syntax.Expr_Id {
+	switch (tree.expr(id)) {
+	case .selector(operand, _):       return {operand};
+	case .slice(_, operand, low, high): return {operand, low, high};
+	case .dereference(operand, _):    return {operand};
+	case .or_return(operand, _, failure): return {operand, failure};
+	case .unary(_, _, operand):       return {operand};
+	case .binary(_, _, left, right):  return {left, right};
+	case .range(_, _, low, high):     return {low, high};
+	case .or_else(value, fallback):   return {value, fallback};
+	case .or_else_exit(value, exit):
+		returned := tree.stmt(exit).as(.return) or_else return {value};
+		return {value, returned.value};
+	case .conditional(then, condition, otherwise): return {then, condition, otherwise};
+	case .move(operand): return {operand};
+	case .index(operand, indices):
+		parts := [dynamic]syntax.Expr_Id{operand};
+		foreach (index in tree.expr_list(indices)) { parts.append(index); }
+		return parts;
+	case .call(callee, arguments):
+		parts := [dynamic]syntax.Expr_Id{callee};
+		foreach (argument in syntax.part(tree.arguments[:], arguments)) { parts.append(argument.value); }
+		return parts;
+	case: return {};
+	}
+}

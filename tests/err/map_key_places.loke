@@ -1,0 +1,43 @@
+// The same of keys that hold their own map, and of what an instance, a procedure, and a body have.
+package main;
+N :: struct { next: Option(Box(N)), m: map[N]int }
+@(packed) P :: struct { a: u8, b: u32 }
+Op :: struct { a: P }
+E :: enum { A, B }
+V :: union { none, e: E, s: string, p: ^f32 }
+ok: map[V]int;
+bad: map[Op]int;
+bad2: map[P]int;
+Al :: map[cstring_view]int;
+use: Al;
+get :: proc() -> map[[2]P]int { unknown(); return {}; }
+g := get();
+after :: proc(x: N) { y := 1; missing(); }
+G :: struct($T: type) { v: [dynamic]T }
+inst: G(map[f64]int);
+inst2: G(map[f64]int);
+T1 :: (map[uint]int, map[Box(E)]E);
+pair: T1;
+C : Al : {};
+cb: Option(proc(m: map[proc(x: int)]int));
+main :: proc() {
+	Local :: struct { k: map[[]u8]int }
+	LD :: distinct map[(x: Local)]int;
+	l := Local{};
+	after({});
+	n: N = {};
+	foreach (k, v in map[Range(int)]int{}) { zork(k); }
+	use[1] = 2;
+	z := get();
+	z2 := z.len();
+	c := Al({});
+	q := [?]map[N]int{{}, {}};
+	fn := proc(a: map[(f32, int)]int) { zork(); };
+	if (bad.len() > 0) { return; }
+
+	e: map[typeid]int = {}; _ = e;
+	f: map[Allocator]int;
+	h := size_of(G(map[^int]int)); _ = h;
+	i := make(map[string_view]int); _ = i;
+	j := make(map[Simd(i32, 4)]int);
+}

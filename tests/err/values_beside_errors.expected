@@ -1,0 +1,35 @@
+L0358
+@9:36
+a value parameter is immutable and cannot be an assignment destination
+copy it into a variable to change the copy, or declare it `inout` to change the caller's
+warning[L0507]
+@9:40
+this assignment clones `b`, which may allocate
+write `b.clone()` if the copy is intended
+L0310
+@11:51
+cannot return `Why` from a procedure that returns `Result(string, Why)`: it is neither the result nor its `.ok` payload `string`
+a returned value builds only `.ok`; write `.err(value)` to fail
+L0207
+@14:20
+a name comes before its type: `name: string`
+L0320
+@19:11
+`int` is not callable
+L0225
+@19:12
+expected a name after `.`
+L0320
+@20:13
+`[]int` is not callable
+L0225
+@20:14
+expected a name after `.`
+L0363
+@21:18
+`Range(u8)` has no field `list`
+it has `low`, `high`, `closed`
+L0306
+@22:5
+unknown type `Box.int`: `Box` is not an imported package
+did you mean `box`?

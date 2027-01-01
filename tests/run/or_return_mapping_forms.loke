@@ -1,0 +1,58 @@
+// Procedures, types, and variants that `or_return` makes the failure of its procedure with, and what is
+// returned by its last name.
+package main;
+
+import "core:fmt";
+
+F :: enum { Bad }
+W :: union { text: string, code: F, none }
+wrap :: proc(f: F, more: int = 2) -> W { return .code(f); }
+text :: proc(s: string) -> W { return .text(s); }
+both :: proc{wrap, text};
+get :: proc() -> Result(int, F) { return .err(.Bad); }
+T :: struct { f: proc(f: F) -> W }
+a :: proc() -> Result(int, W) { return .ok(get() or_return wrap); }
+b :: proc() -> Result(int, W) { return .ok(get() or_return .code); }
+c :: proc(g: proc(f: F) -> W) -> Result(int, W) { x := get() or_return g; return .ok(x); }
+d :: proc(r: Result(int, string)) -> Result(int, W) { return .ok(r or_return .text); }
+e :: proc(r: Result(int, string)) -> Result(int, W) { return .ok(r or_return both); }
+f :: proc(r: Result(int, string)) -> Result(int, W) { return .ok(r or_return proc(s: string) -> W { return .text(s); }); }
+wrap_plain :: proc(f: F) -> W { return .code(f); }
+g :: proc(t: T) -> Result(int, W) { return .ok(get() or_return t.f); }
+i :: proc(r: Result(int, string)) -> Result(int, W) { return .ok(r or_return W.text); }
+j :: proc(r: move Result(int, [dynamic]int)) -> Result(int, int) { return .ok(move(r) or_return proc(l: [dynamic]int) -> int { return l.len(); }); }
+
+D :: distinct int;
+as_h :: proc() -> Result(int, int) { return .ok(get() or_return int); }
+as_i :: proc() -> Result(int, D) { return .ok(get() or_return D); }
+as_j :: proc() -> Result(int, f64) { return .ok(get() or_return f64); }
+
+L :: [dynamic]int;
+P :: struct { list: L, name: string }
+Q :: struct { p: P, n: int }
+U :: union { none, p: P }
+take :: proc(p: move P) -> P { return p; }
+last_a :: proc(list: move L, name: move string) -> P { return {list = list, name = name}; }
+last_b :: proc(list: move L) -> P { return P{list = list}; }
+last_c :: proc(list: move L, n: int) -> Q { return {p = {list = list}, n = n}; }
+last_d :: proc(list: move L) -> U { return .p({list = list}); }
+last_e :: proc(list: move L) -> Option(P) { return .some({list = list}); }
+last_f :: proc(list: move L) -> Option(P) { return .some(P{list = list}); }
+last_g :: proc(list: move L) -> map[string]L { return {"a" = list}; }
+last_h :: proc(name: move string, other: move string) -> map[string]string { return {name = other}; }
+last_i :: proc(name: move string) -> map[string]string { return {name = name}; }
+last_j :: proc(list: move L) -> P { return take({list = move(list)}); }
+last_k :: proc(name: move string) -> [2]P { return {P{name = name}, {}}; }
+last_l :: proc(r: Option(int), name: move string) -> Result(int, P) { return .ok(r or_return {name = name}); }
+
+main :: proc() {
+	fmt.println(a(), b(), c(wrap_plain), d(.err("text")), e(.ok(4)));
+	fmt.println(f(.err("of a literal")), g({f = wrap_plain}), i(.err("i")), j(.err({1, 2, 3})));
+	fmt.println(as_h(), as_i(), as_j());
+	one := last_a({1, 2}, "one");
+	two := last_c({3}, 4);
+	fmt.println(one.list[:], one.name, last_b({5}).list[:], two.p.list[:], two.n);
+	fmt.println(last_d({6}).as(.none) == .none, last_e({7}).as(.none) == .none, last_f({}).as(.none) == .none, last_g({8})["a"][:]);
+	fmt.println(last_h("h", "other"), last_i("i"), last_j({9}).list[:], last_k("k")[0].name);
+	fmt.println(last_l(.some(1), "l").as(.ok), last_l(.none, "l").as(.ok));
+}

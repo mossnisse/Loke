@@ -1,0 +1,42 @@
+L0315
+@9:11
+unknown name `nope`
+L0432
+@10:9
+a generic `type` parameter needs a type argument
+L0432
+@11:9
+a generic `type` parameter needs a type argument
+L0432
+@12:11
+a generic `type` parameter needs a type argument
+L0306
+@13:13
+unknown type `nope`
+L0306
+@14:11
+unknown type `nope`
+L0315
+@15:10
+unknown name `nope`
+L0432
+@16:10
+a generic `type` parameter needs a type argument
+L0315
+@17:9
+unknown name `Nope`
+L0320
+@18:9
+`int` is not callable
+L0315
+@19:11
+unknown name `nope`
+L0432
+@20:9
+a generic `type` parameter needs a type argument
+L0432
+@21:11
+a generic `type` parameter needs a type argument
+L0315
+@24:28
+unknown name `p`

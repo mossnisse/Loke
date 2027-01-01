@@ -1282,6 +1282,9 @@ check_package_selector :: proc(k: ^Checker, v: ^Expr_Selector, ident: ^Expr_Iden
 	}
 	symbol_id, found := target.scope.names[v.name.id]
 	if !found {
+		if v.name.text == "" {
+			return // the parser said that the name is missing
+		}
 		errorf(k.c, v.span, "L0335", "package `%s` has no declaration `%s`", ident.name, v.name.text)
 		note_near_export(k, target, v.name.text, v.name.span)
 		return

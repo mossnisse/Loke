@@ -1,0 +1,9 @@
+L0612
+@8:2
+this call produces `Ticket`, which must be used or discarded with `_ = ...`
+L0698
+@10:2
+`unread` holds a `Ticket` that is never used: inspect it, or discard it with `_ = ...`
+L0698
+@11:2
+`lasting` holds a `Ticket` that is never used: inspect it, or discard it with `_ = ...`

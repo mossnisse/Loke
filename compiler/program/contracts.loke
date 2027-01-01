@@ -1,0 +1,59 @@
+@(public)
+package program;
+
+import "../source";
+import "../syntax";
+import "core:slice";
+
+// What the type of a procedure says of its result beside what is written (design.md "Procedure result
+// contracts").
+
+impl Program {
+	/// The procedure type `id` without what the body it was found in says of the result.
+	without_contract :: proc(self: inout, id: Type_Id) -> Type_Id { return self.with_contract(id, Symbol_Id(0)); }
+
+	@(private)
+	with_contract :: proc(self: inout, id: Type_Id, contract: Symbol_Id) -> Type_Id {
+		signature := self.type(id).as(.procedure) or_else return id;
+		if (signature.contract == contract) { return id; }
+		taken: [dynamic]Parameter_Type = {};
+		foreach (parameter in syntax.part(self.parameter_types[:], signature.parameters)) { taken.append(parameter); }
+		signature.contract = contract;
+		return self.procedure_type(taken[:], signature);
+	}
+
+	/// The type of what is one of two procedures with different contracts, which keeps both (design.md
+	/// "Procedure result contracts"): the contract of a group of them all, in the order they are declared.
+	joined_contracts :: proc(self: inout, one, other: Type_Id) -> Option(Type_Id) {
+		if (one == other || self.contract_of(one) == Symbol_Id(0) || self.contract_of(other) == Symbol_Id(0)) { return .none; }
+		if (self.without_contract(one) != self.without_contract(other)) { return .none; }
+		all: [dynamic]Symbol_Id = {};
+		foreach (contract in [2]Symbol_Id{self.contract_of(one), self.contract_of(other)}) {
+			group := self.symbol(contract).meaning.as(.group) or_else {};
+			if (group.count == 0) { all.append(contract); }
+			foreach (member in syntax.part(self.symbol_lists[:], group)) { all.append(member); }
+		}
+		slice.sort(all[mut :]);
+		kept: [dynamic]Symbol_Id = {};
+		names, key := "", "";
+		foreach (member in all) {
+			if (kept.len() > 0 && kept[kept.len() - 1] == member) { continue; }
+			names = source.say(names, " | " if kept.len() > 0 else "", self.name_of(member));
+			key = source.say(key, " ", u32(member));
+			kept.append(member);
+		}
+		if (case .some(known) = self.joined.find(key)) { return .some(self.with_contract(one, known^)); }
+		first := self.symbol(kept[0]);
+		members := listed(inout self.symbol_lists, kept[:]);
+		name := self.names.intern(names);
+		joined := self.add_symbol({name = name, span = first.span, package = first.package, meaning = .group(members)});
+		self.joined[key] = joined;
+		return .some(self.with_contract(one, joined));
+	}
+
+	@(private)
+	contract_of :: proc(self: ^, id: Type_Id) -> Symbol_Id {
+		if (case .procedure(signature) = self.type(id)) { return signature.contract; }
+		return Symbol_Id(0);
+	}
+}

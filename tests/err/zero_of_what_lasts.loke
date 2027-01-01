@@ -1,0 +1,27 @@
+package main;
+
+// Storage that lasts begins as zero, which not every type has (design.md "Types with no zero value").
+
+Level :: enum { Low = 1, High }
+Needs :: struct { @(required) a: int, b: int }
+Maybe :: union { a: int, b }
+Broken :: struct { a: Nope }
+
+level: Level;
+needs: Needs;
+maybe: Maybe;
+held: ^int;
+boxed: Box(int);
+levels: [3]Level;
+none: [0]Level;
+i, j: Level;
+text: string;
+broken: Broken;
+@(thread_local) each: Level;
+
+main :: proc() {
+	static low: Level;
+	static a, b: Needs;
+	static fine: [2]int;
+	n: int = low;
+}

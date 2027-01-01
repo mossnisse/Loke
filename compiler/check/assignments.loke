@@ -1,0 +1,170 @@
+@(public)
+package check;
+
+import "../program";
+import "../source";
+import "../syntax";
+
+// Assignments (design.md "Assignment statements").
+
+impl Checker {
+	assignment :: proc(self: inout, op: syntax.Kind, operator_at: u32, left, right: syntax.Range, span: source.Span) -> Checked(program.Statement) {
+		if (op == .Assign && right.count == 1 && left.count > 1) { return self.parts_assigned(left, self.tree().expr_list(right)[0], span); }
+		if (left.count != right.count) {
+			return .err(self.refuse(span, "L0360", source.say(source.counted(u64(left.count), "destination"), " but ", source.counted(u64(right.count), "value"))));
+		}
+		targets, values: [dynamic]program.Node_Id = {}, {};
+		refused := false;
+		foreach (at in 0 ..< int(left.count)) {
+			target, value := self.tree().expr_list(left)[at], self.tree().expr_list(right)[at];
+			// Where one is refused, the others may have errors of their own.
+			switch (self.assigned(op, operator_at, target, value, span)) {
+			case .ok(made):
+				targets.append(made.target);
+				values.append(made.value);
+			case .err: refused = true;
+			}
+		}
+		if (refused) { return .err({}); }
+		self.check_replaced(targets[:]);
+		places := program.listed(inout self.here.body.node_lists, targets[:]);
+		listed := program.listed(inout self.here.body.node_lists, values[:]);
+		return .ok(.assign({op, operator_at, places, listed}));
+	}
+
+	// One destination of an assignment and what it is given.
+	@(private)
+	assigned :: proc(self: inout, op: syntax.Kind, at: u32, target, value: syntax.Expr_Id, span: source.Span) -> Checked((target, value: program.Node_Id)) {
+		if (op == .Assign && self.is_discard(target)) {
+			given := self.expression(value) or_return;
+			given = self.fixed(given) or_return;
+			held := self.here.body.node(given).type;
+			discarded := self.add({span = self.tree().expr_span(target), syntax = target}, held, .discard);
+			return .ok({discarded, given});
+		}
+		if (self.is_discard(target)) { return .err(self.joined_operand(op, program.VOID, value, sign_at(span, at, op), false).as(.err) or_else {}); }
+		found := self.destination(target, .Insert if op == .Assign else .Place);
+		if (case .err = found) {
+			// The value may have errors of its own, and `lokec` still says what a copy of it costs.
+			given := self.effect(value) or_return;
+			self.here.owns = self.here.owns || self.is_place(given) && self.program.clone_may_allocate(self.here.body.node(given).type);
+		}
+		place := found or_return;
+		held := self.here.body.node(place).type;
+		if (op == .Assign) {
+			given := self.kept(value, held, .Assign, .Assignment) or_return;
+			self.note_owed(program.Symbol_Id(0), given);
+			return .ok({place, given});
+		}
+		operand := self.compound_operand(op, place, value, sign_at(span, at, op)) or_return;
+		return .ok({place, operand});
+	}
+
+	// Whether `target` is the `_` of `_ = value;`.
+	is_discard :: proc(self: ^, target: syntax.Expr_Id) -> bool { return self.tree().expr(target).as(.name) != .none && self.text(self.tree().expr_span(target)) == "_"; }
+
+	// The place `target`, which an assignment writes.
+	destination :: proc(self: inout, target: syntax.Expr_Id, use: Use) -> Checked(program.Node_Id) {
+		place := self.expression(target, use = use) or_return;
+		if (!self.is_assignable(place)) { return .err(self.refuse_write(place, "an assignment destination")); }
+		return place;
+	}
+
+	// design.md "Evaluation order": every destination is found before the first write, so none may
+	// be in what an earlier write replaces, as `m[1].a` is in `m, m[1].a = {}, 5;`.
+	check_replaced :: proc(self: inout, targets: []program.Node_Id) {
+		foreach (later, at in targets.indexed()) {
+			foreach (earlier in targets[:at]) {
+				if (!self.replaces(earlier, later)) { continue; }
+				written, prepared := self.here.body.node(earlier).span, self.here.body.node(later).span;
+				_ = self.refuse(written, "L0512", source.say(
+					"`", self.text(written), "` cannot be assigned here: the later destination `", self.text(prepared), "` is in storage this write replaces",
+				));
+				self.reports.note(prepared, "this destination is prepared before the first write, in the storage it held then");
+				return;
+			}
+		}
+	}
+
+	// Whether writing `outer` may end the storage that `inner` is in, which is that of a map on
+	// the way there. An entry that is to be made ends what its map holds, and is in none yet.
+	replaces :: proc(self: inout, outer, inner: program.Node_Id) -> bool {
+		replaced := self.here.body.bare(outer);
+		if (case .entry(made) = self.here.body.node(replaced).form) { if (made.inserts) { replaced = self.here.body.bare(made.of); } }
+		at := self.here.body.bare(inner);
+		in_map := false;
+		for (;;) {
+			switch (self.here.body.node(at).form) {
+			case .field(selected): at = self.here.body.bare(selected.of);
+			case .entry(found):
+				in_map = in_map || !found.inserts;
+				at = self.here.body.bare(found.of);
+			case: return false;
+			}
+			if (in_map && self.may_be_one(replaced, at)) { return true; }
+		}
+	}
+
+	// Whether `a` and `b` may name one place: the same fields of one variable, and entries but of
+	// two different constant keys.
+	may_be_one :: proc(self: inout, a, b: program.Node_Id) -> bool {
+		x, y := self.here.body.bare(a), self.here.body.bare(b);
+		second := self.here.body.node(y).form;
+		switch (self.here.body.node(x).form) {
+		case .symbol(name): return second == .symbol(name);
+		case .field(one):
+			other := second.as(.field) or_else return false;
+			return one.field == other.field && self.may_be_one(one.of, other.of);
+		case .entry(one):
+			other := second.as(.entry) or_else return false;
+			first_key, second_key := self.here.body.node(one.key).value, self.here.body.node(other.key).value;
+			constant := first_key != program.Value_Id(0) && second_key != program.Value_Id(0);
+			return (!constant || (self.compared(.Eq_Eq, first_key, second_key, self.here.body.node(one.key).type) or_else true)) && self.may_be_one(one.of, other.of);
+		case: return false;
+		}
+	}
+
+	// Whether `place` is a whole variable of the body, which ends with its block.
+	@(private)
+	is_local :: proc(self: ^, place: program.Node_Id) -> bool {
+		symbol := self.here.body.node(place).form.as(.symbol) or_else return false;
+		named := self.program.symbol(symbol);
+		return named.meaning.as(.variable) != .none && named.storage == .Automatic && self.program.is_local(symbol);
+	}
+
+	// What `op`, such as `+=` at `sign`, takes on its right for `place`.
+	compound_operand :: proc(self: inout, op: syntax.Kind, place: program.Node_Id, value: syntax.Expr_Id, sign: source.Span) -> Checked(program.Node_Id) {
+		held, plain := self.here.body.node(place).type, syntax.plain_operator(op);
+		if (self.program.is_text(held) || !self.program.is_builtin(held) || !self.program.operates(plain, held)) { return self.joined_operand(op, held, value, sign, self.is_local(place)); }
+		if (self.is_lanes(held)) { return self.vector_operand(op, held, value, sign); }
+		if (plain == .Shl || plain == .Shr) {
+			count := self.expression(value) or_return;
+			return .err({}) if self.is_typeless(count) else self.shift_count(count);
+		}
+		node := self.expression(value, held) or_return;
+		node = self.value_into(node, held, .Assign) or_return;
+		if ((plain == .Slash || plain == .Percent) && self.is_zero(node)) { return .err(self.refuse(sign, "L0319", "division by zero")); }
+		return node;
+	}
+
+	// The same where the language does not calculate in the place. Text and more of it is new text, which
+	// replaces what is there. A view of it `keeps` that alive.
+	@(private)
+	joined_operand :: proc(self: inout, op: syntax.Kind, held: program.Type_Id, value: syntax.Expr_Id, sign: source.Span, keeps: bool) -> Checked(program.Node_Id) {
+		node := self.expression(value) or_return;
+		if (self.is_typeless(node)) { return .err({}); }
+		given, plain := self.here.body.node(node).type, syntax.plain_operator(op);
+		is_text := plain == .Plus && self.program.is_text(held) && self.program.underlying(held) != program.CSTRING_VIEW;
+		if (is_text && self.is_defined(plain, held, given)) {
+			if (held != program.STRING_VIEW || keeps) { return self.materialized(node, program.STRING_VIEW) if self.program.is_unfixed(given) else .ok(node); }
+			_ = self.refuse(sign, "L0417", source.say("`+` produces `string`, which a compound assignment cannot borrow as `", self.program.type_name(held), "`"));
+			self.reports.note({}, "only a whole local variable keeps the result it views alive");
+			return .err({});
+		}
+		if (self.may_be_declared(op, held, given) || self.may_be_declared(plain, held, given)) { return .err(self.lacks(sign, DECLARED_OPERATOR)); }
+		if (is_text && !self.program.is_distinct(held)) { return .err(self.refuse(sign, "L0318", source.say("`+` does not apply to `", self.program.type_name(held), "` and `", self.program.type_name(given), "`"))); }
+		_ = self.refuse(sign, "L0318", source.say("`", syntax.spelling(plain), "` does not apply to `", self.program.type_name(held), "`"));
+		if (plain == .Percent) { self.note_float_remainder(held); }
+		return .err({});
+	}
+}

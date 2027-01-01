@@ -1,0 +1,224 @@
+@(public)
+package check;
+
+import "../program";
+import "../source";
+import "../syntax";
+
+// What a name stands for where it is used, and what is wrong where it stands for nothing or for
+// something else (design.md "Predeclared names" and "Exported names").
+
+/// What a name is looked up for.
+@(private)
+Wanted :: enum { Value, Type }
+
+@(private)
+SUPPLIED :: "what the compiler supplies to a package";
+
+impl Checker {
+	// What the name at `span` stands for: the innermost of that name, or the one at file
+	// scope, or the predeclared one. Or else zero.
+	found :: proc(self: inout, span: source.Span) -> program.Symbol_Id {
+		if (case .some(at) = self.local_called(span)) { return self.here.locals[at].symbol; }
+		name := self.name(span);
+		found := self.program.declared(self.here.package, name);
+		if (found != program.Symbol_Id(0)) { return found; }
+		if (self.possible.find({self.here.package, name}) != .none) { return program.Symbol_Id(0); }
+		return self.program.declared(program.Package_Id(0), name);
+	}
+
+	// The same, where it is an error that it stands for nothing.
+	lookup :: proc(self: inout, span: source.Span, wanted := Wanted.Value) -> Checked(program.Symbol_Id) {
+		if (case .some(at) = self.local_called(span)) {
+			self.here.locals[at].named = true;
+			local := self.here.locals[at].symbol;
+			if (at < self.here.captured && wanted == .Value && self.is_captured(local)) { return .err(self.refuse_capture(span)); }
+			return local;
+		}
+		found := self.found(span);
+		if (found != program.Symbol_Id(0)) { return found; }
+		if (case .some(why) = self.unsaid(span)) { return .err(self.lacks(span, why)); }
+		if (self.is_left_out(span)) { return .err({}); }
+		text := self.text(span);
+		switch (wanted) {
+		case .Value:
+			if (text == "_") { return .err(self.refuse(span, "L0314", "`_` cannot be read")); }
+			_ = self.refuse(span, "L0315", source.say("unknown name `", text, "`"));
+		case .Type: return .err(self.refuse_unknown_type(span));
+		}
+		self.note_unknown(span, wanted);
+		return .err({});
+	}
+
+	// That a type names nothing is not said where a syntax error in it is.
+	refuse_unknown_type :: proc(self: inout, span: source.Span) -> Refused {
+		if (self.here.written.mistaken) { return {}; }
+		refused := self.refuse(span, "L0306", source.say("unknown type `", self.text(span), "`"));
+		self.note_unknown(span, .Type);
+		return refused;
+	}
+
+	// Whether `id`, which a procedure around the one here has, is none that this may use.
+	@(private)
+	is_captured :: proc(self: ^, id: program.Symbol_Id) -> bool {
+		switch (self.program.symbol(id).meaning) {
+		case .variable, .parameter, .binding: return true;
+		case .unsettled, .refused:            return self.site(id) == .none;
+		case:                                 return false;
+		}
+	}
+
+	@(private)
+	refuse_capture :: proc(self: inout, span: source.Span) -> Refused {
+		name := self.text(span).copy();
+		refused := self.refuse(span, "L0374", source.say("`", name, "` belongs to an enclosing procedure; a procedure literal cannot capture it"));
+		self.reports.note(span, source.say(
+			"capture it after the signature: `capture(", name, ")` copies it, `capture(&", name, ")` borrows it, and `capture(&mut ", name, ")` lets the body write it",
+		));
+		return refused;
+	}
+
+	// Why it is not said of the name at `span` that it stands for nothing, which it seems to, or none.
+	@(private)
+	unsaid :: proc(self: inout, span: source.Span) -> Option(string) {
+		name := self.name(span);
+		if (self.possible.find({self.here.package, name}) != .none) { return .some(UNDECIDED); }
+		if (self.is_supplied(self.here.package, span)) { return .some(SUPPLIED); }
+		return .none;
+	}
+
+	// The node for what `symbol`, whose name is at `name`, is as a value.
+	named_value :: proc(self: inout, node: program.Node, symbol: program.Symbol_Id, name: source.Span, expected: program.Type_Id) -> Checked(program.Node_Id) {
+		switch (self.known(symbol, node.span) or_return) {
+		case .variable(known): return self.add(node, known, .symbol(symbol));
+		case .binding(known):  return self.add(node, known.type, .symbol(symbol));
+		case .parameter(known):
+			held := known.type;
+			if (known.mode == .Variadic) { held = self.program.shaped(.slice({false, held})); }
+			return self.add(node, held, .symbol(symbol));
+		case .constant(known):
+			if (known.type == program.TYPE) { return self.type_value(node); }
+			return self.add(node, known.type, .symbol(symbol), known.value);
+		case .refused:
+			// Its error is reported once, so it passes for a value of what is asked for.
+			if (expected == program.Type_Id(0)) { return .err({}); }
+			value := self.program.add_value(.refused);
+			return self.add(node, expected, .symbol(symbol), value);
+		case .procedure(known):
+			_ = self.settled(symbol, node.span) or_return;
+			self.warn_deprecated(symbol, node.span);
+			if (self.program.is_broken(known.type)) { return .err({}); }
+			held := self.program.lending(known.type);
+			return self.add(node, held, .symbol(symbol));
+		case .template:
+			return .err(self.refuse(node.span, "L0431", source.say("`", self.text(name), "` is generic and needs its arguments; an uninstantiated generic is not a value")));
+		case .group: return .err(self.refuse(node.span, "L0396", source.say("`", self.text(name), "` is a procedure group and can only be called")));
+		case .builtin: return .err(self.refuse(node.span, "L0316", source.say("`", self.text(name), "` is a built-in procedure and must be called")));
+		case .package:
+			return .err(self.refuse(node.span, "L0334", source.say("`", self.text(name), "` names a package; write `", self.text(name), ".name` to use one of its declarations")));
+		case .type: return self.type_value(node);
+		case: return .err(self.lacks(node.span, "this name as a value"));
+		}
+	}
+
+	// A type where a value may be written, of which a program has none that runs (design.md "`type` and
+	// `typeid`").
+	type_value :: proc(self: inout, node: program.Node) -> Checked(program.Node_Id) {
+		named := self.named_type(node.syntax) or_return;
+		value := self.program.add_value(.type(named));
+		return self.add(node, program.TYPE, .denoted, value);
+	}
+
+	// Warns of a use of the procedure `id` at `span` where its declaration says that it is `@(deprecated)`.
+	warn_deprecated :: proc(self: inout, id: program.Symbol_Id, span: source.Span) {
+		if (!self.program.symbol(id).marked) { return; }
+		site := self.site(id) or_else return;
+		tree := &self.trees[int(site.tree)];
+		written := tree.attribute(self.sources, tree.stmt_attributes[int(site.statement)], "deprecated") or_else return;
+		said := tree.string_value(self.sources, written.value) or_else "";
+		self.reports.warning(span, "L0611", source.say("`", self.program.name_of(id), "` is deprecated", ": " if said != "" else "", said));
+	}
+
+	// Whether an import there would give the name at `span`, and has an error that says enough.
+	is_left_out :: proc(self: ^, span: source.Span) -> bool {
+		foreach (one in self.program.unbound) { if (one.reported && one.file == span.file && one.name == self.text(span)) { return true; } }
+		return false;
+	}
+
+	// The package that the name at `span` stands for, if it does.
+	package_at :: proc(self: inout, id: syntax.Expr_Id) -> Option(program.Symbol_Id) {
+		if (case .name = self.tree().expr(id)) {
+			name := self.name(self.tree().expr_span(id));
+			foreach (local in self.here.locals) { if (local.name == name) { return .none; } }
+			found := self.program.declared(self.here.package, name);
+			if (case .package = self.program.symbol(found).meaning) { return .some(found); }
+		}
+		return .none;
+	}
+
+	// What the `member` of the package that `alias` stands for is, which that has to export, where
+	// `span` names it.
+	member_of_package :: proc(self: inout, span: source.Span, alias: program.Symbol_Id, member: source.Span) -> Checked(program.Symbol_Id) {
+		found := self.in_package(alias, member);
+		if (self.is_exported(found)) { return found; }
+		named := self.program.name_of(alias).copy();
+		if (found == program.Symbol_Id(0)) {
+			target := self.program.symbol(alias).meaning.as(.package) or_else return .err({});
+			name := self.name(member);
+			if (self.possible.find({target, name}) != .none) { return .err(self.lacks(member, UNDECIDED)); }
+			if (self.is_supplied(target, member)) { return .err(self.lacks(member, SUPPLIED)); }
+			if (name in self.unplaced) { return .err(self.lacks(member, "a name from an `impl` block that is not ported")); }
+			_ = self.refuse(span, "L0335", source.say("package `", named, "` has no declaration `", self.text(member), "`"));
+			self.note_near_export(alias, member);
+			return .err({});
+		}
+		_ = self.refuse(span, "L0336", source.say("`", self.text(member), "` is not public in package `", named, "`"));
+		self.reports.note(self.program.symbol(found).span, "declared here; add `@(public)` to export it" if self.is_constant(found)
+			else "declared here; a variable is never public, so export a procedure that reads it");
+		return .err({});
+	}
+
+	// Whether the package `target` has what is called as `member` is from the compiler, which does not
+	// have it yet.
+	@(private)
+	is_supplied :: proc(self: ^, target: program.Package_Id, member: source.Span) -> bool {
+		return self.text(member) in self.supplied_names(target);
+	}
+
+	// What the compiler gives to the package `target`, which only describes it.
+	supplied_names :: proc(self: ^, target: program.Package_Id) -> map[string]bool {
+		names: map[string]bool = {};
+		if (!self.program.is_bundled(target)) { return move(names); }
+		foreach (file in self.program.package(target).files) {
+			tree := &self.trees[int(file.tree)];
+			under: [dynamic]syntax.Stmt_Id = {};
+			foreach (item in tree.stmt_list(tree.items)) { tree.items_under(item, inout under); }
+			foreach (item in under) {
+				if (tree.has_attribute(self.sources, tree.stmt_attributes[int(item)], "intrinsic")) { tree.names_declared(self.sources, item, inout names); }
+			}
+		}
+		return move(names);
+	}
+
+	// What the `member` of the package that `alias` stands for is, or zero.
+	in_package :: proc(self: inout, alias: program.Symbol_Id, member: source.Span) -> program.Symbol_Id {
+		target := self.program.symbol(alias).meaning.as(.package) or_else return program.Symbol_Id(0);
+		name := self.name(member);
+		return self.program.declared(target, name);
+	}
+
+	// Whether the symbol `id` of a package may be named in another, as what every package has is.
+	is_exported :: proc(self: ^, id: program.Symbol_Id) -> bool {
+		if (id == program.Symbol_Id(0)) { return false; }
+		if (case .builtin(known) = self.program.symbol(id).meaning) { return known.public; }
+		if (self.program.symbol(id).package == program.Package_Id(0)) { return true; }
+		return (self.site(id) or_else return false).public;
+	}
+
+	// Whether the name at `span` is none that a declaration may give (design.md
+	// "Predeclared names").
+	is_reserved :: proc(self: ^, span: source.Span) -> bool {
+		name := self.text(span);
+		return name == "_" || name == "true" || name == "false" || name == "nil";
+	}
+}

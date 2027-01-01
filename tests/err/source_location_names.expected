@@ -1,0 +1,18 @@
+L0573
+@5:27
+`source_location` takes the name of a variable or a procedure
+L0310
+@8:15
+a `string` constant is not a value of `int`
+L0573
+@14:27
+`source_location` takes the name of a variable or a procedure
+L0310
+@15:15
+a `string` constant is not a value of `int`
+L0573
+@19:22
+`source_location` takes the name of a variable or a procedure
+L0573
+@20:22
+`source_location` takes the name of a variable or a procedure

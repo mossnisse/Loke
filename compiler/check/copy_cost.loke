@@ -1,0 +1,159 @@
+@(public)
+package check;
+
+import "../ownership";
+import "../program";
+import "../source";
+import "core:slice";
+
+// What a finished body does with what its locals own, and the warnings of what its copies cost
+// (compiler-guide.md "Copy-cost diagnostics").
+
+/// What a copy is made for, which its warning says. One that is `.Repeated` is for several elements of
+/// an array, which is as it is written, and has none.
+@(private)
+Copy_Site :: enum { Binding, Assignment, Argument, Insertion, Variadic, Return, Or_Else, Or_Return, Literal, Variant, Or_Else_Fallback, Conditional, Conversion, Box, Unsafe_Allocation, Write, Repeated }
+
+/// The copy of `of`, or of what of type `held` it carries, which is warned of. That by the node `copy`,
+/// if it has one, is so unless `ownership` finds that it is a move. `once` is of a local that a returned
+/// value names once, and `field` the one of `of` that is copied, if not all is.
+@(private)
+Costly_Copy :: struct { copy, of: program.Node_Id, held: program.Type_Id, site: Copy_Site, in_loop, once: bool, field: program.Name_Id }
+
+impl Checker {
+	/// Notes the copy of `of` that the node `copy` makes, or else one of what it carries of type `held`,
+	/// where the cost is to be warned of.
+	@(private)
+	note_cost :: proc(self: inout, copy, of: program.Node_Id, held: program.Type_Id, site: Copy_Site, field := program.Name_Id(0)) {
+		costly := self.program.build.copy_cost or_else return;
+		allocates := self.program.clone_may_allocate(held);
+		cheap := !allocates && (self.program.underlying(held) == program.STRING || self.program.layout(held).size < u64(costly));
+		if (self.trials > 0 || site == .Repeated || cheap) { return; }
+		named := self.here.body.named(of);
+		once := takes_a_move(site) && self.program.is_owned(named) && self.is_returned_once(named);
+		costly_copy := Costly_Copy{copy, of, held, site, self.here.loops + self.here.looped > 0, once, field};
+		if (allocates) { self.here.owns = true; }
+		if (!allocates || !once && !self.may_hand_over(costly_copy, named)) { self.report_copy(costly_copy, false); return; }
+		self.here.copies.append(move(costly_copy));
+	}
+
+	// Whether the copy `costly` of something in the local `named` may yet be a move at the last use of it.
+	@(private)
+	may_hand_over :: proc(self: ^, costly: Costly_Copy, named: program.Symbol_Id) -> bool {
+		switch (costly.site) {
+		case .Binding, .Assignment: return costly.copy != program.Node_Id(0);
+		case .Literal, .Variant, .Conditional: return self.program.is_owned(named);
+		case: return false;
+		}
+	}
+
+	// Settles what the finished body does with what its locals own. One with an error is not
+	// asked, as what it lacks may be the use that decides.
+	settle_ownership :: proc(self: inout) {
+		copies := exchange(inout self.here.copies, {});
+		if (self.here.failed || self.here.names_refused) {
+			deferred := false;
+			foreach (statement in self.here.body.statements) { deferred = deferred || statement.as(.defer) != .none; }
+			if (self.here.owns || self.here.hands_over && deferred) { _ = self.lacks(self.here.body.span, "what a body with an error owns"); }
+			return;
+		}
+		reported := self.reports.entries.len();
+		owed: [dynamic]ownership.Owed = {};
+		foreach (one in self.here.owed) { if (one.local == program.Symbol_Id(0) || one.named) { owed.append({value = one.value, by = one.by}); } }
+		returned: [dynamic]program.Node_Id = {};
+		foreach (copy in copies) { if (copy.once) { returned.append(copy.of); } }
+		last := ownership.settle(&self.program, inout self.here.body, owed[:], returned[:], inout self.reports);
+		self.here.failed = self.has_reported(reported);
+		foreach (copy in copies) { self.report_copy(copy, slice.contains(last[:], copy.of)); }
+	}
+
+	// Warns of a copy, where it is still one. Nothing uses its source after that if it is the `last` use.
+	@(private)
+	report_copy :: proc(self: inout, costly: Costly_Copy, last: bool) {
+		if (costly.copy != program.Node_Id(0) && self.here.body.node(costly.copy).form.as(.copy) == .none) { return; }
+		node := self.here.body.node(costly.of);
+		symbol := self.here.body.root_symbol(costly.of);
+		whole := node.form.as(.symbol) != .none;
+		copied := self.program.name_of(symbol).copy();
+		if (whole && costly.field != program.Name_Id(0)) { copied = source.say(copied, ".", self.program.names.text(costly.field)); }
+		allocates := self.program.clone_may_allocate(costly.held);
+		amount, what := "", "";
+		if (allocates) {
+			amount = "clones ";
+			what = source.say("" if whole else "part of ", "`", copied, "`, which may allocate") if symbol != program.Symbol_Id(0) else "a value that may allocate";
+		} else {
+			amount = source.say("copies ", self.program.layout(costly.held).size, " bytes from ");
+			what = source.say("`", copied, "`") if symbol != program.Symbol_Id(0) else source.say("a `", self.program.type_name(costly.held), "`");
+		}
+		self.reports.warning(node.span, "L0507", source.say("this ", site_text(costly.site), " ", amount, what));
+		if (costly.in_loop) { self.reports.note({}, "this runs on every iteration of the enclosing loop"); }
+		if (allocates) {
+			path := self.path_in_value(costly.of);
+			_ = self.note_payload_lent(costly.site, node.type, ", until the statement ends" if path != "" else "");
+			// comments.md "Taking one field from a temporary"
+			if (path != "" && self.program.has_zero(node.type)) {
+				self.reports.note({}, source.say("to take `", path, "` without a copy, bind the whole value to a local and write `exchange(inout local.", path, ", {})`"));
+			}
+			instead := source.say("`move(", copied, ")`, as nothing uses it after this, or ") if whole && costly.once && last else "";
+			self.reports.note({}, source.say("write ", instead, "`", copied, ".clone()` if the copy is intended") if whole else "write `.clone()` on it if the copy is intended");
+			return;
+		}
+		if (whole && costly.site != .Return && self.program.is_owned(symbol)) {
+			name := self.program.name_of(symbol).copy();
+			self.reports.note({}, source.say("write `move(", name, ")` if `", name, "` is no longer needed"));
+		}
+		if (!self.note_payload_lent(costly.site, node.type, "")) { self.reports.note({}, "take a pointer or `Shared(T)` if the two names should share one value"); }
+	}
+
+	// Says what reads what an `or_else` or an `or_return` copies out of a `held`, and how long that lasts.
+	@(private)
+	note_payload_lent :: proc(self: inout, site: Copy_Site, held: program.Type_Id, limit: string_view) -> bool {
+		if (site != .Or_Else && site != .Or_Return) { return false; }
+		self.reports.note({}, source.say("`find()` on the `Option` lends what it holds without a copy", limit) if self.program.is_option(held)
+			else source.say("a `switch` on the `", self.program.type_name(held), "` binds what it holds without a copy"));
+		return true;
+	}
+
+	// The fields that `id` selects from a value which no place holds, as `inner.names`, or "".
+	@(private)
+	path_in_value :: proc(self: ^, id: program.Node_Id) -> string {
+		at, path := id, "";
+		for (;;) {
+			selected := self.here.body.node(at).form.as(.field) or_else return "";
+			path = source.say(self.program.name_of(selected.field), "." if path != "" else "", path);
+			at = selected.of;
+			if (!self.is_place(at)) { return path; }
+		}
+	}
+}
+
+// Whether what is copied at `site` may be a `move(x)` instead, other than where it moves by itself.
+@(private)
+takes_a_move :: proc(site: Copy_Site) -> bool {
+	switch (site) {
+	case .Argument, .Literal, .Insertion, .Variadic, .Variant, .Or_Else_Fallback, .Conditional, .Box, .Unsafe_Allocation: return true;
+	case: return false;
+	}
+}
+
+@(private)
+site_text :: proc(site: Copy_Site) -> string {
+	switch (site) {
+	case .Binding:          return "binding";
+	case .Assignment:       return "assignment";
+	case .Argument:         return "argument";
+	case .Insertion:        return "insertion";
+	case .Variadic:         return "variadic argument";
+	case .Return:           return "return";
+	case .Or_Else:          return "`or_else`";
+	case .Or_Return:        return "`or_return`";
+	case .Literal, .Repeated: return "aggregate literal";
+	case .Variant:          return "variant construction";
+	case .Or_Else_Fallback: return "`or_else` fallback";
+	case .Conditional:      return "conditional expression";
+	case .Conversion:       return "conversion";
+	case .Box:              return "box";
+	case .Unsafe_Allocation: return "unsafe allocation";
+	case .Write:            return "write";
+	}
+}

@@ -1,0 +1,18 @@
+L0223
+@5:21
+a range leaves out its end, `lo..<hi`, or includes it, `lo..=hi`
+L0458
+@5:21
+a range needs integer or rune endpoints, found `f64`
+L0223
+@6:20
+a range leaves out its end, `lo..<hi`, or includes it, `lo..=hi`
+L0458
+@6:20
+a range needs integer or rune endpoints, found `f64`
+L0223
+@7:21
+a range leaves out its end, `lo..<hi`, or includes it, `lo..=hi`
+L0372
+@7:21
+this index range is empty

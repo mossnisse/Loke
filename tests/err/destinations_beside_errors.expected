@@ -1,0 +1,30 @@
+L0360
+@10:2
+2 destinations but 1 value
+L0310
+@10:14
+a `string` constant is not a value of `int`
+L0360
+@11:2
+2 destinations but 1 value
+L0310
+@11:14
+a `string` constant is not a value of `int`
+L0360
+@12:2
+2 destinations but 1 value
+L0315
+@12:9
+unknown name `missing`
+L0360
+@13:2
+2 destinations but 1 value
+L0385
+@13:9
+nothing here says what type `.Name` belongs to; write it first, as in `Type.Name`
+L0360
+@14:2
+2 destinations but 1 value
+L0376
+@14:9
+nothing here says what type this literal has; write it first, as in `Point{1, 2}`

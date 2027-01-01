@@ -1,0 +1,400 @@
+@(public)
+package check;
+
+import "../program";
+import "../source";
+import "../syntax";
+
+// Which one of several procedures a call is of (design.md "Operator lookup and overload resolution").
+
+/// A procedure that a call may be of, and how well it takes each argument, best first. `arguments` are
+/// what the `$` names of a generic one stand for.
+@(private)
+Candidate :: struct {
+	procedure: program.Symbol_Id,
+	arguments: [dynamic]program.Type_Id,
+	ranks:     [dynamic]int,
+	/// How many arguments it takes over, how many parameters are left to their defaults, and whether it
+	/// takes any number of arguments.
+	/// Of a pack, how many it lends.
+	consumed, omitted, lent: int,
+	variadic:  bool,
+	/// Why it does not take the arguments, or none.
+	misfit:    Option(Misfit),
+}
+
+/// Why a procedure does not take the arguments of a call. An argument is its index among them.
+@(private)
+Misfit :: union {
+	text: string,
+	/// It has that many parameters.
+	arity: int,
+	argument: (index: int, wanted: program.Type_Id, mode: syntax.Parameter_Mode),
+	name: (name: program.Name_Id, twice: bool),
+	/// A C-variadic one, which does not take the argument for the reason `why`.
+	open: (index: int, why: string),
+	/// A generic one that its parameters' types say no more of.
+	generic,
+}
+
+// Ranks. A constant that takes the parameter's type is better where it stays of its kind, and what
+// takes an adjustment is no new value.
+@(private)
+EXACT :: 0;
+@(private)
+ADJUST :: 1;
+@(private)
+OF_ITS_KIND :: 2;
+@(private)
+BUILT_IN :: 3;
+
+impl Checker {
+	// The one of `members` that takes the arguments best, whose nodes are made for that. `described` is
+	// what the call is of.
+	chosen :: proc(self: inout, span: source.Span, described: string, members: syntax.Range, written: inout [dynamic]Written) -> Checked(program.Symbol_Id) {
+		self.collect(members, inout written) or_return;
+		return self.choose(span, described, members, written[:]);
+	}
+
+	// Checks each argument once. One that has a type only from its parameter gets it from the members
+	// that the call can be of, where these agree.
+	collect :: proc(self: inout, members: syntax.Range, written: inout [dynamic]Written) -> Status(Refused) {
+		refused, spread := false, false;
+		foreach (at in 0 ..< written.len()) {
+			argument := written[at].clone();
+			refused = refused || argument.refused;
+			spread = spread || argument.mode == .Spread;
+			if (argument.node != program.Node_Id(0)) { _ = self.valued(argument.node, argument.value, program.Type_Id(0)) or_return; }
+			if (argument.node != program.Node_Id(0) || argument.refused) { continue; }
+			expected := program.Type_Id(0);
+			if (self.waits_for_type(argument.value)) {
+				expected = self.agreed_type(members, written[:], argument.name, MANY if spread else at) or_return;
+				if (expected == program.Type_Id(0) && self.wants_refused(members, argument.name, MANY if spread else at)) {
+					if (members.count > 1) { return .err(self.lacks(argument.span, "an argument for what has an error in its declaration among several")); }
+					refused = true;
+					continue;
+				}
+				if (expected == program.Type_Id(0) && self.any_generic(members)) { return .err(self.lacks(argument.span, "an argument without a type for a generic procedure")); }
+			}
+			switch (self.expression(argument.value, expected, .Place if argument.mode == .Inout else .Value)) {
+			case .ok(node):
+				written[at].node = node;
+				refused = refused || self.is_typeless(node);
+			case .err: refused = true;
+			}
+		}
+		if (refused) { return .err({}); }
+		return;
+	}
+
+	@(private)
+	any_generic :: proc(self: ^, members: syntax.Range) -> bool {
+		foreach (member in syntax.part(self.program.symbol_lists[:], members)) { if (self.program.symbol(member).meaning == .template) { return true; } }
+		return false;
+	}
+
+	// Whether the type of the parameter for an argument was refused in one of the members.
+	@(private)
+	wants_refused :: proc(self: ^, members: syntax.Range, name: program.Name_Id, position: int) -> bool {
+		foreach (member in syntax.part(self.program.symbol_lists[:], members)) {
+			known := self.program.symbol(member).meaning.as(.procedure) or_else continue;
+			if (self.type_wanted(known.type, known.parameters, name, position) == .some(program.Type_Id(0))) { return true; }
+		}
+		return false;
+	}
+
+	// The one type that the parameter for an argument has in the members that take so many arguments and
+	// such names, or zero. All are asked where none does.
+	@(private)
+	agreed_type :: proc(self: inout, members: syntax.Range, written: []Written, name: program.Name_Id, position: int) -> Checked(program.Type_Id) {
+		fitting: [dynamic]program.Symbol_Id = {};
+		all: [dynamic]program.Symbol_Id = {};
+		foreach (member in syntax.part(self.program.symbol_lists[:], members)) { all.append(member); }
+		foreach (member in all) {
+			known := self.program.symbol(member).meaning.as(.procedure) or_else return .ok(program.Type_Id(0));
+			if (all.len() == 1 || self.takes_shape(known.type, known.parameters, written)) { fitting.append(member); }
+		}
+		agreed := program.Type_Id(0);
+		foreach (member in fitting if fitting.len() > 0 else all) {
+			known := self.program.symbol(member).meaning.as(.procedure) or_else continue;
+			held := self.type_wanted(known.type, known.parameters, name, position) or_else continue;
+			if (agreed != program.Type_Id(0) && agreed != held) { return .ok(program.Type_Id(0)); }
+			agreed = held;
+		}
+		return agreed;
+	}
+
+	// The type that the argument with this name, or at this position, is to have for a procedure, if it
+	// has a parameter for that.
+	@(private)
+	type_wanted :: proc(self: ^, held: program.Type_Id, parameters: syntax.Range, name: program.Name_Id, position: int) -> Option(program.Type_Id) {
+		types := self.program.parameters_of(held);
+		slot := position if name == program.Name_Id(0) else self.slot_named(parameters, name) or_return;
+		last := types.len() - 1;
+		if (last >= 0 && types[last].mode == .Variadic && slot > last) { slot = last; }
+		if (slot >= types.len()) { return .none; }
+		lent := self.program.lent_as(types[slot].type) if types[slot].mode == .Variadic else program.Type_Id(0);
+		return .some(types[slot].type if lent == program.Type_Id(0) else lent);
+	}
+
+	// Whether a procedure takes as many arguments as are `written`, and their names.
+	@(private)
+	takes_shape :: proc(self: ^, held: program.Type_Id, parameters: syntax.Range, written: []Written) -> bool {
+		types := self.program.parameters_of(held);
+		packs := types.len() > 0 && types[types.len() - 1].mode == .Variadic;
+		open := packs || (self.program.type(held).as(.procedure) or_else {}).c_variadic;
+		met: [dynamic]bool = {};
+		foreach (at in 0 ..< types.len()) { met.append(self.default_at(parameters, at) != program.Value_Id(0) || packs && at == types.len() - 1); }
+		foreach (argument, at in written.indexed()) {
+			if (argument.mode == .Spread) { return open; }
+			slot := at;
+			if (argument.name != program.Name_Id(0)) {
+				slot = self.slot_named(parameters, argument.name) or_else return false;
+				if (packs && slot == types.len() - 1) { return false; }
+			}
+			if (slot < met.len()) { met[slot] = true; } else if (!open) { return false; }
+		}
+		foreach (is_met in met) { if (!is_met) { return false; } }
+		return true;
+	}
+
+	// ------------------------------------------------------- choosing --
+
+	// The one of `members` that takes the arguments best, which have their nodes.
+	choose :: proc(self: inout, span: source.Span, described: string, members: syntax.Range, written: []Written) -> Checked(program.Symbol_Id) {
+		if (members.count == 0) { return .err(self.refuse(span, "L0392", source.say(described, " has no overloads"))); }
+		all: [dynamic]Candidate = {};
+		foreach (at in 0 ..< int(members.count)) {
+			member := syntax.part(self.program.symbol_lists[:], members)[at];
+			all.append(self.candidate(member, written, span) or_return);
+		}
+		best: [dynamic]int = {};
+		crossed := false;
+		foreach (one, at in all.indexed()) {
+			if (one.misfit != .none) { continue; }
+			beaten := false;
+			foreach (other, index in all.indexed()) {
+				if (other.misfit != .none || index == at) { continue; }
+				beaten = beaten || other.better(one);
+			}
+			if (!beaten) { best.append(at); }
+		}
+		if (best.len() == 1) { return self.instance_of(&all[best[0]], span); }
+		if (best.len() == 0) { return .err(self.refuse_misfits(span, described, all[:], written)); }
+		foreach (one in best) { if (all[one].arguments.len() > 0) { return .err(self.lacks(span, "which of two generic procedures is the more specialized")); } }
+		refused := self.refuse(span, "L0391", source.say(described, " is ambiguous here: ", best.len(), " candidates are equally good"));
+		foreach (one in best) {
+			symbol := self.program.symbol(all[one].procedure);
+			self.reports.note(symbol.span, source.say("candidate `", self.program.names.text(symbol.name), "`: `", self.program.type_name(self.program.type_of(all[one].procedure)), "`"));
+			foreach (other in best) { crossed = crossed || all[one].crosses(all[other]); }
+		}
+		self.reports.note({}, source.say(
+			"each of these converts a different argument better than the others, which is ambiguous by design" if crossed else "no candidate is more specialized than the others",
+			"; call the one you want by name, or give the arguments the types it declares",
+		));
+		return .err(refused);
+	}
+
+	// How `member` takes the arguments.
+	candidate :: proc(self: inout, member: program.Symbol_Id, written: []Written, span: source.Span) -> Checked(Candidate) {
+		switch (self.program.symbol(member).meaning) {
+		case .template: return self.tried(member, written, span);
+		case .procedure(procedure):
+			made := self.fitted(procedure.type, procedure.parameters, written) or_return;
+			made.procedure = member;
+			return made;
+		case: return .err(self.lacks(span, "a procedure with an error in its declaration among several"));
+		}
+	}
+
+	// How a procedure of type `held` with these parameters takes the arguments.
+	fitted :: proc(self: inout, held: program.Type_Id, parameters: syntax.Range, written: []Written) -> Checked(Candidate) {
+		made := Candidate{};
+		signature := self.program.type(held).as(.procedure) or_else return .err({});
+		count := int(signature.parameters.count);
+		pack := count - 1 if count > 0 && self.program.parameters_of(held)[count - 1].mode == .Variadic else count;
+		made.variadic = pack < count || signature.c_variadic;
+		filled: [dynamic]bool = {};
+		filled.resize(count);
+		named, in_pack := false, false;
+		foreach (argument, index in written.indexed()) {
+			slot := index;
+			if (argument.name != program.Name_Id(0)) {
+				if (in_pack || signature.c_variadic) { return made.fails(.text("a C-variadic call takes positional arguments only" if signature.c_variadic else "a variadic argument cannot be named")); }
+				named = true;
+				slot = self.slot_named(parameters, argument.name) or_else return made.fails(.name({argument.name, false}));
+				if (filled[slot]) { return made.fails(.name({argument.name, true})); }
+			} else if (named) {
+				return made.fails(.text("a positional argument cannot follow a named one"));
+			} else if (pack < count && (in_pack || slot >= pack || argument.mode == .Spread)) {
+				in_pack = true;
+				slot = pack;
+			} else if (signature.c_variadic && slot >= count) {
+				if (case .some(why) = self.unfit_openly(argument) or_return) { return made.fails(.open({index, why})); }
+				made.ranks.append(BUILT_IN);
+				continue;
+			} else if (slot >= count) {
+				return made.fails(.arity(count));
+			}
+			filled[slot] = true;
+			wanted := self.program.parameters_of(held)[slot];
+			if (slot == pack) {
+				if (argument.name != program.Name_Id(0)) { return made.fails(.text("a variadic argument cannot be named")); }
+				element := wanted.type;
+				if (self.program.type(element).as(.dyn) != .none) { return .err(self.lacks(argument.span, "a pack of views among several procedures")); }
+				wanted = {type = self.program.shaped(.slice({false, element})) if argument.mode == .Spread else element};
+				given := self.here.body.node(argument.node).type;
+				if (argument.mode != .Inout && self.program.lends(given, element, argument.mode == .Spread)) {
+					// A constant is as good as it is for what it is lent as, and so is a slice.
+					into := self.program.spread_type(given, element) if argument.mode == .Spread else self.program.lent_as(element);
+					rank := ADJUST;
+					if (argument.mode == .Spread || self.program.is_unfixed(given)) { rank = self.rank(argument, {type = into}) or_return or_else return made.fails(.argument({index, wanted.type, .Value})); }
+					made.ranks.append(rank);
+					made.lent += 1;
+					continue;
+				}
+			} else if (argument.mode == .Spread) {
+				return made.fails(.text("`..` spreads into a variadic parameter"));
+			}
+			rank := self.rank(argument, wanted) or_return or_else return made.fails(.argument({index, wanted.type, wanted.mode}));
+			made.ranks.append(rank);
+			if (wanted.mode == .Move) { made.consumed += 1; }
+		}
+		foreach (is_filled, slot in filled.indexed()) {
+			if (is_filled || slot == pack) { continue; }
+			if (self.default_at(parameters, slot) == program.Value_Id(0)) { return made.fails(.arity(count)); }
+			made.omitted += 1;
+		}
+		return made;
+	}
+
+	// How well `parameter` takes the argument, or none where it does not.
+	rank :: proc(self: inout, argument: Written, parameter: program.Parameter_Type) -> Checked(Option(int)) {
+		node := self.here.body.node(argument.node);
+		owned := !self.is_place(argument.node);
+		if (argument.receives) {
+			if (parameter.mode == .Move && !owned || parameter.mode == .Inout && !self.is_lendable(argument.node)) { return .ok(.none); }
+		} else if ((parameter.mode == .Inout) != (argument.mode == .Inout) || parameter.mode == .Move && !owned) { return .ok(.none); }
+		if (node.type == parameter.type) { return .ok(.some(ADJUST if parameter.mode == .Borrow || argument.receives && parameter.mode == .Inout else EXACT)); }
+		if (parameter.mode == .Inout && !argument.receives) { return .ok(.none); }
+		if (parameter.mode == .Borrow && !argument.receives) {
+			if (case .pointer(_, to) = self.program.type(self.program.underlying(node.type))) { if (to == parameter.type) { return .ok(.some(ADJUST)); } }
+		}
+		if (!self.program.takes(parameter.type, node.type)) { return .ok(.some(BUILT_IN) if self.is_constant_procedure_for(argument.node, parameter.type) else .none); }
+		if (self.program.is_unfixed(node.type)) {
+			if (node.value == program.Value_Id(0)) { return .err(self.lacks(node.span, "an argument without a type that is no constant")); }
+			if (self.represented(node.value, node.type, parameter.type, false) == .none) { return .ok(.none); }
+			return .ok(.some(OF_ITS_KIND if self.keeps_kind(node.type, parameter.type) else BUILT_IN));
+		}
+		return .ok(.some(ADJUST if self.program.weakens(node.type, parameter.type) else BUILT_IN));
+	}
+
+	// Whether a constant without a type stays of its kind as a `target`.
+	@(private)
+	keeps_kind :: proc(self: ^, held, target: program.Type_Id) -> bool {
+		class := self.program.class_of(held) or_else return false;
+		return self.program.is_class(self.program.underlying(target), class);
+	}
+
+	// --------------------------------------------------- what fits none --
+
+	@(private)
+	refuse_misfits :: proc(self: inout, span: source.Span, described: string, all: []Candidate, written: []Written) -> Refused {
+		if (all.len() == 1) {
+			// One alone says of an `inout` argument what it says where it is called by its name.
+			if (case .some(misfit) = all[0].misfit) {
+				if (case .argument(index, wanted, mode) = misfit) {
+					argument := written[index].clone();
+					if (mode == .Inout && (argument.mode == .Inout || argument.receives && !self.is_lendable(argument.node))) {
+						return (self.check_lent(argument.node, wanted).as(.err) or_else return {});
+					}
+				}
+			}
+		}
+		foreach (argument in written) { if (self.program.is_broken(self.here.body.node(argument.node).type)) { return {}; } }
+		foreach (one in all) {
+			misfit := one.misfit.clone() or_else continue;
+			if (case .argument(_, wanted, _) = misfit) { if (wanted == program.Type_Id(0) || self.program.is_broken(wanted)) { return {}; } }
+		}
+		foreach (one in all) { if (one.misfit == .some(.generic)) { return self.lacks(span, "why a generic procedure does not take the arguments"); } }
+		refused := self.refuse(span, "L0392", source.say(described, " does not take these arguments") if all.len() == 1 else source.say("no overload of ", described, " applies to these arguments"));
+		foreach (one in all) {
+			misfit := one.misfit.clone() or_else continue;
+			symbol := self.program.symbol(one.procedure);
+			why := self.misfit_text(&misfit, written);
+			self.reports.note(symbol.span, source.say("`", self.program.names.text(symbol.name), "` does not apply: ", why));
+			if (case .argument(index, wanted, _) = misfit) { self.note_named_alike(self.here.body.node(written[index].node).type, wanted); }
+		}
+		return refused;
+	}
+
+	@(private)
+	misfit_text :: proc(self: inout, misfit: ^Misfit, written: []Written) -> string {
+		first := 1 if written.len() > 0 && written[0].receives else 0;
+		switch (misfit^) {
+		case .text(known): return known;
+		case .arity(count): return source.say("it takes ", source.counted(u64(count - first), "argument"), ", found ", written.len() - first);
+		case .name(name, twice):
+			text := self.program.names.text(name);
+			return source.say("`", text, "` is given twice") if twice else source.say("it has no parameter named `", text, "`");
+		case .argument(index, wanted, mode): return self.argument_text(written[index].clone(), index - first + 1, wanted, mode);
+		case .open(index, why): return source.say("argument ", index - first + 1, ": ", why);
+		case .generic: return "";
+		}
+	}
+
+	// Why the parameter of type `wanted` does not take the argument with this `number`.
+	@(private)
+	argument_text :: proc(self: inout, argument: Written, number: int, wanted: program.Type_Id, mode: syntax.Parameter_Mode) -> string {
+		if (!argument.receives && (mode == .Inout) != (argument.mode == .Inout)) {
+			return source.say("it takes argument ", number, " by `inout`; write `inout` at the call site") if mode == .Inout else source.say("it does not take argument ", number, " by `inout`");
+		}
+		if (argument.receives && mode == .Inout && !self.is_lendable(argument.node)) { return "it takes its receiver by `inout`, and this receiver is not a place the call may write"; }
+		if (mode == .Move && self.is_place(argument.node) && (self.rank(argument, {type = wanted}) or_else .none) != .none) {
+			if (self.program.name_of(self.here.body.named(argument.node)) == PAYLOAD) { return "it takes the payload by `move`, and a place lends it; this is written `..move(...)`"; }
+			if (argument.receives) { return "it consumes its receiver, which is written `move(...)`"; }
+			copyable := self.program.gap_in(self.here.body.node(argument.node).type) == program.Name_Id(0);
+			return source.say("it takes argument ", number, " by `move`, which is written `move(...)`", ", or `.clone()` for a copy" if copyable else "");
+		}
+		return source.say("argument ", number, " is `", self.program.type_name(self.here.body.node(argument.node).type), "` where `", self.program.type_name(wanted), "` is wanted");
+	}
+}
+
+/// The position of what comes after a spread, which no parameter but a variadic one has.
+@(private)
+MANY :: 1 << 30;
+
+impl Candidate {
+	// This one, which does not take the arguments for the reason `why`.
+	@(private)
+	fails :: proc(self: inout, @(escape=stored) why: move Misfit) -> Checked(Candidate) {
+		self.misfit = .some(move(why));
+		return .ok(self.clone());
+	}
+
+	// Whether this one takes no argument worse than `other`, and one better or, where all are alike,
+	// is the better one for how it takes them.
+	better :: proc(self: ^, other: Candidate) -> bool {
+		wins := false;
+		foreach (rank, at in self.ranks.indexed()) {
+			if (rank > other.ranks[at]) { return false; }
+			wins = wins || rank < other.ranks[at];
+		}
+		if (wins) { return true; }
+		if (self.consumed != other.consumed) { return self.consumed > other.consumed; }
+		if (self.variadic != other.variadic) { return other.variadic; }
+		if (self.lent != other.lent) { return self.lent < other.lent; }
+		if (self.omitted != other.omitted) { return self.omitted < other.omitted; }
+		return self.arguments.len() == 0 && other.arguments.len() > 0;
+	}
+
+	// Whether each of the two takes some argument better than the other.
+	crosses :: proc(self: ^, other: Candidate) -> bool {
+		better, worse := false, false;
+		foreach (rank, at in self.ranks.indexed()) {
+			better = better || rank < other.ranks[at];
+			worse = worse || rank > other.ranks[at];
+		}
+		return better && worse;
+	}
+}

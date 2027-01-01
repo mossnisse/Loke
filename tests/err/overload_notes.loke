@@ -1,0 +1,31 @@
+// A mismatch in a call of an overload says which was selected (design.md "Explicit procedure overloading").
+package main;
+one :: proc(a: int) -> int { return a; }
+two :: proc(a: string, b: int = 1) -> string { return a; }
+three :: proc(a: bool) -> bool { return a; }
+both :: proc{one, two};
+all :: proc{one, two, three};
+S :: struct { a: int }
+impl S {
+	m :: proc(self, a: int) -> int { return a; }
+	n :: proc(self, a: string) -> string { return a; }
+	o :: proc{m, n};
+}
+main :: proc() {
+	a: string = both(1);
+	b: int = both("x");
+	c: string = one(1);
+	d: f64 = all(true);
+	s: S = {};
+	e: bool = s.o(1);
+	f: bool = s.m(1);
+	g: P = int("s");
+	h: f32 = (both(1));
+	i: f32 = S.o(s, "s");
+	j: f32 = both("x") if true else "s";
+	x := [dynamic]int{};
+	k: f32 = x.pop();
+	l: f32 = x.len();
+	m: f32 = Option(int).some(1);
+	n: f32 = size_of(int);
+}

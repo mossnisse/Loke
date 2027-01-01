@@ -1,0 +1,39 @@
+// Something of another type that has an error inside is asked for what it is, but not where that is unknown.
+package main;
+U :: union { none, num: int, p: P }
+P :: struct { a: int, b: string }
+bad: Nope;
+fa :: proc() { a: string = U.num(bad); }
+fa2 :: proc() { a2: string = U.num(nope); }
+fb :: proc() { b: string = [2]int{bad, 1}; }
+fb2 :: proc() { b2: string = [2]int{nope, 1}; }
+fc :: proc() { c: string = P{a = bad}; }
+fc2 :: proc() { c2: string = P{a = nope}; }
+fc3 :: proc() { c3: string = P{nope, "s"}; }
+fd :: proc() { d: string = map[int]int{bad = 2}; }
+fd2 :: proc() { d2: string = map[int]int{nope = 2}; }
+fe :: proc() { e: string = [dynamic]int{bad}; }
+fe2 :: proc() { e2: string = [dynamic]int{nope}; }
+fg :: proc() { g: string = -bad; }
+fh :: proc() { h: string = int(bad); }
+fh2 :: proc() { h2: string = int(nope); }
+fi :: proc() { i: string = [2]int{1, 2}[bad]; }
+fi2 :: proc() { i2: string = [2]int{1, 2}[nope]; }
+fj :: proc() { j: string = bad + 1; }
+fk :: proc() { k: string = (1 if true else bad); }
+fl :: proc() { l: string = bad == 1; }
+fl2 :: proc() { l2: string = nope == 1; }
+fm :: proc() { m: string = U.num("s"); }
+fn :: proc() { n: string = P{"s", "s"}; }
+fo :: proc() { o: string = [2]int{"s", 1}; }
+fp :: proc() { p: string = [dynamic]int{"s"}; }
+fq :: proc() { q: string = int("s"); }
+fr :: proc() { r: string = Option(int).some(nope); }
+fs :: proc() { s: string = (nope, 1); }
+ft :: proc() { t: string = (bad, 1); }
+fu :: proc() { u: string = 1 ..< nope; }
+fv :: proc() { v: string = true && nope; }
+fw :: proc() { w: string = true && 1; }
+fx :: proc() { x: string = !nope; }
+fy :: proc() { y: string = [2]int{1, 2}[nope:]; }
+main :: proc() {}

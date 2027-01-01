@@ -1,0 +1,195 @@
+@(public)
+package check;
+
+import "../program";
+import "../source";
+import "../syntax";
+
+// `a, b := record;` and `a, b = record;` (design.md "Destructuring").
+
+impl Checker {
+	// The declaration of `symbols` by one value, whose fields they are.
+	taken_apart :: proc(self: inout, span: source.Span, declaration: syntax.Declaration, wanted: program.Type_Id, symbols: []program.Symbol_Id, mistaken: bool) -> Checked(program.Statement) {
+		if (declaration.constant) { return .err(self.lacks(span, "a constant that takes a record apart")); }
+		what := starts_as(declaration.storage);
+		value := self.parts_bound(span, &declaration, symbols, what, mistaken) or_return;
+		if (what != "") { return .ok(self.defined(symbols, []program.Node_Id{value}, true)); }
+		locals := program.listed(inout self.here.body.locals, symbols);
+		return .ok(.declare_parts({locals, value}));
+	}
+
+	// The record that the variables `symbols` take apart, each of which is then one of its fields. It is
+	// computed where `what` says that it has to be constant.
+	@(private)
+	parts_bound :: proc(
+		self: inout, span: source.Span, declaration: ^syntax.Declaration, symbols: []program.Symbol_Id, what: string, mistaken: bool,
+	) -> Checked(program.Node_Id) {
+		written := self.tree().expr_list(declaration.values)[0];
+		if (written == syntax.Expr_Id(0)) { return .err(self.lacks(span, "several names of what is left unset")); }
+		value := self.only_value(written, span, declaration, mistaken) or_return;
+		if (declaration.type != syntax.Expr_Id(0)) {
+			return .err(self.refuse_written_parts(span));
+		}
+		if (what != "") { self.fold(value, what) or_return; }
+		fields := self.fields_taken(value, symbols.len(), "L0308", "bound by a destructuring declaration") or_return;
+		foreach (symbol, at in symbols.indexed()) { if (symbol != program.Symbol_Id(0)) { self.program.settle(symbol, .variable(self.program.type_of(fields[at]))); } }
+		if (what != "") { return value; }
+		refused := false;
+		foreach (symbol, at in symbols.indexed()) {
+			refused = self.copied_field(value, fields[at], symbol != program.Symbol_Id(0), .Binding).as(.err) != .none || refused;
+		}
+		return .err({}) if refused else .ok(value);
+	}
+
+	// The record that is `written` as the one value of the `declaration` at `span`, which has several names. That
+	// it is none is not said of a value with an error in it.
+	@(private)
+	only_value :: proc(self: inout, written: syntax.Expr_Id, span: source.Span, declaration: ^syntax.Declaration, mistaken: bool) -> Checked(program.Node_Id) {
+		reported := self.reports.entries.len();
+		value := self.effect(written) or_return;
+		if (self.program.is_record(self.here.body.node(value).type)) { return value; }
+		if (self.has_reported(reported)) { return .err({}); }
+		self.refuse_count(span, declaration, mistaken);
+		return .err(self.note_replacement(value));
+	}
+
+	// The variables at file scope that the declaration at `site` takes out of one value, when the first of them
+	// is asked for.
+	settle_parts :: proc(self: inout, site: ^Site, declaration: syntax.Declaration) -> Status(Refused) {
+		if (declaration.constant) { return .err(self.lacks(self.tree().stmt_span(site.statement), "a constant that takes a record apart")); }
+		symbols := self.declared_at(site);
+		foreach (symbol in symbols) { if (symbol != symbols[0]) { self.bodies[symbol] = .skipped; } }
+		span := self.tree().stmt_span(site.statement);
+		if (declaration.type != syntax.Expr_Id(0)) { _ = self.type_of_declaration(declaration.type) or_return; }
+		self.here.body = program.new_body(symbols[0], span);
+		mistaken := self.tree().is_mistaken_stmt(site.statement);
+		self.here.body.value = self.parts_bound(span, &declaration, symbols[:], "a file-scope initializer", mistaken) or_return;
+		if (self.lacking != program.Name_Id(0)) { return .err({}); }
+		self.keep_body(symbols[0]);
+		return;
+	}
+
+	// What the declaration at `site` declares, in the order of its names.
+	@(private)
+	declared_at :: proc(self: ^, site: ^Site) -> [dynamic]program.Symbol_Id {
+		found: [dynamic]program.Symbol_Id = {};
+		foreach (symbol in self.program.package(self.here.package).declared) {
+			known := self.site(symbol) or_else continue;
+			if (known.tree == site.tree && known.statement == site.statement) { found.append(symbol); }
+		}
+		return found;
+	}
+
+	// The assignment of one value to several places, whose fields go there, or none where it is no record.
+	parts_assigned :: proc(self: inout, left: syntax.Range, right: syntax.Expr_Id, span: source.Span) -> Checked(program.Statement) {
+		count := int(left.count);
+		value := self.effect(right) or_else program.Node_Id(0);
+		if (!self.program.is_record(self.here.body.node(value).type)) {
+			if (self.lacking != program.Name_Id(0)) { return .err({}); }
+			_ = self.refuse(span, "L0360", source.say(count, " destinations but 1 value"));
+			if (value == program.Node_Id(0) && self.tree().expr(right).as(.index) != .none) { return .err(self.lacks(span, "the note on an element with an error")); }
+			return .err(self.note_replacement(value));
+		}
+		fields := self.fields_taken(value, count, "L0360", "bound by a destructuring assignment") or_return;
+		targets: [dynamic]program.Node_Id = {};
+		refused := false;
+		foreach (at in 0 ..< count) {
+			target := self.tree().expr_list(left)[at];
+			held := self.program.type_of(fields[at]);
+			discards := self.is_discard(target);
+			made := self.part_target(target, held, discards);
+			targets.append(or_no_node(made, inout refused));
+			refused = self.copied_field(value, fields[at], !discards, .Assignment).as(.err) != .none || refused;
+		}
+		if (refused) { return .err({}); }
+		self.check_replaced(targets[:]);
+		places := program.listed(inout self.here.body.node_lists, targets[:]);
+		return .ok(.assign_parts({places, value}));
+	}
+
+	// The place `target` that a field of type `held` is put in.
+	@(private)
+	part_target :: proc(self: inout, target: syntax.Expr_Id, held: program.Type_Id, discards: bool) -> Checked(program.Node_Id) {
+		span := self.tree().expr_span(target);
+		if (discards) { return self.add({span = span, syntax = target}, held, .discard); }
+		place := self.destination(target, .Insert) or_return;
+		into := self.here.body.node(place).type;
+		if (!self.program.takes(into, held)) {
+			return .err(self.refuse(span, "L0310", source.say("cannot assign `", self.program.type_name(held), "` to `", self.program.type_name(into), "`")));
+		}
+		// A whole field goes there, so that no view of one is made.
+		own := self.program.type(self.program.underlying(into));
+		spreads := own.as(.simd) != .none && self.program.type(self.program.underlying(held)).as(.simd) == .none;
+		if (spreads || self.program.views_as(held, into)) {
+			_ = self.refuse(span, "L0310", source.say("a destructured field of type `", self.program.type_name(held), "` cannot be assigned to `", self.program.type_name(into), "`"));
+			self.reports.note(span, "assign the field by name to view or splat it");
+			return .err({});
+		}
+		if (into != held && (own.as(.dyn) != .none || own.as(.procedure) != .none)) { return .err(self.lacks(span, "a field put in a place of another type")); }
+		return place;
+	}
+
+	// What takes the place of a second result that says whether there is a first.
+	@(private)
+	note_replacement :: proc(self: inout, value: program.Node_Id) -> Refused {
+		node := self.here.body.node(value);
+		if (self.traits_of(self.program.underlying(node.type)).failure != .none) { self.note_held_value(node.type); } else if (case .entry(found) = node.form) {
+			if (!found.inserts) { self.reports.note(node.span, "`m[key]` reads one value; `m.lookup_value(key)` yields `Option(V)`"); }
+		}
+		return {};
+	}
+
+	@(private)
+	fields_taken :: proc(self: inout, value: program.Node_Id, count: int, code, action: string) -> Checked([dynamic]program.Symbol_Id) {
+		node := self.here.body.node(value);
+		return self.fields_of(node.type, node.span, count, code, action);
+	}
+
+	@(private)
+	refuse_written_parts :: proc(self: inout, span: source.Span) -> Refused {
+		return self.refuse(span, "L0308", "a destructuring declaration takes each binding's type from its field; write `a, b := record`");
+	}
+
+	// The fields of the type `of` that `count` names or places at `span` take.
+	fields_of :: proc(self: inout, of: program.Type_Id, span: source.Span, count: int, code, action: string) -> Checked([dynamic]program.Symbol_Id) {
+		own := self.program.underlying(of);
+		if (!self.program.is_record(of)) {
+			return .err(self.refuse(span, code, source.say("`", self.program.type_name(of), "` is not a record, so it cannot fill ", count, " bindings")));
+		}
+		known := self.program.nominal(own) or_else {};
+		if (known.rejected || known.unported != program.Name_Id(0)) { return .err(self.lacks(span, "a record with an error taken apart")); }
+		named: [dynamic]program.Symbol_Id = {};
+		foreach (field in self.program.fields(own)) { if (self.program.symbol(field).name != program.Name_Id(0)) { named.append(field); } }
+		if (named.len() != count) {
+			return .err(self.refuse(span, code, source.say(
+				"`", self.program.type_name(of), "` has ", source.counted(u64(named.len()), "field"), ", so it fills ", source.counted(u64(named.len()), "binding"), ", not ", count,
+			)));
+		}
+		foreach (field in named) { self.require_visible(span, of, field, code, action) or_return; }
+		if (count > 0 && !self.may_be_positional(own)) {
+			_ = self.refuse(span, "L0708", source.say("the fields of `", self.program.type_name(of), "` are declared in another package, so they cannot be ", action));
+			self.reports.note(span, "bind the whole value and select its fields by name; that package may reorder them");
+			return .err({});
+		}
+		return .ok(named);
+	}
+
+	// A place keeps its fields, so each that is `taken` is a copy.
+	@(private)
+	copied_field :: proc(self: inout, value: program.Node_Id, field: program.Symbol_Id, taken: bool, site: Copy_Site) -> Status(Refused) {
+		if (!taken || !self.is_place(value)) { return; }
+		held := self.program.type_of(field);
+		span := self.here.body.node(value).span;
+		gap := self.program.gap_in(held);
+		if (gap != program.Name_Id(0)) { return .err(self.depends(gap)); }
+		if (self.program.is_only_moved(held)) {
+			return .err(self.refuse(span, "L0503", source.say(
+				"field `", self.program.name_of(field), "` is `", self.program.type_name(held), "`, which is move-only, so this destructure cannot copy it; write `move(...)` to transfer ownership instead",
+			)));
+		}
+		self.copies(held);
+		// A scalar's size is never the point.
+		if (self.program.is_managed(held) || self.program.is_aggregate(held)) { self.note_cost(program.Node_Id(0), value, held, site, self.program.symbol(field).name); }
+		return;
+	}
+}

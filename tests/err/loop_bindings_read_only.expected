@@ -1,0 +1,36 @@
+L0358
+@7:25
+`i` is read-only and cannot be an assignment destination
+L0358
+@7:32
+`i` is read-only and cannot be an assignment destination
+L0358
+@7:50
+`i` is read-only and cannot be borrowed with `&mut`
+L0358
+@8:26
+`r` is read-only and cannot be an assignment destination
+L0358
+@9:43
+`i` is read-only and cannot be an assignment destination
+L0358
+@9:50
+a `foreach` binding names the element read-only and cannot be an assignment destination; bind it with `&mut` for mutable traversal
+L0457
+@10:16
+`indexed()` over `[3]int` is a read-only view, so it cannot be iterated by reference
+apply `indexed()` to a mutable view instead, such as `values[mut :].indexed()` for an array or `items.slice().indexed()` for a `Small_Array`
+L0457
+@11:16
+`reversed()` over `[3]int` is a read-only view, so it cannot be iterated by reference
+apply `reversed()` to a mutable view instead, such as `values[mut :].reversed()` for an array or `items.slice().reversed()` for a `Small_Array`
+L0457
+@12:16
+a range produces values, so it cannot be iterated by reference
+L0480
+@13:16
+`[]int` yields read-only elements, so it cannot be iterated by reference; use `[]mut int` for mutation, or drop the `&mut` to read them
+L0457
+@14:16
+`indexed()` over `[3]int` is a read-only view, so it cannot be iterated by reference
+apply `indexed()` to a mutable view instead, such as `values[mut :].indexed()` for an array or `items.slice().indexed()` for a `Small_Array`

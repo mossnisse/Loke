@@ -1,0 +1,399 @@
+@(public)
+package number;
+
+import "core:fmt";
+import "core:math";
+import "core:mem";
+import "core:strings";
+
+// Floats as constants: one without a type holds its exact value until a destination rounds
+// that once (design.md "Number literals"), and one with a type its encoding, which the
+// operations on it read as IEEE 754 has them.
+
+/// `numerator / denominator` in lowest terms, over a positive denominator.
+@(private)
+Rational :: struct { numerator, denominator: Integer }
+
+Float :: struct {
+	/// What a finite one without a type is. It is none of one with a type, of an infinity, and
+	/// of what is no number.
+	@(private)
+	exact:   Option(Box(Rational)),
+	/// Its encoding at the width of `bits`, the nearest to `exact`. A zero has its sign here alone.
+	pattern: u64,
+	bits:    int,
+}
+
+/// An exact result that takes more storage than a constant may.
+Too_Large :: struct {}
+
+Arithmetic :: enum { Add, Subtract, Multiply, Divide }
+
+/// The most bits that the numerator and the denominator may take.
+@(private)
+RATIONAL_LIMIT :: 1 << 20;
+
+// A magnitude below 2^-TINY rounds to zero at every width, and one above 2^TINY to an infinity.
+@(private)
+TINY :: 1100;
+
+impl Float {
+	/// `value` rounded to a type of `bits`.
+	of :: proc(value: f64, bits: int) -> Float { return {pattern = pattern_of(value, bits), bits = bits}; }
+
+	/// The float of a type of `bits` that is stored as `pattern`.
+	stored :: proc(pattern: u64, bits: int) -> Float { return {pattern = pattern, bits = bits}; }
+
+	/// The decimal literal `text` without a type, or none where it is not valid.
+	literal :: proc(text: string_view) -> Option(Result(Float, Too_Large)) {
+		digits, exponent := scanned(strings.replace(text, "_", "")) or_return;
+		// A zero at either end changes no value, and an exponent past the limit is found before
+		// any power of ten is built.
+		first, last := 0, digits.len();
+		for (first < last && digits[first] == '0') { first += 1; }
+		for (last > first && digits[last - 1] == '0') { last -= 1; }
+		exponent += digits.len() - last;
+		significand := Integer.parse(string.from_utf8(digits[first:last]) or_else "", 10) or_else {};
+		if (significand.is_zero()) { return .some(.ok(exact_zero(false))); }
+		if (exponent >= 0) {
+			if (f64(exponent) * 3.321928094887362 > RATIONAL_LIMIT + 1) { return .some(.err({})); }
+			return .some(ratio(significand * power(10, exponent), Integer.from_u64(1)));
+		}
+		// Of the denominator, 2^k 5^k, the significand shares only its own factors of both.
+		k := -exponent;
+		twos := math.min(significand.trailing_zeros(), k);
+		numerator, fives := without_fives(significand.shift_right(twos), k);
+		bits := f64(k - twos) + f64(k - fives) * 2.321928094887362;
+		if (bits > RATIONAL_LIMIT + 1) {
+			if (f64(numerator.bit_width()) - bits < -TINY) { return .some(.ok(exact_zero(false))); }
+			return .some(.err({}));
+		}
+		return .some(reduced(numerator, power(5, k - fives).shift_left(k - twos), false));
+	}
+
+	/// An integer as a float without a type.
+	of_integer :: proc(value: Integer) -> Result(Float, Too_Large) { return ratio(value, Integer.from_u64(1)); }
+
+	value :: proc(self) -> f64 {
+		switch (self.bits) {
+		case 16: return f64(math.from_bits(math.wrap(u16, self.pattern)));
+		case 32: return f64(math.from_bits(math.wrap(u32, self.pattern)));
+		case:    return math.from_bits(self.pattern);
+		}
+	}
+
+	/// How it is stored in a type of `bits`.
+	pattern_at :: proc(self, bits: int) -> u64 { return self.pattern if self.bits == bits else pattern_of(self.value(), bits); }
+
+	is_exact :: proc(self) -> bool { return self.exact.find() != .none; }
+
+	/// As a value of a type of `bits`, which an exact one is rounded to once. None where that
+	/// makes an infinity of it.
+	rounded :: proc(self, bits: int) -> Option(Float) {
+		exact := self.exact.find() or_else return .some(self.clone() if self.bits == bits else Float.of(self.value(), bits));
+		nearest := exact^^.to_float(bits);
+		if (math.is_infinite(nearest)) { return .none; }
+		return .some(Float.of(self.value() if exact^^.numerator.is_zero() else nearest, bits));
+	}
+
+	/// What is before the point, where an integer type of `bits` holds it.
+	truncated :: proc(self, bits: int, signed: bool) -> Option(Integer) {
+		// An interval of what is truncated, and not of the result.
+		least := Integer.power_of_two(bits - 1) if signed else Integer{};
+		if (case .some(exact) = self.exact.find()) {
+			if (exact^^.numerator < -least * exact^^.denominator) { return .none; }
+			value := exact^^.numerator / exact^^.denominator;
+			return .some(value.clone()) if value.fits(bits, signed) else .none;
+		}
+		held := self.value();
+		if (!math.is_finite(held) || held < (-scaled(1, bits - 1) if signed else 0.0)) { return .none; }
+		value := dyadic(held);
+		return .some(value.clone()) if value.fits(bits, signed) else .none;
+	}
+
+	negate :: operator(-) proc(self: Float) -> Float {
+		negated := Float.of(-self.value(), self.bits);
+		if (case .some(exact) = self.exact.find()) { negated.exact = .some(box(Rational{-exact^^.numerator, exact^^.denominator.clone()})); }
+		return negated;
+	}
+
+	/// Two floats of one type, or both without one. An exact result is that as long as it may be
+	/// held, and any other follows IEEE 754.
+	calculated :: proc(operation: Arithmetic, left, right: Float) -> Result(Float, Too_Large) {
+		if (!left.is_exact() && !right.is_exact()) { return .ok(Float.of(arithmetic(operation, left.value(), right.value()), left.bits)); }
+		// An infinity reads only the class and the sign of a finite operand, as the sign of a zero does.
+		plain := arithmetic(operation, left.class(), right.class());
+		if (case .some(x) = left.exact.find()) {
+			if (case .some(y) = right.exact.find()) {
+				if (operation != .Divide || !y^^.numerator.is_zero()) { return combined_exactly(operation, x^^, y^^, math.sign_bit(plain)); }
+			}
+		}
+		if (plain == 0.0) { return .ok(exact_zero(math.sign_bit(plain))); }
+		return .ok(Float.of(plain, 64));
+	}
+
+	/// Whether both are one constant, as no comparison of theirs says: two zeros may differ by their
+	/// sign.
+	same :: operator(==) proc(left, right: Float) -> bool {
+		if (left.pattern != right.pattern || left.bits != right.bits) { return false; }
+		x := left.exact.find() or_else return !right.is_exact();
+		y := right.exact.find() or_else return false;
+		return x^^.numerator == y^^.numerator && x^^.denominator == y^^.denominator;
+	}
+
+	/// -1, 0, or 1 as `self` is before, with, or after `other`, and none where either is no number.
+	compared :: proc(self, other: Float) -> Option(int) {
+		x, y := self.value(), other.value();
+		if (math.is_nan(x) || math.is_nan(y)) { return .none; }
+		left, right := self.exact.find(), other.exact.find();
+		if (case .some(a) = left) {
+			if (case .some(b) = right) { return .some(compare(a^^.numerator * b^^.denominator, b^^.numerator * a^^.denominator)); }
+			return .some(-1 if y > 0.0 else 1);
+		}
+		if (right != .none) { return .some(1 if x > 0.0 else -1); }
+		return .some(-1 if x < y else 1 if x > y else 0);
+	}
+
+	/// The same of an integer, which is not made a float, as that may be too large for one.
+	compared_to :: proc(self, other: Integer) -> Option(int) {
+		if (case .some(exact) = self.exact.find()) { return .some(compare(exact^^.numerator, other * exact^^.denominator)); }
+		return self.compared(Float.of(0.0, 64));
+	}
+
+	/// Its shortest digits, with an exponent below 1e-4 and from 1e6 on.
+	to_text :: proc(self) -> string {
+		value := self.value();
+		if (math.is_nan(value)) { return "NaN"; }
+		if (math.is_infinite(value)) { return "+Inf" if value > 0.0 else "-Inf"; }
+		sign := "-" if math.sign_bit(value) else "";
+		digits, exponent := scanned(said(math.abs(value))) or_else return "";
+		first, last := 0, digits.len();
+		for (first < last && digits[first] == '0') { first += 1; }
+		for (last > first && digits[last - 1] == '0') { last -= 1; }
+		exponent += digits.len() - last;
+		if (first == last) { return said(sign, "0"); }
+		return said(sign, spelled_short(digits[first:last], exponent));
+	}
+
+	// The constant as the checked dump has it, whose integers `whole` writes.
+	key :: proc(self, whole: proc(value: Integer) -> string) -> string {
+		if (case .some(exact) = self.exact.find()) { return said(whole(exact^^.numerator), "/", whole(exact^^.denominator)); }
+		return said("f", self.bits, ":", Integer.from_u64(self.pattern).to_text(16));
+	}
+
+	// A number with the sign of a finite one that is exact, or the value itself.
+	@(private)
+	class :: proc(self) -> f64 {
+		exact := self.exact.find() or_else return self.value();
+		if (exact^^.numerator.is_zero()) { return self.value(); }
+		return -1.0 if exact^^.numerator.sign() < 0 else 1.0;
+	}
+}
+
+impl Rational {
+	// The nearest float of `bits`, ties to even, or an infinity.
+	to_float :: proc(self, bits: int) -> f64 {
+		if (self.numerator.is_zero()) { return 0.0; }
+		negative := self.numerator.sign() < 0;
+		magnitude := self.numerator.absolute();
+		// Decided by the magnitudes alone, so no quotient is built for these.
+		scale := self.denominator.bit_width() - magnitude.bit_width();
+		if (scale > TINY || scale < -TINY) { return math.copy_sign(0.0 if scale > 0 else math.F64_INFINITY, -1.0 if negative else 1.0); }
+		// Two bits more than an `f64` keeps, and a last one for the remainder.
+		scale = math.max(scale + 55, 0);
+		quotient, remainder := divided(magnitude.shift_left(scale), self.denominator);
+		marked := quotient.shift_left(1);
+		if (!remainder.is_zero()) { marked = marked + Integer.from_u64(1); }
+		result := nearest(marked, -scale - 1, bits);
+		return -result if negative else result;
+	}
+}
+
+// The nearest float of `bits` to `magnitude * 2^exponent`, ties to even. It is rounded at the last
+// place of the result, so that a subnormal is not rounded twice.
+@(private)
+nearest :: proc(magnitude: Integer, exponent: int, bits: int) -> f64 {
+	precision, least, most := 53, -1022, 1023;
+	switch (bits) {
+	case 16: precision, least, most = 11, -14, 15;
+	case 32: precision, least, most = 24, -126, 127;
+	case:
+	}
+	leading := magnitude.bit_width() - 1 + exponent;
+	if (leading > most) { return math.F64_INFINITY; }
+	unit := math.max(leading, least) - (precision - 1);
+	shift := unit - exponent;
+	if (shift <= 0) { return Float.of(scaled(magnitude.shift_left(-shift).to_u64() or_else 0, unit), bits).value(); }
+	top := magnitude.shift_right(shift);
+	dropped := magnitude - top.shift_left(shift);
+	kept := top.to_u64() or_else 0;
+	order := compare(dropped, Integer.power_of_two(shift - 1));
+	if (order > 0 || order == 0 && kept & 1 == 1) { kept += 1; }
+	// Only what is past the largest value of the type is changed by that, to an infinity.
+	return Float.of(scaled(kept, unit), bits).value();
+}
+
+// `kept * 2^unit`, where `kept` is 2^53 at most and that is exact.
+@(private)
+scaled :: proc(kept: u64, unit: int) -> f64 {
+	if (kept == 0) { return 0.0; }
+	width := math.bit_width(kept);
+	biased := unit + width - 1 + 1023;
+	if (biased < 1) { return math.from_bits(kept << (unit + 1074)); }
+	if (biased > 2046) { return math.F64_INFINITY; }
+	aligned := kept >> 1 if width > 53 else kept << (53 - width);
+	return math.from_bits(u64(biased) << 52 | (aligned & ((1 << 52) - 1)));
+}
+
+// What is before the point of `value`, which is finite.
+@(private)
+dyadic :: proc(value: f64) -> Integer {
+	pattern := math.to_bits(value);
+	biased := int(pattern >> 52 & 0x7ff);
+	if (biased < 1023) { return {}; }
+	significand := Integer.from_u64(pattern & ((1 << 52) - 1) | 1 << 52);
+	exponent := biased - 1075;
+	whole := significand.shift_left(exponent) if exponent >= 0 else significand.shift_right(-exponent);
+	return -whole if value < 0.0 else whole;
+}
+
+@(private)
+pattern_of :: proc(value: f64, bits: int) -> u64 {
+	switch (bits) {
+	case 16: return u64(math.to_bits(f16(value)));
+	case 32: return u64(math.to_bits(f32(value)));
+	case:    return math.to_bits(value);
+	}
+}
+
+@(private)
+arithmetic :: proc(operation: Arithmetic, x, y: f64) -> f64 {
+	switch (operation) {
+	case .Add:      return x + y;
+	case .Subtract: return x - y;
+	case .Multiply: return x * y;
+	case .Divide:   return x / y;
+	}
+}
+
+// `negative_zero` is the sign of a result that is zero.
+@(private)
+combined_exactly :: proc(operation: Arithmetic, x, y: Rational, negative_zero: bool) -> Result(Float, Too_Large) {
+	switch (operation) {
+	case .Add:      return ratio(x.numerator * y.denominator + y.numerator * x.denominator, x.denominator * y.denominator, negative_zero);
+	case .Subtract: return ratio(x.numerator * y.denominator - y.numerator * x.denominator, x.denominator * y.denominator, negative_zero);
+	case .Multiply: return ratio(x.numerator * y.numerator, x.denominator * y.denominator, negative_zero);
+	case .Divide:   return ratio(x.numerator * y.denominator, x.denominator * y.numerator, negative_zero);
+	}
+}
+
+@(private)
+ratio :: proc(numerator, denominator: Integer, negative_zero := false) -> Result(Float, Too_Large) {
+	if (denominator.sign() < 0) { return ratio(-numerator, -denominator, negative_zero); }
+	if (numerator.bit_width() <= 1 || denominator.bit_width() == 1) { return reduced(numerator, denominator, negative_zero); }
+	common := greatest_common_divisor(numerator, denominator);
+	return reduced(numerator / common, denominator / common, negative_zero);
+}
+
+// The same of two without a common divisor.
+@(private)
+reduced :: proc(numerator, denominator: Integer, negative_zero: bool) -> Result(Float, Too_Large) {
+	if (numerator.is_zero()) { return .ok(exact_zero(negative_zero)); }
+	if (numerator.bit_width() > RATIONAL_LIMIT || denominator.bit_width() > RATIONAL_LIMIT) {
+		if (numerator.bit_width() - denominator.bit_width() < -TINY) { return .ok(exact_zero(numerator.sign() < 0)); }
+		return .err({});
+	}
+	exact := Rational{numerator.clone(), denominator.clone()};
+	return .ok({pattern = math.to_bits(exact.to_float(64)), bits = 64, exact = .some(box(move(exact)))});
+}
+
+@(private)
+exact_zero :: proc(negative: bool) -> Float {
+	return {exact = .some(box(Rational{{}, Integer.from_u64(1)})), pattern = math.to_bits(f64(-0.0 if negative else 0.0)), bits = 64};
+}
+
+@(private)
+power :: proc(base: u64, exponent: int) -> Integer {
+	result, square := Integer.from_u64(1), Integer.from_u64(base);
+	for (rest := exponent; rest > 0; rest /= 2) {
+		if (rest % 2 == 1) { result = result * square; }
+		if (rest > 1) { square = square * square; }
+	}
+	return result;
+}
+
+// `value` with up to `most` factors of 5 divided out, and how many that were. It takes as many at
+// once as one limb holds.
+@(private)
+without_fives :: proc(value: Integer, most: int) -> (rest: Integer, count: int) {
+	rest, count := value.clone(), 0;
+	foreach (step in [2]int{27, 1}) {
+		divisor := power(5, step);
+		for (count + step <= most) {
+			quotient, remainder := divided(rest, divisor);
+			if (!remainder.is_zero()) { break; }
+			rest = move(quotient);
+			count += step;
+		}
+	}
+	return {move(rest), count};
+}
+
+// `digits[.digits][e[+-]digits]` as the digits alone and the power of ten that scales them, or none
+// for any other spelling.
+@(private)
+scanned :: proc(text: string_view) -> Option((digits: [dynamic]u8, exponent: int)) {
+	digits: [dynamic]u8 = {};
+	exponent, point := 0, false;
+	foreach (byte, at in text.bytes().indexed()) {
+		if (byte >= '0' && byte <= '9') {
+			digits.append(byte);
+			if (point) { exponent -= 1; }
+		} else if (byte == '.' && !point) {
+			point = true;
+		} else if (byte == 'e' || byte == 'E') {
+			rest := text.bytes()[at + 1:];
+			negative := rest.len() > 0 && rest[0] == '-';
+			if (rest.len() > 0 && (negative || rest[0] == '+')) { rest = rest[1:]; }
+			if (rest.len() == 0) { return .none; }
+			// Any as large as this decides the result alone.
+			written := 0;
+			foreach (digit in rest) {
+				if (digit < '0' || digit > '9') { return .none; }
+				written = math.min(written * 10 + int(digit - '0'), 1 << 40);
+			}
+			exponent += -written if negative else written;
+			break;
+		} else { return .none; }
+	}
+	return .some({move(digits), exponent}) if digits.len() > 0 else .none;
+}
+
+// `digits * 10^exponent`, where no zero is at either end of `digits`.
+@(private)
+spelled_short :: proc(digits: []u8, exponent: int) -> string {
+	point := digits.len() + exponent;
+	text := strings.init();
+	zeros :: proc(text: inout strings.String_Builder, count: int) { foreach (_ in 0 ..< count) { text.append("0"); } }
+	if (point < -3 || point > 6) {
+		text.append_byte_ascii(digits[0]);
+		if (digits.len() > 1) { text.append("."); }
+		foreach (digit in digits[1:]) { text.append_byte_ascii(digit); }
+		written := math.abs(f64(point - 1));
+		text.append(said("e", "-" if point < 1 else "+", "0" if written < 10.0 else "", int(written)));
+		return text.finish();
+	}
+	if (point <= 0) {
+		text.append("0.");
+		zeros(inout text, -point);
+	}
+	foreach (digit, at in digits.indexed()) {
+		if (at == point && point > 0) { text.append("."); }
+		text.append_byte_ascii(digit);
+	}
+	zeros(inout text, exponent);
+	return text.finish();
+}
+
+@(private)
+said :: proc(args: ..dyn fmt.Formattable) -> string { return fmt.concat(mem.default_allocator(), ..args); }

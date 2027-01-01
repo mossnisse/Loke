@@ -1,0 +1,97 @@
+@(public)
+package check;
+
+import "../program";
+import "../source";
+import "../syntax";
+
+// `f(a, ..u)` of a union, which is the call for the variant that it is, with what that carries under its
+// name (design.md "Union argument expansion").
+
+/// What the payload is called, which no program can write.
+@(private)
+PAYLOAD :: "dispatch$payload";
+
+impl Checker {
+	// The call at `node`, of whose `arguments` that `at` spreads the union `of`. What is written is
+	// checked anew for each variant.
+	@(private)
+	call_of_each :: proc(self: inout, node: program.Node, callee: syntax.Expr_Id, arguments: syntax.Range, at: int, of: program.Node_Id, expected: program.Type_Id) -> Checked(program.Node_Id) {
+		spread := syntax.part(self.tree().arguments[:], arguments)[at];
+		if (at + 1 != int(arguments.count)) { return .err(self.refuse(spread.span, "L0371", "a union argument expansion is the call's last argument")); }
+		if (spread.name.is_some()) { return .err(self.refuse(spread.name, "L0371", "a union argument expansion names no parameter; each variant's label does")); }
+		held := self.here.body.node(of).type;
+		before, ends := self.here.diverges, true;
+		arms: [dynamic]program.Step = {};
+		calls: [dynamic]Checked(program.Node_Id) = {};
+		foreach (index in 0 ..< self.program.members(held).len()) {
+			mentions, asides, reported := self.here.body.mentions.len(), self.here.body.asides.len(), self.reports.entries.len();
+			around := self.here.step;
+			self.here.step, self.here.diverges = self.program.add_step(u32(index) + 1, around), false;
+			written := self.written_arguments(arguments);
+			written[at] = self.payload_given(spread.span, of, index);
+			made := self.call_with(node, callee, inout written, expected);
+			ends = ends && self.here.diverges;
+			self.here.step = around;
+			label := self.program.name_of(self.program.members(held)[index]).copy();
+			if (self.reports.entries.len() > reported) { self.reports.note_context(reported, spread.span, source.say("in the union argument expansion for `.", label, "`")); }
+			arms.append({
+				span = node.span, body = self.here.body.add_statement(.evaluate(made or_else program.Node_Id(0)), node.span),
+				mentions = {from = u32(mentions), count = u32(self.here.body.mentions.len() - mentions)},
+				asides = {from = u32(asides), count = u32(self.here.body.asides.len() - asides)},
+			});
+			calls.append(made);
+		}
+		self.here.diverges = before || ends;
+		// No one of a group is what all of them call.
+		_ = self.picked.remove(node.span);
+		result := self.agreed_result(node.span, held, calls[:]) or_return;
+		listed := program.listed(inout self.here.body.steps, arms[:]);
+		return self.add(node, result, .of_each({of, listed}));
+	}
+
+	// The argument that is what the variant at `index` of the union `of` carries: a place lends that, and a
+	// value gives it up.
+	@(private)
+	payload_given :: proc(self: inout, span: source.Span, of: program.Node_Id, index: int) -> Written {
+		member := self.program.members(self.here.body.node(of).type)[index];
+		carried := self.program.type_of(member);
+		lends := self.is_place(of);
+		meaning := program.Meaning.binding({carried, .Payload if lends else .Owned});
+		value := program.Value_Id(0);
+		if (carried == program.VOID) {
+			carried = self.program.unit();
+			value = self.zero_of(carried);
+			meaning = .constant({carried, value});
+		}
+		name := self.program.names.intern(PAYLOAD);
+		symbol := self.program.add_symbol({name = name, span = span, package = self.here.package, place = .body, meaning = meaning, bound = true});
+		given := self.here.body.add({span = span, type = carried, value = value, form = .symbol(symbol)});
+		if (!lends && value == program.Value_Id(0)) { given = self.here.body.wrap(given, carried, .move({given, .Written})); }
+		return {span = span, name = self.program.symbol(member).name, node = given};
+	}
+
+	// What the `calls` for the variants of `held` give, which is one type. One that never returns stands in
+	// for any.
+	@(private)
+	agreed_result :: proc(self: inout, span: source.Span, held: program.Type_Id, calls: []Checked(program.Node_Id)) -> Checked(program.Type_Id) {
+		result, decided := program.VOID, "";
+		foreach (made, index in calls.indexed()) {
+			node := self.here.body.node(made or_else return .err({}));
+			label := self.program.name_of(self.program.members(held)[index]).copy();
+			if (self.here.body.gives_place(&self.program, node)) {
+				return .err(self.refuse(span, "L0371", source.say("a union argument expansion yields a value, and its call for `.", label, "` returns a place")));
+			}
+			if (self.here.body.never_ends(&self.program, node)) { continue; }
+			if (decided == "") { result, decided = node.type, label; continue; }
+			if (node.type == result) { continue; }
+			return .err(self.refuse(span, "L0354", source.say(
+				"a union argument expansion has one result type, but its call for `.", decided, "` returns `", self.result_text(result), "` and for `.", label, "` returns `", self.result_text(node.type), "`",
+			)));
+		}
+		return result;
+	}
+
+	@(private)
+	result_text :: proc(self: ^, of: program.Type_Id) -> string { return "nothing" if of == program.VOID else self.program.type_name(of); }
+}

@@ -16,6 +16,12 @@ Stmt_Id :: distinct u32;
 /// Consecutive entries of one of a tree's tables.
 Range :: struct { from, count: u32 }
 
+impl Range {
+	has :: proc(self, at: u32) -> bool { return at >= self.from && at < self.from + self.count; }
+
+	is_in :: proc(self, other: Range) -> bool { return self.from >= other.from && self.from + self.count <= other.from + other.count; }
+}
+
 /**
 	Types are expressions: where the two overlap, only name resolution tells them
 	apart (grammar.md "Primary expressions"). `at` is where a node's operator begins.
@@ -237,6 +243,9 @@ impl Tree {
 
 	/// Whether a syntax error is in the expression `id`, so that it may not be what was meant.
 	is_mistaken :: proc(self: ^, id: Expr_Id) -> bool { return self.mistaken.len() > 0 && self.mistaken.find(id) != .none; }
+
+	/// The same of a statement.
+	is_mistaken_stmt :: proc(self: ^, id: Stmt_Id) -> bool { return self.mistaken_stmts.len() > 0 && self.mistaken_stmts.find(id) != .none; }
 
 	expr_span :: proc(self: ^, id: Expr_Id) -> source.Span { return self.expr_spans[int(id)]; }
 	stmt_span :: proc(self: ^, id: Stmt_Id) -> source.Span { return self.stmt_spans[int(id)]; }

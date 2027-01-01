@@ -1,0 +1,24 @@
+package main;
+
+// design.md "Constant declarations": a constant whose value is not of its type has one
+// error, and nothing that reads it has another.
+K: int : "x"; // ERROR: no `int`
+Same: bool : 1 == K;
+Minus :: -K;
+Sum :: K + 1;
+Shifted :: K << 2;
+Held :: P{K};
+Called :: f(K);
+Sizes: [K]int;
+P :: struct { a: int }
+f :: proc(x: int) -> int { return x; }
+
+main :: proc() {
+	sum := 1 + K;
+	chosen := 3 if K == 1 else 4;
+	values: [3]int = {};
+	values[K] = 1;
+	static_assert(K == 1);
+	when (K == 1) { sum = chosen; }
+	switch (sum) { case K: case: }
+}

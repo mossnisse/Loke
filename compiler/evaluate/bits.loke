@@ -1,0 +1,49 @@
+@(public)
+package evaluate;
+
+import "../number";
+import "../program";
+import "core:math";
+
+// What the procedures of `core:math` that read the bits of an integer make of a constant
+// (standard-library.md "Integer bit operations").
+
+/// The count, the width, or the reversal that `which` is, of the bits of `value` as one of the integer
+/// type `of`, or its rotation by `count`.
+of_bits :: proc(known: ^program.Program, which: program.Builtin, value, count: number.Integer, of: program.Type_Id) -> number.Integer {
+	bits := known.bits_of(of).bits;
+	pattern := value.pattern(bits);
+	above := 128 - bits;
+	switch (which) {
+	case .Count_Ones:     return number.Integer.from_i64(i64(math.count_ones(pattern)));
+	case .Leading_Zeros:  return number.Integer.from_i64(i64(math.leading_zeros(pattern) - above));
+	case .Trailing_Zeros: return number.Integer.from_i64(i64(math.min(math.trailing_zeros(pattern), bits)));
+	case .Bit_Width:      return number.Integer.from_i64(i64(math.bit_width(pattern)));
+	case .Reverse_Bits:   return wrapped(known, number.Integer.from_u128(math.reverse_bits(pattern) >> above), of);
+	case:                 return rotated(known, pattern, left_steps(which, count, bits), of);
+	}
+}
+
+// How far left a rotation by `count` turns an integer of so many bits.
+@(private)
+left_steps :: proc(which: program.Builtin, count: number.Integer, bits: int) -> int {
+	// A width divides 2^64.
+	left := int(count.pattern(64) % u128(bits));
+	return left if which == .Rotate_Left || left == 0 else bits - left;
+}
+
+@(private)
+rotated :: proc(known: ^program.Program, pattern: u128, left: int, of: program.Type_Id) -> number.Integer {
+	whole := number.Integer.from_u128(pattern);
+	if (left == 0) { return wrapped(known, whole, of); }
+	return wrapped(known, whole.shift_left(left) | whole.shift_right(known.bits_of(of).bits - left), of);
+}
+
+is_power_of_two :: proc(value: number.Integer) -> bool { return value.sign() > 0 && value.trailing_zeros() == value.bit_width() - 1; }
+
+/// The least power of two that is not below `value`, as a value of the integer type `of`.
+next_power_of_two :: proc(known: ^program.Program, value: number.Integer, of: program.Type_Id) -> Result(number.Integer, Fault) {
+	least := number.Integer.from_u64(1);
+	if (value.sign() <= 0) { return .ok(least); }
+	return fitting(known, number.Integer.power_of_two((value - least).bit_width()), of);
+}

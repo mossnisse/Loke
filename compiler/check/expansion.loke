@@ -1,0 +1,267 @@
+@(public)
+package check;
+
+import "../number";
+import "../program";
+import "../source";
+import "../syntax";
+
+// A `foreach` with `$` names, whose body is checked once for each element, so that each may have types of
+// its own there (design.md "Static `foreach` expansion").
+
+/// How many steps one may have.
+@(private)
+MOST_STEPS :: 1_000_000;
+
+/// How deep a value is written out in a note, and how many parts of each.
+@(private)
+SHOWN_DEPTH :: 4;
+@(private)
+SHOWN_PARTS :: 8;
+
+impl Checker {
+	@(private)
+	expansion :: proc(self: inout, span: source.Span, bindings: syntax.Range, iterable: syntax.Expr_Id, body: syntax.Stmt_Id, flow: inout Flow) -> Checked(program.Statement) {
+		names := self.enter();
+		self.check_expanded(bindings) or_return;
+		self.leave(names);
+		outermost := !self.here.expands;
+		if (outermost) { self.branched = {}; }
+		self.here.expands = true;
+		made := self.in_steps(span, bindings, iterable, body, inout flow);
+		// Each step says so of the branches in it. Where there is none the body as written does.
+		if (self.has_no_steps(made)) { self.refuse_branches(body); }
+		if (outermost) { self.here.expands = false; }
+		return made;
+	}
+
+	@(private)
+	has_no_steps :: proc(self: ^, made: Checked(program.Statement)) -> bool {
+		statement := made or_else return true;
+		return (statement.as(.expanded) or_else return true).steps.count == 0;
+	}
+
+	@(private)
+	in_steps :: proc(self: inout, span: source.Span, bindings: syntax.Range, iterable: syntax.Expr_Id, body: syntax.Stmt_Id, flow: inout Flow) -> Checked(program.Statement) {
+		if (self.names_type(iterable)) { return .err(self.refuse_type_iterable(iterable, "L0454")); }
+		over := self.expression(iterable) or_return;
+		values, element := self.elements_of(over) or_return;
+		// The header fits what it binds even if nothing is there.
+		self.bind_constants(bindings, element, program.Value_Id(0)) or_return;
+		steps: [dynamic]program.Step = {};
+		written := self.tree().stmt_span(body);
+		flow = FLOWS;
+		foreach (value, at in values.indexed()) {
+			mentions, asides := self.here.body.mentions.len(), self.here.body.asides.len();
+			outer := self.enter();
+			around := self.here.step;
+			self.here.step = self.program.add_step(u32(at) + 1, around);
+			_ = self.bind_constants(bindings, element, value);
+			reported := self.reports.entries.len();
+			next := FLOWS;
+			done := self.step(body, inout next);
+			flow.then(next);
+			self.here.step = around;
+			self.leave(outer);
+			steps.append({
+				span = written, body = done,
+				mentions = {from = u32(mentions), count = u32(self.here.body.mentions.len() - mentions)},
+				asides = {from = u32(asides), count = u32(self.here.body.asides.len() - asides)},
+			});
+			if (self.reports.entries.len() > reported) {
+				shown := self.element_text(value, element, 0);
+				self.reports.note_context(reported, span, source.say("in static expansion ", at, ", for `", shown, "`"));
+			}
+		}
+		return .ok(.expanded({over, program.listed(inout self.here.body.steps, steps[:])}));
+	}
+
+	// One step, which is in no loop that a branch in it could leave.
+	@(private)
+	step :: proc(self: inout, body: syntax.Stmt_Id, flow: inout Flow) -> program.Statement_Id {
+		loops, looped, defers, in_header := self.here.loops, self.here.looped, self.here.defers, self.here.in_header;
+		self.here.loops, self.here.looped, self.here.in_header = 0, looped + loops, false;
+		if (defers != .none) { self.here.defers = .some(0); }
+		done := self.block(body, inout flow);
+		self.here.loops, self.here.looped, self.here.defers, self.here.in_header = loops, looped, defers, in_header;
+		return done;
+	}
+
+	// Every name of the header is a `$` one, and new.
+	@(private)
+	check_expanded :: proc(self: inout, bindings: syntax.Range) -> Status(Refused) {
+		foreach (at in 0 ..< int(bindings.count)) {
+			binding := syntax.part(self.tree().loop_bindings[:], bindings)[at];
+			if (binding.group.count > 0) {
+				self.check_expanded(binding.group) or_return;
+				continue;
+			}
+			name, called := self.text(binding.span).copy(), self.name(binding.span);
+			// The syntax error there says enough.
+			if (name == "") { return .err({}); }
+			if (!binding.expanded) {
+				return .err(self.refuse(binding.span, "L0454", source.say("`", name, "` is a runtime binding in a static expansion; every binding carries `$`")));
+			}
+			if (binding.mutable) { return .err(self.refuse(binding.span, "L0454", "a static binding is immutable and cannot use `&`")); }
+			if (name == "_") { continue; }
+			if (!self.may_declare(binding.span)) { return .err({}); }
+			self.here.locals.append({name = called});
+		}
+		return;
+	}
+
+	// Gives the names `bindings` the constant `value` of the type `held`, or its fields, or finds only
+	// whether they fit that type where there is no value.
+	@(private)
+	bind_constants :: proc(self: inout, bindings: syntax.Range, held: program.Type_Id, value: program.Value_Id) -> Status(Refused) {
+		first := syntax.part(self.tree().loop_bindings[:], bindings)[0];
+		if (bindings.count == 1) {
+			if (first.group.count > 0) { return self.bind_constants(first.group, held, value); }
+			if (value == program.Value_Id(0) || self.text(first.span) == "_") { return; }
+			made := self.add_local(first.span, .constant({held, value}));
+			self.program.symbols[int(made)].bound = true;
+			return;
+		}
+		foreach (field, at in (self.fields_of(held, first.span, int(bindings.count), "L0454", "bound by a `foreach`") or_return).indexed()) {
+			known := self.program.symbol(field).meaning.as(.field) or_else return .err({});
+			part := self.part_of(value, held, int(known.index)) if value != program.Value_Id(0) else value;
+			one := program.Range{from = bindings.from + u32(at), count = 1};
+			self.bind_constants(one, known.type, part) or_return;
+		}
+		return;
+	}
+
+	// The constants that `over` goes through, and their type.
+	@(private)
+	elements_of :: proc(self: inout, over: program.Node_Id) -> Checked((values: [dynamic]program.Value_Id, element: program.Type_Id)) {
+		node := self.here.body.node(over);
+		if (self.is_typeless(over)) { return .err({}); }
+		values: [dynamic]program.Value_Id = {};
+		if (case .range(of) = self.program.type(node.type)) {
+			self.fold_range(over, node);
+			whole := self.constant_of(over, "a static `foreach` range") or_return;
+			from, to, closed := self.part_of(whole, node.type, 0), self.part_of(whole, node.type, 1), self.part_of(whole, node.type, 2);
+			low := self.integer(from);
+			count := self.integer(to) - low;
+			if (self.program.value(closed)^.as(.boolean) or_else false) { count = count + number.Integer.from_i64(1); }
+			if (count.sign() <= 0) { return .ok({move(values), of}); }
+			steps := count.to_i64() or_else MOST_STEPS + 1;
+			if (steps > MOST_STEPS) { return .err(self.refuse(node.span, "L0454", "a static `foreach` range expands to too many elements")); }
+			foreach (at in 0 ..< steps) { values.append(self.program.add_value(.integer(low + number.Integer.from_i64(at)))); }
+			return .ok({move(values), of});
+		}
+		own := self.program.underlying(node.type);
+		switch (self.program.type(own)) {
+		case .array(of, count):
+			whole := self.constant_of(over, "a static `foreach` iterable") or_return;
+			foreach (at in 0 ..< int(count)) { values.append(self.part_of(whole, own, at)); }
+			return .ok({move(values), of});
+		case .slice, .dynamic_array: return .err(self.lacks(node.span, "a static `foreach` over what is no array"));
+		case:
+			return .err(self.refuse(node.span, "L0454", source.say(
+				"a static `foreach` needs a compile-time array or slice, subrange, `Enum.values()`, range, or descriptor array, found `", self.program.type_name(node.type), "`",
+			)));
+		}
+	}
+
+	// Gives the range `id`, which is the `node`, its value where that is one between two constants.
+	@(private)
+	fold_range :: proc(self: inout, id: program.Node_Id, node: program.Node) {
+		op, low, high := node.form.as(.range) or_else return;
+		from, to := self.here.body.node(low).value, self.here.body.node(high).value;
+		if (from == program.Value_Id(0) || to == program.Value_Id(0)) { return; }
+		closed := self.program.add_value(.boolean(op == .Range_Incl));
+		parts := program.listed(inout self.program.value_lists, []program.Value_Id{from, to, closed});
+		self.here.body.nodes[int(id)].value = self.program.add_value(.aggregate(parts));
+	}
+
+	// The constant `id` of the type `held` as a note names it.
+	@(private)
+	element_text :: proc(self: inout, id: program.Value_Id, held: program.Type_Id, depth: int) -> string {
+		own := self.program.underlying(held);
+		switch (self.program.values[int(id)]) {
+		case .text(text): return syntax.quoted(text);
+		case .nil:        return "nil";
+		case .type(of):   return self.program.type_name(of);
+		case .procedure(of): return self.program.name_of(of).copy();
+		case .boolean:    return self.shown(id, held);
+		case .integer(known):
+			if (case .some(member) = self.program.member_with(own, id)) { return self.program.name_of(member).copy(); }
+			if (!self.program.is_rune(own)) { return known.to_text(); }
+			return syntax.quoted_rune(rune(known.to_u64() or_else 0));
+		case .aggregate(parts):
+			if (depth >= SHOWN_DEPTH) { return "..."; }
+			text := source.say(self.program.type_name(held), "{");
+			foreach (at in 0 ..< int(parts.count)) {
+				if (at > 0) { text = source.say(text, ", "); }
+				if (at == SHOWN_PARTS) { text = source.say(text, "..."); break; }
+				value := self.part_of(id, held, at);
+				part := self.element_text(value, self.program.part_type(own, at), depth + 1);
+				text = source.say(text, part);
+			}
+			return source.say(text, "}");
+		case:
+			_ = self.lacks({}, "the value of an element in a note");
+			return "";
+		}
+	}
+
+	// ----------------------------------------------------------- branches --
+
+	/// Refuses a `break` or a `continue` of an expansion, once however many steps have it.
+	@(private)
+	refuse_branch :: proc(self: inout, breaks: bool, span: source.Span) -> Refused {
+		if (span in self.branched) { return {}; }
+		self.branched[span] = true;
+		return self.refuse(span, "L0455", source.say("`", "break" if breaks else "continue", "` cannot target a static expansion; it is not a loop"));
+	}
+
+	// Refuses those in the statement `id`, of which no step is checked. A loop has its own, and a `when`
+	// may leave them out.
+	@(private)
+	refuse_branches :: proc(self: inout, id: syntax.Stmt_Id) {
+		if (id == syntax.Stmt_Id(0)) { return; }
+		switch (self.tree().stmt(id)) {
+		case .break:    _ = self.refuse_branch(true, self.tree().stmt_span(id));
+		case .continue: _ = self.refuse_branch(false, self.tree().stmt_span(id));
+		case .block(range): foreach (at in 0 ..< int(range.count)) { self.refuse_branches(self.tree().stmt_list(range)[at]); }
+		case .if(initial, condition, then, otherwise):
+			self.refuse_branches(initial);
+			self.refuse_exits(self.tree().expr_span(condition));
+			self.refuse_branches(then);
+			self.refuse_branches(otherwise);
+		case .switch(initial, subject, cases):
+			self.refuse_branches(initial);
+			self.refuse_exits(self.tree().expr_span(subject));
+			foreach (at in 0 ..< int(cases.count)) {
+				one := syntax.part(self.tree().cases[:], cases)[at];
+				foreach (statement in 0 ..< int(one.statements.count)) { self.refuse_branches(self.tree().stmt_list(one.statements)[statement]); }
+			}
+		case .defer(_, statement): self.refuse_branches(statement);
+		case .foreach(bindings, _, body): if (self.any_binding(bindings, .Expanded) != .none) { self.refuse_branches(body); }
+		case .declaration, .expressions, .assign, .return: self.refuse_exits(self.tree().stmt_span(id));
+		case:
+		}
+	}
+
+	// Refuses the `or_else break` and the like in the expressions at `span`, but for those of a procedure
+	// that is written there.
+	@(private)
+	refuse_exits :: proc(self: inout, span: source.Span) {
+		inner: [dynamic]source.Span = {};
+		found: [dynamic]syntax.Stmt_Id = {};
+		foreach (at in 1 ..< self.tree().exprs.len()) {
+			id := syntax.Expr_Id(u32(at));
+			here := self.tree().expr_span(id);
+			if (here.lo < span.lo || here.hi > span.hi) { continue; }
+			if (self.tree().expr(id).as(.procedure) != .none) { inner.append(here); }
+			if (case .or_else_exit(_, exit) = self.tree().expr(id)) { found.append(exit); }
+		}
+		foreach (exit in found) {
+			here := self.tree().stmt_span(exit);
+			is_inner := false;
+			foreach (one in inner) { is_inner = is_inner || here.lo >= one.lo && here.hi <= one.hi; }
+			if (!is_inner) { self.refuse_branches(exit); }
+		}
+	}
+}

@@ -1,0 +1,107 @@
+L0306
+@3:26
+unknown type `nope`
+L0306
+@4:31
+unknown type `nope`
+L0422
+@5:22
+`a` is already a variant of this union
+L0306
+@8:28
+unknown type `nope`
+L0220
+@9:6
+expected an expression
+L0304
+@10:23
+`a` is already a field of this record
+L0424
+@15:1
+`U` has no zero value, so it cannot be produced by a declaration with static duration
+construct the value explicitly, or provide a zero variant (an enum member represented by 0, or a union's `@(zero=first_variant)`)
+L0424
+@17:1
+`R` has no zero value, so it cannot be produced by a declaration with static duration
+construct the value explicitly, or provide a zero variant (an enum member represented by 0, or a union's `@(zero=first_variant)`)
+L0310
+@19:11
+a `string` constant is not a value of `int`
+L0424
+@22:11
+`U` has no zero value, so it cannot be produced by omitted array elements
+construct the value explicitly, or provide a zero variant (an enum member represented by 0, or a union's `@(zero=first_variant)`)
+L0697
+@29:19
+`P` is a parameter name here, not a type: a procedure type is written `proc(value: P)`
+L0310
+@36:30
+cannot initialise `string` with `U`
+L0352
+@41:26
+1 is not a value of `U`
+`U` holds it as `.a(value)`
+L0310
+@42:29
+a `string` constant is not a value of `int`
+L0352
+@43:26
+1 is not a value of `P`
+L0352
+@43:29
+2 is not a value of `U`
+`U` holds it as `.a(value)`
+L0315
+@45:26
+unknown name `nope2`
+L0358
+@46:71
+a case binding names storage the subject still owns and cannot be an assignment destination; bind it with `&mut` for a mutable payload
+L0427
+@48:34
+this switch over `U` does not cover .a, .c
+L0408
+@49:23
+`Box(P)` has no member `make`
+L0315
+@54:24
+unknown name `cast`
+a conversion is written `Type(value)`
+L0310
+@55:31
+cannot initialise `string` with `T`
+L0310
+@56:37
+a `string` constant is not a value of `int`
+L0373
+@57:26
+`untyped int` cannot be converted to `U`
+L0408
+@58:31
+`P` has no member `zip`
+L0408
+@60:31
+`a` is a field, which a value of type `P` has and the type itself does not
+L0310
+@62:31
+cannot initialise `string` with `proc(move int) -> A`
+L0310
+@63:29
+a `string` constant is not a value of `int`
+L0500
+@64:25
+`u2` cannot be used here: it has no value yet
+L0313
+@64:25
+this expression statement has no effect
+L0424
+@65:26
+`U` has no zero value, so it cannot be produced by `{}`
+construct the value explicitly, or provide a zero variant (an enum member represented by 0, or a union's `@(zero=first_variant)`)
+L0424
+@67:26
+`U` has no zero value, so it cannot be produced by the omitted field `u`
+construct the value explicitly, or provide a zero variant (an enum member represented by 0, or a union's `@(zero=first_variant)`)
+L0310
+@68:40
+a `string` constant is not a value of `int`

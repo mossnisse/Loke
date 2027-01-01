@@ -1,0 +1,94 @@
+L0237
+@12:14
+expected a parameter name
+a parameter that takes its value over is written `name: move T`
+L0503
+@14:42
+`Key` is move-only, so this aggregate literal cannot copy it
+`key` belongs to the caller; declare the parameter `move` to own it
+L0503
+@18:15
+`Key` is move-only, so this aggregate literal cannot copy it; write `move(key)` to transfer ownership instead
+L0352
+@19:9
+1 is not a value of `Lock`
+L0310
+@20:17
+cannot initialise `string` with `[2]Key`
+L0503
+@20:24
+`Key` is move-only, so this aggregate literal cannot copy it; write `move(key)` to transfer ownership instead
+L0503
+@20:29
+`Key` is move-only, so this aggregate literal cannot copy it; write `move(key)` to transfer ownership instead
+L0503
+@21:19
+`Key` is move-only, so this variant construction cannot copy it; write `move(key)` to transfer ownership instead
+L0310
+@22:9
+a `string` constant is not a value of `Held`
+L0503
+@23:12
+`Key` is move-only, so this conditional expression cannot copy it; write `move(key)` to transfer ownership instead
+L0503
+@23:29
+`Key` is move-only, so this conditional expression cannot copy it; write `move(key)` to transfer ownership instead
+L0352
+@24:11
+1 is not a value of `Key`
+L0310
+@25:18
+cannot initialise `string` with `int`
+`core:fmt` writes a value as text: `fmt.to_string(allocator, value)`
+L0503
+@26:11
+`Key` is move-only, so this binding cannot copy it; write `move(key)` to transfer ownership instead
+L0352
+@27:10
+1 is not a value of `Key`
+L0503
+@29:18
+`Key` is move-only, so this variadic argument cannot copy it; write `move(key)` to transfer ownership instead
+L0503
+@29:23
+`Key` is move-only, so this variadic argument cannot copy it; write `move(key)` to transfer ownership instead
+L0698
+@34:2
+`kept` holds a `Result(Box(Key), Allocator_Error)` that is never used: inspect it, or discard it with `_ = ...`
+L0503
+@34:18
+`Key` is move-only, so this box cannot copy it
+`key` belongs to the caller; declare the parameter `move` to own it
+L0612
+@35:2
+this call produces `Result(Box(Key), Allocator_Error)`, which must be used or discarded with `_ = ...`
+L0503
+@35:10
+`Key` is move-only, so this box cannot copy it
+`key` belongs to the caller; declare the parameter `move` to own it
+L0503
+@36:15
+`Key` is move-only, so this box cannot copy it
+`key` belongs to the caller; declare the parameter `move` to own it
+L0352
+@37:10
+1 is not a value of `Box(Key)`
+L0310
+@38:16
+cannot initialise `string` with `[^]Key`
+L0503
+@38:27
+`Key` is move-only, so this unsafe allocation cannot copy it
+`key` belongs to the caller; declare the parameter `move` to own it
+L0425
+@43:25
+`Held` has no variant `none`
+it has `key`, `count`
+L0503
+@45:17
+`Key` is move-only, so `or_return` cannot copy it out of a place
+`from` belongs to the caller; declare the parameter `move` to own it
+L0503
+@47:41
+`Key` is move-only, so this `or_else` fallback cannot copy it
+`or` belongs to the caller; declare the parameter `move` to own it

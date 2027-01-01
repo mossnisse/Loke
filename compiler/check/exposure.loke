@@ -1,0 +1,541 @@
+@(public)
+package check;
+
+import "../program";
+import "../source";
+import "../syntax";
+import "core:slice";
+
+// The warnings of public declarations that name private ones, which an importer cannot (design.md
+// "Private names in public declarations"). What is written is read, by name.
+
+/// A public declaration that is read: the `owner` in the words of a warning, the public `group` that
+/// exports it where it is private itself, and what of it was warned of. `subject` is what is written as
+/// that of the block it is in, and `of` the type of that. `bound` are the `$` names in scope, which
+/// come before any declaration.
+@(private)
+Exposure :: struct {
+	owner, group, subject: string,
+	of:       program.Type_Id,
+	bound:    [dynamic]program.Name_Id,
+	reported: [dynamic]string,
+	/// The private procedures that were read as members of a group.
+	read:     map[program.Symbol_Id]bool,
+}
+
+impl Checker {
+	/// Warns of those of the package `id`, whose declarations are settled. Nothing imports a `main`.
+	expose :: proc(self: inout, id: program.Package_Id) {
+		if (!self.may_expose(id)) { return; }
+		reading: Exposure = {};
+		foreach (symbol in self.program.package(id).declared.clone()) {
+			site := self.site(symbol) or_else continue;
+			if (!site.public || site.name != 0 || self.program.symbol(symbol).name == program.Name_Id(0) || self.is_test(symbol)) { continue; }
+			self.here = {package = id, tree = site.tree};
+			unit := self.begin_unit();
+			if (self.enter_block(inout reading, symbol, &site)) { self.read_declaration(inout reading, symbol, &site); }
+			lacked := self.end_unit(unit);
+			if (lacked != program.Name_Id(0)) { self.leave_package(lacked); }
+			reading.bound.clear();
+		}
+	}
+
+	// Whether a public declaration of the package could name a private one. Nothing imports a `main`.
+	@(private)
+	may_expose :: proc(self: ^, id: program.Package_Id) -> bool {
+		known := self.program.package(id);
+		if (self.program.names.text(known.name) == "main") { return false; }
+		public, private := false, false;
+		foreach (symbol in known.declared) {
+			site := self.site(symbol) or_else continue;
+			if (site.public) { public = true; } else { private = true; }
+		}
+		return public && private;
+	}
+
+	// Whether the declaration at `site` is read, where the members of a private type are not: what hands
+	// out a value of that is.
+	@(private)
+	enter_block :: proc(self: inout, reading: inout Exposure, id: program.Symbol_Id, site: ^Site) -> bool {
+		reading.subject, reading.of = "", program.Type_Id(0);
+		block := self.tree().stmt(site.block).as(.impl) or_else return true;
+		if (case .member(owner) = self.program.symbol(id).place) { reading.of = owner; }
+		if (reading.of == program.Type_Id(0)) { _ = self.lacks(self.program.symbol(id).span, "a member of no type in an interface"); return false; }
+		written := block.subject;
+		for (;;) {
+			switch (self.tree().expr(written)) {
+			case .call(callee, _): written = callee; continue;
+			case .pointer(_, to):  written = to; continue;
+			case: break;
+			}
+		}
+		span := self.tree().expr_span(written);
+		reading.subject = self.text(span).copy();
+		name := self.name(span);
+		named := self.program.declared(self.here.package, name);
+		declared := self.site(named) or_else return true;
+		if (declared.public || !self.stands_for_type(named)) { return true; }
+		return self.is_public_type(reading.of);
+	}
+
+	@(private)
+	is_public_type :: proc(self: ^, id: program.Type_Id) -> bool {
+		of := id;
+		if (case .pointer(_, to) = self.program.type(id)) { of = to; }
+		nominal := self.program.nominal(of) or_else return false;
+		declared := nominal.template if nominal.template != program.Symbol_Id(0) else nominal.symbol;
+		if (declared == program.Symbol_Id(0)) { return false; }
+		return (self.site(declared) or_else return false).public;
+	}
+
+	@(private)
+	read_declaration :: proc(self: inout, reading: inout Exposure, id: program.Symbol_Id, site: ^Site) {
+		declaration := self.tree().stmt(site.statement).as(.declaration) or_else return;
+		if (!declaration.constant) { return; }
+		name := self.program.name_of(id).copy();
+		self.start(inout reading, name, "");
+		self.read_type(inout reading, declaration.type);
+		if (declaration.values.count == 0) { return; }
+		value := self.tree().expr_list(declaration.values)[0];
+		switch (self.declared_value(site)) {
+		case .operator(_, wrapped): value = wrapped;
+		case .hook(_, wrapped):     value = wrapped;
+		case:
+		}
+		switch (self.tree().expr(value)) {
+		case .procedure(literal):      self.read_signature(inout reading, id, literal);
+		case .procedure_group(names):  self.read_group(inout reading, names);
+		case .struct(definition):      self.read_record(inout reading, definition);
+		case .union(definition):
+			self.read_generics(inout reading, definition);
+			foreach (at in 0 ..< int(definition.members.count)) { self.read_type(inout reading, syntax.part(self.tree().variants[:], definition.members)[at].value); }
+		case .enum(backing, _):        self.read_type(inout reading, backing);
+		case .interface(definition):   self.read_interface(inout reading, definition);
+		case:                          self.read_value(inout reading, id, declaration.type, value);
+		}
+	}
+
+	// The constant `id`, which may be another name for a type. One without a written type has that of
+	// its value.
+	@(private)
+	read_value :: proc(self: inout, reading: inout Exposure, id: program.Symbol_Id, held, value: syntax.Expr_Id) {
+		if (writes_type(self.tree().expr(value)) || self.stands_for_type(id)) {
+			self.bind_written(inout reading, value);
+			self.read_type(inout reading, value);
+			return;
+		}
+		if (held != syntax.Expr_Id(0)) { return; }
+		switch (self.program.symbol(id).meaning) {
+		case .constant(known):
+			found := self.private_in(known.type) or_else return;
+			name := self.program.name_of(found).copy();
+			self.reports.warning(self.program.symbol(id).span, "L0740", source.say("public `", reading.owner, "` has the private type `", name, "`, which an importer cannot name"));
+			self.note_private(found);
+		case .unported(why, _): _ = self.depends(why);
+		case:
+		}
+	}
+
+	@(private)
+	start :: proc(self: inout, reading: inout Exposure, name, group: string_view) {
+		reading.owner = name.copy() if reading.subject == "" else source.say(reading.subject, ".", name);
+		reading.group = group.copy();
+		reading.reported.clear();
+	}
+
+	// What the procedure `id` takes and gives. A default is a value, which an importer need not name,
+	// but where no type is written it gives the parameter one.
+	@(private)
+	read_signature :: proc(self: inout, reading: inout Exposure, id: program.Symbol_Id, literal: syntax.Procedure) {
+		signature := self.tree().expr(literal.signature).as(.signature) or_else return;
+		outer := reading.bound.len();
+		self.bind_signature(inout reading, signature);
+		index := 0;
+		foreach (at in 0 ..< int(signature.parameters.count)) {
+			parameter := syntax.part(self.tree().parameters[:], signature.parameters)[at];
+			self.read_type(inout reading, parameter.type);
+			if (parameter.type == syntax.Expr_Id(0) && parameter.default != syntax.Expr_Id(0)) { self.read_defaulted(inout reading, id, parameter, index); }
+			index += int(parameter.names.count);
+		}
+		self.read_type(inout reading, self.result_written(signature));
+		self.read_conditions(inout reading, literal.conditions);
+		reading.bound.resize(outer);
+	}
+
+	@(private)
+	result_written :: proc(self: ^, signature: syntax.Signature) -> syntax.Expr_Id {
+		return self.tree().results[int(signature.result)].type if signature.result != 0 else syntax.Expr_Id(0);
+	}
+
+	// A parameter of the procedure `id` whose names begin at the one `index`, and which takes what its
+	// default is.
+	@(private)
+	read_defaulted :: proc(self: inout, reading: inout Exposure, id: program.Symbol_Id, parameter: syntax.Parameter, index: int) {
+		if (parameter.names.count == 0 || self.writes_bound(&reading, parameter.default)) { return; }
+		held := program.Type_Id(0);
+		switch (self.program.symbol(id).meaning) {
+		case .procedure(known): held = self.program.type_of(syntax.part(self.program.symbol_lists[:], known.parameters)[index]);
+		case .unported(why, _): _ = self.depends(why);
+		case: _ = self.lacks(self.tree().expr_span(parameter.default), "the type of a default in an interface");
+		}
+		found := self.private_in(held) or_else return;
+		name := self.program.name_of(found).copy();
+		self.report_private(inout reading, name, syntax.part(self.tree().parameter_names[:], parameter.names)[0].span, found, "takes the private type ", "");
+	}
+
+	// The members that `names` list are no names of the package, but what each takes and gives is, so
+	// that a private one is read as if it were public.
+	@(private)
+	read_group :: proc(self: inout, reading: inout Exposure, names: syntax.Range) {
+		group := reading.owner;
+		foreach (at in 0 ..< int(names.count)) {
+			name := self.name(self.tree().names(names)[at]);
+			member := self.program.declared(self.here.package, name);
+			if (reading.of != program.Type_Id(0)) { member = self.member_of(reading.of, name); }
+			site := self.site(member) or_else continue;
+			literal := self.declared_value(&site).as(.procedure) or_else continue;
+			if (site.public || member in reading.read) { continue; }
+			reading.read[member] = true;
+			called := self.program.name_of(member).copy();
+			self.start(inout reading, called, group);
+			outer := exchange(inout self.here.tree, site.tree);
+			self.read_signature(inout reading, member, literal);
+			self.here.tree = outer;
+		}
+	}
+
+	@(private)
+	read_record :: proc(self: inout, reading: inout Exposure, definition: syntax.Definition) {
+		owner := reading.owner;
+		self.read_generics(inout reading, definition);
+		by_default := visibility(self.tree(), self.sources, self.tree().attributes, false).public;
+		foreach (at in 0 ..< int(definition.members.count)) {
+			field := syntax.part(self.tree().fields[:], definition.members)[at];
+			if (!visibility(self.tree(), self.sources, field.attributes, by_default).public) { continue; }
+			foreach (index in 0 ..< int(field.names.count)) {
+				name := self.text(self.tree().names(field.names)[index]).copy();
+				if (name == "_") { continue; }
+				reading.owner = source.say(owner, ".", name);
+				reading.reported.clear();
+				self.read_type(inout reading, field.type);
+			}
+		}
+	}
+
+	@(private)
+	read_interface :: proc(self: inout, reading: inout Exposure, definition: syntax.Definition) {
+		self.read_generics(inout reading, definition);
+		foreach (at in 0 ..< int(definition.members.count)) {
+			switch (syntax.part(self.tree().requirements[:], definition.members)[at].form) {
+			case .slot(_, held): self.read_type(inout reading, held);
+			case .expression(bindings, expression, _, result):
+				outer := reading.bound.len();
+				foreach (index in 0 ..< int(bindings.count)) {
+					binding := syntax.part(self.tree().bindings[:], bindings)[index];
+					self.bind_generics(inout reading, binding.names);
+				}
+				foreach (index in 0 ..< int(bindings.count)) {
+					binding := syntax.part(self.tree().bindings[:], bindings)[index];
+					self.read_type(inout reading, binding.type);
+				}
+				self.read(inout reading, expression, true);
+				self.read_type(inout reading, result);
+				reading.bound.resize(outer);
+			}
+		}
+	}
+
+	// Binds the parameters of a generic definition, and reads what they and its `where` clauses ask for.
+	@(private)
+	read_generics :: proc(self: inout, reading: inout Exposure, definition: syntax.Definition) {
+		foreach (at in 0 ..< int(definition.generics.count)) { self.bind_generics(inout reading, syntax.part(self.tree().fields[:], definition.generics)[at].names); }
+		foreach (at in 0 ..< int(definition.generics.count)) { self.read_type(inout reading, syntax.part(self.tree().fields[:], definition.generics)[at].type); }
+		self.read_conditions(inout reading, definition.conditions);
+	}
+
+	@(private)
+	read_conditions :: proc(self: inout, reading: inout Exposure, conditions: syntax.Range) {
+		foreach (at in 0 ..< int(conditions.count)) { self.read(inout reading, self.tree().expr_list(conditions)[at], true); }
+	}
+
+	// --------------------------------------------------------------- what is written --
+
+	@(private)
+	read_type :: proc(self: inout, reading: inout Exposure, id: syntax.Expr_Id) { self.read(inout reading, id, false); }
+
+	// Reads the type `id`, of which only a private type counts, as an importer can write a value such as
+	// the length of an array itself; or else a part of a `where` clause, of which any private name does.
+	@(private)
+	read :: proc(self: inout, reading: inout Exposure, id: syntax.Expr_Id, in_clause: bool) {
+		if (id == syntax.Expr_Id(0)) { return; }
+		outer := reading.bound.len();
+		span := self.tree().expr_span(id);
+		switch (self.tree().expr(id)) {
+		case .name:
+			name := self.name(span);
+			if (slice.contains(reading.bound[:], name)) { return; }
+			symbol := self.program.declared(self.here.package, name);
+			self.meet(inout reading, self.text(span).copy(), span, symbol, in_clause);
+			return;
+		case .selector(operand, member):
+			written, symbol := self.selected_member(&reading, span, operand, member);
+			self.meet(inout reading, written, member, symbol, in_clause);
+		case .array(_, element):
+			if (!in_clause) { self.read(inout reading, element, false); return; }
+		case .call(callee, arguments):
+			if (!in_clause && self.read_application(inout reading, callee, arguments)) { return; }
+		case .signature(signature):
+			self.bind_signature(inout reading, signature);
+			if (!in_clause) {
+				foreach (at in 0 ..< int(signature.parameters.count)) { self.read(inout reading, syntax.part(self.tree().parameters[:], signature.parameters)[at].type, false); }
+				self.read(inout reading, self.result_written(signature), false);
+				reading.bound.resize(outer);
+				return;
+			}
+		case:
+		}
+		foreach (child in self.tree().children(id)) { self.read(inout reading, child, in_clause); }
+		reading.bound.resize(outer);
+	}
+
+	// Reads the application of a generic type, whose argument for a constant is a value whatever it
+	// names. False for what has no parameters.
+	@(private)
+	read_application :: proc(self: inout, reading: inout Exposure, callee: syntax.Expr_Id, arguments: syntax.Range) -> bool {
+		name := self.name(self.tree().expr_span(callee));
+		if (self.tree().expr(callee).as(.name) != .none && slice.contains(reading.bound[:], name)) { return false; }
+		named := self.site_named(self.here.package, &self.trees[int(self.here.tree)], callee) or_else return false;
+		takes: [dynamic]bool = {}; // whether each parameter is a type, where its syntax says so
+		tree := &self.trees[int(named.site.tree)];
+		switch (self.declared_value(&named.site)) {
+		case .struct(definition):    takes = types_taken(tree, definition.generics);
+		case .union(definition):     takes = types_taken(tree, definition.generics);
+		case .interface(definition):
+			takes = types_taken(tree, definition.generics);
+			if (takes.len() > 0) { _ = takes.remove(0); }
+		case: if (!self.is_generic(&named.site)) { return false; }
+		}
+		self.read(inout reading, callee, false);
+		foreach (at in 0 ..< int(arguments.count)) {
+			argument := syntax.part(self.tree().arguments[:], arguments)[at].value;
+			if (at < takes.len() && takes[at]) { self.read(inout reading, argument, false); }
+			else if (self.writes_private(&reading, argument)) { _ = self.lacks(self.tree().expr_span(argument), "what a generic argument is in an interface"); }
+		}
+		return true;
+	}
+
+	// What the name or the selection `id` stands for that is declared at file scope, or zero.
+	@(private)
+	symbol_written :: proc(self: inout, id: syntax.Expr_Id) -> program.Symbol_Id {
+		span := self.tree().expr_span(id);
+		if (case .selector(operand, member) = self.tree().expr(id)) {
+			alias, name := self.package_at(operand), self.name(member);
+			home := self.program.symbol(alias or_else return program.Symbol_Id(0)).meaning.as(.package);
+			return self.program.declared(home or_else return program.Symbol_Id(0), name);
+		}
+		name := self.name(span);
+		found := self.program.declared(self.here.package, name);
+		return found if found != program.Symbol_Id(0) else self.program.declared(program.Package_Id(0), name);
+	}
+
+	// The member of a type of this package that is selected from `operand`, and how it is written.
+	@(private)
+	selected_member :: proc(self: inout, reading: ^Exposure, span: source.Span, operand: syntax.Expr_Id, member: source.Span) -> (written: string, symbol: program.Symbol_Id) {
+		if (operand == syntax.Expr_Id(0)) { return {"", program.Symbol_Id(0)}; }
+		if (self.writes_bound(reading, operand)) {
+			if (self.tree().expr(operand).as(.name) == .none) { _ = self.lacks(span, "a member of what a `$` name decides in an interface"); }
+			return {"", program.Symbol_Id(0)};
+		}
+		held, is_value := program.Type_Id(0), false;
+		switch (self.tree().expr(operand)) {
+		case .name, .selector:
+			symbol := self.symbol_written(operand);
+			switch (self.program.symbol(symbol).meaning) {
+			case .type(of):      held = of;
+			case .constant(known):
+				held = self.denoted(.constant(known));
+				if (held == program.Type_Id(0)) { held, is_value = known.type, true; }
+			case .variable(of):  held, is_value = of, true;
+			case .unported(why, _): _ = self.depends(why);
+			case:
+			}
+		case: _ = self.lacks(span, "a member of an expression in an interface");
+		}
+		if (case .pointer(_, to) = self.program.type(held)) { held = to; }
+		if ((self.program.nominal(held) or_else program.Nominal{}).template != program.Symbol_Id(0)) { _ = self.lacks(span, "a member of an instance in an interface"); }
+		name := self.name(member);
+		symbol := self.member_of(held, name);
+		site := self.site(symbol) or_else return {"", program.Symbol_Id(0)};
+		if (self.program.symbol(symbol).package != self.here.package || self.trees[int(site.tree)].stmt(site.block).as(.impl) == .none) { return {"", program.Symbol_Id(0)}; }
+		return {source.say(self.program.type_name(held), ".", self.text(member)) if is_value else self.text(span).copy(), symbol};
+	}
+
+	// Warns of the name `written` at `span` that stands for `symbol`, where that is private and counts.
+	@(private)
+	meet :: proc(self: inout, reading: inout Exposure, written: string, span: source.Span, symbol: program.Symbol_Id, in_clause: bool) {
+		site := self.site(symbol) or_else return;
+		if (site.public || !in_clause && !self.stands_for_type(symbol)) { return; }
+		self.report_private(inout reading, written, span, symbol, "names the private " if in_clause else "names the private type ", " in a `where` clause" if in_clause else "");
+	}
+
+	@(private)
+	report_private :: proc(self: inout, reading: inout Exposure, written: string_view, span: source.Span, symbol: program.Symbol_Id, verb, place: string_view) {
+		foreach (earlier in reading.reported) { if (earlier == written) { return; } }
+		opening := source.say("public `", reading.owner, "` ");
+		if (reading.group != "") { opening = source.say("`", reading.owner, "`, which the public group `", reading.group, "` exports, "); }
+		self.reports.warning(span, "L0740", source.say(opening, verb, "`", written, "`", place, ", which an importer cannot name"));
+		self.note_private(symbol);
+		reading.reported.append(written.copy());
+	}
+
+	@(private)
+	note_private :: proc(self: inout, symbol: program.Symbol_Id) {
+		self.reports.note(self.program.symbol(symbol).span, "declared here; make it `@(public)` if it is part of the API");
+	}
+
+	// Whether `symbol` is a type, a generic one, an interface, or another name for one.
+	@(private)
+	stands_for_type :: proc(self: inout, symbol: program.Symbol_Id) -> bool {
+		site := self.site(symbol) or_else return false;
+		value := self.declared_value(&site);
+		switch (self.program.symbol(symbol).meaning) {
+		case .type: return true;
+		case .constant(known): return self.denoted(.constant(known)) != program.Type_Id(0);
+		case .template: return value.as(.procedure) == .none;
+		case .unported(why, _):
+			if (value.as(.procedure) == .none && value.as(.procedure_group) == .none && !writes_type(value)) { _ = self.depends(why); }
+			return writes_type(value);
+		case .refused: return writes_type(value);
+		case: return false;
+		}
+	}
+
+	// ------------------------------------------------------------- `$` names --
+
+	@(private)
+	bind_generics :: proc(self: inout, reading: inout Exposure, names: syntax.Range) {
+		foreach (at in 0 ..< int(names.count)) {
+			name := self.name(self.tree().names(names)[at]);
+			reading.bound.append(name);
+		}
+	}
+
+	// A plain parameter is no name for what is written of the others.
+	@(private)
+	bind_signature :: proc(self: inout, reading: inout Exposure, signature: syntax.Signature) {
+		foreach (at in 0 ..< int(signature.parameters.count)) {
+			parameter := syntax.part(self.tree().parameters[:], signature.parameters)[at];
+			foreach (index in 0 ..< int(parameter.names.count)) {
+				one := syntax.part(self.tree().parameter_names[:], parameter.names)[index];
+				name := self.name(one.span);
+				if (one.inferred) { reading.bound.append(name); }
+			}
+			self.bind_written(inout reading, parameter.type);
+			self.bind_written(inout reading, parameter.default);
+		}
+	}
+
+	// Binds each `$` name that `id` writes.
+	@(private)
+	bind_written :: proc(self: inout, reading: inout Exposure, id: syntax.Expr_Id) {
+		if (case .generic(span) = self.tree().expr(id)) {
+			name := self.name(span);
+			reading.bound.append(name);
+		}
+		foreach (child in self.tree().children(id)) { self.bind_written(inout reading, child); }
+	}
+
+	// Whether `id` writes a `$` name, or one that such a name binds.
+	@(private)
+	writes_bound :: proc(self: inout, reading: ^Exposure, id: syntax.Expr_Id) -> bool {
+		name := self.name(self.tree().expr_span(id));
+		switch (self.tree().expr(id)) {
+		case .generic: return true;
+		case .name:    return slice.contains(reading.bound[:], name);
+		case:
+		}
+		foreach (child in self.tree().children(id)) { if (self.writes_bound(reading, child)) { return true; } }
+		return false;
+	}
+
+	// Whether `id` writes a private type of this package, or may.
+	@(private)
+	writes_private :: proc(self: inout, reading: ^Exposure, id: syntax.Expr_Id) -> bool {
+		span, symbol := self.tree().expr_span(id), program.Symbol_Id(0);
+		name := self.name(span);
+		switch (self.tree().expr(id)) {
+		case .name: if (!slice.contains(reading.bound[:], name)) { symbol = self.program.declared(self.here.package, name); }
+		case .selector(operand, member): symbol = self.selected_member(reading, span, operand, member).symbol;
+		case:
+		}
+		if (case .some(site) = self.site(symbol)) { if (!site.public && self.stands_for_type(symbol)) { return true; } }
+		foreach (child in self.tree().children(id)) { if (self.writes_private(reading, child)) { return true; } }
+		return false;
+	}
+
+	// ------------------------------------------------------------- a type that is not written --
+
+	// The private type of this package that `id` is, or is written with.
+	@(private)
+	private_in :: proc(self: inout, id: program.Type_Id) -> Option(program.Symbol_Id) {
+		seen: map[program.Type_Id]bool = {};
+		return self.private_reached(id, inout seen);
+	}
+
+	@(private)
+	private_reached :: proc(self: inout, id: program.Type_Id, seen: inout map[program.Type_Id]bool) -> Option(program.Symbol_Id) {
+		if (id == program.Type_Id(0) || id in seen) { return .none; }
+		seen[id] = true;
+		declared: [dynamic]program.Symbol_Id = {};
+		parts: [dynamic]program.Type_Id = {};
+		if (case .some(nominal) = self.program.nominal(id)) {
+			declared.append(nominal.symbol);
+			declared.append(nominal.template);
+			foreach (argument in syntax.part(self.program.type_lists[:], nominal.arguments)) { parts.append(argument); }
+		}
+		switch (self.program.type(id)) {
+		case .pointer(_, to):        parts.append(to);
+		case .c_pointer(to):         parts.append(to);
+		case .slice(_, of):          parts.append(of);
+		case .dynamic_array(of):     parts.append(of);
+		case .array(of, _):          parts.append(of);
+		case .box(of):               parts.append(of);
+		case .simd(of, _):           parts.append(of);
+		case .map(key, value):       parts.append(key); parts.append(value);
+		case .dyn(_, viewed):        declared.append(viewed);
+		case .procedure(signature):
+			foreach (parameter in syntax.part(self.program.parameter_types[:], signature.parameters)) { parts.append(parameter.type); }
+			parts.append(signature.result);
+		case .struct(nominal): if (nominal.symbol == program.Symbol_Id(0)) { foreach (member in syntax.part(self.program.symbol_lists[:], nominal.members)) { parts.append(self.program.type_of(member)); } }
+		case .union(nominal):  if (nominal.symbol == program.Symbol_Id(0)) { foreach (member in syntax.part(self.program.symbol_lists[:], nominal.members)) { parts.append(self.program.type_of(member)); } }
+		case:
+		}
+		foreach (symbol in declared) {
+			if (self.program.symbol(symbol).package != self.here.package || self.site(symbol) == .none) { continue; }
+			site := self.site(symbol) or_else continue;
+			at_file := self.program.declared(self.here.package, self.program.symbol(symbol).name) == symbol;
+			if (at_file && !site.public && self.stands_for_type(symbol)) { return .some(symbol); }
+		}
+		foreach (part in parts) { if (case .some(found) = self.private_reached(part, inout seen)) { return .some(found); } }
+		return .none;
+	}
+}
+
+// Whether each of the parameters `generics` is a type.
+@(private)
+types_taken :: proc(tree: ^syntax.Tree, generics: syntax.Range) -> [dynamic]bool {
+	taken: [dynamic]bool = {};
+	foreach (group in syntax.part(tree.fields[:], generics)) {
+		foreach (_ in 0 ..< int(group.names.count)) { taken.append(tree.expr(group.type).as(.type) != .none); }
+	}
+	return taken;
+}
+
+// Whether `of` can only write a type, whatever it names.
+@(private)
+writes_type :: proc(of: syntax.Expr) -> bool {
+	switch (of) {
+	case .struct, .union, .enum, .interface, .distinct, .signature, .pointer, .c_pointer, .slice_type, .dynamic_array, .array, .map, .dyn, .record, .anonymous_union, .type: return true;
+	case: return false;
+	}
+}

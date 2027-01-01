@@ -1,0 +1,132 @@
+@(public)
+package check;
+
+import "../program";
+import "../source";
+
+// What a variadic parameter receives (design.md "Variadic parameters").
+
+impl Checker {
+	// The slice that a parameter `..element` receives for the arguments `rest`: a new one of these, or the
+	// one that alone is spread (design.md "Variadic parameters").
+	@(private)
+	packed :: proc(self: inout, node: program.Node, element: program.Type_Id, rest: []Written) -> Checked(program.Node_Id) {
+		held := self.program.shaped(.slice({false, element}));
+		// A lone slice is the pack, and one whose elements are lent gives the pack its elements.
+		if (rest.len() == 1 && rest[0].mode == .Spread) {
+			of := self.spread(rest[0], held) or_return;
+			if (self.here.body.node(of).type == held) { return of; }
+			alone := [1]program.Node_Id{self.here.body.wrap(of, held, .spread(of))};
+			listed := program.listed(inout self.here.body.node_lists, alone[:]);
+			return self.add(node, held, .pack(listed));
+		}
+		values: [dynamic]program.Node_Id = {};
+		refused, clones := false, false;
+		foreach (argument in rest) {
+			made := self.pack_operand(argument, element, held);
+			switch (made) {
+			case .ok(value):
+				clones = clones || argument.mode == .Spread || self.here.body.node(value).form.as(.copy) != .none;
+				values.append(value);
+			case .err: refused = true;
+			}
+		}
+		if (refused) { return .err({}); }
+		if (self.program.is_only_moved(element)) {
+			// What is no spread was asked for where it was taken.
+			foreach (value in values) { if (self.here.body.node(value).form.as(.spread) != .none) { refused = true; self.refuse_spread(value, element); } }
+			if (refused) { return .err({}); }
+		}
+		if (clones && self.program.is_managed(element)) {
+			gap := self.program.gap_in(element);
+			if (gap != program.Name_Id(0)) { return .err(self.depends(gap)); }
+			self.copies(element);
+		}
+		listed := program.listed(inout self.here.body.node_lists, values[:]);
+		return self.add(node, held, .pack(listed));
+	}
+
+	@(private)
+	pack_operand :: proc(self: inout, argument: Written, element, held: program.Type_Id) -> Checked(program.Node_Id) {
+		if (argument.name != program.Name_Id(0)) { return .err(self.refuse(argument.span, "L0371", "a variadic argument cannot be named")); }
+		if (argument.mode == .Spread) {
+			of := self.spread(argument, held) or_return;
+			return .ok(self.here.body.wrap(of, held, .spread(of)));
+		}
+		if (argument.mode == .Inout) { return .err(self.refuse(argument.span, "L0370", "a variadic argument is passed by value, so it cannot be `inout`")); }
+		if (self.is_for_refused(argument, element)) { return .err({}); }
+		if (self.program.type(element).as(.dyn) != .none) { return self.viewed(argument, element); }
+		lent := self.program.lent_as(element);
+		wanted := element if lent == program.Type_Id(0) else lent;
+		node := argument.node;
+		if (node == program.Node_Id(0)) { node = self.expression(argument.value, wanted) or_return; }
+		if (lent != program.Type_Id(0) && self.program.lends(self.here.body.node(node).type, element)) { return self.lent(node, element, lent); }
+		switch (self.value_into(node, element, .Pass)) {
+		// Managed or not, a pack copies what it is given.
+		case .ok(made):
+			reported := self.reports.entries.len();
+			kept := self.taken(made, .Variadic);
+			return .err({}) if self.has_reported(reported) else .ok(kept);
+		case .err(refused):
+			given := self.here.body.node(node).type;
+			into := self.program.spread_type(given, element);
+			if (self.lacking == program.Name_Id(0) && self.program.takes(into, given)) {
+				self.reports.note({}, source.say("`..", self.excerpt(argument.value), "` passes each of its elements"));
+			}
+			return .err(refused);
+		}
+	}
+
+	// Refuses to copy each `element` of the slice `id` into a pack.
+	@(private)
+	refuse_spread :: proc(self: inout, id: program.Node_Id, element: program.Type_Id) {
+		_ = self.refuse(self.here.body.node(id).span, "L0503", source.say("`", self.program.type_name(element), "` is move-only, so a `..` spread cannot copy its elements into the pack"));
+	}
+
+	// The value `id` of type `of`, or a constant that is made one, as the address `element` of it where it is,
+	// or of a temporary that lives through the call.
+	@(private)
+	lent :: proc(self: inout, id: program.Node_Id, element, of: program.Type_Id) -> Checked(program.Node_Id) {
+		node := self.materialized(id, of) or_return;
+		known := self.here.body.node(node);
+		if (!self.lends_constant(node) && self.refuse_packed(node, known.span, "lend")) { return .err({}); }
+		return self.here.body.wrap(node, element, .lent(node));
+	}
+
+	// The slice `held` that `..value` is, or the one whose elements a pack of pointers lends.
+	@(private)
+	spread :: proc(self: inout, argument: Written, held: program.Type_Id) -> Checked(program.Node_Id) {
+		element := (self.program.type(held).as(.slice) or_else return .err({})).of;
+		if (argument.refused || self.is_for_refused(argument, element)) { return .err({}); }
+		node := argument.node;
+		node = (self.expression(argument.value, held) if node == program.Node_Id(0) else self.valued(node, argument.value, held)) or_return;
+		given := self.here.body.node(node).type;
+		into := self.program.spread_type(given, element);
+		if (self.program.takes(into, given)) { return self.materialized(node, into); }
+		if (self.program.is_broken(given) || self.program.is_broken(element)) { return .err({}); }
+		lent := self.program.lent_as(element);
+		or_lent := "";
+		if (lent != program.Type_Id(0)) {
+			lending := self.program.shaped(.slice({false, lent}));
+			or_lent = source.say(", or a `", self.program.type_name(lending), "` whose elements it lends");
+		}
+		return .err(self.refuse(argument.span, "L0574", source.say("`..` spreads a `", self.program.type_name(held), "`", or_lent, ", found `", self.program.type_name(given), "`")));
+	}
+
+	// An element of a pack of borrowed interface values. The scalars and text print
+	// themselves, which `core:fmt` asks of it.
+	@(private)
+	viewed :: proc(self: inout, argument: Written, element: program.Type_Id) -> Checked(program.Node_Id) {
+		node := argument.node;
+		if (node == program.Node_Id(0)) { node = self.expression(argument.value) or_return; }
+		node = self.fixed(node) or_return;
+		known := self.here.body.node(node);
+		viewed := self.program.type(element).as(.dyn) or_else return .err({});
+		if (!self.is_formattable(viewed.viewed) || self.program.type(known.type).as(.basic) == .none) {
+			return .err(self.lacks(known.span, "this value as this interface"));
+		}
+		self.printing(self.program.symbol(viewed.viewed).package, known.span) or_return;
+		if (self.trials == 0) { _ = self.program.contribute(known.type, .Format); }
+		return self.here.body.wrap(node, element, .convert(node));
+	}
+}

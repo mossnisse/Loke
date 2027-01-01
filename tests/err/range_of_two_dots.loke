@@ -1,0 +1,8 @@
+package main;
+
+// A range written `..` is read as one that includes its end, and what else is wrong is said of `..`.
+main :: proc() {
+	within := 2 in 1.5 .. 4;
+	foreach (i in 1.5 .. 4) { }
+	table: [4]int = {3 .. 1 = 2};
+}

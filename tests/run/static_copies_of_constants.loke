@@ -1,0 +1,25 @@
+package main;
+
+import "core:fmt";
+
+// A static variable is given a copy of what it is taken from, a part of a constant too.
+Named :: struct { name: string, size: int }
+Holder :: struct { inner: Named }
+
+FIRST :: Named{"first", 1};
+
+grown :: proc() -> string {
+	of_constant: static string = FIRST.name;
+	of_literal: static string = [2]string{"a", "b"}[1];
+	whole: static Named = Holder{{"held", 2}}.inner;
+	of_constant += "!";
+	of_literal += of_constant;
+	whole.size += 1;
+	return of_literal + whole.name;
+}
+
+main :: proc() {
+	fmt.println(grown());
+	fmt.println(grown());
+	fmt.println(FIRST.name);
+}

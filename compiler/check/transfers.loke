@@ -1,0 +1,193 @@
+@(public)
+package check;
+
+import "../program";
+import "../source";
+import "../syntax";
+
+// What ends a variable before its scope does, or puts one value in the place of another (design.md
+// "Value semantics and the ownership rule", "Exchange").
+
+/// What ends a variable.
+@(private)
+Ending :: enum { Move, Drop }
+
+impl Checker {
+	/// `move(name)`, of a variable that the body here owns.
+	moved :: proc(self: inout, node: program.Node, operand: syntax.Expr_Id) -> Checked(program.Node_Id) {
+		returned := self.is_handed_on(node);
+		of := self.expression(operand) or_return;
+		if (self.is_typeless(of)) { return .err({}); }
+		self.require_owner(of, .Move) or_return;
+		self.here.owns = true;
+		return self.add(node, self.here.body.node(of).type, .move({of, .Written_Return if returned else .Written}));
+	}
+
+	// Refuses to end `of` where that is no variable which the body here owns.
+	@(private)
+	require_owner :: proc(self: inout, of: program.Node_Id, ending: Ending) -> Status(Refused) {
+		known := self.here.body.node(of);
+		named := known.form.as(.symbol) or_else program.Symbol_Id(0);
+		form := "move" if ending == .Move else "drop";
+		symbol := self.program.symbol(named);
+		// A call evaluates a default before the procedure has its parameters.
+		if (self.here.in_default && (symbol.meaning.as(.parameter) != .none || known.form.as(.dereference) != .none)) {
+			return .err(self.refuse(known.span, "L0497", source.say("a default cannot ", form, " a parameter, which the procedure's body is given")));
+		}
+		if (self.program.is_owned(named)) { return; }
+		kept := "the caller";
+		switch (symbol.meaning) {
+		case .variable:
+			refused := self.refuse(known.span, "L0498", source.say("`", form, "` cannot be applied to ", storage_text(symbol.storage), ", which is always live"));
+			self.reports.note(symbol.span, "declared here; `exchange` replaces a static-duration value instead");
+			return .err(refused);
+		case .binding: kept = "what it was bound from";
+		case .parameter:
+		case: return .err(self.refuse_ending(of, form, ending));
+		}
+		taking := self.how_to_take(of);
+		advice := self.ending_advice(of, taking, ending);
+		reason := taking.why if taking.why != "" else source.say("`", self.text(known.span), "` belongs to ", kept, advice);
+		is_bound := symbol.meaning.as(.binding) != .none;
+		refused := self.refuse(known.span, "L0690" if is_bound else "L0499", source.say("`", form, "` needs a variable this procedure owns: ", reason));
+		self.reports.note(symbol.span, "bound here" if is_bound else "declared here");
+		return .err(refused);
+	}
+
+	// Says why `of`, which is no variable, is not ended.
+	@(private)
+	refuse_ending :: proc(self: inout, of: program.Node_Id, form: string, ending: Ending) -> Refused {
+		known := self.here.body.node(of);
+		if (!self.is_place(of)) {
+			instead := "it is handed over as it is, without `move`" if ending == .Move else "it is dropped when its statement ends";
+			return self.refuse(known.span, "L0497", source.say("`", form, "` names a variable, and this is a value none holds; ", instead));
+		}
+		taking := self.how_to_take(of);
+		advice := self.ending_advice(of, taking, ending);
+		return self.refuse(known.span, "L0497", source.say("`", form, "` takes a whole variable, which `", self.excerpt(known.syntax), "` is not", advice));
+	}
+
+	// How the value of `of` is taken, or dropped, where that cannot be ended.
+	@(private)
+	ending_advice :: proc(self: inout, of: program.Node_Id, taking: Taking, ending: Ending) -> string {
+		if (ending == .Move || taking.form == "") { return taking.advice(); }
+		known := self.here.body.node(of);
+		if (!self.is_lendable(of) || !self.program.has_zero(known.type)) { return ""; }
+		return source.say("; `", self.excerpt(known.syntax), " = {}` drops its value and leaves the zero value");
+	}
+
+	// ------------------------------------------------ built-in procedures --
+
+	// `drop(name)`, and `unsafe.forget`, after which nothing cleans its value up.
+	dropped :: proc(self: inout, call: Supplied_Call, written: []Written) -> Checked(program.Node_Id) {
+		self.takes_one(call, written, "L0496", "`drop` takes one argument, the variable being cleaned up") or_return;
+		of := self.expression(written[0].value) or_return;
+		if (self.is_typeless(of)) { return .err({}); }
+		self.require_owner(of, .Drop) or_return;
+		self.here.owns = true;
+		return self.supplied(call, [1]program.Node_Id{of}[:], program.VOID);
+	}
+
+	forgotten :: proc(self: inout, call: Supplied_Call, written: []Written) -> Checked(program.Node_Id) {
+		self.takes_one(call, written, "L0649", "`unsafe.forget` takes one argument, the value whose cleanup is suppressed") or_return;
+		of := self.expression(written[0].value) or_return;
+		if (self.is_typeless(of)) { return .err({}); }
+		known := self.here.body.node(of);
+		if (self.is_place(of)) { return .err(self.refuse(known.span, "L0501", "`unsafe.forget` consumes its operand, so a place is written `unsafe.forget(move(...))`")); }
+		if (!self.program.is_managed(known.type) && self.program.carries_borrow(known.type)) {
+			return .err(self.refuse(known.span, "L0650", source.say(
+				"`", self.program.type_name(known.type), "` owns nothing and carries a borrow, so there is no cleanup for `unsafe.forget` to suppress",
+			)));
+		}
+		return self.supplied(call, [1]program.Node_Id{of}[:], program.VOID);
+	}
+
+	@(private)
+	takes_one :: proc(self: inout, call: Supplied_Call, written: []Written, code, message: string) -> Status(Refused) {
+		if (written.len() == 1 && written[0].mode == .Value && written[0].name == program.Name_Id(0)) { return; }
+		return .err(self.refuse(call.node.span, code, message));
+	}
+
+	// `exchange(inout place, value)`, which answers what was there (design.md "Exchange").
+	exchanged :: proc(self: inout, call: Supplied_Call, written: []Written) -> Checked(program.Node_Id) {
+		span := call.node.span;
+		if (written.len() != 2) { return .err(self.refuse(span, "L0505", "`exchange` takes a destination place and its replacement")); }
+		if (written[0].mode != .Inout) {
+			return .err(self.refuse(written[0].span, "L0505", "`exchange` replaces the destination, so it is written `exchange(inout place, replacement)`"));
+		}
+		if (written[0].name != program.Name_Id(0) || written[1].name != program.Name_Id(0)) { return .err(self.refuse(span, "L0505", "`exchange` takes positional arguments only")); }
+		if (written[1].mode != .Value) { return .err(self.refuse(written[1].span, "L0505", "`exchange`'s replacement is passed by value")); }
+		place := self.expression(written[0].value, use = .Place) or_return;
+		if (self.is_typeless(place)) { return .err({}); }
+		held := self.here.body.node(place).type;
+		self.check_written(place, self.here.body.node(place).span, "the destination of an `exchange`") or_return;
+		value := self.expression(written[1].value, held) or_return;
+		value = self.value_into(value, held, .Exchange) or_return;
+		if (self.is_place(value) && self.program.is_managed(self.here.body.node(value).type)) {
+			known := self.here.body.node(value);
+			return .err(self.refuse(known.span, "L0501", source.say(
+				"`exchange` takes ownership of its replacement and copies nothing, so a place is written `move(...)`", self.clone_advice(known.type),
+			)));
+		}
+		self.copies(held);
+		lent := self.here.body.wrap(place, held, .borrow({true, place}));
+		return self.supplied(call, [2]program.Node_Id{lent, value}[:], held);
+	}
+
+	// What follows the words for a transfer where a copy would do too.
+	clone_advice :: proc(self: ^, held: program.Type_Id) -> string { return "" if self.program.is_only_moved(held) else ", or `.clone()` for a copy"; }
+
+	// `unsafe.take` and `unsafe.write`, which reach storage whose liveness nothing tracks (design.md
+	// "Uninitialized capacity").
+	raw_transfer :: proc(self: inout, call: Supplied_Call, written: []Written) -> Checked(program.Node_Id) {
+		takes := call.which == .Take;
+		name := "unsafe.take" if takes else "unsafe.write";
+		if (written.len() != (1 if takes else 2)) {
+			return .err(self.refuse(call.node.span, "L0692", "`unsafe.take` takes one argument, the place the value is read out of" if takes
+				else "`unsafe.write` takes the place and the value written into it"));
+		}
+		foreach (argument in written) {
+			if (argument.mode != .Value || argument.name != program.Name_Id(0)) { return .err(self.refuse(call.node.span, "L0692", source.say("`", name, "` takes positional arguments only"))); }
+		}
+		place := self.expression(written[0].value, use = .Place) or_return;
+		if (self.is_typeless(place)) { return .err({}); }
+		if (!self.is_assignable(place)) { return .err(self.refuse_write(place, "the place `unsafe.take` reads" if takes else "the place `unsafe.write` fills")); }
+		known := self.here.body.node(place);
+		held := self.stored_in(known.type);
+		if (held == known.type && known.form.as(.symbol) != .none) {
+			return .err(self.refuse(known.span, "L0692", source.say(
+				"`", name, "` reaches storage whose liveness is not tracked, and a variable's is; ",
+				"`move` takes a variable's value out" if takes else "an ordinary assignment fills it",
+			)));
+		}
+		if (takes) {
+			self.copies(held);
+			return self.supplied(call, [1]program.Node_Id{place}[:], held);
+		}
+		value := self.expression(written[1].value, held) or_return;
+		value = self.value_into(value, held, .Write) or_return;
+		value = self.taken(value, .Write);
+		return self.supplied(call, [2]program.Node_Id{place, value}[:], program.VOID);
+	}
+
+	// What a place of type `held` stores, which for an `Uninit(T)` is its one field, that no source can
+	// name.
+	@(private)
+	stored_in :: proc(self: ^, held: program.Type_Id) -> program.Type_Id {
+		return self.program.type_of(self.program.fields(self.program.underlying(held))[0]) if self.program.is_uninit(held) else held;
+	}
+
+	// `unsafe.storage(pointer)`, which is `&pointer^.value` of an `Uninit(T)`.
+	storage :: proc(self: inout, call: Supplied_Call, written: []Written) -> Checked(program.Node_Id) {
+		self.takes_one(call, written, "L0691", "`unsafe.storage` takes one positional argument, a pointer to an `Uninit(T)`") or_return;
+		of := self.expression(written[0].value) or_return;
+		if (self.is_typeless(of)) { return .err({}); }
+		held := self.here.body.node(of);
+		pointer := self.program.type(self.program.underlying(held.type)).as(.pointer) or_else {mutable = false, to = program.Type_Id(0)};
+		if (!self.program.is_uninit(pointer.to)) {
+			return .err(self.refuse(held.span, "L0691", source.say("`unsafe.storage` takes a `^Uninit(T)` or a `^mut Uninit(T)`, found `", self.program.type_name(held.type), "`")));
+		}
+		made := self.program.shaped(.pointer({pointer.mutable, self.stored_in(pointer.to)}));
+		return self.supplied(call, [1]program.Node_Id{of}[:], made);
+	}
+}

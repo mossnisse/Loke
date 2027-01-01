@@ -1,0 +1,57 @@
+L0310
+@13:6
+cannot pass `proc(inout [dynamic]int, @(escape=stored) ..int)` as `proc(inout [dynamic]int, ..int)`
+L0310
+@14:6
+cannot pass `proc(inout [dynamic]int, int, int)` as `proc(inout [dynamic]int, ..int)`
+L0310
+@15:6
+cannot pass `proc(inout [dynamic]u8, @(escape=stored) ..u8)` as `proc(inout [dynamic]int, ..int)`
+L0370
+@19:6
+this parameter is `inout`; write `inout` at the call site
+L0310
+@20:18
+a `string` constant is not a value of `int`
+L0370
+@22:24
+this parameter is `inout`; write `inout` at the call site
+L0310
+@22:30
+a `string` constant is not a value of `int`
+L0408
+@23:6
+`[dynamic]int` has no member `nope`
+L0424
+@24:6
+`^int` has no zero value, so it cannot be produced by growing a container
+a `^int` always leads to a value; one that may be absent is an `Option(^int)`, whose zero value is `.none`
+L0408
+@26:6
+`[]int` has no member `swap`
+`core:slice` has it as a procedure: `slice.swap(...)`
+L0408
+@27:6
+`Named` has no member `append`
+L0310
+@29:33
+cannot initialise `proc(f64) -> Shape` with `proc(move f64) -> Shape`
+L0310
+@32:12
+a `string` constant is not a value of `f64`
+L0310
+@33:6
+cannot assign `proc(move f64) -> Shape` to `Shape`
+`Shape.circle` carries a payload: write `Shape.circle(value)`
+L0425
+@35:6
+`Shape.empty` carries no payload: write it without a call
+L0425
+@36:6
+`Shape.circle` takes exactly one payload argument, found 0
+L0425
+@37:6
+`Shape.circle` takes exactly one payload argument, found 2
+L0425
+@38:6
+`Shape.circle` carries a payload: write `.circle(value)`

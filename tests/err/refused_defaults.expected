@@ -1,0 +1,44 @@
+L0310
+@3:20
+a `string` constant is not a value of `int`
+L0310
+@3:53
+cannot initialise `int` with `string`
+`core:strconv` reads a number from text, as in `strconv.parse_int(text)`
+L0315
+@4:31
+unknown name `nope`
+L0352
+@4:49
+1 is not a value of `string`
+L0310
+@4:63
+cannot initialise `int` with `string`
+`core:strconv` reads a number from text, as in `strconv.parse_int(text)`
+L0306
+@5:18
+unknown type `nope`
+L0310
+@10:18
+a `string` constant is not a value of `int`
+L0352
+@12:19
+1 is not a value of `string`
+L0352
+@13:19
+1 is not a value of `string`
+L0352
+@13:26
+1 is not a value of `string`
+L0310
+@14:24
+a `string` constant is not a value of `int`
+L0352
+@16:19
+1 is not a value of `string`
+L0322
+@17:41
+missing an argument for `b`
+L0322
+@17:46
+this procedure takes 3 arguments, found 4

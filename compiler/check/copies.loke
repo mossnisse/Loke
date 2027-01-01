@@ -1,0 +1,137 @@
+@(public)
+package check;
+
+import "../program";
+import "../source";
+import "../syntax";
+
+// Places, and what takes a value out of one: a copy or a move (design.md "Value semantics
+// and the ownership rule").
+
+/// How the value in a place is taken out of it: the `form` that does, or "", which `moves` a whole
+/// variable, and otherwise `why` the body here may not, as is said `at` a declaration.
+@(private)
+Taking :: struct { form: string, moves: bool, why: string, at: source.Span }
+
+impl Taking {
+	// What follows a message that says that the value is not copied.
+	@(private)
+	advice :: proc(self: ^) -> string {
+		if (self.form == "") { return ""; }
+		return source.say("; write `", self.form, "` to ", "transfer ownership instead" if self.moves else "take it out");
+	}
+}
+
+impl Checker {
+	/// `id` as something that a destination keeps: a copy of a place, and any other value
+	/// as it is (design.md "Value semantics and the ownership rule"). What is refused a copy is there all
+	/// the same.
+	taken :: proc(self: inout, id: program.Node_Id, site: Copy_Site) -> program.Node_Id {
+		if (case .convert(of) = self.here.body.node(id).form) {
+			// A union is copied before it is one with more alternatives (design.md "Widening by label").
+			if (!self.program.is_union(self.here.body.node(of).type)) { return id; }
+			copied := self.taken(of, site);
+			self.here.body.nodes[int(id)].form = .convert(copied);
+			return id;
+		}
+		if (!self.is_place(id)) { return id; }
+		node := self.here.body.node(id);
+		if (self.program.is_only_moved(node.type)) {
+			if (site == .Return) { self.refuse_borrowed_result(id); } else { self.refuse_copy(id, node.span, node.type, source.say("this ", site_text(site), " cannot copy it")); }
+			return id;
+		}
+		// Each of several elements is made from its bits, and the value is read where it is.
+		if (site == .Repeated && !self.program.is_managed(node.type)) { return id; }
+		self.copies(node.type);
+		copy := self.here.body.wrap(id, node.type, .copy({id, self.program.is_managed(node.type)}));
+		self.note_cost(copy, id, node.type, site);
+		return copy;
+	}
+
+	/// The value `id` for something of type `held` that keeps it, and that is `returned`.
+	kept :: proc(self: inout, id: syntax.Expr_Id, held: program.Type_Id, purpose: Purpose, site: Copy_Site, returned := false) -> Checked(program.Node_Id) {
+		node := self.expression(id, held) or_return;
+		node = self.value_into(node, held, purpose) or_return;
+		return self.handed(node, site, returned);
+	}
+
+	/// The value `id` as what keeps it has it. One that is `returned` takes a local that it names
+	/// once, where that is not converted (design.md "Returned constructions").
+	handed :: proc(self: inout, id: program.Node_Id, site: Copy_Site, returned: bool) -> program.Node_Id {
+		node := self.here.body.node(id);
+		if (case .symbol(symbol) = node.form) {
+			if (returned && self.program.is_managed(node.type) && self.program.is_owned(symbol)) {
+				use := self.returned_use(symbol);
+				// `lokec` asks again once the whole value is checked.
+				if (use == .Either) { _ = self.lacks(node.span, "a key with the name of what is returned"); }
+				if (use == .Field) {
+					self.here.hands_over = true;
+					return self.here.body.wrap(id, node.type, .move({id, .Return}));
+				}
+			}
+		}
+		return self.taken(id, site);
+	}
+
+	/// Whether `node` is the value that is returned, or is made into that as it is, so that what it is
+	/// made of is returned with it.
+	is_handed_on :: proc(self: ^, node: program.Node) -> bool { return self.here.returned != syntax.Expr_Id(0) && self.here.constructs == node.syntax; }
+
+	/// Refuses the copy at `span` of the place `id`, whose value of type `held` is only moved, as
+	/// `cannot` says.
+	refuse_copy :: proc(self: inout, id: program.Node_Id, span: source.Span, held: program.Type_Id, cannot: string_view) {
+		taking := self.how_to_take(id);
+		_ = self.refuse(span, "L0503", source.say("`", self.program.type_name(held), "` is move-only, so ", cannot, taking.advice()));
+		if (taking.why != "") { self.reports.note(taking.at, taking.why); }
+	}
+
+	// What is borrowed and only moved is no result (design.md "Parameter semantics and ABI lowering").
+	@(private)
+	refuse_borrowed_result :: proc(self: inout, id: program.Node_Id) {
+		node := self.here.body.node(id);
+		taking := self.how_to_take(id);
+		advice := taking.advice() if taking.form != "" else "; return a `move` parameter or a local instead";
+		_ = self.refuse(node.span, "L0502", source.say("`", self.program.type_name(node.type), "` is move-only, so a borrowed value of it cannot be returned by value", advice));
+		if (taking.why != "") { self.reports.note(taking.at, taking.why); }
+	}
+
+	// A `move` ends a whole local. A value inside another, or in storage that is always live,
+	// leaves its zero value behind (design.md "Exchange"), and an element of a dynamic array leaves
+	// that.
+	how_to_take :: proc(self: inout, id: program.Node_Id) -> Taking {
+		node := self.here.body.node(id);
+		text := self.excerpt(node.syntax);
+		symbol := (node.form.as(.symbol) or_else program.Symbol_Id(0));
+		if (self.program.is_owned(symbol)) { return {form = source.say("move(", text, ")"), moves = true}; }
+		if (case .element(found) = node.form) {
+			list := self.here.body.node(found.of);
+			if (self.program.type(self.program.underlying(list.type)).as(.dynamic_array) != .none && self.is_lendable(found.of)) {
+				return {form = source.say(self.excerpt(list.syntax), ".remove(", self.excerpt(self.here.body.node(found.index).syntax), ")")};
+			}
+		}
+		if (self.is_lendable(id) && self.program.has_zero(node.type)) { return {form = source.say("exchange(inout ", text, ", {})")}; }
+		at := self.program.symbol(symbol).span;
+		if (case .binding(bound) = self.program.symbol(symbol).meaning) {
+			if (bound.how == .Payload || bound.how == .Payload_Place) {
+				return {why = source.say("`", text, "` views the payload of a switch over a place, which still owns it; `switch (move(...))` hands it over first"), at = at};
+			}
+			return {why = source.say("`", text, "` views an element a `foreach` source still owns; take the element out of the source instead"), at = at};
+		}
+		known := self.program.symbol(symbol).meaning.as(.parameter) or_else return {};
+		if (known.mode != .Value) { return {}; }
+		return {why = source.say("`", text, "` belongs to the caller; declare the parameter `move` to own it"), at = at};
+	}
+
+	// Notes that what is managed in a value of type `held` has its copies: the record itself,
+	// and then what it holds.
+	copies :: proc(self: inout, held: program.Type_Id) {
+		if (self.trials > 0 || !self.program.is_managed(held)) { return; }
+		switch (self.program.type(held)) {
+		case .map(_, value): self.copies(value);
+		case .struct(known):
+			if (!self.program.contribute(held, .Copy)) { return; }
+			foreach (at in 0 ..< int(known.members.count)) { self.copies(self.program.type_of(self.program.fields(held)[at])); }
+		case:
+		}
+	}
+}

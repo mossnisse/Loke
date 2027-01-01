@@ -28,6 +28,7 @@ Place :: struct { slot: int, path: [dynamic]int, owned: int }
 /// `{}` as a value of the type `id`, or none where a run has no such values.
 @(private)
 zero :: proc(known: ^program.Program, id: program.Type_Id) -> Option(Held) {
+	if (known.is_endless(id)) { return .none; }
 	switch (known.type(id)) {
 	case .map: return .some(.parts({}));
 	case .struct:
@@ -54,12 +55,13 @@ from_constant :: proc(known: ^program.Program, id: program.Value_Id, of: program
 	case .text(value):    return .some(.text(value));
 	case .zero:           return zero(known, of);
 	case .aggregate(parts):
+		if (known.type(of).as(.struct) == .none) { return .none; }
 		fields: [dynamic]Held = {};
 		foreach (part, at in syntax.part(known.value_lists[:], parts).indexed()) {
 			fields.append(from_constant(known, part, known.type_of(known.fields(of)[at])) or_return);
 		}
 		return .some(.parts(move(fields)));
-	case .missing, .type, .refused, .computed: return .none;
+	case .missing, .float, .bytes, .type, .nil, .variant, .procedure, .refused, .computed, .computed_apart, .located, .unknown: return .none;
 	}
 }
 

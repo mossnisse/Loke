@@ -43,6 +43,11 @@ impl Emitter {
 	statement :: proc(self: inout, id: program.Statement_Id) {
 		switch (self.body().statements[int(id)]) {
 		case .missing:
+		case .define(symbols, _, _):
+			foreach (symbol in syntax.part(self.body().locals[:], symbols)) { if (self.program.symbol(symbol).storage != .Automatic) { self.lacks("a variable that lasts"); } }
+		case .expanded: self.lacks("an expanded `foreach`");
+		case .declare_via: self.lacks("a declaration with `via`");
+		case .declare_parts, .assign_parts: self.lacks("a record taken apart");
 		case .declare(symbols, values): self.declare(symbols, values);
 		case .assign(op, _, targets, values):
 			if (op == .Assign) { self.assign(targets, values); } else {
@@ -58,8 +63,14 @@ impl Emitter {
 		case .block: self.scoped(id);
 		case .if(initial, condition, then, otherwise): self.choose(initial, condition, then, otherwise);
 		case .for(initial, condition, post, body):     self.repeat(initial, condition, post, body);
-		case .foreach(over, element, ordinal, body):   self.traverse(over, element, ordinal, body);
-		case .defer(deferred): self.owe_statement(deferred);
+		case .foreach(over, _, ordinals, reversed, _, leaves, body):
+			if (self.program.type(self.node(over).type).as(.slice) == .none || ordinals > 1 || reversed) { self.lacks("a `foreach` over this"); }
+			self.traverse(over, ordinals == 1, syntax.part(self.body().leaves[:], leaves).clone(), body);
+		case .switch: self.lacks("a `switch`");
+		case .when:   self.lacks("a `when` in a body");
+		case .defer(on_failure, deferred):
+			if (on_failure) { self.lacks("an `errdefer`"); }
+			self.owe_statement(deferred);
 		case .return(value):
 			if (value != program.Node_Id(0)) { self.set_result(value); }
 			self.leave_function();
@@ -240,7 +251,7 @@ impl Emitter {
 	}
 
 	@(private)
-	traverse :: proc(self: inout, over: program.Node_Id, element, ordinal: program.Symbol_Id, body: program.Statement_Id) {
+	traverse :: proc(self: inout, over: program.Node_Id, numbered: bool, leaves: []program.Leaf, body: program.Statement_Id) {
 		self.enter();
 		slice := self.value(over);
 		data, length := self.view_parts(slice);
@@ -254,15 +265,19 @@ impl Emitter {
 		self.branch_if(goes_on, inside, done);
 		self.place(inside);
 		self.enter();
-		if (element != program.Symbol_Id(0)) {
-			shape := self.shape(self.program.type_of(element));
-			place := self.element_at(shape, data.text, at.text);
-			self.bind(element, place);
-		}
-		if (ordinal != program.Symbol_Id(0)) {
-			count := self.load(I64, counter);
-			place := self.spill(count);
-			self.bind(ordinal, place);
+		foreach (leaf in leaves) {
+			path := syntax.part(self.body().orders[:], leaf.path).clone();
+			if (path.len() != (1 if numbered else 0)) { self.lacks("a part of an element, or an element with its number, as one name"); }
+			if (leaf.symbol == program.Symbol_Id(0)) { continue; }
+			if (path.len() == 0 || path[0] == 0) {
+				shape := self.shape(self.program.type_of(leaf.symbol));
+				place := self.element_at(shape, data.text, at.text);
+				self.bind(leaf.symbol, place);
+			} else {
+				count := self.load(I64, counter);
+				place := self.spill(count);
+				self.bind(leaf.symbol, place);
+			}
 		}
 		self.scoped(body);
 		self.leave();

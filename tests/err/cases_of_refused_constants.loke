@@ -1,0 +1,16 @@
+package main;
+
+// Which member a case names is not known where the constant in it has an error, so that is the one report,
+// and no member is said not to be covered.
+
+Shade :: enum { Dark, Light }
+
+SHADE: Shade : 1;
+COPIED :: SHADE;
+
+main :: proc() {
+	shade := Shade.Dark;
+	switch (shade) { case SHADE: }
+	switch (shade) { case .Light: case COPIED: }
+	switch (shade) { case .Light: }
+}

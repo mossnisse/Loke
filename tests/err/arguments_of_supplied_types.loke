@@ -1,0 +1,27 @@
+package main;
+
+// What `Box`, `Simd`, and `Range` take.
+
+count := 2;
+none :: proc() {}
+
+main :: proc() {
+	a: Box = {};
+	b: Box(int, int) = {};
+	c: Box(3) = {};
+	d: Box(count) = {};
+	e: Box(type) = {};
+	h: Simd = {};
+	i: Simd(f32) = {};
+	j: Simd(f32, 3) = {};
+	k: Simd(string, 4) = {};
+	l: Simd(4, f32) = {};
+	m: Simd(f32, count) = {};
+	n: Range = {};
+	o: Range(3) = {};
+	p: Range(none) = {};
+	q: Range(string) = {};
+	r: Range(int, int) = {};
+}
+
+named :: proc() { f: Box(value = int) = {}; }

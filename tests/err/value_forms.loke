@@ -1,0 +1,110 @@
+package main;
+
+// Wrong parts of expressions beside each other, each of which is said. What a place asks
+// for reaches the literals in it through a conditional, `or_else`, and a condition.
+
+E :: enum { Red, Green, Blue = 7 }
+P :: struct { x, y: int }
+U :: union { none, num: int, pair: P }
+
+NESTED: [2]P : {{1, "two"}, {y = 2.5, z = 3}};
+DIVIDED :: 7 % (3 - 3);
+SHIFTED: u8 : 1 << 9;
+CHOSEN: u8 : 255 if E.Red < E.Blue else 256;
+MIXED :: 'a' + 1.5;
+TWICE :: [3]int{0..<2 = 1, 1 = 2};
+LANES :: [3]int{1, 2, 3};
+PICKED :: LANES[3];
+
+conditions :: proc(flag: bool, count: int, held: ^int) {
+	if ({}) { }
+	if (.Red) { }
+	for (; flag && {1}; ) { }
+	_ = 1 if ({}) else 2;
+	_ = !.Green;
+	_ = flag && count;
+	_ = held || flag;
+}
+
+arms :: proc(flag: bool, u: U) -> P {
+	_ = {1, 2} if flag else P{3};
+	_ = P{1, 2} if flag else {3, 4};
+	p: P = {x = "a"} if flag else {1, 2, 3};
+	e: E = .Red if flag else .Yellow;
+	v: U = .num("one") if flag else .pair({1, true});
+	_ = 1 if flag else "one";
+	_ = u if flag else 3;
+	return {x = p.z} if flag else .Red;
+}
+
+fallbacks :: proc(o: Option(P), n: int) -> Option(int) {
+	a := o or_else {1, "b"};
+	b := n or_else 3;
+	c: int = o or_else 4;
+	d := .some(3) or_else 4;
+	_ = {} or_return;
+	_ = o or_return 5;
+	return .some(a) or_else n;
+}
+
+operators :: proc(f: f64, i: int, u: u8, s: string, l: [3]int, r: rune, p: ^P, e: E) {
+	_ = f + i;
+	_ = f % 2.0;
+	_ = u + 256;
+	_ = i << -1;
+	_ = f << 2;
+	_ = s - "a";
+	_ = s + r;
+	_ = l + l;
+	_ = l < l;
+	_ = -u == ~f;
+	_ = !i;
+	_ = e < .Blue;
+	_ = e == 7;
+	_ = p == nil;
+	_ = p^.z + p.x.y;
+	_ = 1_000 != "v" && .Red;
+	_ = i / 0;
+	_ = i % (1 - 1);
+}
+
+places :: proc(l: [3]int, m: map[string]P, v: []int, p: ^P, b: inout Box(P)) {
+	_ = &l[3];
+	_ = &mut l[0];
+	_ = &m["a"];
+	_ = &(1 + 2);
+	_ = l[1:5];
+	_ = l["a"];
+	_ = v[-1];
+	_ = v[3:2];
+	_ = m[1].x;
+	_ = m["a"].z;
+	_ = p[0];
+	_ = p^^;
+	_ = b.z;
+	p.x = 3;
+	v[0] = 1;
+	l[0] = 1;
+	_ = move(p^);
+	_ = move(l[0]);
+	_ = move(3);
+}
+
+conversions :: proc(i: int, f: f64, s: string, e: E, p: ^P) {
+	_ = u8(300);
+	_ = int(s);
+	_ = string(i);
+	_ = E(3);
+	_ = E(i);
+	_ = P(i);
+	_ = bool(i);
+	_ = int(p);
+	_ = i32(1.5);
+	_ = rune("a");
+	_ = f64(nil);
+	_ = int(i, 2);
+	_ = []int({1, 2});
+	_ = int({});
+}
+
+main :: proc() { }

@@ -1,0 +1,244 @@
+@(public)
+package check;
+
+import "../evaluate";
+import "../number";
+import "../program";
+import "../source";
+import "../syntax";
+
+// The built-in procedures that read the bits of a number: those of `core:math`, and
+// `unsafe.transmute` (standard-library.md "Integer bit operations", design.md "`unsafe.transmute`").
+
+impl Checker {
+	// The value of `id`, which a constant without a type has for one of type `expected`, or else of
+	// the type it is of by default.
+	defaulted :: proc(self: inout, id: syntax.Expr_Id, expected := program.Type_Id(0)) -> Checked(program.Node_Id) {
+		node := self.expression(id, expected) or_return;
+		if (self.is_typeless(node)) { return .err({}); }
+		if (expected != program.Type_Id(0) && self.program.is_unfixed(self.here.body.node(node).type)) { return self.materialized(node, expected); }
+		return self.fixed(node);
+	}
+
+	// The type that `id` has to be, as the first argument of `name`.
+	@(private)
+	destination_type :: proc(self: inout, id: syntax.Expr_Id, code, name: string) -> Checked(program.Type_Id) {
+		if (self.names_type(id)) { return self.named_type(id); }
+		switch (self.type_or_value(id) or_return) {
+		case .type(named): return named;
+		case .value: return .err(self.refuse(self.tree().expr_span(id), code, source.say("`", name, "` names the destination type first")));
+		}
+	}
+
+	@(private)
+	is_vector :: proc(self: ^, held: program.Type_Id) -> bool { return self.program.type(self.program.underlying(held)).as(.simd) != .none; }
+
+	// A value of an integer type, as the argument of `name`.
+	@(private)
+	integer_operand :: proc(self: inout, id: syntax.Expr_Id, name: string) -> Checked(program.Node_Id) {
+		node := self.defaulted(id) or_return;
+		held := self.here.body.node(node).type;
+		if (self.is_vector(held)) { return .err(self.lacks(self.tree().expr_span(id), "the bits of a vector")); }
+		if (self.program.is_integer(held)) { return node; }
+		return .err(self.refuse(self.tree().expr_span(id), "L0738", source.say("`", name, "` takes a value of an integer type; found `", self.program.type_name(held), "`")));
+	}
+
+	// The integer that the constant node `id` is, or none.
+	@(private)
+	integer_of :: proc(self: ^, id: program.Node_Id) -> Option(number.Integer) { return self.program.value(self.here.body.node(id).value)^.as(.integer); }
+
+	// ------------------------------------------------------------ bits --
+
+	// A count, the width, or the reversal of the bits of an integer, or a rotation of them.
+	bits_read :: proc(self: inout, call: Supplied_Call, written: []Written) -> Checked(program.Node_Id) {
+		rotates := call.which == .Rotate_Left || call.which == .Rotate_Right;
+		name := self.program.name_of(call.called).copy();
+		self.takes_count(call.node.span, name, "L0738", written.len(), 2 if rotates else 1) or_return;
+		self.takes_plain(written) or_return;
+		of := self.integer_operand(written[0].value, name) or_return;
+		held := self.here.body.node(of).type;
+		passed := [dynamic]program.Node_Id{of};
+		count := number.Integer{};
+		known := self.integer_of(of);
+		if (rotates) {
+			by := self.rotation_count(written[1].value, name) or_return;
+			passed.append(by);
+			if (case .some(steps) = self.integer_of(by)) { count = steps.clone(); } else { known = .none; }
+		}
+		made := held if rotates || call.which == .Reverse_Bits else program.INT;
+		pattern := known or_else return self.supplied(call, passed[:], made);
+		value := self.program.add_value(.integer(evaluate.of_bits(&self.program, call.which, pattern, count, held)));
+		return self.supplied(call, passed[:], made, value);
+	}
+
+	@(private)
+	rotation_count :: proc(self: inout, id: syntax.Expr_Id, name: string) -> Checked(program.Node_Id) {
+		node := self.expression(id, program.INT) or_return;
+		if (self.is_typeless(node)) { return .err({}); }
+		held := self.here.body.node(node).type;
+		if (held != program.INT && !self.program.is_unfixed(held)) {
+			return .err(self.refuse(self.tree().expr_span(id), "L0738", source.say("`", name, "` takes an `int` count; found `", self.program.type_name(held), "`")));
+		}
+		return self.materialized(node, program.INT);
+	}
+
+	// What is asked of an integer and the powers of two.
+	power_of_two :: proc(self: inout, call: Supplied_Call, written: []Written) -> Checked(program.Node_Id) {
+		name := self.program.name_of(call.called).copy();
+		self.takes_count(call.node.span, name, "L0738", written.len(), 1) or_return;
+		self.takes_plain(written) or_return;
+		of := self.integer_operand(written[0].value, name) or_return;
+		held := self.here.body.node(of).type;
+		passed := [1]program.Node_Id{of};
+		if (call.which == .Checked_Next_Power_Of_Two) {
+			made := self.option_of(held, call.node.span) or_return;
+			return self.supplied(call, passed[:], made);
+		}
+		asks := call.which == .Is_Power_Of_Two;
+		made := program.BOOL if asks else held;
+		known := self.integer_of(of) or_else return self.supplied(call, passed[:], made);
+		if (asks) {
+			value := self.program.add_value(.boolean(evaluate.is_power_of_two(known)));
+			return self.supplied(call, passed[:], made, value);
+		}
+		switch (evaluate.next_power_of_two(&self.program, known, held)) {
+		case .ok(next):
+			value := self.program.add_value(.integer(next.clone()));
+			return self.supplied(call, passed[:], made, value);
+		case .err(fault): return .err(self.refuse_fault(fault, held, call.node.span));
+		}
+	}
+
+	// What the processor does to one, two, or three floats in an instruction.
+	float_instruction :: proc(self: inout, call: Supplied_Call, written: []Written) -> Checked(program.Node_Id) {
+		wanted := 3 if call.which == .Fma_Instruction else 2 if call.which == .Mod_Instruction else 1;
+		shape := "three `f32` or three `f64` operands" if wanted == 3 else "two `f32` or two `f64` operands" if wanted == 2 else "an `f32` or `f64` operand";
+		name := self.program.name_of(call.called).copy();
+		self.takes_count(call.node.span, name, "L0738", written.len(), wanted) or_return;
+		self.takes_plain(written) or_return;
+		held := program.Type_Id(0);
+		passed: [dynamic]program.Node_Id = {};
+		foreach (argument in written) {
+			node := self.defaulted(argument.value) or_return;
+			found := self.here.body.node(node).type;
+			if (found != program.F32 && found != program.F64 || held != program.Type_Id(0) && found != held) {
+				return .err(self.refuse(self.tree().expr_span(argument.value), "L0738", source.say("`", name, "` takes ", shape, "; found `", self.program.type_name(found), "`")));
+			}
+			held = found;
+			passed.append(node);
+		}
+		return self.supplied(call, passed[:], held);
+	}
+
+	// ----------------------------------------------------- conversions --
+
+	// `math.wrap(T, value)`, which keeps the low bits (design.md "Type conversion").
+	low_bits :: proc(self: inout, call: Supplied_Call, written: []Written) -> Checked(program.Node_Id) {
+		self.takes_count(call.node.span, "math.wrap", "L0712", written.len(), 2, "a destination type and a value") or_return;
+		self.takes_plain(written) or_return;
+		target := self.destination_type(written[0].value, "L0712", "math.wrap") or_return;
+		of := self.defaulted(written[1].value) or_return;
+		given := self.here.body.node(of).type;
+		if (self.is_vector(target) || self.is_vector(given)) { return .err(self.lacks(call.node.span, "a conversion of a vector")); }
+		if (!self.is_countable(given) && !self.program.is_enum(given) || !self.is_countable(target)) {
+			return .err(self.refuse(call.node.span, "L0712", source.say(
+				"`math.wrap` converts an integer to an integer type; found `", self.program.type_name(given), "` to `", self.program.type_name(target), "`",
+			)));
+		}
+		passed := [1]program.Node_Id{of};
+		known := self.integer_of(of) or_else return self.supplied(call, passed[:], target);
+		bits := self.program.bits_of(target);
+		value := self.program.add_value(.integer(known.wrap(bits.bits, bits.signed)));
+		return self.supplied(call, passed[:], target, value);
+	}
+
+	// `unsafe.transmute(T, value)`.
+	transmuted :: proc(self: inout, call: Supplied_Call, written: []Written) -> Checked(program.Node_Id) {
+		self.takes_count(call.node.span, "unsafe.transmute", "L0688", written.len(), 2, "a destination type and a value") or_return;
+		self.takes_plain(written) or_return;
+		named, valued := self.tree().expr_span(written[0].value), self.tree().expr_span(written[1].value);
+		target := self.destination_type(written[0].value, "L0688", "unsafe.transmute") or_return;
+		self.is_stored_type(target, named) or_return;
+		of := self.defaulted(written[1].value) or_return;
+		given := self.here.body.node(of).type;
+		self.has_plain_bits(given, valued, "source") or_return;
+		self.has_plain_bits(target, named, "destination") or_return;
+		if (self.program.type(self.program.underlying(target)).as(.procedure) != .none) {
+			return .err(self.refuse(named, "L0688", source.say(
+				"`unsafe.transmute` cannot make the code pointer `", self.program.type_name(target), "`; a pointer destination is `rawptr` or a C pointer",
+			)));
+		}
+		from, to := self.program.layout(given).size, self.program.layout(target).size;
+		if (from != to) {
+			return .err(self.refuse(call.node.span, "L0688", source.say(
+				"`unsafe.transmute` needs equal sizes: `", self.program.type_name(given), "` is ", source.counted(from, "byte"),
+				" and `", self.program.type_name(target), "` is ", source.counted(to, "byte"),
+			)));
+		}
+		value := self.stored_as(of, given, target, call.node.span) or_return;
+		return self.supplied(call, [1]program.Node_Id{of}[:], target, value);
+	}
+
+	// Refuses an interface as the type of a value.
+	@(private)
+	is_stored_type :: proc(self: inout, held: program.Type_Id, span: source.Span) -> Status(Refused) {
+		gap := self.program.gap_in(held);
+		if (gap != program.Name_Id(0)) { return .err(self.depends(gap)); }
+		if (self.program.type(held).as(.interface) != .none) { return .err(self.lacks(span, "an interface as the type of a value")); }
+		return;
+	}
+
+	// Refuses what a copy of its bits would forge: an owner, or a borrow.
+	@(private)
+	has_plain_bits :: proc(self: inout, held: program.Type_Id, span: source.Span, side: string) -> Status(Refused) {
+		why := "exists only during compilation" if self.program.holds_type(held)
+			else "has a non-trivial lifecycle" if self.program.is_managed(held)
+			else "is or contains a reference" if self.program.carries_borrow(held)
+			else "has no storage" if self.program.underlying(held) == program.VOID else "";
+		if (why == "") { return; }
+		return .err(self.refuse(span, "L0688", source.say("an `unsafe.transmute` ", side, " type must be bitwise-copyable: `", self.program.type_name(held), "` ", why)));
+	}
+
+	// The constant scalar `of` of type `given`, as the value of type `target` that is stored so, or zero
+	// where that is only known at run time.
+	@(private)
+	stored_as :: proc(self: inout, of: program.Node_Id, given, target: program.Type_Id, span: source.Span) -> Checked(program.Value_Id) {
+		constant := self.here.body.node(of).value;
+		own := self.program.underlying(target);
+		if (constant == program.Value_Id(0) || !self.is_scalar(own)) { return program.Value_Id(0); }
+		if (!self.is_scalar(self.program.underlying(given))) { return .err(self.lacks(span, "the bits of a constant that is no number")); }
+		width := int(self.program.layout(given).size) * 8;
+		pattern: u128 = 0;
+		switch (self.program.value(constant)^) {
+		case .integer(known): pattern = known.pattern(width);
+		case .boolean(known): pattern = 1 if known else 0;
+		case .float(known):   pattern = u128(known.pattern_at(width));
+		case: return .err(self.lacks(span, "the bits of a constant that is no number"));
+		}
+		made := number.Integer.from_u128(pattern);
+		if (self.program.is_float(own)) { return self.program.add_value(.float(number.Float.stored(u64(pattern), width))); }
+		if (self.program.is_class(own, .Bool)) {
+			if (pattern < 2) { return self.program.add_value(.boolean(pattern == 1)); }
+			return .err(self.refuse_pattern(target, span));
+		}
+		bits := self.program.bits_of(own);
+		value := self.program.add_value(.integer(made.wrap(bits.bits, bits.signed)));
+		if (self.program.is_enum(own) && self.program.member_with(own, value) == .none) { return .err(self.refuse_pattern(target, span)); }
+		return value;
+	}
+
+	@(private)
+	refuse_pattern :: proc(self: inout, target: program.Type_Id, span: source.Span) -> Refused {
+		return self.refuse(span, "L0688", source.say("this bit pattern is not a valid `", self.program.type_name(target), "`"));
+	}
+
+	// Whether one of the type `own` is a number, a `bool`, or the member of an enum.
+	@(private)
+	is_scalar :: proc(self: ^, own: program.Type_Id) -> bool {
+		if (self.program.is_enum(own)) { return true; }
+		switch (self.program.class_of(own) or_else return false) {
+		case .Integer, .Rune, .Float, .Bool: return true;
+		case:                                return false;
+		}
+	}
+}

@@ -1,0 +1,196 @@
+@(public)
+package check;
+
+import "../program";
+import "../source";
+
+// How a value becomes one of the type its place has (design.md "Implicit type conversions").
+
+/// What a value is given to a destination for, as its error says.
+@(private)
+Purpose :: enum { Initialise, Assign, Pass, Supply, Return, Convert, Compare, Range, Look_Up, Key, Exchange, Splat, Write }
+
+impl Checker {
+	/// `id` with the type it has where nothing asks for one (design.md "Unfixed constants").
+	fixed :: proc(self: inout, id: program.Node_Id) -> Checked(program.Node_Id) {
+		node := self.here.body.node(id);
+		target := self.program.default_type(node.type);
+		if (target == program.Type_Id(0)) { return .err(self.refuse_untyped_nil(node.span)); }
+		return self.materialized(id, target);
+	}
+
+	refuse_untyped_nil :: proc(self: inout, span: source.Span) -> Refused { return self.refuse(span, "L0310", "`nil` has no type to infer here"); }
+
+	/// `id` as a `target` where a constant, a view, or what says less of it makes it one, and
+	/// otherwise as it is. Refused where the constant has no such value.
+	materialized :: proc(self: inout, id: program.Node_Id, target: program.Type_Id) -> Checked(program.Node_Id) {
+		node := self.here.body.node(id);
+		if (node.type == target) { return id; }
+		unfixed := self.program.is_unfixed(node.type);
+		if (unfixed && self.program.is_enum(target)) {
+			if (node.type != program.UNFIXED_INT) { return .err(self.unrepresentable(node, target)); }
+			return .err(self.refuse(node.span, "L0310", source.say("an enum requires a variant; use `", self.program.type_name(target), ".from_int(value)` to validate a backing integer")));
+		}
+		if (case .simd(lane, _) = self.program.type(target)) {
+			if ((!unfixed || node.value == program.Value_Id(0)) && !self.program.is_vector(node.type)) { return self.splat(id, target, lane); }
+		}
+		if (!unfixed) {
+			if (self.program.type(target).as(.dyn) != .none && self.program.type(node.type).as(.dyn) != .none && !self.program.weakens(node.type, target)) {
+				return .err(self.lacks(node.span, "a borrowed interface value as one of another interface"));
+			}
+			if (self.program.weakens(node.type, target)) { return self.here.body.wrap(id, target, .weaken(id)); }
+			if (!self.program.views_as(node.type, target) && !self.program.widens(node.type, target)) {
+				// A `rawptr` is any pointer as it stands.
+				return self.here.body.wrap(id, target, .weaken(id)) if self.program.takes(target, node.type) else id;
+			}
+			// The elements of a slice are aligned.
+			if (self.program.type(self.program.underlying(node.type)).as(.array) != .none && !self.lends_constant(id) && self.refuse_packed(id, node.span, "slice")) { return .err({}); }
+			if (self.program.widens(node.type, target) && node.value != program.Value_Id(0)) {
+				value := self.represented(node.value, node.type, target, false) or_else node.value;
+				self.here.body.nodes[int(id)].type = target;
+				self.here.body.nodes[int(id)].value = value;
+				return id;
+			}
+			return self.here.body.wrap(id, target, .convert(id));
+		}
+		if (node.value == program.Value_Id(0)) { return self.parts_fixed(id, target); }
+		wanted := target;
+		if (self.program.is_unfixed(target)) { wanted = wider(node.type, target) or_else return id; }
+		if (node.type != program.UNFIXED_NIL || self.program.takes_nil(wanted)) {
+			if (case .some(value) = self.represented(node.value, node.type, wanted, false)) {
+				self.here.body.nodes[int(id)].type = wanted;
+				self.here.body.nodes[int(id)].value = value;
+				return id;
+			}
+		}
+		return .err(self.unrepresentable(node, wanted));
+	}
+
+	// What is unfixed and known only at run time is made of parts, which take the type, but for the
+	// count of a shift, and what is made of them is of that.
+	@(private)
+	parts_fixed :: proc(self: inout, id: program.Node_Id, target: program.Type_Id) -> Checked(program.Node_Id) {
+		node := self.here.body.node(id);
+		made := node.form;
+		held := program.Type_Id(0);
+		sign := source.Span{};
+		switch (node.form) {
+		case .binary(op, at, left, right):
+			a := self.materialized(left, target) or_return;
+			b := right if op == .Shl || op == .Shr else self.materialized(right, target) or_return;
+			held = self.here.body.node(a).type;
+			made = .binary({op, at, a, b});
+			if (op != .And_And && op != .Or_Or && !self.program.operates(op, held)) {
+				return .err(self.inapplicable(sign_at(node.span, at, op), op, held, self.here.body.node(b).type));
+			}
+		case .conditional(then, condition, otherwise):
+			a, b := self.materialized(then, target) or_return, self.materialized(otherwise, target) or_return;
+			held = self.here.body.node(a).type;
+			made = .conditional({a, condition, b});
+		case .unary(op, operand):
+			of := self.materialized(operand, target) or_return;
+			held = self.here.body.node(of).type;
+			made = .unary({op, of});
+			if (!self.program.is_builtin(held) || !self.program.operates_alone(op, held)) { return .err(self.inapplicable_alone(sign_at(node.span, node.span.lo, op), op, held)); }
+		case: held = node.type if self.program.is_unfixed(target) else self.program.default_type(node.type);
+		}
+		self.here.body.nodes[int(id)].form = made;
+		self.here.body.nodes[int(id)].type = held;
+		return id;
+	}
+
+	/// `id` as a value of `target`, given there for `purpose`.
+	value_into :: proc(self: inout, id: program.Node_Id, target: program.Type_Id, purpose: Purpose) -> Checked(program.Node_Id) {
+		given, reported := self.here.body.node(id).type, self.reports.entries.len();
+		outcome := self.materialized(id, target);
+		if (outcome.as(.err) != .none && self.has_reported(reported)) { self.note_wrapped_value(given, target, id); }
+		made := outcome or_return;
+		node := self.here.body.node(made);
+		if (node.type == target || self.program.takes(target, node.type)) { return made; }
+		if (self.is_constant_procedure_for(made, target)) { return self.here.body.wrap(made, target, .weaken(made)); }
+		return .err(self.mismatch(made, target, purpose));
+	}
+
+	// Whether `id` names a procedure, which takes a distinct procedure type where its own converts to
+	// what that wraps, as an unfixed constant takes a distinct type.
+	@(private)
+	is_constant_procedure_for :: proc(self: ^, id: program.Node_Id, target: program.Type_Id) -> bool {
+		if (!self.program.is_distinct(target)) { return false; }
+		named := self.here.body.named(id);
+		if (self.program.symbol(named).meaning.as(.procedure) == .none) { return false; }
+		own, wanted := self.here.body.node(id).type, self.program.underlying(target);
+		return self.program.type(own).as(.procedure) != .none && (own == wanted || self.program.signature_weakens(own, wanted));
+	}
+
+	// Says why the constant `node` is no value of `target`.
+	@(private)
+	unrepresentable :: proc(self: inout, node: program.Node, target: program.Type_Id) -> Refused {
+		name := self.program.type_name(target);
+		numbers := self.program.is_number(target) || self.program.is_vector(target);
+		relation := "representable by" if numbers else "a value of";
+		if (node.type == program.UNFIXED_NIL) { return self.refuse_nil(node.span, target, name); }
+		switch (self.program.values[int(node.value)]) {
+		case .integer(known):
+			if (node.type == program.UNFIXED_RUNE && self.program.is_text(target)) {
+				refused := self.refuse(node.span, "L0352", source.say("a rune is not a `", name, "`"));
+				self.reports.note({}, "text is written in double quotes");
+				return refused;
+			}
+			if (node.type == program.UNFIXED_RUNE && self.program.is_float(target)) {
+				return self.refuse(node.span, "L0353", source.say("a rune does not convert implicitly to `", name, "`; write `", name, "(...)` to convert it"));
+			}
+			return self.refuse(node.span, "L0352", source.say(known, " is not ", relation, " `", name, "`"));
+		case .float(known):
+			if (self.program.is_integral(target)) {
+				return self.refuse(node.span, "L0353", source.say("a float does not convert implicitly to `", name, "`; an explicit `", name, "(...)` truncates it"));
+			}
+			text := known.to_text();
+			if (known.is_exact() && is_infinite(text)) { return self.refuse(node.span, "L0353", source.say("the constant is too large for `", name, "`")); }
+			return self.refuse(node.span, "L0353", source.say(text, " is not ", relation, " `", name, "`"));
+		case:
+			if (self.refuse_bytes(node, target)) { return {}; }
+			one := false;
+			if (case .text(known) = self.program.values[int(node.value)]) { one = is_one_rune(known); }
+			refused := self.refuse(node.span, "L0310", source.say("a `", self.program.type_name(self.program.default_type(node.type)), "` constant is not a value of `", name, "`"));
+			if (one && self.program.is_rune(target)) { self.reports.note({}, "a rune is written in single quotes"); }
+			return refused;
+		}
+	}
+
+	// Whether the constant `node` is text that no `string` has, which is an error for a `target` but a
+	// `cstring_view` (design.md "string type").
+	refuse_bytes :: proc(self: inout, node: program.Node, target: program.Type_Id) -> bool {
+		if (self.program.values[int(node.value)].as(.bytes) == .none) { return false; }
+		_ = self.refuse(node.span, "L0702", source.say(
+			"this string constant is not valid UTF-8, so it is not a `", self.program.type_name(target), "`; write the bytes as a `[]u8` literal, or use a `cstring_view`",
+		));
+		return true;
+	}
+
+	// `nil` is the null address and nothing else (design.md "Zero values").
+	@(private)
+	refuse_nil :: proc(self: inout, span: source.Span, target: program.Type_Id, name: string) -> Refused {
+		gap := self.program.gap_in(target);
+		if (gap != program.Name_Id(0)) { return self.depends(gap); }
+		refused := self.refuse(span, "L0310", source.say("`nil` is not a value of `", name, "`"));
+		own := self.program.underlying(target);
+		none := self.program.names.intern("none");
+		if (self.program.type(own).as(.slice) != .none || own == program.STRING_VIEW) {
+			self.reports.note(span, source.say("the empty `", name, "` is written `{}`, and emptiness is `.len() == 0`"));
+		} else if (self.program.variant_named(target, none) != .none) {
+			self.reports.note(span, "an absent value is `.none`");
+		} else if (self.program.has_zero(target)) {
+			self.reports.note(span, source.say("the zero value of `", name, "` is written `{}`"));
+		} else {
+			self.reports.note(span, source.say("a `", name, "` always has a value; one that may be absent is an `Option(", name, ")`"));
+		}
+		return refused;
+	}
+}
+
+@(private)
+is_one_rune :: proc(text: string_view) -> bool {
+	count := 0;
+	foreach (byte in text.bytes()) { if (byte & 0xc0 != 0x80) { count += 1; } }
+	return count == 1;
+}

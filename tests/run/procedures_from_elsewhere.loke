@@ -1,0 +1,55 @@
+package main;
+
+import "core:fmt";
+
+// Procedures that no declaration of the program writes, as values and in calls: what a container and
+// a union give, what a default calls, and what a pack is lent.
+
+Shape :: union { circle: f64, name: string, empty }
+Size :: struct { w, h: int }
+impl Size {
+	of :: proc(w: int, h: int = half(w)) -> Size { return {w, h}; }
+	area :: proc(self, times: int = self.w) -> int { return self.w * self.h * times; }
+}
+
+half :: proc(n: int, by: int = half(4, 2)) -> int { return n / by; }
+
+apply :: proc(list: inout [dynamic]int, with: proc(list: inout [dynamic]int)) { with(inout list); }
+total :: proc(sizes: ..^Size) -> int {
+	sum := 0;
+	foreach (size in sizes) { sum += size.area(1); }
+	return sum;
+}
+say :: proc(shape: Shape) -> string {
+	switch (shape) {
+	case .circle(r): return "circle";
+	case .name(text): return text.copy();
+	case .empty: return "empty";
+	}
+}
+first, second := Size{6, 3};
+
+count :: proc() -> int {
+	calls, step: static = Size{0, 2};
+	calls += step;
+	return calls;
+}
+
+main :: proc() {
+	list: [dynamic]int = {1, 2};
+	add := ([dynamic]int).append;
+	add(inout list, 3, 4);
+	([dynamic]int).insert(inout list, 0, 9);
+	fmt.println(list.len(), list[0], list[4]);
+	apply(inout list, ([dynamic]int).clear);
+	fmt.println(list.len());
+
+	build: proc(name: move string) -> Shape = Shape.name;
+	fmt.println(say(build("square".copy())), say(Shape.circle(1)), say(.empty));
+
+	a := Size.of(4);
+	all := [2]Size{{1, 2}, {3, 4}};
+	fmt.println(a.h, a.area(), a.area(1), half(9, by = 3));
+	fmt.println(total(a, Size.of(2), &all[0]), total(..all), total(..all[1:], a), total());
+	fmt.println(first, second, count(), count());
+}

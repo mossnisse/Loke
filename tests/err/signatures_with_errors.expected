@@ -1,0 +1,46 @@
+L0700
+@3:11
+`false` spells a literal, so it cannot be declared
+L0700
+@3:23
+`nil` spells a literal, so it cannot be declared
+L0304
+@4:19
+`a` is already a parameter of this procedure
+L0574
+@5:11
+a variadic parameter must be the last one
+L0618
+@6:6
+unknown calling convention `q`; the accepted conventions are `c` and `stdcall`
+L0619
+@7:6
+a foreign parameter is not ABI-safe: `string` is a managed `string`
+L0378
+@8:11
+`type` is compile-time only and cannot be stored in a variable
+a type is given a name by `Name :: ...;`
+L0700
+@9:1
+`true` spells a literal, so it cannot be declared
+L0310
+@10:10
+a `bool` constant is not a value of `int`
+L0310
+@15:4
+a `string` constant is not a value of `int`
+L0352
+@15:9
+1 is not a value of `string`
+L0371
+@16:11
+`a` is given twice
+L0310
+@19:4
+a `string` constant is not a value of `int`
+L0352
+@19:9
+1 is not a value of `string`
+L0306
+@22:18
+`foo` is a variable, not a type

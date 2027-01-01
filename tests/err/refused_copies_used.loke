@@ -1,0 +1,50 @@
+package main;
+
+import "core:unsafe";
+
+// A value whose copy is refused has its type all the same, which what uses it is checked against.
+
+@(move_only)
+Key :: struct { bits: int }
+Lock :: struct { key: Key, turns: int }
+Held :: union { key: Key, count: int }
+
+take :: proc(move key: Key) -> int { return key.bits; }
+some :: proc(keys: ..Key) -> int { return keys.len(); }
+lock :: proc(key: Key) -> Lock { return {key, 1}; }
+
+main :: proc() {
+	key := Key{1};
+	made := Lock{key, 1};
+	made = 1;
+	text: string = [2]Key{key, key};
+	held := Held.key(key);
+	held = "";
+	either := key if true else key;
+	either = 1;
+	taken: string = take(key);
+	again := key;
+	again = 1;
+	// A pack that was not made makes no call.
+	counted := some(key, key);
+	counted = "";
+}
+
+unused :: proc(key: Key) {
+	kept := try_box(key);
+	try_box(key);
+	boxed := box(key);
+	boxed = 1;
+	raw: string = unsafe.new(key);
+}
+
+// What a place carries is not taken out of it, and then the whole has no type.
+carried :: proc(from: Result(int, Key), or: Key) -> Result(int, Held) {
+	kept := from or_return .none;
+	kept = "";
+	mapped := from or_return .key;
+	mapped = "";
+	other := Option(Key).some({1}) or_else or;
+	other = 1;
+	return .ok(1);
+}

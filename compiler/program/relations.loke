@@ -1,0 +1,471 @@
+@(public)
+package program;
+
+import "../syntax";
+
+// Which types a value may take, by itself or where that is written, and what the operators of
+// the language are for (design.md "Implicit type conversions", "Type conversion", "Operators").
+
+impl Program {
+	/// The class of the basic type that `id` is, or wraps.
+	beneath :: proc(self: ^, id: Type_Id) -> Option(Class) { return self.class_of(self.underlying(id)); }
+
+	// What `id` is, or wraps.
+
+	is_boolean :: proc(self: ^, id: Type_Id) -> bool { return self.beneath(id) == .some(.Bool); }
+	is_integer :: proc(self: ^, id: Type_Id) -> bool { return self.beneath(id) == .some(.Integer); }
+	is_rune :: proc(self: ^, id: Type_Id) -> bool { return self.beneath(id) == .some(.Rune); }
+	is_float :: proc(self: ^, id: Type_Id) -> bool { return self.beneath(id) == .some(.Float); }
+	/// An integer or a rune, whose constants are integers.
+	is_integral :: proc(self: ^, id: Type_Id) -> bool { return self.is_integer(id) || self.is_rune(id); }
+	is_number :: proc(self: ^, id: Type_Id) -> bool { return self.is_integral(id) || self.is_float(id); }
+	is_text :: proc(self: ^, id: Type_Id) -> bool {
+		class := self.beneath(id) or_else return false;
+		return class == .String || class == .String_View;
+	}
+	is_enum :: proc(self: ^, id: Type_Id) -> bool { return self.type(self.underlying(id)).as(.enum) != .none; }
+	is_union :: proc(self: ^, id: Type_Id) -> bool { return self.type(self.underlying(id)).as(.union) != .none; }
+
+	/// Whether `id` has fields, as a range does.
+	is_record :: proc(self: ^, id: Type_Id) -> bool {
+		own := self.type(self.underlying(id));
+		return own.as(.struct) != .none || own.as(.range) != .none;
+	}
+
+	is_vector :: proc(self: ^, id: Type_Id) -> bool { return self.type(self.underlying(id)).as(.simd) != .none; }
+
+	is_distinct :: proc(self: ^, id: Type_Id) -> bool { return self.type(id).as(.distinct) != .none; }
+
+	/// Whether `id` is an anonymous record or union.
+	is_anonymous :: proc(self: ^, id: Type_Id) -> bool {
+		switch (self.type(id)) {
+		case .struct(known): return known.symbol == Symbol_Id(0);
+		case .union(known):  return known.symbol == Symbol_Id(0);
+		case:                return false;
+		}
+	}
+
+	is_container :: proc(self: ^, id: Type_Id) -> bool {
+		own := self.type(self.underlying(id));
+		return own.as(.dynamic_array) != .none || own.as(.map) != .none;
+	}
+
+	/// Whether `node` is a container written in braces, which is made with the allocator of what it is for.
+	is_built_literal :: proc(self: ^, node: Node) -> bool {
+		if (!self.is_container(node.type)) { return false; }
+		switch (node.form) {
+		case .sequence, .entries, .literal: return true;
+		case:                               return false;
+		}
+	}
+
+	/// Whether a value of `id` is made of others, so that a copy of it is worth the name.
+	is_aggregate :: proc(self: ^, id: Type_Id) -> bool {
+		switch (self.type(self.underlying(id))) {
+		case .struct, .range, .array, .union: return true;
+		case:                                 return false;
+		}
+	}
+
+	/// Whether a value of `id` is a type, or has one in it.
+	holds_type :: proc(self: ^, id: Type_Id) -> bool {
+		if (self.is_endless(id)) { return false; }
+		if (case .array(of, _) = self.type(id)) { return self.holds_type(of); }
+		foreach (held in self.parts(id)) { if (self.holds_type(held)) { return true; } }
+		return self.is_class(id, .Type);
+	}
+
+	/// The first field in the storage of a value of `id` that changes through a `^`, or zero
+	/// (design.md "`@(synchronized)`").
+	synchronized_field :: proc(self: ^, id: Type_Id) -> Symbol_Id {
+		if (self.is_endless(id)) { return Symbol_Id(0); }
+		switch (self.type(id)) {
+		case .array(of, count): return self.synchronized_field(of) if count > 0 else Symbol_Id(0);
+		case .distinct(known):  return self.synchronized_field(known.element);
+		case .struct, .union:
+			foreach (member in self.members(id)) {
+				known := self.symbol(member).meaning.as(.field) or_else continue;
+				if (known.synchronized) { return member; }
+				found := self.synchronized_field(known.type);
+				if (found != Symbol_Id(0)) { return found; }
+			}
+			return Symbol_Id(0);
+		case: return Symbol_Id(0);
+		}
+	}
+
+	/// How many bits a number of the type `id`, or an enum, has.
+	bits_of :: proc(self: ^, id: Type_Id) -> (bits: int, signed: bool) {
+		own := self.underlying(id);
+		switch (self.type(own)) {
+		case .basic(basic): return {int(basic.bits), basic.signed};
+		case .enum(known):  return self.bits_of(known.element);
+		case:               return {0, false};
+		}
+	}
+
+	/// Whether `nil` is a value of the type `id`, as it is of an address that nothing checks
+	/// (design.md "Zero values").
+	takes_nil :: proc(self: ^, id: Type_Id) -> bool {
+		own := self.underlying(id);
+		return self.type(own).as(.c_pointer) != .none || self.is_class(own, .Raw_Pointer);
+	}
+
+	// ------------------------------------------------------ conversions --
+
+	/// Whether a value of `from` is a `to` where nothing is written for that. Of a constant without
+	/// a type, whether it is one of its kind; whether it fits is asked of the value.
+	takes :: proc(self: ^, to, from: Type_Id) -> bool {
+		if (from == to) { return true; }
+		if (from == Type_Id(0) || to == Type_Id(0)) { return false; }
+		unfixed := self.is_unfixed(from);
+		if (case .simd(of, _) = self.type(self.underlying(to))) {
+			// A scalar is that of every lane. A distinct vector takes only a constant.
+			if (!self.is_vector(from)) { return (unfixed || !self.is_distinct(to)) && self.takes(of, from); }
+		}
+		if (unfixed) { return self.takes_constant(to, self.beneath(from) or_else .Nil); }
+		if (to == RAWPTR) {
+			switch (self.type(from)) {
+			case .pointer, .c_pointer: return true;
+			case:
+			}
+		}
+		return self.weakens(from, to) || self.widens(from, to) || self.views_as(from, to);
+	}
+
+	/// The `T` that a pack of `element`s lends values as, where that is a `^T`, or zero (design.md "Variadic
+	/// parameters").
+	lent_as :: proc(self: ^, element: Type_Id) -> Type_Id {
+		pointer := self.type(self.underlying(element)).as(.pointer) or_else return Type_Id(0);
+		return Type_Id(0) if pointer.mutable else pointer.to;
+	}
+
+	/// Whether a pack of `element`s lends a value `of` this type, or each element of one that is spread.
+	lends :: proc(self: inout, of, element: Type_Id, is_spread := false) -> bool {
+		lent := self.lent_as(element);
+		if (lent == Type_Id(0) || of == Type_Id(0)) { return false; }
+		if (is_spread) { return self.spread_type(of, element) != self.shaped(.slice({false, element})); }
+		if (self.takes(element, of)) { return false; }
+		return of == lent || self.is_unfixed(of) && !self.is_class(of, .Nil) && self.takes(lent, of);
+	}
+
+	/// The slice that what is spread into a pack of `element`s is taken as, where it is `of` this type.
+	spread_type :: proc(self: inout, of, element: Type_Id) -> Type_Id {
+		held := self.shaped(.slice({false, element}));
+		lent := self.lent_as(element);
+		if (lent == Type_Id(0) || of == Type_Id(0) || self.takes(held, of)) { return held; }
+		lending := self.shaped(.slice({false, lent}));
+		return lending if self.takes(lending, of) else held;
+	}
+
+	@(private)
+	takes_constant :: proc(self: ^, to: Type_Id, class: Class) -> bool {
+		wanted := self.beneath(to) or_else return class == .Nil && self.takes_nil(to);
+		switch (class) {
+		case .Nil:     return wanted == .Raw_Pointer;
+		case .String:  return wanted == .String || wanted == .String_View || wanted == .Cstring_View;
+		case .Integer: return wanted == .Integer || wanted == .Rune || wanted == .Float;
+		case .Rune:    return wanted == .Integer || wanted == .Rune;
+		case .Float:   return wanted == .Float;
+		case:          return wanted == class;
+		}
+	}
+
+	/// Whether a value of `from` is a `to` as it stands, which says less of it or lets less be done
+	/// with it.
+	weakens :: proc(self: ^, from, to: Type_Id) -> bool {
+		switch (self.type(from)) {
+		case .pointer(mutable, held):
+			narrowed := self.type(to).as(.pointer) or_else return false;
+			return mutable && !narrowed.mutable && narrowed.to == held;
+		case .slice(mutable, of):
+			narrowed := self.type(to).as(.slice) or_else return false;
+			return mutable && !narrowed.mutable && narrowed.of == of;
+		case .dyn(mutable, viewed):
+			narrowed := self.type(to).as(.dyn) or_else return false;
+			return mutable && !narrowed.mutable && narrowed.viewed == viewed;
+		case .struct:    return self.drops_labels(from, to);
+		case .procedure: return self.signature_weakens(from, to);
+		case:            return false;
+		}
+	}
+
+	// Whether the anonymous record `to` has the fields of the one `from`, without the names those
+	// have there (design.md "Anonymous records").
+	@(private)
+	drops_labels :: proc(self: ^, from, to: Type_Id) -> bool {
+		if (from == to || !self.is_anonymous(from) || !self.is_anonymous(to)) { return false; }
+		given, taken := self.fields(from), self.fields(to);
+		if (given.len() != taken.len() || given.len() < 2) { return false; }
+		foreach (field, at in taken.indexed()) {
+			// Padding has no place to convert to.
+			if (!is_positional(self.name_of(field)) || self.name_of(given[at]) == "" || self.type_of(field) != self.type_of(given[at])) { return false; }
+		}
+		return true;
+	}
+
+	/// Whether calls through the procedure type `to` ask no less of what they pass than one of type
+	/// `from` needs (design.md "Escape levels").
+	signature_weakens :: proc(self: ^, from, to: Type_Id) -> bool {
+		have, want := self.type(from).as(.procedure) or_else return false, self.type(to).as(.procedure) or_else return false;
+		if (have.convention != want.convention || have.c_variadic != want.c_variadic || have.result != want.result || have.inout != want.inout) { return false; }
+		given, taken := self.parameters_of(from), self.parameters_of(to);
+		if (given.len() != taken.len()) { return false; }
+		foreach (one, at in given.indexed()) {
+			other := taken[at];
+			if (one.type != other.type || one.mode != other.mode || one.resets != other.resets || one.by_ptr != other.by_ptr) { return false; }
+			if (int(one.crossing) > int(other.crossing)) { return false; }
+			// What the body keeps may yet meet a written `none`, which is asked once that is known.
+			inferred := have.contract != Symbol_Id(0) && one.escape == .Result && other.escape == .None;
+			if (one.escape.level() > other.escape.level() && !inferred) { return false; }
+		}
+		return want.contract == Symbol_Id(0) || have.contract != Symbol_Id(0);
+	}
+
+	/// The types that the name of the type `id` is made of, where that has no name of its own.
+	named_in :: proc(self: ^, id: Type_Id) -> [dynamic]Type_Id {
+		switch (self.type(id)) {
+		case .pointer(_, to):    return {to};
+		case .c_pointer(to):     return {to};
+		case .slice(_, of):      return {of};
+		case .array(of, _):      return {of};
+		case .simd(of, _):       return {of};
+		case .dynamic_array(of): return {of};
+		case .box(of):           return {of};
+		case .range(of):         return {of};
+		case .map(key, value):   return {key, value};
+		case .procedure(signature):
+			named: [dynamic]Type_Id = {};
+			foreach (parameter in self.parameters_of(id)) { named.append(parameter.type); }
+			if (signature.result != Type_Id(0)) { named.append(signature.result); }
+			return named;
+		case: return self.parts(id);
+		}
+	}
+
+	/// Whether `from` is an anonymous union and `to` another with each of its alternatives
+	/// (design.md "Widening by label").
+	widens :: proc(self: ^, from, to: Type_Id) -> bool {
+		if (from == to || !self.is_union(from) || !self.is_union(to)) { return false; }
+		return self.is_anonymous(from) && self.is_anonymous(to) && self.has_alternatives(to, from);
+	}
+
+	/// Whether the union `id` has each alternative of `other`.
+	has_alternatives :: proc(self: ^, id, other: Type_Id) -> bool {
+		foreach (at in 0 ..< self.members(other).len()) { if (self.widened(other, id, at) == .none) { return false; } }
+		return true;
+	}
+
+	/// The variant of the union `to` that the one at `index` of `from` is: that with its name, where
+	/// it carries the same.
+	widened :: proc(self: ^, from, to: Type_Id, index: int) -> Option(int) {
+		variant := self.symbol(self.members(from)[index]);
+		foreach (other, at in self.members(to).indexed()) {
+			if (self.symbol(other).name == variant.name) { return .some(at) if self.type_of(other) == self.type_of(self.members(from)[index]) else .none; }
+		}
+		return .none;
+	}
+
+	/// Whether a value of `from` lends itself as the read-only view `to`, which is made for that.
+	views_as :: proc(self: ^, from, to: Type_Id) -> bool {
+		if (from == STRING) { return to == STRING_VIEW; }
+		switch (self.type(from)) {
+		case .array(of, _):      return self.type(to) == .slice({false, of});
+		case .dynamic_array(of): return self.type(to) == .slice({false, of});
+		case .box(of):           return self.type(to) == .pointer({false, of});
+		case:                    return false;
+		}
+	}
+
+	/// Whether `T(value)` makes a `to` of a `from` by what the language has for that.
+	converts :: proc(self: ^, from, to: Type_Id) -> bool {
+		if (self.takes(to, from)) { return true; }
+		own, wanted := self.underlying(from), self.underlying(to);
+		// Two distinct types meet only through what one of them wraps.
+		if (case .distinct(given) = self.type(from)) {
+			if (case .distinct(taken) = self.type(to)) { if (given.element != to && taken.element != from) { return false; } }
+		}
+		if (own == wanted || self.signature_weakens(own, wanted)) { return true; }
+		if (self.type(wanted).as(.enum) != .none) { return false; }
+		if (case .simd(of, count) = self.type(own)) {
+			into := self.type(wanted).as(.simd) or_else return false;
+			return count == into.count && self.converts(of, into.of);
+		}
+		if ((self.is_number(own) || self.type(own).as(.enum) != .none) && self.is_number(wanted)) { return true; }
+		if (self.is_address(own) && self.is_address(wanted)) {
+			if (case .pointer(mutable, _) = self.type(own)) { if (case .pointer(writes, _) = self.type(wanted)) { return mutable || !writes; } }
+			return true;
+		}
+		return false;
+	}
+
+	/// Whether that conversion takes an address for one of something else.
+	is_unchecked :: proc(self: ^, from, to: Type_Id) -> bool {
+		own, wanted := self.underlying(from), self.underlying(to);
+		led := Type_Id(0);
+		switch (self.type(wanted)) {
+		case .pointer(_, held): led = held;
+		case .c_pointer(held):  led = held;
+		case:                   return false;
+		}
+		if (own == wanted) { return false; }
+		if (case .pointer(_, held) = self.type(own)) { return held != led; }
+		return self.is_address(own);
+	}
+
+	@(private)
+	is_address :: proc(self: ^, id: Type_Id) -> bool {
+		switch (self.type(id)) {
+		case .pointer, .c_pointer: return true;
+		case:                      return self.is_class(id, .Raw_Pointer);
+		}
+	}
+
+	// -------------------------------------------------------- operators --
+
+	/// Whether the operators of the language are for the type `id` alone, so that none that is
+	/// declared stands before them (design.md "Operator lookup and overload resolution").
+	is_builtin :: proc(self: ^, id: Type_Id) -> bool {
+		switch (self.type(id)) {
+		case .struct, .union: return self.is_anonymous(id);
+		case .distinct, .enum, .interface, .dyn, .missing: return false;
+		case: return true;
+		}
+	}
+
+	/// Whether the language has `op`, but for a comparison of what is no vector, for two operands that meet at `id`.
+	operates :: proc(self: ^, op: syntax.Kind, id: Type_Id) -> bool {
+		if (case .simd(of, _) = self.type(id)) { return self.operates_on_lanes(op, of); }
+		class := self.class_of(id) or_else return false;
+		switch (op) {
+		case .Plus:                                return class == .String || class == .String_View || self.is_number(id);
+		case .Minus, .Star, .Slash:                return self.is_number(id);
+		case .Plus_Wrap, .Minus_Wrap, .Star_Wrap:  return class == .Integer;
+		case .Percent, .Amp, .Pipe, .Tilde, .Amp_Tilde, .Shl, .Shr: return self.is_integral(id);
+		case: return false;
+		}
+	}
+
+	/// The same of `op` before its one operand.
+	operates_alone :: proc(self: ^, op: syntax.Kind, id: Type_Id) -> bool {
+		if (case .simd(of, _) = self.type(id)) { return self.operates_on_lanes_alone(op, of); }
+		if (self.class_of(id) == .none) { return false; }
+		switch (op) {
+		case .Plus, .Minus: return self.is_number(id);
+		case .Tilde:        return self.is_integral(id);
+		case .Not:          return self.is_boolean(id);
+		case:               return false;
+		}
+	}
+
+	// Whether `op`, a comparison among them, is for two vectors with lanes of the type `id` (design.md
+	// "Lane-wise operators").
+	@(private)
+	operates_on_lanes :: proc(self: ^, op: syntax.Kind, id: Type_Id) -> bool {
+		numbers, integers := self.is_number(id), self.is_integer(id);
+		switch (op) {
+		case .Plus, .Minus, .Star, .Slash, .Lt, .Lt_Eq, .Gt, .Gt_Eq:    return numbers;
+		case .Plus_Wrap, .Minus_Wrap, .Star_Wrap, .Percent, .Shl, .Shr: return integers;
+		case .Amp, .Pipe, .Tilde, .Amp_Tilde:                           return integers || self.is_boolean(id);
+		case .Eq_Eq, .Not_Eq:                                           return true;
+		case: return false;
+		}
+	}
+
+	// The same of `op` before its one operand. A mask is negated with `~`.
+	@(private)
+	operates_on_lanes_alone :: proc(self: ^, op: syntax.Kind, id: Type_Id) -> bool {
+		switch (op) {
+		case .Minus: return self.is_float(id) || self.is_integer(id) && self.bits_of(id).signed;
+		case .Tilde: return self.is_integer(id) || self.is_boolean(id);
+		case:        return false;
+		}
+	}
+
+	/// Whether `==` compares two values of `id`, as far as no `impl` block says so (design.md
+	/// "Comparison operators").
+	is_comparable :: proc(self: ^, id: Type_Id) -> bool {
+		switch (self.type(id)) {
+		case .basic(basic):    return basic.class != .Cstring_View;
+		case .pointer, .c_pointer, .procedure, .enum, .range: return true;
+		case .array(of, _):    return self.is_comparable(of);
+		case .struct(known):   return known.comparable;
+		case .union(known):    return known.comparable;
+		case .distinct(known): return known.endless || self.is_comparable(known.element);
+		case:                  return false;
+		}
+	}
+
+	/// Whether comparing two values of `id` may run an `==` that an `impl` block gives.
+	is_operated :: proc(self: ^, id: Type_Id) -> bool {
+		switch (self.type(id)) {
+		case .array(of, _):    return self.is_operated(of);
+		case .struct(known):   return known.operated;
+		case .union(known):    return known.operated;
+		case .enum(known):     return known.traits.operated;
+		case .distinct(known): return known.traits.operated || !known.endless && self.is_operated(known.element);
+		case:                  return false;
+		}
+	}
+
+	/// Whether an `impl` block may give an operator to the type `id`, or to one that it wraps.
+	has_own_operator :: proc(self: ^, id: Type_Id) -> bool {
+		known := self.nominal(id) or_else return false;
+		return known.traits.operated || self.is_distinct(id) && self.has_own_operator(known.element);
+	}
+
+	/// Whether `<` is for the type `id` as it is for `==`: an anonymous record is ordered where each
+	/// of its fields is.
+	is_ordered :: proc(self: ^, id: Type_Id) -> bool {
+		if (self.is_endless(id)) { return false; }
+		own := self.underlying(id);
+		switch (self.type(own)) {
+		case .basic(basic):
+			switch (basic.class) {
+			case .Integer, .Float, .Rune, .String, .String_View, .Raw_Pointer: return true;
+			case:                                                              return false;
+			}
+		case .pointer, .c_pointer, .enum: return true;
+		case .struct:
+			if (!self.is_anonymous(own)) { return false; }
+			foreach (field in self.fields(own)) { if (!self.is_ordered(self.type_of(field))) { return false; } }
+			return true;
+		case: return false;
+		}
+	}
+
+	/// Whether a member of the type `id` was refused, so that one that is asked for may be that.
+	may_lack_member :: proc(self: ^, id: Type_Id) -> bool { return (self.nominal(self.underlying(id)) or_else return false).rejected; }
+
+	/// Whether the type `id` has, holds, or leads to what was refused, as the type of a field was. What is
+	/// wrong was said where that is written.
+	is_broken :: proc(self: ^, id: Type_Id) -> bool {
+		if (!self.has_broken || id == Type_Id(0)) { return false; }
+		seen: map[Type_Id]bool = {};
+		return self.leads_to_broken(id, inout seen);
+	}
+
+	@(private)
+	leads_to_broken :: proc(self: ^, id: Type_Id, seen: inout map[Type_Id]bool) -> bool {
+		if (id in seen) { return false; }
+		seen[id] = true;
+		if (id == Type_Id(0)) { return true; }
+		// What one is made of is not known while it is read.
+		if (case .some(known) = self.nominal(id)) { if (!known.settled) { return false; } }
+		foreach (held in self.named_in(id)) { if (self.leads_to_broken(held, inout seen)) { return true; } }
+		return false;
+	}
+}
+
+impl Escape {
+	// How long that is, compared with the others.
+	@(private)
+	level :: proc(self) -> int {
+		switch (self) {
+		case .None:   return 0;
+		case .Result: return 1;
+		case .Stored: return 2;
+		case .Static: return 3;
+		}
+	}
+}

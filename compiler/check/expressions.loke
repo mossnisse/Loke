@@ -1,55 +1,100 @@
 @(public)
 package check;
 
-import "../evaluate";
 import "../number";
 import "../program";
-import "../source";
 import "../syntax";
-import "core:strings";
 
 /// What an expression is for. A map makes an entry only for `.Insert`, where a plain
 /// assignment writes (design.md "Maps").
 @(private)
 Use :: enum { Value, Place, Insert }
 
-/// What a value is given to a destination for, as its error says.
-@(private)
-Purpose :: enum { Initialise, Assign, Pass, Return, Key }
-
 impl Checker {
 	/// The node for `id`. `expected` is the type its place has, if any, which only a literal
-	/// in braces needs: the value is still to be put `into` it.
+	/// in braces needs: the value is still to be put `into` it. A call that never returns has that
+	/// type (design.md "Diverging procedures").
 	expression :: proc(self: inout, id: syntax.Expr_Id, expected := program.Type_Id(0), use: Use = .Value) -> Checked(program.Node_Id) {
+		made := self.effect(id, expected, use) or_return;
+		return self.valued(made, id, expected);
+	}
+
+	/// The node `made` of `id`, where a value is wanted.
+	valued :: proc(self: inout, made: program.Node_Id, id: syntax.Expr_Id, expected: program.Type_Id) -> Checked(program.Node_Id) {
+		node := self.here.body.node(made);
+		if (node.type != program.VOID) { return made; }
+		diverges := self.here.body.never_ends(&self.program, node);
+		if (diverges && expected != program.Type_Id(0) && expected != program.VOID && !self.program.is_unfixed(expected)) {
+			self.here.body.nodes[int(made)].type = expected;
+			return made;
+		}
+		refused := self.refuse(self.tree().expr_span(id), "L0309", "this expression produces no value");
+		if (diverges) { self.reports.note(self.tree().expr_span(id), "a call that never returns stands in for a value only where a type is expected"); }
+		return .err(refused);
+	}
+
+	/// The same for one that may not run, so that what follows runs even if it never returns.
+	expression_apart :: proc(self: inout, id: syntax.Expr_Id, expected: program.Type_Id) -> Checked(program.Node_Id) {
+		diverges := self.here.diverges;
+		made := self.expression(id, expected);
+		self.here.diverges = diverges;
+		return made;
+	}
+
+	/// The same for an expression that may have no value, as a call has none that is a statement.
+	effect :: proc(self: inout, id: syntax.Expr_Id, expected := program.Type_Id(0), use: Use = .Value) -> Checked(program.Node_Id) {
 		span := self.tree().expr_span(id);
 		node := program.Node{span = span, syntax = id};
 		switch (self.tree().expr(id)) {
 		case .literal(kind): return self.literal(node, kind);
-		case .name:          return self.name_used(node, expected);
+		case .name:
+			symbol := self.lookup(span) or_return;
+			return self.named_value(node, symbol, span, expected);
 		case .selector(operand, member):
-			if (case .some(alias) = self.package_at(operand)) { return .err(self.lacks(span, "a value of another package")); }
-			if (operand == syntax.Expr_Id(0)) { return .err(self.lacks(span, "a `.name` without what it is of")); }
+			if (self.text(member) == "") { return self.unnamed(node, operand, expected); }
+			if (case .some(alias) = self.package_at(operand)) {
+				self.mention(self.tree().expr_span(operand), program.VOID, alias);
+				symbol := self.member_of_package(span, alias, member) or_return;
+				return self.named_value(node, symbol, member, expected);
+			}
+			if (operand == syntax.Expr_Id(0)) { return self.contextual(node, member, expected); }
 			if (self.names_type(operand)) {
-				symbol := self.member_of_type(operand, member) or_return;
-				known := (self.settled(symbol, span) or_return).as(.constant) or_else return .err(self.lacks(span, "a member of a type that is no constant"));
-				if (known.type == program.TYPE) { return .err(self.lacks(span, "an associated type")); }
-				return self.add(node, known.type, .symbol(symbol), known.value);
+				owner := self.named_type(operand) or_return;
+				if (case .some(made) = self.own_member(node, owner, member)) { return made; }
+				symbol := self.member_of_type(span, owner, member) or_return;
+				return self.named_value(node, symbol, member, expected);
 			}
 			return self.field(node, operand, member, use);
 		case .index(operand, indices):
-			key := self.tree().expr_list(indices)[0];
-			if (indices.count != 1) { return .err(self.lacks(span, "several indices")); }
-			return self.entry(node, operand, key, use);
-		case .call(callee, arguments): return self.call(node, callee, arguments);
-		case .unary(op, _, operand):   return self.unary(node, op, operand, expected);
+			return self.index(node, operand, indices, use);
+		case .slice(mutable, operand, low, high): return self.part(node, mutable, operand, low, high);
+		case .dereference(operand, at): return self.dereference(node, operand, at, use);
+		case .call(callee, arguments):
+			if (self.names_type(id)) { return self.type_value(node); }
+			if (case .some(made) = self.variant_called(node, callee, arguments, expected)) { return made; }
+			if (self.package_at(callee) == .none && self.names_type(callee)) { return self.written_conversion(node, callee, arguments); }
+			return self.call(node, callee, arguments, expected);
+		case .map, .dyn, .pointer, .c_pointer, .slice_type, .dynamic_array, .array, .signature, .record, .anonymous_union, .distinct, .type, .generic:
+			return self.type_value(node);
+		case .unary(op, mutable, operand):
+			if (op == .Amp) { return self.address(node, mutable, operand, expected); }
+			return self.unary(node, op, operand, expected);
+		case .conditional(then, condition, otherwise): return self.conditional(node, then, condition, otherwise, expected);
 		case .binary(binary):
 			switch (binary.op) {
 			case .And_And, .Or_Or: return self.logical(node, binary.op, binary.at, binary.left, binary.right);
 			case .In:              return self.contained(node, binary.at, binary.left, binary.right);
-			case:                  return self.binary(node, binary.op, binary.at, binary.left, binary.right);
+			case:                  return self.binary(node, binary.op, binary.at, binary.left, binary.right, expected);
 			}
 		case .composite(written, elements): return self.composite(node, written, elements, expected);
 		case .move(operand): return self.moved(node, operand);
+		case .procedure(literal): return self.written_procedure(node, literal);
+		case .range(op, at, low, high): return self.written_range(node, op, at, low, high, expected);
+		case .or_else(value, fallback):   return self.success_or(node, value, fallback);
+		case .or_else_exit(value, exit):  return self.success_or_exit(node, value, exit);
+		case .or_return(value, at, failure): return self.success_or_return(node, value, at, failure);
+		// The parser said what is wrong, or that something is not there.
+		case .error, .missing: return .err({});
 		case: return .err(self.lacks(span, "this kind of expression"));
 		}
 	}
@@ -68,581 +113,40 @@ impl Checker {
 	// Whether this compiler knows what can be done with a value of the type `id`.
 	has_operations :: proc(self: ^, id: program.Type_Id) -> bool {
 		switch (self.program.type(id)) {
-		case .missing, .basic, .map, .pointer, .dyn, .procedure: return true;
-		case .slice(mutable, _): return !mutable;
-		case .struct(known):     return known.symbol != program.Symbol_Id(0) && self.is_own(known);
-		case:                    return false;
+		case .interface: return false;
+		case:            return true;
 		}
 	}
-
-	// Whether a record is of the package here, where each of its fields is in reach by its name and
-	// by its place.
-	is_own :: proc(self: ^, known: program.Nominal) -> bool { return self.program.symbol(known.symbol).package == self.here.package; }
 
 	literal :: proc(self: inout, node: program.Node, kind: syntax.Kind) -> Checked(program.Node_Id) {
 		text := self.text(node.span);
 		switch (kind) {
 		case .Int:
-			value := number.Integer.literal(text) or_else return .err(self.lacks(node.span, "a number that is not valid"));
+			value := number.Integer.literal(text) or_else return .err(self.refuse(node.span, "L0351", source.say("`", text, "` is not a valid integer literal")));
 			constant := self.program.add_value(.integer(move(value)));
 			return self.add(node, program.UNFIXED_INT, .literal, constant);
+		case .Float:
+			exact := number.Float.literal(text) or_else return .err(self.refuse(node.span, "L0351", source.say("`", text, "` is not a valid floating-point literal")));
+			if (case .ok(value) = exact) {
+				constant := self.program.add_value(.float(value.clone()));
+				return self.add(node, program.UNFIXED_FLOAT, .literal, constant);
+			}
+			return .err(self.refuse(node.span, "L0390", source.say("`", text, "` is too large to fold exactly")));
+		case .Rune:
+			value := number.Integer.from_u64(u64(syntax.decode_rune(text)));
+			constant := self.program.add_value(.integer(move(value)));
+			return self.add(node, program.UNFIXED_RUNE, .literal, constant);
 		case .String, .Raw_String:
 			decoded := syntax.decode_string(text);
-			value := string.from_utf8(decoded[:]) or_else return .err(self.lacks(node.span, "a string that is not UTF-8"));
-			constant := self.program.add_value(.text(move(value)));
+			constant := self.program.add_value(program.Value.of_bytes(decoded[:]));
 			return self.add(node, program.UNFIXED_STRING, .literal, constant);
 		case: return .err(self.lacks(node.span, "this kind of literal"));
 		}
-	}
-
-	name_used :: proc(self: inout, node: program.Node, expected: program.Type_Id) -> Checked(program.Node_Id) {
-		symbol := self.lookup(node.span) or_return;
-		meaning := self.known(symbol, node.span) or_return;
-		switch (meaning) {
-		case .variable(known):  return self.add(node, known, .symbol(symbol));
-		case .parameter(known):
-			held := known.type;
-			if (known.mode == .Variadic) { held = self.program.shaped(.slice({false, held})); }
-			return self.add(node, held, .symbol(symbol));
-		case .constant(known):
-			if (known.type != program.TYPE) { return self.add(node, known.type, .symbol(symbol), known.value); }
-		case .refused:
-			// Its error is reported once, so it passes for a value of what is asked for.
-			if (expected == program.Type_Id(0)) { return .err({}); }
-			value := self.program.add_value(.refused);
-			return self.add(node, expected, .symbol(symbol), value);
-		case: _ = self.settled(symbol, node.span) or_return;
-		}
-		return .err(self.lacks(node.span, "a name that is no value here"));
-	}
-
-	field :: proc(self: inout, node: program.Node, operand: syntax.Expr_Id, member: source.Span, use: Use) -> Checked(program.Node_Id) {
-		of := self.expression(operand, use = .Place if use != .Value else .Value) or_return;
-		known := self.here.body.node(of);
-		name := self.name(member);
-		found := self.program.field_named(known.type, name);
-		if (case .field(field) = self.program.symbol(found).meaning) {
-			value := known.value;
-			if (value != program.Value_Id(0)) {
-				switch (self.program.values[int(value)]) {
-				case .aggregate(parts): value = syntax.part(self.program.value_lists[:], parts)[int(field.index)];
-				case .refused:
-				case: return .err(self.lacks(node.span, "a field of a zero"));
-				}
-			}
-			return self.add(node, field.type, .field({of, found}), value);
-		}
-		return .err(self.lacks(member, "a member that is no field"));
-	}
-
-	entry :: proc(self: inout, node: program.Node, operand, key: syntax.Expr_Id, use: Use) -> Checked(program.Node_Id) {
-		of := self.expression(operand, use = .Place if use != .Value else .Value) or_return;
-		if (case .map(keys, values) = self.program.type(self.here.body.node(of).type)) {
-			at := self.key(key, keys, use != .Insert) or_return;
-			self.copies(values);
-			if (use == .Insert && !self.is_assignable(of)) { return .err(self.lacks(node.span, "an entry made in a map that is read-only")); }
-			return self.add(node, values, .entry({of, at, use == .Insert}));
-		}
-		return .err(self.lacks(node.span, "an index into what is no map"));
 	}
 
 	// Whether the node names what has not even a type, and only passes for what was asked for.
 	is_typeless :: proc(self: ^, node: program.Node_Id) -> bool {
 		symbol := self.here.body.node(node).form.as(.symbol) or_else return false;
 		return self.program.symbol(symbol).meaning == .refused;
-	}
-
-	// A key of a map. A `string_view` finds an entry, which only a `string` can make.
-	key :: proc(self: inout, id: syntax.Expr_Id, keys: program.Type_Id, borrows: bool) -> Checked(program.Node_Id) {
-		node := self.expression(id, keys) or_return;
-		if (self.is_typeless(node)) { return .err({}); }
-		if (keys == program.STRING && self.here.body.node(node).type == program.STRING_VIEW) {
-			if (borrows) { return node; }
-			return .err(self.lacks(self.here.body.node(node).span, "an entry made for a `string_view`"));
-		}
-		return self.value_into(node, keys, .Key);
-	}
-
-	contained :: proc(self: inout, node: program.Node, at: u32, left, right: syntax.Expr_Id) -> Checked(program.Node_Id) {
-		of := self.expression(right) or_return;
-		if (case .map(keys, _) = self.program.type(self.here.body.node(of).type)) {
-			key := self.key(left, keys, true) or_return;
-			return self.add(node, program.BOOL, .binary({.In, at, key, of}));
-		}
-		return .err(self.lacks(node.span, "`in` for what is no map"));
-	}
-
-	// ------------------------------------------------------- operators --
-
-	unary :: proc(self: inout, node: program.Node, op: syntax.Kind, operand: syntax.Expr_Id, expected: program.Type_Id) -> Checked(program.Node_Id) {
-		of := self.expression(operand, expected) or_return;
-		known := self.here.body.node(of);
-		wanted: program.Class = .Bool if op == .Not else .Integer;
-		if (!self.program.is_class(known.type, wanted)) { return .err(self.lacks(node.span, "this operator for its operand")); }
-		value := program.Value_Id(0);
-		if (self.is_refused(known.value)) {
-			value = known.value;
-		} else if (known.value != program.Value_Id(0)) {
-			switch (op) {
-			case .Not:
-				negated := !self.boolean(known.value);
-				value = self.program.add_value(.boolean(negated));
-			case .Plus, .Minus, .Tilde:
-				value = self.folded(evaluate.applied(&self.program, op, self.integer(known.value), known.type), known.type, node.span) or_return;
-			case: return .err(self.lacks(node.span, "this operator"));
-			}
-		} else if (op == .Amp) {
-			return .err(self.lacks(node.span, "an address"));
-		}
-		return self.add(node, known.type, .unary({op, of}), value);
-	}
-
-	// Two operands, of which the second may have errors of its own where the first is refused.
-	both :: proc(self: inout, left, right: syntax.Expr_Id) -> Checked((a: program.Node_Id, b: program.Node_Id)) {
-		first, second := self.expression(left), self.expression(right);
-		return .ok({first or_return, second or_return});
-	}
-
-	logical :: proc(self: inout, node: program.Node, op: syntax.Kind, at: u32, left, right: syntax.Expr_Id) -> Checked(program.Node_Id) {
-		a, b := self.both(left, right) or_return;
-		first, second := self.here.body.node(a), self.here.body.node(b);
-		if (!self.program.is_class(first.type, .Bool) || !self.program.is_class(second.type, .Bool)) {
-			return .err(self.lacks(node.span, "a logical operator for what is no `bool`"));
-		}
-		unfixed := self.program.is_unfixed(first.type) && self.program.is_unfixed(second.type);
-		if (!unfixed) { a, b = self.materialized(a, program.BOOL) or_return, self.materialized(b, program.BOOL) or_return; }
-		value := program.Value_Id(0);
-		if (first.value != program.Value_Id(0)) {
-			// The left one may decide alone.
-			decides := self.is_refused(first.value) || self.boolean(first.value) == (op == .Or_Or);
-			value = first.value if decides else second.value;
-		}
-		return self.add(node, program.UNFIXED_BOOL if unfixed else program.BOOL, .binary({op, at, a, b}), value);
-	}
-
-	binary :: proc(self: inout, node: program.Node, op: syntax.Kind, at: u32, left, right: syntax.Expr_Id) -> Checked(program.Node_Id) {
-		a, b := self.both(left, right) or_return;
-		sign := source.Span{file = node.span.file, lo = at, hi = at + u32(syntax.spelling(op).len())};
-		met := self.meeting(a, b) or_else return .err(self.lacks(sign, "an operator for these two types"));
-		a, b = self.materialized(a, met) or_return, self.materialized(b, met) or_return;
-		x, y := self.here.body.node(a).value, self.here.body.node(b).value;
-		constant := x != program.Value_Id(0) && y != program.Value_Id(0);
-		refused := self.is_refused(x) || self.is_refused(y);
-		class := self.program.class_of(met) or_else return .err(self.lacks(sign, "an operator for what is no number, `bool`, or text"));
-
-		if (is_comparison(op)) {
-			equality := op == .Eq_Eq || op == .Not_Eq;
-			switch (class) {
-			case .Integer, .String, .String_View:
-			case .Bool: if (!equality) { return .err(self.lacks(sign, "an order of `bool`")); }
-			case: return .err(self.lacks(sign, "a comparison of these"));
-			}
-			if (!constant) { return self.add(node, program.BOOL, .binary({op, at, a, b})); }
-			holds := self.compared(op, x, y);
-			value := self.program.add_value(.boolean(holds) if !refused else .refused);
-			return self.add(node, program.UNFIXED_BOOL, .binary({op, at, a, b}), value);
-		}
-		if (op == .Plus && (class == .String || class == .String_View)) {
-			value := program.Value_Id(0);
-			if (constant) {
-				joined := source.say(self.string_of(x), self.string_of(y));
-				value = self.program.add_value(.text(move(joined)) if !refused else .refused);
-			}
-			return self.add(node, met if self.program.is_unfixed(met) else program.STRING, .binary({op, at, a, b}), value);
-		}
-		if (class != .Integer) { return .err(self.lacks(sign, "this operator for these")); }
-		if ((op == .Slash || op == .Percent) && self.is_zero(b)) { return .err(self.refuse(sign, "L0319", "division by zero")); }
-		switch (op) {
-		case .Shl, .Shr: return .err(self.lacks(sign, "a shift"));
-		case:
-		}
-		value := program.Value_Id(0);
-		if (constant && refused) {
-			value = self.program.add_value(.refused);
-		} else if (constant) {
-			value = self.folded(evaluate.calculated(&self.program, op, self.integer(x), self.integer(y), met), met, sign) or_return;
-		}
-		return self.add(node, met, .binary({op, at, a, b}), value);
-	}
-
-	// The type at which two operands meet (design.md "Arithmetic operators"): a constant
-	// without a type takes the other's, and a `string` is read as a `string_view`.
-	meeting :: proc(self: ^, a, b: program.Node_Id) -> Option(program.Type_Id) {
-		x, y := self.here.body.node(a).type, self.here.body.node(b).type;
-		if (x == y) { return .some(x); }
-		first, second := self.program.type(x).as(.basic) or_else return .none, self.program.type(y).as(.basic) or_else return .none;
-		if (first.unfixed != second.unfixed) {
-			suits := first.class == second.class || first.unfixed && first.class == .String && second.class == .String_View
-				|| second.unfixed && second.class == .String && first.class == .String_View;
-			if (!suits) { return .none; }
-			return .some(y if first.unfixed else x);
-		}
-		if ((x == program.STRING && y == program.STRING_VIEW) || (x == program.STRING_VIEW && y == program.STRING)) { return .some(program.STRING_VIEW); }
-		return .none;
-	}
-
-	// ------------------------------------------------------- constants --
-
-	integer :: proc(self: ^, id: program.Value_Id) -> number.Integer {
-		switch (self.program.values[int(id)]) {
-		case .integer(known): return known.clone();
-		case:                 return {};
-		}
-	}
-
-	boolean :: proc(self: ^, id: program.Value_Id) -> bool {
-		if (case .boolean(known) = self.program.values[int(id)]) { return known; }
-		return false;
-	}
-
-	string_of :: proc(self: ^, id: program.Value_Id) -> string {
-		switch (self.program.values[int(id)]) {
-		case .text(known): return known;
-		case:              return "";
-		}
-	}
-
-	is_refused :: proc(self: ^, id: program.Value_Id) -> bool { return self.program.values[int(id)].as(.refused) != .none; }
-
-	is_zero :: proc(self: ^, id: program.Node_Id) -> bool {
-		if (case .integer(known) = self.program.values[int(self.here.body.node(id).value)]) { return known.is_zero(); }
-		return false;
-	}
-
-	compared :: proc(self: ^, op: syntax.Kind, x, y: program.Value_Id) -> bool {
-		order := 0;
-		switch (self.program.values[int(x)]) {
-		case .integer(left): order = number.compare(left, self.integer(y));
-		case .text(left):    order = evaluate.order_of_text(left, self.string_of(y));
-		case: order = 0 if self.boolean(x) == self.boolean(y) else 1;
-		}
-		return evaluate.holds(op, order);
-	}
-
-	// The constant that an operator gives, of type `of`, or its error at `span`.
-	folded :: proc(self: inout, outcome: Result(number.Integer, evaluate.Fault), of: program.Type_Id, span: source.Span) -> Checked(program.Value_Id) {
-		switch (outcome) {
-		case .ok(value): return self.program.add_value(.integer(value.clone()));
-		case .err(fault):
-			said := fault.said(&self.program, of);
-			return .err(self.refuse(span, said.code, said.message));
-		}
-	}
-
-	// ----------------------------------------------------- conversions --
-
-	/// `id` with the type it has where nothing asks for one (design.md "Unfixed constants").
-	fixed :: proc(self: inout, id: program.Node_Id) -> Checked(program.Node_Id) {
-		held := self.here.body.node(id).type;
-		if (held == program.VOID) { return .err(self.lacks(self.here.body.node(id).span, "a call without a result as a value")); }
-		return self.materialized(id, self.program.default_type(held));
-	}
-
-	/// `id` as a `target` where a constant or a view makes it one, and otherwise as it is.
-	/// Refused where the constant has no such value.
-	materialized :: proc(self: inout, id: program.Node_Id, target: program.Type_Id) -> Checked(program.Node_Id) {
-		node := self.here.body.node(id);
-		if (node.type == target) { return id; }
-		if (node.type == program.STRING && target == program.STRING_VIEW) { return self.here.body.wrap(id, target, .convert(id)); }
-		if (!self.program.is_unfixed(node.type)) { return id; }
-		switch (self.program.type(self.program.underlying(target))) {
-		case .basic(basic):
-			switch (basic.class) {
-			case .Float, .Rune, .Cstring_View, .Raw_Pointer: return .err(self.lacks(node.span, "a constant of this type"));
-			case:
-			}
-		case .enum, .union, .simd: return .err(self.lacks(node.span, "a constant of this type"));
-		case:
-		}
-		if (!self.represents(target, node)) { return .err(self.unrepresentable(node, target)); }
-		self.here.body.nodes[int(id)].type = target;
-		return id;
-	}
-
-	// Whether the constant `node`, which has no type yet, is a value of `target`.
-	represents :: proc(self: ^, target: program.Type_Id, node: program.Node) -> bool {
-		basic := self.program.type(self.program.underlying(target)).as(.basic) or_else return false;
-		if (self.is_refused(node.value)) { return self.program.is_class(node.type, basic.class); }
-		switch (self.program.values[int(node.value)]) {
-		case .integer(known): return basic.class == .Integer && (basic.unfixed || known.fits(int(basic.bits), basic.signed));
-		case .boolean:        return basic.class == .Bool;
-		case .text:           return basic.class == .String || basic.class == .String_View;
-		case:                 return false;
-		}
-	}
-
-	unrepresentable :: proc(self: inout, node: program.Node, target: program.Type_Id) -> Refused {
-		name := self.program.type_name(target);
-		if (self.program.is_class(node.type, .Integer)) {
-			relation := "representable by" if self.program.is_class(self.program.underlying(target), .Integer) else "a value of";
-			return self.refuse(node.span, "L0352", source.say(self.integer(node.value), " is not ", relation, " `", name, "`"));
-		}
-		written := self.program.type_name(self.program.default_type(node.type));
-		return self.refuse(node.span, "L0310", source.say("a `", written, "` constant is not a value of `", name, "`"));
-	}
-
-	/// `id` as a value of `target`, given there for `purpose`.
-	value_into :: proc(self: inout, id: program.Node_Id, target: program.Type_Id, purpose: Purpose) -> Checked(program.Node_Id) {
-		made := self.materialized(id, target) or_return;
-		node := self.here.body.node(made);
-		if (node.type == target) { return made; }
-		found, wanted := self.program.type(node.type).as(.basic), self.program.type(target).as(.basic);
-		if (found == .none || wanted == .none || node.type == program.VOID) { return .err(self.lacks(node.span, "an error about these two types")); }
-		return .err(self.mismatch(node, target, purpose));
-	}
-
-	mismatch :: proc(self: inout, node: program.Node, target: program.Type_Id, purpose: Purpose) -> Refused {
-		if (self.tree().expr(node.syntax).as(.call) != .none) { return self.lacks(node.span, "the note on an overload that was selected"); }
-		found, wanted := self.program.type_name(node.type), self.program.type_name(target);
-		message := "";
-		switch (purpose) {
-		case .Initialise: message = source.say("cannot initialise `", wanted, "` with `", found, "`");
-		case .Assign:     message = source.say("cannot assign `", found, "` to `", wanted, "`");
-		case .Pass:       message = source.say("cannot pass `", found, "` as `", wanted, "`");
-		case .Return:     message = source.say("cannot return `", found, "` as `", wanted, "`");
-		case .Key:        message = source.say("cannot look up `", found, "` among keys of type `", wanted, "`");
-		}
-		refused := self.refuse(node.span, "L0310", message);
-		class, given := self.program.class_of(target) or_else .Void, self.program.class_of(node.type) or_else .Void;
-		number := given == .Integer || given == .Bool;
-		switch (class) {
-		case .String:
-			if (given == .String_View) { self.reports.note({}, "`copy()` makes a `string` of a view's text"); }
-			else if (number) { self.reports.note({}, "`core:fmt` writes a value as text: `fmt.to_string(allocator, value)`"); }
-			else { return self.lacks(node.span, "the notes on this mismatch"); }
-		case .Integer:
-			if (given == .Integer) { self.reports.note({}, source.say("a conversion is written: `", wanted, "(value)`")); }
-			else if (given == .String || given == .String_View) { self.reports.note({}, "`core:strconv` reads a number from text, as in `strconv.parse_int(text)`"); }
-			else if (given != .Bool) { return self.lacks(node.span, "the notes on this mismatch"); }
-		case .Bool, .String_View:
-		case: return self.lacks(node.span, "the notes on this mismatch");
-		}
-		return refused;
-	}
-
-	// ---------------------------------------------------------- places --
-
-	/// Whether `id` is somewhere, so that using it as a value copies it.
-	is_place :: proc(self: ^, id: program.Node_Id) -> bool {
-		node := self.here.body.node(id);
-		switch (node.form) {
-		case .field, .entry: return true;
-		case .symbol(symbol):
-			switch (self.program.symbol(symbol).meaning) {
-			case .variable, .parameter: return true;
-			case:                       return false;
-			}
-		case: return false;
-		}
-	}
-
-	is_assignable :: proc(self: ^, id: program.Node_Id) -> bool {
-		switch (self.here.body.node(id).form) {
-		case .field(selected): return self.is_assignable(selected.of);
-		case .entry(entry):    return self.is_assignable(entry.of);
-		case .symbol(symbol):
-			switch (self.program.symbol(symbol).meaning) {
-			case .variable:         return true;
-			case .parameter(known): return known.mode == .Inout || known.mode == .Move;
-			case:                   return false;
-			}
-		case: return false;
-		}
-	}
-
-	/// `id` as something that a destination keeps: a copy of a place, and any other value
-	/// as it is (design.md "Value semantics and the ownership rule").
-	taken :: proc(self: inout, id: program.Node_Id, site: Copy_Site) -> Checked(program.Node_Id) {
-		if (!self.is_place(id)) { return id; }
-		node := self.here.body.node(id);
-		allocates := self.program.clone_may_allocate(node.type);
-		if (case .some(costly) = self.program.build.copy_cost) {
-			if (!allocates && node.type != program.STRING && self.program.layout(node.type).size >= u64(costly)) { return .err(self.lacks(node.span, "the warning of a copy of this many bytes")); }
-		}
-		self.copies(node.type);
-		copy := self.here.body.wrap(id, node.type, .copy({id, self.program.is_managed(node.type)}));
-		if (allocates && self.trials == 0 && self.program.build.copy_cost != .none) {
-			named := self.here.body.named(id);
-			once := self.program.is_owned(named) && self.is_returned_once(named);
-			self.here.copies.append({copy, site, self.here.loops > 0, once});
-			self.here.owns = true;
-		}
-		return copy;
-	}
-
-	// Notes that what is managed in a value of type `held` has its copies: the record itself,
-	// and then what it holds.
-	copies :: proc(self: inout, held: program.Type_Id) {
-		if (self.trials > 0 || !self.program.is_managed(held)) { return; }
-		switch (self.program.type(held)) {
-		case .map(_, value): self.copies(value);
-		case .struct(known):
-			if (!self.program.contribute(held, .Copy)) { return; }
-			foreach (at in 0 ..< int(known.members.count)) { self.copies(self.program.type_of(self.program.fields(held)[at])); }
-		case:
-		}
-	}
-
-	// Whether what a `return` returns names `symbol` once.
-	is_returned_once :: proc(self: ^, symbol: program.Symbol_Id) -> bool {
-		if (self.here.returned == syntax.Expr_Id(0) || symbol == program.Symbol_Id(0)) { return false; }
-		return self.names_in(self.here.returned, self.program.name_of(symbol)) == 1;
-	}
-
-	// How often the syntax `id` has `name` as a name of its own, and not as that of a field.
-	names_in :: proc(self: ^, id: syntax.Expr_Id, name: string_view) -> int {
-		tree := self.tree();
-		count := 0;
-		switch (tree.expr(id)) {
-		case .name:                   return 1 if self.text(tree.expr_span(id)) == name else 0;
-		case .selector(operand, _):   return self.names_in(operand, name);
-		case .unary(_, _, operand):   return self.names_in(operand, name);
-		case .move(operand):          return self.names_in(operand, name);
-		case .binary(binary):         return self.names_in(binary.left, name) + self.names_in(binary.right, name);
-		case .index(operand, indices):
-			foreach (index in tree.expr_list(indices)) { count += self.names_in(index, name); }
-			return count + self.names_in(operand, name);
-		case .call(callee, arguments):
-			foreach (argument in syntax.part(tree.arguments[:], arguments)) { count += self.names_in(argument.value, name); }
-			return count + self.names_in(callee, name);
-		case .composite(_, elements):
-			foreach (element in syntax.part(tree.elements[:], elements)) { count += self.names_in(element.value, name); }
-			return count;
-		case: return 0;
-		}
-	}
-
-	// `move(name)`, of a local or a `move` parameter.
-	moved :: proc(self: inout, node: program.Node, operand: syntax.Expr_Id) -> Checked(program.Node_Id) {
-		of := self.expression(operand, use = .Place) or_return;
-		known := self.here.body.node(of);
-		if (case .symbol(symbol) = known.form) {
-			if (self.program.is_owned(symbol)) {
-				self.here.owns = true;
-				returned := self.here.returned != syntax.Expr_Id(0) && self.here.constructs == node.syntax;
-				return self.add(node, known.type, .move({of, .Written_Return if returned else .Written}));
-			}
-		}
-		return .err(self.lacks(node.span, "a `move` of what is no local"));
-	}
-
-	// -------------------------------------------------------- literals --
-
-	composite :: proc(self: inout, node: program.Node, written: syntax.Expr_Id, elements: syntax.Range, expected: program.Type_Id) -> Checked(program.Node_Id) {
-		target := expected;
-		if (written != syntax.Expr_Id(0)) {
-			if (case .array(length, _) = self.tree().expr(written)) { if (length == syntax.Expr_Id(0)) { return .err(self.lacks(node.span, "a literal of this type")); } }
-			target = self.written_type(written) or_return;
-		}
-		self.copies(target);
-		if (case .map = self.program.type(target)) {
-			if (elements.count > 0) { return .err(self.lacks(node.span, "a map with elements")); }
-			value := self.program.add_value(.zero);
-			return self.add(node, target, .literal, value);
-		}
-		if (self.program.type(target).as(.struct) == .none) { return .err(self.lacks(node.span, "a literal of this type")); }
-		fields: [dynamic]program.Symbol_Id = {};
-		foreach (field in self.program.fields(target)) { fields.append(field); }
-		filled: [dynamic]program.Value_Id = {};
-		filled.resize(fields.len());
-		constant, named, refused := true, false, false;
-		made: [dynamic]program.Element = {};
-		returned := self.here.returned != syntax.Expr_Id(0) && self.here.constructs == node.syntax;
-		foreach (at in 0 ..< int(elements.count)) {
-			element := syntax.part(self.tree().elements[:], elements)[at];
-			key := source.Span{};
-			index := at;
-			if (element.key != syntax.Expr_Id(0)) {
-				key = self.tree().expr_span(element.key);
-				index = fields.len();
-				if (self.tree().expr(element.key).as(.name) != .none) {
-					name := self.name(key);
-					if (case .field(field) = self.program.symbol(self.program.field_named(target, name)).meaning) { index = int(field.index); }
-				}
-				named = true;
-			}
-			if (index < fields.len() && self.program.symbol(fields[index]).name == program.Name_Id(0)) { return .err(self.lacks(element.span, "a field without a name")); }
-			if (index >= fields.len() || named && !key.is_some() || self.is_filled(made[:], u32(index))) {
-				return .err(self.lacks(element.span, "an element for no field, or for one that has a value"));
-			}
-			held := self.program.type_of(fields[index]);
-			// Where one is refused, the others may have errors of their own.
-			if (returned) { self.here.constructs = element.value; }
-			value := self.kept(element.value, held, .Initialise, .Literal, returned) or_else program.Node_Id(0);
-			refused = refused || value == program.Node_Id(0);
-			filled[index] = self.here.body.node(value).value;
-			constant = constant && filled[index] != program.Value_Id(0);
-			made.append({key = key, field = u32(index), value = value});
-		}
-		if (refused) { return .err({}); }
-		foreach (field, at in fields.indexed()) {
-			if (!self.is_filled(made[:], u32(at))) { refused = !self.has_zero_for(field, node.span) || refused; }
-		}
-		if (refused) { return .err({}); }
-		value := program.Value_Id(0);
-		if (constant) {
-			foreach (at in 0 ..< fields.len()) { if (filled[at] == program.Value_Id(0)) { filled[at] = self.zero_of(self.program.type_of(fields[at])); } }
-			parts := program.listed(inout self.program.value_lists, filled[:]);
-			value = self.program.add_value(.aggregate(parts));
-		}
-		listed := program.listed(inout self.here.body.elements, made[:]);
-		return self.add(node, target, .record(listed), value);
-	}
-
-	/// The value `id` for something of type `held` that keeps it, and that is `returned`.
-	kept :: proc(self: inout, id: syntax.Expr_Id, held: program.Type_Id, purpose: Purpose, site: Copy_Site, returned := false) -> Checked(program.Node_Id) {
-		node := self.expression(id, held) or_return;
-		node = self.value_into(node, held, purpose) or_return;
-		if (case .symbol(symbol) = self.here.body.node(node).form) {
-			if (returned && self.program.is_managed(held) && self.program.is_owned(symbol) && self.is_returned_once(symbol)) {
-				self.here.hands_over = true;
-				return self.here.body.wrap(node, held, .move({node, .Return}));
-			}
-		}
-		return self.taken(node, site);
-	}
-
-	// Whether a literal at `span` may leave out `field` (design.md "Types with no zero value").
-	has_zero_for :: proc(self: inout, field: program.Symbol_Id, span: source.Span) -> bool {
-		held := self.program.type_of(field);
-		if ((self.program.symbol(field).meaning.as(.field) or_else {}).required) { _ = self.lacks(span, "a field that is required"); }
-		if (self.program.has_zero(held)) { return true; }
-		_ = self.refuse(span, "L0424", source.say(
-			"`", self.program.type_name(held), "` has no zero value, so it cannot be produced by the omitted field `", self.program.name_of(field), "`",
-		));
-		switch (self.program.type(held)) {
-		case .pointer, .box:
-			name := self.program.type_name(held);
-			self.reports.note(span, source.say("a `", name, "` always leads to a value; one that may be absent is an `Option(", name, ")`, whose zero value is `.none`"));
-			return false;
-		case:
-		}
-		self.reports.note(span, "construct the value explicitly, or provide a zero variant (an enum member represented by 0, or a union's `@(zero=first_variant)`)");
-		return false;
-	}
-
-	is_filled :: proc(self: ^, elements: []program.Element, field: u32) -> bool {
-		foreach (element in elements) { if (element.field == field) { return true; } }
-		return false;
-	}
-
-	zero_of :: proc(self: inout, id: program.Type_Id) -> program.Value_Id {
-		if (case .some(class) = self.program.class_of(id)) {
-			switch (class) {
-			case .Integer:              return self.program.add_value(.integer({}));
-			case .Bool:                 return self.program.add_value(.boolean(false));
-			case .String, .String_View: return self.program.add_value(.text(""));
-			case:
-			}
-		}
-		return self.program.add_value(.zero);
-	}
-}
-
-@(private)
-is_comparison :: proc(op: syntax.Kind) -> bool {
-	switch (op) {
-	case .Eq_Eq, .Not_Eq, .Lt, .Lt_Eq, .Gt, .Gt_Eq: return true;
-	case:                                           return false;
 	}
 }
