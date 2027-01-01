@@ -17,6 +17,8 @@ Kind :: enum {
 	Foreach, Foreign, If, Impl, Import, In, Inout, Interface, Map, Move,
 	Mut, Or_Else, Or_Return, Package, Proc, Return, Static, Struct, Switch, Thread_Local,
 	Type, Union, When,
+	// names to the lexer, which the formatter tells apart where the parser did
+	Parallel, Via, Where,
 	// operators and punctuation
 	Plus, Minus, Star, Plus_Wrap, Minus_Wrap, Star_Wrap, Slash, Percent, Amp,
 	Amp_Tilde, Pipe, Tilde, Shl, Shr, And_And, Or_Or, Not, Eq_Eq, Not_Eq, Lt, Lt_Eq,

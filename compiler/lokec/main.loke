@@ -7,6 +7,7 @@ import "../session";
 import "../source";
 import "../syntax";
 import "core:fmt";
+import "core:fs";
 import "core:os";
 import "core:strings";
 
@@ -22,10 +23,10 @@ NOT_PORTED :: 3;
 // is right (compiler-guide.md "Inspecting a compilation").
 NOT_BUILT :: 2;
 
-Action :: enum { Build, Emit_Ll, Parse_Only, Dump_Ast, Dump_Checked, Dump_Tokens }
+Action :: enum { Build, Emit_Ll, Parse_Only, Dump_Ast, Dump_Checked, Dump_Tokens, Fmt, Fmt_Check }
 
 // `flag` is the option that chose the action, if one did.
-Options :: struct { action: Action, flag: string, input: string, artifact: build.Options, collections: [dynamic]session.Collection }
+Options :: struct { action: Action, flag: string, input, tree: string, artifact: build.Options, collections: [dynamic]session.Collection }
 
 main :: proc() -> i32 {
 	options := Options{};
@@ -63,11 +64,16 @@ main :: proc() -> i32 {
 			if (strings.starts_with(argument, "-")) {
 				return not_ported(source.say("the option ", argument));
 			}
-			if (options.input.len() > 0) { return not_ported("more than one input"); }
+			if (options.input.len() > 0) { return misused("more than one input, `", options.input, "` and `", argument, "`", input_hint(options.input, argument)); }
 			options.input = argument.copy();
 		}
 	}
-	if (options.input.len() == 0) { return not_ported("a command line without an input"); }
+	if (case .some(root) = session.tree_root(options.input)) {
+		// The others that take one, `-test` and `-api`, are not ported, and refused above.
+		if (!formats(options.action)) { return misused("a tree input `", options.input, "` needs -test, -build-mode=test, -fmt, -migrate, or -api"); }
+		options.tree = root.copy();
+	}
+	if (options.input.len() == 0) { return misused("no input file or directory") if os.args.len() > 1 else not_ported("the list of options"); }
 	compilation := session.Session{collections = exchange(inout options.collections, {})};
 	status := run(inout compilation, inout options);
 	fmt.eprint(compilation.report());
@@ -82,8 +88,26 @@ action_of :: proc(argument: string_view) -> Option(Action) {
 	case "-dump-ast":     return .some(.Dump_Ast);
 	case "-dump-checked": return .some(.Dump_Checked);
 	case "-dump-tokens":  return .some(.Dump_Tokens);
+	case "-fmt":          return .some(.Fmt);
+	case "-fmt-check":    return .some(.Fmt_Check);
 	case:                 return .none;
 	}
+}
+
+formats :: proc(action: Action) -> bool { return action == .Fmt || action == .Fmt_Check; }
+
+// What two inputs were probably meant as: a command of another tool, or the files of one
+// package.
+input_hint :: proc(first, second: string_view) -> string {
+	if (!(fs.exists(first) or_else true)) {
+		switch (first) {
+		case "build", "run": return source.say("; `lokec` has no commands, so write `lokec ", second, "`");
+		case "check", "test", "fmt", "doc": return source.say("; `lokec` has no commands, so write `lokec ", second, " -", first, "`");
+		case:
+		}
+	}
+	both := strings.ends_with(first, ".loke") && strings.ends_with(second, ".loke");
+	return "; a package of several files is given as their directory" if both else "";
 }
 
 misused :: proc(what: ..string_view) -> i32 {
@@ -120,7 +144,26 @@ run :: proc(compilation: inout session.Session, options: inout Options) -> i32 {
 			if (options.action == .Dump_Ast) { fmt.print(syntax.dump(&compilation.trees[tree], &compilation.sources)); }
 		}
 		return 1 if compilation.reports.failed() else 0;
+	case .Fmt, .Fmt_Check: return format(inout compilation, &options);
 	}
+}
+
+// Lays out the sources of the input, or of each package of its tree, or lists those that
+// this would change.
+format :: proc(compilation: inout session.Session, options: ^Options) -> i32 {
+	checks := options.action == .Fmt_Check;
+	inputs := session.Package_Tree{};
+	if (options.tree.len() > 0) { inputs = compilation.tree_packages(options.tree); } else { inputs.directories.append(options.input); }
+	foreach (failure in inputs.failures) { fmt.eprintln("error:", failure); }
+	lists := false;
+	foreach (input in inputs.directories) {
+		foreach (name in compilation.lay_out(input, checks)) {
+			if (!checks) { break; }
+			fmt.println(name);
+			lists = true;
+		}
+	}
+	return 1 if lists || inputs.failures.len() > 0 || compilation.reports.failed() else 0;
 }
 
 // Writes the module of the program that was checked, or makes its executable.

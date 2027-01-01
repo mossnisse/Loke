@@ -42,6 +42,8 @@ impl Session {
 			}
 			reason := "" if (fs.exists(path) or_else false) else ": it does not exist";
 			self.reports.error({}, "L0001", source.say("cannot read file `", path, "`", reason));
+			meant := source.say(path, ".loke");
+			if (case .ok(information) = fs.metadata(meant)) { if (information.kind == .File) { self.reports.note({}, source.say("did you mean `", meant, "`?")); } }
 			return .none;
 		}
 		if (bytes.len() >= 3 && bytes[0] == 0xef && bytes[1] == 0xbb && bytes[2] == 0xbf) {

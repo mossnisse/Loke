@@ -8,6 +8,7 @@ import "../source";
 import "../syntax";
 import "core:fs";
 import "core:io";
+import "core:os";
 import "core:path";
 import "core:slice";
 import "core:strings";
@@ -74,13 +75,13 @@ impl Session {
 	load_directory :: proc(self: inout, directory: string_view, at: source.Span) -> Option(program.Package_Id) {
 		canonical := fs.canonicalize(directory, .Keep) or_else "";
 		if (case .some(known) = self.by_directory.find(canonical)) { return .some(known^); }
-		names := sources_in(directory) or_else [dynamic]string{};
-		if (names.len() == 0) {
+		listing := list(directory) or_else Listing{};
+		if (listing.sources.len() == 0) {
 			self.reports.not_ported(at, source.say("a package that is not there, or has no sources: `", directory, "`"));
 			return .none;
 		}
 		files: [dynamic]program.File = {};
-		foreach (name in names) { files.append(self.load_file(path.join([]string_view{directory, name})) or_else return .none); }
+		foreach (name in listing.sources) { files.append(self.load_file(name) or_else return .none); }
 		return .some(self.add_package(canonical, self.key_of(canonical), move(files)));
 	}
 
@@ -200,17 +201,49 @@ is_directory :: proc(name: string_view) -> bool {
 	return information.kind == .Directory;
 }
 
-// The names of the source files in `directory`, sorted.
+// What a directory holds: its sources, by their absolute paths, and the names of the
+// directories in it, each sorted by name.
 @(private)
-sources_in :: proc(directory: string_view) -> Result([dynamic]string, io.Error) {
-	names: [dynamic]string = {};
+Listing :: struct { sources, directories: [dynamic]string }
+
+@(private)
+list :: proc(directory: string_view) -> Result(Listing, io.Error) {
+	found := Listing{};
+	shown := absolute(directory);
+	real := fs.canonicalize(directory) or_return;
 	reader := fs.read_directory(directory) or_return;
 	for (;;) {
 		switch (reader.next() or_return) {
-		case .some(entry): if (entry.kind != .Directory && path.extension(entry.name) == ".loke") { names.append(entry.name.copy()); }
+		case .some(entry):
+			is_source := entry.kind != .Directory && strings.to_lower(path.extension(entry.name)) == ".loke";
+			if ((entry.kind != .Directory && !is_source) || is_link(real, entry.name)) { continue; }
+			if (is_source) { found.sources.append(entry.name.copy()); } else { found.directories.append(entry.name.copy()); }
 		case .none:
-			slice.sort(names[mut :]);
-			return .ok(names);
+			slice.sort(found.sources[mut :]);
+			slice.sort(found.directories[mut :]);
+			foreach (&mut name in found.sources[mut :]) { name = path.join([]string_view{shown, name}); }
+			return .ok(found);
 		}
 	}
+}
+
+// Whether the entry `name` of the directory whose real path is `directory` is a link, which
+// neither a package nor a tree has as its own. One that cannot be opened to say so is none,
+// so that reading it reports why.
+@(private)
+is_link :: proc(directory, name: string_view) -> bool {
+	entry := path.join([]string_view{directory, name});
+	return (fs.canonicalize(entry) or_else return false) != entry;
+}
+
+// `directory` by its absolute path. On Windows that is as written, with its links and its case.
+@(private)
+absolute :: proc(directory: string_view) -> string {
+	if (LOKE_OS == .Windows) {
+		if (path.is_absolute(directory)) { return path.clean(directory); }
+		if (path.volume(directory).len() == 0 && !path.is_separator(directory.bytes()[0])) {
+			return path.join([]string_view{os.working_directory() or_else ".", directory});
+		}
+	}
+	return fs.canonicalize(directory, .Keep if LOKE_OS == .Windows else .Follow) or_else directory.copy();
 }
