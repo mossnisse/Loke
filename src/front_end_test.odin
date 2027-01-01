@@ -2540,6 +2540,36 @@ members_are_found_by_name_in_their_order :: proc(t: ^testing.T) {
 	}
 }
 
+// A slot's signature may ask for a member of the `dyn` type whose slots are being made, long
+// enough for an index by then. The members made after it are found as well.
+@(test)
+members_made_after_a_table_was_searched_are_found :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	slots, methods := strings.builder_make(), strings.builder_make()
+	for index in 0 ..= INDEXED_MEMBERS {
+		fmt.sbprintfln(&slots, "\tslot s%d: proc(self) -> int;", index)
+		fmt.sbprintfln(&methods, "\ts%d :: proc(self) -> int {{ return %d; }}", index, index)
+	}
+	source := fmt.tprintf(`package main;
+First :: struct($T: type) {{ at: type_of(T.s0) }}
+Many :: interface($Self: type) {{
+%s	slot asks: proc(self, first: First(dyn Many)) -> int;
+	slot late: proc(self) -> int;
+}}
+Value :: struct {{ a: int }}
+impl Value {{
+%s	asks :: proc(self, first: First(dyn Many)) -> int {{ return 1; }}
+	late :: proc(self) -> int {{ return 1; }}
+}}
+use :: proc(view: dyn Many) -> int {{ return view.late() + (dyn Many).late(view); }}
+main :: proc() {{ value := Value{{1}}; _ = use((dyn Many)(&value)); }}
+`, strings.to_string(slots), strings.to_string(methods))
+	p: Checked
+	defer destroy_checked(&p)
+	check_source(&p, source)
+	if !testing.expect_value(t, p.c.error_count, 0) { report(&p.c) }
+}
+
 // A worklist holds each item at most once, so its storage is the item count
 // however often two items wake each other before it drains, in either order.
 @(test)
