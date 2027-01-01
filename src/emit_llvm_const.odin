@@ -613,7 +613,7 @@ const_operand :: proc(e: ^Emitter, value: Const_Value, type: Type_Id) -> string 
 		if large && image == "zeroinitializer" {
 			name = large_zero(e, type)
 		} else {
-			name = private_constant(e, "@.image.", fmt.aprintf("%s %s%s", image_type, image, align))
+			name = private_constant(e, fmt.aprintf("%s %s%s", image_type, image, align))
 		}
 		remember_spelled(e, key, name, mutable)
 	}
@@ -639,25 +639,25 @@ remember_spelled :: proc(e: ^Emitter, key: Spelled_Constant, name: string, mutab
 	}
 }
 
-// A new private global named by `prefix` and the count of globals so far, and
-// `definition`, all that follows its `=`.
-@(private = "file")
+// A new private global named by `prefix` and a number, and `definition`, all that
+// follows its `=`.
+@(private)
 private_global :: proc(e: ^Emitter, prefix, definition: string) -> string {
-	name := claim_name(e, fmt.aprintf("%s%d", prefix, len(e.globals)))
-	append(&e.globals, fmt.aprintf("%s = %s\n", name, definition))
+	name := strings.concatenate({prefix, value_tag(e)})
+	append(&e.tail, fmt.aprintf("%s = %s\n", name, definition))
 	return name
 }
 
 // A private constant global of `definition`, its type and initializer, which
 // every use of the same one shares, as `text_literal_global` shares a text. The
 // key holds the alignment, so a shared global is never less aligned than a use
-// asks; the name keeps the prefix of the first use.
+// asks. The name does not say what the first use was, as nothing may reach that one.
 @(private)
-private_constant :: proc(e: ^Emitter, prefix, definition: string) -> string {
+private_constant :: proc(e: ^Emitter, definition: string) -> string {
 	if name, found := e.constants[definition]; found {
 		return name
 	}
-	name := private_global(e, prefix, fmt.aprintf("private unnamed_addr constant %s", definition))
+	name := private_global(e, "@.value.", fmt.aprintf("private unnamed_addr constant %s", definition))
 	e.constants[definition] = name
 	return name
 }
@@ -762,7 +762,7 @@ slice_literal_storage :: proc(e: ^Emitter, value: Const_Value, info: ^Type_Info)
 	}
 	// Only a mutable literal's elements need storage of their own.
 	if !info.mutable {
-		name := private_constant(e, "@.slice.", contents)
+		name := private_constant(e, contents)
 		remember_spelled(e, key, name, mutable)
 		return name
 	}

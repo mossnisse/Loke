@@ -139,7 +139,7 @@ impl Emitter {
 		hashes := self.thunk(.Hash, keys);
 		equals := self.thunk(.Equal, keys);
 		value, key := self.program.layout(values), self.program.layout(keys);
-		self.globals.append(source.say(
+		self.tail.append(source.say(
 			name, " = private unnamed_addr constant %loke.container_ops { i64 ", value.size, ", i64 ", value.align, ", ptr ", drops, ", ptr ", clones,
 			", i64 ", key.size, ", i64 ", key.align, ", ptr ", key_drops, ", ptr ", key_clones, ", ptr ", hashes, ", ptr ", equals, " }\n",
 		));

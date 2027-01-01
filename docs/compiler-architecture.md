@@ -1711,8 +1711,8 @@ be file-private. Paths below are relative to `src/`.
 | `emit_llvm_format.odin` | Printing: format thunks and bodies, the `core:fmt` sink and entry points, and the reports of formatted panics and failed entries. |
 | `emit_llvm_debug.odin` | Debug locations, scopes, locals, type metadata for CodeView or DWARF, and Natvis rules. `editors/lldb/loke.py` reads the same type names on Linux. |
 | `emit_llvm_demand.odin` | Emission on demand: the procedures, compiler-contributed members, and witness tables that are written once something names them. |
-| `emit_llvm_prune.odin` | Reachability: the finished module without the functions and globals nothing reaches. |
-| `emit_llvm_type_numbers.odin` | The numbers in the names of LLVM types and per-type thunks, given in the order the pruned module first uses the types, and the definitions of the types it uses. |
+| `emit_llvm_prune.odin` | Reachability: the finished module without the functions and globals nothing reaches, and the order of its tail. |
+| `emit_llvm_numbers.odin` | The numbers in the names of LLVM types, per-type thunks, and constants, given in the order the pruned module first names them, and the definitions of the types it uses. |
 | `emit_llvm_dispatch.odin` | `@(cpu_dispatch)`: a procedure's copies for a higher CPU level with their callees', the dispatcher between them, and the cached processor check. |
 | `emit_llvm_toolchain.odin` | `.ll`/`.obj`/`.exe` artifact policy, clang/NASM discovery and invocation, and foreign inputs. |
 | `emit_llvm_runtime_cache.odin` | The prebuilt runtime objects, and whether a link takes them or the sources. |
@@ -1720,12 +1720,22 @@ be file-private. Paths below are relative to `src/`.
 | `emit_llvm_layout_probe.odin` | `-check-layout`: the module that asks LLVM for the checker's layout facts. |
 | `subprocess/subprocess.odin` | Child-process execution without busy-waiting; also used by the test harness. `subprocess_windows.odin` and `subprocess_linux.odin` start a child and end its tree. |
 
-No text the compiler writes shows an id of its own. A name with a type in it is
-written with a placeholder (`type_tag`), which `number_types` replaces once the
-module is whole and pruned: a `Type_Id` follows the order types were interned in,
-which another compiler, or a change to this one that writes the same code, need
-not share. `no_output_shows_the_compilers_ids` compiles programs with every id
-shifted and expects the same text.
+No text the compiler writes shows an id of its own, or what it wrote and then dropped.
+A name with a type in it is written with a placeholder (`type_tag`), and so is that of a
+global with a number of its own, as a text, a constant, a `static` local, or a table of
+drops (`value_tag`). `number_names` replaces both once the module is whole and pruned,
+each kind counted from 0 in the order the text first names them: a `Type_Id` follows the
+order types were interned in, and the constants the order bodies were written in, which
+another compiler, or a change to this one that writes the same code, need not share. The
+numbers of values and labels count within their function (`Function_State.next`).
+`no_output_shows_the_compilers_ids` compiles programs with every id shifted and expects
+the same text, and `what_is_written_and_pruned_leaves_no_trace` adds to a program what
+nothing reaches.
+
+These numbers are not given so, as they follow the checked program and not the order of
+emission, and may leave gaps: the one that keeps two procedures of one spelling apart
+(`claim_name`), that of a local procedure or lambda in its package, and a `typeid`'s
+value.
 
 `emit_llvm_module` consumes checked state and returns text without filesystem or
 process operations. It creates no types, symbols, or registry entries; only the
@@ -1738,10 +1748,10 @@ written only once something written names it (`Demand`). The module starts
 from what a linker can see: the entry point, an export, a hook the runtime
 calls. Each body names more as it is written, and `write_demanded` writes
 those until none is left, then puts every body in the module in declaration
-order, so their order does not follow the order things were named in. The
-thunks bodies leave behind and the copies for a higher CPU level do follow it,
-as do the numbers in the names of temporaries and literals. Two rules keep it
-right:
+order, so their order does not follow the order things were named in. What
+bodies leave behind, which is thunks, copies for a higher CPU level, constants,
+and the declarations of intrinsics, goes in the module's tail (`Emitter.tail`). Two
+rules keep it right:
 
 - A procedure's name comes from `symbol_name`, or `callee_name` at a call, and
   a witness table's from `witness_name`. Asking is what has the body written,
@@ -1756,10 +1766,13 @@ are still written whether or not anything names them. `prune_unreachable` then d
 from the finished text, each function and global that nothing reaches from a
 definition a linker can see. It follows the names in the text, so no emitter
 code records what it refers to, and it runs before `attach_debug_info`, so a
-dropped definition's markers go with it. Two rules keep it right:
+dropped definition's markers go with it. What it keeps of the tail it puts in the
+order the module first names it, so neither the order bodies were written in nor what
+a dropped one asked for shows. Two rules keep it right:
 
 - A definition only this module refers to is `internal` or `private`
-  (`llvm_linkage`); anything else is a root.
+  (`llvm_linkage`) or in the tail; anything else is a root, which the tail never
+  holds.
 - A function ends at a `}` that opens a line, and a global is one line.
 
 Unreached code is checked and not lowered, so a fault in how it would be

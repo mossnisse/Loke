@@ -111,7 +111,7 @@ PANIC_OPTIONS :: "@loke.fmt.panic_options"
 
 @(private = "file")
 fmt_thunk_name :: proc(e: ^Emitter, type: Type_Id) -> string {
-	return generated_name(e, fmt.aprintf("@loke.f.%d", typeid_value(e.c, type)))
+	return generated_name(e, fmt.aprintf("@loke.f.%s", type_tag(type)))
 }
 
 // Runtime-ABI wrappers for recursive aggregate formatting, one per printable
@@ -129,7 +129,7 @@ emit_format_thunks :: proc(e: ^Emitter) {
 			emit_one_format_thunk(e, type)
 		}
 	}
-	append(&e.globals, fmt.aprintf(
+	append(&e.tail, fmt.aprintf(
 		"%s = private unnamed_addr constant {{ i64, i8, [7 x i8] }} {{ i64 10, i8 0, [7 x i8] zeroinitializer }}\n",
 		generated_name(e, PANIC_OPTIONS),
 	))

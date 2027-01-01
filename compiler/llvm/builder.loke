@@ -71,11 +71,11 @@ impl Emitter {
 	// ------------------------------------------------------------ names --
 
 	fresh :: proc(self: inout) -> int {
-		self.next += 1;
-		return self.next;
+		self.here.next += 1;
+		return self.here.next;
 	}
 
-	/// `prefix` and a number that no other name of the module has.
+	/// `prefix` and a number that no other name of the function has.
 	numbered :: proc(self: inout, prefix: string_view) -> string { return source.say(prefix, self.fresh()); }
 
 	label :: proc(self: inout, prefix: string_view) -> string { return source.say(prefix, ".", self.fresh()); }

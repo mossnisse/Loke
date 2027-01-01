@@ -37,7 +37,7 @@ append_constant_array :: proc(e: ^Emitter, name, element: string, entries: []str
 		fmt.sbprintf(&b, "%s %s %s", index > 0 ? "," : "", element, entry == "" ? "zeroinitializer" : entry)
 	}
 	strings.write_string(&b, " ]\n")
-	append(&e.globals, strings.to_string(b))
+	append(&e.tail, strings.to_string(b))
 }
 
 // design.md "`type` and `typeid`": an entry describes a type's shape, not its

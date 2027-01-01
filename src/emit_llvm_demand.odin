@@ -121,8 +121,7 @@ demand_witness :: proc(e: ^Emitter, witness: ^Witness) {
 
 // Writes everything named, and what that names in turn, into `parts` in slot
 // order, so that the bodies' order does not follow the order things were named
-// in. The copies for a higher CPU level go last, in the order they were asked
-// for.
+// in. The copies for a higher CPU level go in the module's tail.
 @(private)
 write_demanded :: proc(e: ^Emitter, parts: ^[dynamic]string) {
 	d := &e.demand
@@ -141,7 +140,7 @@ write_demanded :: proc(e: ^Emitter, parts: ^[dynamic]string) {
 		copies = e.b
 	}
 	append(parts, ..d.text)
-	append(parts, strings.to_string(copies))
+	append(&e.tail, strings.to_string(copies))
 }
 
 @(private = "file")

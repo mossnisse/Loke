@@ -106,7 +106,7 @@ begin_unwind_frame :: proc(e: ^Emitter, llvm_name: string) {
 	e.unwind.live = fmt.aprintf("%%ulive.%d", id)
 	e.unwind.env = fmt.aprintf("%%uenv.%d", id)
 	e.unwind.ctx = fmt.aprintf("%%uctx.%d", id)
-	e.unwind.thunk = claim_name(e, fmt.aprintf("@loke.u%d.%s", id, strings.trim_prefix(llvm_name, "@")))
+	e.unwind.thunk = claim_name(e, strings.concatenate({"@loke.u.", strings.trim_prefix(llvm_name, "@")}))
 }
 
 @(private)
@@ -510,7 +510,6 @@ first_plain_drop :: proc(e: ^Emitter, last: int) -> int {
 @(private = "file")
 emit_replay_drops :: proc(e: ^Emitter, first, last: int, env: string) {
 	u := &e.unwind
-	table := claim_name(e, fmt.aprintf("@.loke.drops.%d", next_id(e)))
 	rows := strings.builder_make()
 	for entry, index in u.actions[first:last + 1] {
 		fmt.sbprintf(&rows, "%s{{ ptr, i64 } {{ ptr %s, i64 %d }", index > 0 ? ", " : "", drop_thunk(e, entry.type), plain_drop_env(e, entry))
@@ -519,9 +518,7 @@ emit_replay_drops :: proc(e: ^Emitter, first, last: int, env: string) {
 		}
 	}
 	count := last - first + 1
-	append(&e.globals, fmt.aprintf(
-		"%s = private unnamed_addr constant [%d x {{ ptr, i64 }] [%s]\n", table, count, strings.to_string(rows),
-	))
+	table := private_global(e, "@.loke.drops.", fmt.aprintf("private unnamed_addr constant [%d x {{ ptr, i64 }] [%s]", count, strings.to_string(rows)))
 	fmt.sbprintfln(
 		&e.b, "  call void @loke_rt_v1_replay_drops(ptr %s, ptr %s, ptr %s, i64 %d)",
 		unwind_live_address(e, first), env, table, count,

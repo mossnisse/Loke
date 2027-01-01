@@ -4,7 +4,7 @@ import "core:strings"
 import "core:testing"
 
 // `module` pruned is `module` without the lines of it that start with `-`; the
-// others start with a space, which is not part of the module.
+// others start with a space, which is not part of the module. None of it is its tail.
 @(private = "file")
 expect_pruned :: proc(t: ^testing.T, marked: string, loc := #caller_location) {
 	context.allocator = context.temp_allocator
@@ -19,7 +19,7 @@ expect_pruned :: proc(t: ^testing.T, marked: string, loc := #caller_location) {
 			strings.write_byte(&expected, '\n')
 		}
 	}
-	pruned := prune_unreachable(strings.to_string(module))
+	pruned := prune_unreachable(strings.to_string(module), strings.builder_len(module))
 	testing.expectf(t, pruned == strings.to_string(expected), "pruned to:\n%s", pruned, loc = loc)
 }
 
@@ -134,9 +134,24 @@ pruning_drops_the_comments_above_a_definition_with_it :: proc(t: ^testing.T) {
 `)
 }
 
+// What the tail holds follows in the order the module first names it, and is no root
+// itself: what was written for a dropped definition shows neither as a gap nor in the order.
 @(test)
-pruning_returns_a_module_with_nothing_to_drop_as_it_is :: proc(t: ^testing.T) {
-	module := "define void @main() {\nentry:\n  ret void\n}\n"
+pruning_orders_the_tail_by_first_use :: proc(t: ^testing.T) {
 	context.allocator = context.temp_allocator
-	testing.expect(t, raw_data(prune_unreachable(module)) == raw_data(module))
+	BODY :: `define i32 @main() {
+  call void @second(ptr @text.b)
+  call void @first()
+  ret i32 0
+}
+
+`
+	FIRST :: "define private void @first() {\n  call void @llvm.used(ptr @text.a)\n  ret void\n}\n\n"
+	SECOND :: "define private void @second(ptr %arg0) {\n  call void @first()\n  ret void\n}\n\n"
+	DEAD :: "define private void @dead() {\n  call void @llvm.dead(ptr @text.a)\n  ret void\n}\n\n"
+	A, B :: "@text.a = private constant [1 x i8] c\"a\"\n", "@text.b = private constant [1 x i8] c\"b\"\n"
+	pruned := prune_unreachable(
+		BODY + A + "declare void @llvm.dead(ptr)\n" + DEAD + FIRST + "declare void @llvm.used(ptr)\n" + B + SECOND, len(BODY),
+	)
+	testing.expectf(t, pruned == BODY + SECOND + B + FIRST + "declare void @llvm.used(ptr)\n" + A, "pruned to:\n%s", pruned)
 }
