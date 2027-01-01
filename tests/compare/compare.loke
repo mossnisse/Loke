@@ -59,7 +59,7 @@ ALL_PHASES :: "syntax,format,check,emit,settings,api";
 // `lokec` itself never exits with it.
 NOT_PORTED :: 3;
 
-// The runs of which the compiler in Loke has all that a source without errors needs.
+// The runs that the compiler in Loke answers, whatever the source.
 PORTED :: [?]string_view{"tokens", "tree", "parse"};
 
 Case_Kind :: enum {

@@ -21,7 +21,10 @@ Range :: struct { from, count: u32 }
 	apart (grammar.md "Primary expressions"). `at` is where a node's operator begins.
 */
 Expr :: union {
+	/// One that may be left out, or that an error left out.
 	missing,
+	/// What stands there is no expression, or could not be kept as one.
+	error,
 	literal: Kind,
 	/// Its span is the name.
 	name,
@@ -102,7 +105,11 @@ impl Operator {
 
 /// What stands at file scope, in an `impl` or `foreign` block, or in a body.
 Stmt :: union {
+	/// A body that an error left out.
 	missing,
+	/// What was read of a statement that could not be finished, or missing.
+	error: Stmt_Id,
+	error_item,
 	declaration: Declaration,
 	import: (alias, path: source.Span),
 	foreign_import: (name, path: source.Span),
@@ -211,6 +218,14 @@ Tree :: struct {
 	loop_bindings:   [dynamic]Binding,
 	cases:           [dynamic]Case,
 	operators:       [dynamic]Operator,
+
+	/// The expressions and statements with a syntax error in them, which every later phase
+	/// keeps quiet about.
+	mistaken:        map[Expr_Id]bool,
+	mistaken_stmts:  map[Stmt_Id]bool,
+	/// Whether an error other than a `;` left out at the end of a line makes the tree another
+	/// than was meant.
+	damaged:         bool,
 }
 
 impl Tree {

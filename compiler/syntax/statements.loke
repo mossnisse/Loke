@@ -1,0 +1,825 @@
+@(public)
+package syntax;
+
+import "../source";
+import "core:math";
+
+// Blocks, statements, and the headers and arms of those that have them.
+impl Parser {
+	// A `{` and what it holds, or no statement where none stands here, which is reported.
+	block :: proc(self: inout) -> Stmt_Id {
+		lo := self.here();
+		attributes := self.attributes();
+		if (!self.accept_or_expect(.Lbrace, "L0213", "`{` to open a block")) { return Stmt_Id(0); }
+		outer := exchange(inout self.brace_opens_body, false);
+		defer self.brace_opens_body = outer;
+		statements := self.statements();
+		_ = self.expect(.Rbrace, "L0214", "`}` to close the block");
+		return self.stmt(.block(statements), lo, attributes);
+	}
+
+	// The body of a control-flow statement, which braces hold even where it is one
+	// statement. That statement is kept as the body.
+	body :: proc(self: inout) -> Stmt_Id {
+		start := self.current();
+		if (self.suppress || start.kind == .Lbrace || start.kind == .At || start.kind == .Semicolon || start.kind == .Rbrace || start.kind == .EOF) {
+			return self.block();
+		}
+		self.unexpected("L0213", "expected `{` to open a block");
+		self.note("a body is written in braces even where it is one statement: `{ ... }`");
+		mark := self.report_mark();
+		if (self.at_word("do") || self.at_word("then")) { self.skip(); }
+		first := self.here();
+		only := self.statement();
+		statements: Range = {};
+		if (only != Stmt_Id(0)) {
+			statements = add(inout self.tree.stmt_lists, []Stmt_Id{only});
+			end := self.tree.stmt_span(only).hi;
+			self.correct_marked(mark, "Put the body in braces", self.edit(start.lo, first, "{ "), self.edit(end, end, " }"));
+		}
+		return self.stmt(.block(statements), start.lo);
+	}
+
+	// Up to the block's `}`, and in a `switch` to the next arm.
+	statements :: proc(self: inout, in_switch := false) -> Range {
+		statements: [dynamic]Stmt_Id = {};
+		for (self.in_list(.Rbrace) && !(in_switch && (self.at(.Case) || self.at(.Default)))) {
+			before := self.index;
+			statement := self.statement();
+			if (statement != Stmt_Id(0)) { statements.append(statement); }
+			if (self.index == before) { self.skip(); }
+		}
+		return add(inout self.tree.stmt_lists, statements);
+	}
+
+	// None for a `;` alone.
+	statement :: proc(self: inout) -> Stmt_Id {
+		self.suppress = false;
+		defer self.depth -= 1;
+		if (self.too_deep()) { return self.statement_too_deep(); }
+		lo := self.here();
+		attributes := self.attributes();
+		token := self.current();
+		switch (token.kind) {
+		case .Semicolon:
+			if (attributes.count > 0) { self.unexpected("L0206", "expected a statement after the attributes"); }
+			self.skip();
+			return Stmt_Id(0);
+		case .Impl: return self.impl_block(lo, attributes);
+		case .Error:
+			self.skip();
+			self.sync(.Statement);
+			return self.error_stmt(self.span_of(token));
+		case:
+		}
+		worded := self.worded_statement();
+		if (worded != Stmt_Id(0)) { return self.with_attributes(worded, attributes); }
+		if (token.kind == .Ident || token.kind == .Lparen) {
+			group := self.nested_pattern();
+			if (group.is_some()) {
+				self.reports.error(group, "L0207", "a declaration or assignment destructures one flat list; bind the inner record, then destructure it in a second step");
+				self.tree.damaged = true;
+				self.sync(.Statement);
+				return self.error_stmt(self.span_of(token));
+			}
+		}
+		if (token.kind == .Ident && self.kind(1) == .Colon) {
+			switch (self.kind(2)) {
+			case .For, .Foreach, .Switch, .If:
+				self.unexpected("L0206", "a statement has no label");
+				self.note("`break` and `continue` act on the innermost loop; more loops are left by `return` from a procedure that holds them, or by their conditions");
+				self.skip(2);
+				return self.statement();
+			case:
+			}
+		}
+		if (self.starts_declaration()) {
+			declared := self.declaration(lo, attributes);
+			return self.error_stmt(self.tree.stmt_span(declared), declared) if self.unread == declared else declared;
+		}
+		if (self.starts_foreign_statement()) { return self.foreign_statement(attributes); }
+
+		simple := self.simple_statement();
+		if (self.bad_stmt(simple) || self.at(.Error)) {
+			self.sync(.Statement);
+			// Through where recovery stopped: a placeholder for a missing operand sits on the
+			// token that ended the statement.
+			span := self.tree.stmt_span(simple);
+			span.hi = math.max(span.hi, self.last.hi);
+			if (self.at(.Rbrace)) { span.hi = math.max(span.hi, self.current().hi); }
+			return self.error_stmt(span, simple);
+		}
+		ended := self.accept_or_expect(.Semicolon, "L0216", "`;` after the statement");
+		self.tree.stmt_spans[int(simple)] = self.since(lo);
+		if (!ended) {
+			// What reads as a statement here is only how its line began.
+			unread := !self.on_new_line() && !self.at(.Rbrace);
+			self.skip_unread_line();
+			if (unread) { return self.error_stmt(self.tree.stmt_span(simple), simple); }
+		}
+		return self.with_attributes(simple, attributes);
+	}
+
+	// One that a `{` or a word of its own begins, or none.
+	worded_statement :: proc(self: inout) -> Stmt_Id {
+		switch (self.kind()) {
+		case .Lbrace:           return self.block();
+		case .If:               return self.if_statement();
+		case .For:              return self.for_statement();
+		case .Foreach:          return self.foreach_statement();
+		case .Switch:           return self.switch_statement();
+		case .When:             return self.when_statement();
+		case .Defer, .Errdefer: return self.defer_statement();
+		case .Return:           return self.return_statement();
+		case .Break, .Continue: return self.branch();
+		case .Ident:
+			if (self.starts_parallel()) { return self.parallel_statement(); }
+			if (self.kind(1) == .Ident && self.at_word("spawn")) { return self.spawn_statement(); }
+			return Stmt_Id(0);
+		case: return Stmt_Id(0);
+		}
+	}
+
+	// `:=` and `=` destructure one flat list (grammar.md "Statements"), so names and groups
+	// that hold a comma, followed by `:` or `=`, are a nested pattern written where none is
+	// allowed. The first group of it, or no place. `(x) = 1` holds no comma and is an
+	// assignment.
+	nested_pattern :: proc(self) -> source.Span {
+		group: source.Span = {};
+		for (at := 0; ; at += 1) {
+			if (self.kind(at) == .Lparen) {
+				if (!group.is_some()) { group = self.span_of(self.peek(at)); }
+				comma := false;
+				for (depth := 1; depth > 0;) {
+					at += 1;
+					switch (self.kind(at)) {
+					case .Lparen: depth += 1;
+					case .Rparen: depth -= 1;
+					case .Comma:  comma = true;
+					case .Ident:
+					case: return {};
+					}
+				}
+				if (!comma) { return {}; }
+			} else if (self.kind(at) != .Ident) {
+				return {};
+			}
+			at += 1;
+			if (self.kind(at) == .Colon || self.kind(at) == .Assign) { return group; }
+			if (self.kind(at) != .Comma) { return {}; }
+		}
+	}
+
+	// Whether what stands here is another language's statement, such as `while (x) { }` or
+	// `var x = 1;`: a word `other_spelling` knows, before a name or a body. A literal of a
+	// type so named goes on after its `}`.
+	starts_foreign_statement :: proc(self) -> bool {
+		if (self.declares_mut()) { return true; }
+		if (!self.at(.Ident)) { return false; }
+		body := 1;
+		switch (self.kind(1)) {
+		case .Ident, .Mut, .String, .Raw_String: return other_spelling(self.text_of(self.current())).len() > 0;
+		case .Lbrace:
+		case .Lparen:
+			if (other_spelling(self.text_of(self.current())).len() == 0) { return false; }
+			body = self.matching(1) + 1;
+		case: return false;
+		}
+		if (body == 0 || self.kind(body) != .Lbrace || other_spelling(self.text_of(self.current())).len() == 0) { return false; }
+		after := self.kind(self.matching(body) + 1);
+		return after != .Period && after != .Lbracket;
+	}
+
+	foreign_statement :: proc(self: inout, attributes: Range) -> Stmt_Id {
+		word := self.current();
+		self.unexpected_word("L0206", "expected a statement");
+		if (self.reads_as_declaration()) { return self.declaration(self.here(), attributes); }
+		self.sync(.Statement, stop_after_brace = true);
+		if (self.text_of(word) == "do" && self.at_word("while")) { self.sync(.Statement); }
+		for (self.at(.Else)) { self.sync(.Statement, stop_after_brace = true); }
+		return self.error_stmt(self.since(word.lo));
+	}
+
+	// Whether `var x = v;`, `let mut x: T = v;`, or `const X = v;` stands here, whose tokens
+	// then become those of the declaration it was meant as, so that the uses of the name
+	// find it.
+	reads_as_declaration :: proc(self: inout) -> bool {
+		constant := false;
+		if (!self.at(.Mut)) {
+			switch (self.text_of(self.current())) {
+			case "var", "let", "auto":
+			case "const": constant = true;
+			case: return false;
+			}
+		}
+		at := 2 if self.kind(1) == .Mut else 1;
+		name, follows := self.peek(at), self.kind(at + 1);
+		if (name.kind != .Ident || follows != .Colon && follows != .Assign) { return false; }
+		self.index += at;
+		if (follows == .Assign) {
+			// The name moves up one token, to leave its own for the `:`.
+			self.tokens[self.index - 1] = name;
+			self.tokens[self.index] = {.Colon, name.hi, name.hi};
+			if (constant) { self.tokens[self.index + 1].kind = .Colon; }
+			self.index -= 1;
+		}
+		return true;
+	}
+
+	// An assignment or a list of expressions, without the `;` a header may leave out.
+	simple_statement :: proc(self: inout) -> Stmt_Id {
+		lo := self.here();
+		left := self.expressions();
+		bad := self.bad_list(left);
+		switch (self.kind()) {
+		case .Assign:
+			at := self.advance().lo;
+			right := self.expressions();
+			return self.stmt(.assign({.Assign, at, left, right}), lo, mistaken = bad || self.bad_list(right));
+		case .Plus_Eq ..= .Shr_Eq:
+			op := self.advance();
+			value := self.expression();
+			right := add(inout self.tree.expr_lists, []Expr_Id{value});
+			bad = bad || self.bad(value);
+			if (left.count > 1 && !bad) {
+				self.error(
+					self.span_of(op), "L0246", "a compound assignment",
+					source.say("`", self.text_of(op), "` takes one destination; only `=` assigns to a list"),
+				);
+				bad = true;
+			}
+			return self.stmt(.assign({op.kind, op.lo, left, right}), lo, mistaken = bad);
+		case: return self.stmt(.expressions(left), lo, mistaken = bad);
+		}
+	}
+
+	bad_list :: proc(self, list: Range) -> bool {
+		return self.tree.mistaken.len() > 0 && self.bad(..part(self.tree.expr_lists[:], list));
+	}
+
+	// A control-flow subject is one expression, never an assignment or a list.
+	only_expression :: proc(self: inout, statement: Stmt_Id) -> Expr_Id {
+		form := self.tree.stmt(statement);
+		if (case .expressions(list) = form) { if (list.count == 1) { return self.tree.expr_list(list)[0]; } }
+		span := self.tree.stmt_span(statement);
+		self.error(span, "L0246", "not an expression", "a control-flow header takes one expression");
+		if (case .assign(op, at, left, right) = form) {
+			if (op == .Assign) {
+				self.note("`=` assigns; two values are compared with `==`", self.span(at, at + 1));
+				if (left.count == 1 && right.count == 1) { self.correct("Compare with `==`", self.edit(at, at + 1, "==")); }
+			}
+		}
+		return self.error_expr(span);
+	}
+
+	// What opens a header: an initial statement and its `;`, or one expression. A constant
+	// there, one that ends in a `}` above all, would run into the condition.
+	header_statement :: proc(self: inout) -> (statement: Stmt_Id, is_initial: bool) {
+		lo := self.here();
+		attributes := self.attributes();
+		if (self.starts_declaration()) {
+			declared := self.declaration(lo, attributes, in_header = true);
+			if (self.is_constant(declared) && !self.bad_stmt(declared)) {
+				self.error(
+					self.tree.stmt_span(declared), "L0245", "a constant",
+					"an initial statement declares a variable; declare the constant before the statement",
+				);
+				self.tree.mistaken_stmts[declared] = true;
+			}
+			return {declared, true};
+		}
+		if (attributes.count > 0) { self.error(self.since(lo), "L0245", "attributes", "in a control-flow header, only a declaration takes attributes"); }
+		statement := self.simple_statement();
+		return {statement, self.accept(.Semicolon)};
+	}
+
+	// An initial statement that failed, and recovered to the header's `)` or the body, has
+	// reported the header's trouble: nothing more of it is there to parse.
+	header_abandoned :: proc(self, initial: Stmt_Id) -> bool { return (self.at(.Rparen) || self.at(.Lbrace)) && self.bad_stmt(initial); }
+
+	// `Init_Statement? Expression`, the header of an `if` or a `switch`.
+	header :: proc(self: inout) -> (initial: Stmt_Id, subject: Expr_Id) {
+		first, is_initial := self.header_statement();
+		if (!is_initial) { return {Stmt_Id(0), self.only_expression(first)}; }
+		if (self.header_abandoned(first)) { return {first, self.error_expr(self.span_of(self.current()))}; }
+		return {first, self.expression()};
+	}
+
+	// Without the `(`, the body's `{` must not open a composite literal.
+	open_header :: proc(self: inout, what: string) -> bool {
+		lo := self.here();
+		if (self.accept_or_expect(.Lparen, "L0245", what)) { return true; }
+		self.brace_opens_body = true;
+		self.unopened = {lo, self.report_mark()};
+		return false;
+	}
+
+	close_header :: proc(self: inout, opened: bool, what: string) {
+		self.brace_opens_body = false;
+		if (!opened) {
+			if (self.at(.Lbrace)) {
+				lo, hi := self.unopened.lo, self.last.hi;
+				self.correct_marked(self.unopened.mark, "Put the header in parentheses", self.edit(lo, lo, "("), self.edit(hi, hi, ")"));
+			}
+			return;
+		}
+		if (self.accept_or_expect(.Rparen, "L0245", what)) { return; }
+		// The `)` may stand after what did not parse, and the body after that.
+		depth := 0;
+		for (at := 0; ; at += 1) {
+			switch (self.kind(at)) {
+			case .Lparen, .Lbracket: depth += 1;
+			case .Rbracket: depth -= 1;
+			case .Rparen:
+				if (depth == 0) {
+					self.skip(at + 1);
+					return;
+				}
+				depth -= 1;
+			case .Semicolon, .Lbrace, .Rbrace, .EOF: return;
+			case:
+			}
+		}
+	}
+
+	// `case Pattern = subject`, whose tree is the switch it means (design.md
+	// "Conditional patterns").
+	case_header :: proc(self: inout) -> (pattern, subject: Expr_Id) {
+		self.skip();
+		expanded := self.at(.Dollar);
+		pattern := self.expression(.Case if expanded else .None);
+		if (expanded && !self.bad(pattern)) {
+			span := self.tree.expr_span(pattern);
+			self.reports.error(span, "L0245", "an expanded case covers every variant, so it is written in a `switch`, not a `case` header");
+			self.tree.damaged = true;
+			pattern = self.error_expr(span);
+		}
+		_ = self.expect(.Assign, "L0245", "`=` and the value the pattern matches");
+		return {pattern, self.expression()};
+	}
+
+	// `if` or one step of a `for` over a `case` header, as the switch it means. `otherwise`
+	// runs where nothing matches.
+	case_switch :: proc(self: inout, lo: u32, pattern, subject: Expr_Id, matched, otherwise: Stmt_Id) -> Stmt_Id {
+		values := add(inout self.tree.expr_lists, []Expr_Id{pattern});
+		found, missed: Range = {}, {};
+		// A body that never opened is reported, and holds nothing.
+		if (matched != Stmt_Id(0)) { found = add(inout self.tree.stmt_lists, []Stmt_Id{matched}); }
+		if (otherwise != Stmt_Id(0)) { missed = add(inout self.tree.stmt_lists, []Stmt_Id{otherwise}); }
+		cases := add(inout self.tree.cases, []Case{{self.tree.expr_span(pattern), values, found}, {self.since(lo), {}, missed}});
+		return self.stmt(.switch({Stmt_Id(0), subject, cases}), lo);
+	}
+
+	// A chained statement, or a block.
+	otherwise :: proc(self: inout, chained: Kind) -> Stmt_Id {
+		if (!self.accept(.Else)) { return Stmt_Id(0); }
+		attributes := self.attributes();
+		statement := self.worded_statement() if self.at(chained) else self.body();
+		return self.with_attributes(statement, attributes);
+	}
+
+	if_statement :: proc(self: inout) -> Stmt_Id {
+		defer self.depth -= 1;
+		if (self.too_deep()) { return self.statement_too_deep(); }
+		lo := self.advance().lo;
+		opened := self.open_header("`(` to open the `if` header");
+		in_case := self.at(.Case);
+		initial := Stmt_Id(0);
+		pattern, condition := Expr_Id(0), Expr_Id(0);
+		if (in_case) { pattern, condition = self.case_header(); } else { initial, condition = self.header(); }
+		self.close_header(opened, "`)` to close the `if` header");
+		then := self.body();
+		otherwise := self.otherwise(.If);
+		if (in_case) { return self.case_switch(lo, pattern, condition, then, otherwise); }
+		return self.stmt(.if({initial, condition, then, otherwise}), lo);
+	}
+
+	when_statement :: proc(self: inout) -> Stmt_Id {
+		defer self.depth -= 1;
+		if (self.too_deep()) { return self.statement_too_deep(); }
+		lo := self.advance().lo;
+		opened := self.open_header("`(` to open the `when` header");
+		condition := self.expression();
+		self.close_header(opened, "`)` to close the `when` header");
+		then := self.body();
+		otherwise := self.otherwise(.When);
+		return self.stmt(.when({condition, then, otherwise}), lo);
+	}
+
+	// The first `;` tells a loop of three parts from one with a condition alone.
+	for_statement :: proc(self: inout) -> Stmt_Id {
+		keyword := self.advance();
+		lo := keyword.lo;
+		if (self.starts_iteration()) { return self.iterating_for(keyword); }
+		if (self.at(.Lbrace)) {
+			self.unexpected("L0245", "expected `(` to open the `for` header");
+			self.note(other_spelling("loop"));
+			self.correct("Write `for (;;)`", self.edit(keyword.hi, self.here(), " (;;) "));
+			body := self.block();
+			return self.stmt(.for({false, Stmt_Id(0), Expr_Id(0), Stmt_Id(0), body}), lo);
+		}
+		opened := self.open_header("`(` to open the `for` header");
+		if (self.at(.Case)) { return self.for_case(lo, opened); }
+
+		initial, post := Stmt_Id(0), Stmt_Id(0);
+		condition := Expr_Id(0);
+		condition_only := false;
+		if (self.at(.Rparen)) {
+			self.unexpected("L0245", "a `for` header cannot be empty; `for (;;)` loops forever");
+			condition_only = true;
+		} else if (!self.accept(.Semicolon)) {
+			name_in := self.at(.Ident) && self.kind(1) == .In;
+			first, is_initial := self.header_statement();
+			if (is_initial) {
+				initial = first;
+				condition_only = self.header_abandoned(first);
+			} else {
+				condition_only = true;
+				condition = self.only_expression(first);
+				if (name_in && self.is_membership(condition)) { return self.bare_in(keyword, opened, condition); }
+			}
+		}
+		if (!condition_only) {
+			if (!self.at(.Semicolon)) { condition = self.expression(); }
+			_ = self.expect(.Semicolon, "L0245", "`;` after the loop condition");
+			if (!self.at(.Rparen)) { post = self.simple_statement(); }
+		}
+		self.close_header(opened, "`)` to close the `for` header");
+		body := self.body();
+		return self.stmt(.for({condition_only, initial, condition, post, body}), lo);
+	}
+
+	// `for (case P = e) body` loops `switch (e) { case P: body  default: break; }`.
+	for_case :: proc(self: inout, lo: u32, opened: bool) -> Stmt_Id {
+		pattern, subject := self.case_header();
+		self.close_header(opened, "`)` to close the `for` header");
+		body := self.body();
+		stop := self.stmt(.break, lo);
+		self.tree.stmt_spans[int(stop)] = self.tree.expr_span(pattern);
+		step := self.case_switch(lo, pattern, subject, body, stop);
+		statements := add(inout self.tree.stmt_lists, []Stmt_Id{step});
+		loop := self.stmt(.block(statements), lo);
+		return self.stmt(.for({false, Stmt_Id(0), Expr_Id(0), Stmt_Id(0), loop}), lo);
+	}
+
+	// Whether a `for` header names what it iterates as no membership test can: with several
+	// names, a type, or another language's word for `in`, or without its parentheses.
+	starts_iteration :: proc(self) -> bool {
+		first := 1 if self.at(.Lparen) else 0;
+		at := first;
+		if (self.kind(at) == .Ident && self.kind(at + 1) == .Ident && self.iteration_word(at + 1) == 0) { at += 1; } // `int x`
+		for (self.kind(at) == .Ident && self.kind(at + 1) == .Comma) { at += 2; }
+		if (self.kind(at) != .Ident) { return false; }
+		if (self.kind(at + 1) == .In) { return at > first || first == 0; }
+		if (self.kind(at + 1) == .Colon && self.kind(at + 2) != .Assign) {
+			// `x: T = v; ...` declares, and holds a `;` before its `)`.
+			close := self.matching(0) if first == 1 && self.kind(at + 2) != .Rparen else -1;
+			for (next := at + 2; next < close; next += 1) { if (self.kind(next) == .Semicolon || self.kind(next) == .Assign) { return false; } }
+			return close > 0;
+		}
+		return self.iteration_word(at + 1) > 0;
+	}
+
+	// How many tokens at `offset` stand where `in` does in a loop of another language:
+	// `x : xs`, `x of xs`, and `x := range xs`.
+	iteration_word :: proc(self, offset: int) -> int {
+		if (self.kind(offset) == .Colon) {
+			if (self.kind(offset + 1) != .Assign) { return 1; }
+			ranged := self.peek(offset + 2);
+			return 3 if ranged.kind == .Ident && self.text_of(ranged) == "range" && self.kind(offset + 3) == .Ident else 0;
+		}
+		return 1 if self.kind(offset) == .Ident && self.kind(offset + 1) != .In && self.text_of(self.peek(offset)) == "of" else 0;
+	}
+
+	// `names in iterable`. What another language writes beside the names or for the `in` is
+	// an error of its own unless `edits`, which gathers what corrects it, has an error that
+	// covers it: where there is none, each is its own correction.
+	iteration :: proc(self: inout, reported: bool, edits: inout [dynamic]source.Edit) -> (bindings: Range, iterable: Expr_Id) {
+		typed := "a binding is written without a type: it has the element's";
+		if (self.names_type_first()) {
+			after := self.kind(2);
+			if (after == .In || after == .Colon || after == .Comma || self.iteration_word(2) > 0) {
+				dropped := self.span(self.here(), self.peek(1).lo);
+				self.correct_iteration(reported, inout edits, self.current(), typed, "Remove the type", dropped, "");
+				self.skip();
+			}
+		}
+		bindings := self.loop_bindings();
+		if (self.at(.Colon) && self.kind(1) == .Ident && self.kind(2) == .In) {
+			written := self.peek(1);
+			self.correct_iteration(reported, inout edits, written, typed, "Remove the type", self.span(self.last.hi, written.hi), "");
+			self.skip(2);
+		}
+		width := self.iteration_word(0);
+		if (width > 0) {
+			between := self.span(self.last.hi, self.peek(width).lo);
+			self.correct_iteration(reported, inout edits, self.current(), "expected `in` and the iterable", "Write `in`", between, " in ");
+			self.skip(width);
+		} else if (self.at_word("as")) {
+			self.unexpected("L0247", "expected `in` and the iterable");
+			self.note("the binding comes first: `foreach (value in values)`");
+			return {bindings, self.error_expr(self.span_of(self.current()))};
+		} else if (!self.accept_or_expect(.In, "L0247", "`in` and the iterable")) {
+			return {bindings, self.error_expr(self.span_of(self.current()))};
+		}
+		return {bindings, self.expression()};
+	}
+
+	correct_iteration :: proc(self: inout, reported: bool, edits: inout [dynamic]source.Edit, token: Token, message, title: string, at: source.Span, text: string) {
+		if (!reported) {
+			self.unexpected_at(token, "L0247", message);
+			self.correct(title, {span = at, text = text});
+		}
+		edits.append({span = at, text = text});
+	}
+
+	// `for (key, value in xs)`, `for x in xs`, and `for (int x : xs)`, which other languages
+	// write for a `foreach`, and which is kept as one.
+	iterating_for :: proc(self: inout, keyword: Token) -> Stmt_Id {
+		at := self.span_of(keyword);
+		self.error(at, "L0245", "takes a condition", "a loop over a container or a range is a `foreach`: `foreach (value in values) { ... }`");
+		mark := self.report_mark();
+		lo := self.here();
+		opened := self.accept(.Lparen);
+		at_range_loop := !opened && self.kind(1) == .Comma && self.kind(3) == .Colon;
+		self.brace_opens_body = !opened;
+		edits: [dynamic]source.Edit = {};
+		bindings, iterable := self.iteration(true, inout edits);
+		// Go's index comes first, where a pair's value does here.
+		if (at_range_loop && bindings.count > 1) { mark = -1; }
+		self.close_header(opened, "`)` to close the `for` header");
+		edits.append({span = at, text = "foreach"});
+		if (!opened) {
+			edits.append(self.edit(lo, lo, "("));
+			edits.append(self.edit(self.last.hi, self.last.hi, ")"));
+		}
+		self.correct_marked(mark, "Write `foreach`" if opened else "Write `foreach (...)`", ..edits[:]);
+		return self.loop_over(keyword.lo, bindings, iterable);
+	}
+
+	loop_over :: proc(self: inout, lo: u32, bindings: Range, iterable: Expr_Id) -> Stmt_Id {
+		body := self.body();
+		return self.stmt(.foreach({bindings, iterable, body}), lo);
+	}
+
+	// `for (name in xs)` is how Odin iterates; a membership test needs `for ((name in xs))`
+	// (design.md "for statement"). The loop is kept as the `foreach` it was meant as, so its
+	// body finds the name.
+	bare_in :: proc(self: inout, keyword: Token, opened: bool, condition: Expr_Id) -> Stmt_Id {
+		switch (self.form(condition)) {
+		case .binary(_, at, left, right):
+			name := self.tree.expr_span(left);
+			written := self.written(name).copy();
+			op := self.span(at, at + 2);
+			self.error(op, "L0245", "membership test", source.say("a `for` header cannot be a bare `", written, " in ...`"));
+			self.note(source.say("iterate with `foreach (", written, " in ...)`; the membership loop is `for ((", written, " in ...))`"), op);
+			self.correct_at(keyword, "foreach");
+			self.close_header(opened, "`)` to close the `for` header");
+			bindings := add(inout self.tree.loop_bindings, []Binding{{name, false, false, {}}});
+			return self.loop_over(keyword.lo, bindings, right);
+		case: return Stmt_Id(0);
+		}
+	}
+
+	foreach_statement :: proc(self: inout) -> Stmt_Id {
+		lo := self.advance().lo;
+		opened := self.open_header("`(` to open the `foreach` header");
+		edits: [dynamic]source.Edit = {};
+		bindings, iterable := self.iteration(false, inout edits);
+		self.close_header(opened, "`)` to close the `foreach` header");
+		return self.loop_over(lo, bindings, iterable);
+	}
+
+	loop_bindings :: proc(self: inout) -> Range {
+		bindings: [dynamic]Binding = {};
+		for (more := true; more; more = self.accept(.Comma)) { bindings.append(self.loop_binding()); }
+		return add(inout self.tree.loop_bindings, bindings);
+	}
+
+	// A name, or a group in parentheses. `$` and `&mut` apply to names.
+	loop_binding :: proc(self: inout) -> Binding {
+		defer self.depth -= 1;
+		if (self.too_deep()) {
+			_ = self.statement_too_deep();
+			return {};
+		}
+		lo := self.here();
+		if (self.accept(.Lparen)) {
+			group := self.loop_bindings();
+			_ = self.expect(.Rparen, "L0247", "`)` to close the binding group");
+			return {self.since(lo), false, false, group};
+		}
+		expanded := self.accept(.Dollar);
+		at := self.here();
+		mutable := self.accept(.Amp);
+		if (mutable && !self.accept(.Mut)) {
+			self.reports.error(self.span(at, at + 1), "L0247", "a writable binding is written `&mut name`");
+			self.tree.damaged = true;
+		}
+		return {self.expect(.Ident, "L0247", "a binding name"), expanded, mutable, {}};
+	}
+
+	switch_statement :: proc(self: inout) -> Stmt_Id {
+		lo := self.advance().lo;
+		opened := self.open_header("`(` to open the `switch` header");
+		initial, subject := self.header();
+		self.close_header(opened, "`)` to close the `switch` header");
+		body_opened := self.accept_or_expect(.Lbrace, "L0248", "`{` to open the switch body");
+		bad := !body_opened;
+		cases: [dynamic]Case = {};
+		for (;;) {
+			if (self.at(.Case) || self.at(.Default)) {
+				cases.append(self.switch_case(inout bad));
+				continue;
+			}
+			if (!body_opened || !self.in_list(.Rbrace)) { break; }
+			_ = self.expect(.Case, "L0248", "`case` or `default` to begin an arm");
+			self.note(ARM);
+			self.skip_to([]Kind{.Case, .Default, .Rbrace});
+			bad = true;
+		}
+		_ = self.close_body(body_opened, "L0248", "`}` to close the switch body");
+		listed := add(inout self.tree.cases, cases);
+		return self.stmt(.switch({initial, subject, listed}), lo, mistaken = bad);
+	}
+
+	// Whether an arm's label ends in what another language writes for the `:`.
+	at_foreign_arm :: proc(self) -> bool { return self.at(.Arrow) || self.at(.Lbrace) || self.at(.Semicolon) || self.at_fat_arrow(); }
+
+	// An arm, which runs to the next one. `default:` is the same as `case:` (grammar.md
+	// "Switch").
+	switch_case :: proc(self: inout, bad: inout bool) -> Case {
+		keyword := self.advance();
+		values: [dynamic]Expr_Id = {};
+		mislabeled := false;
+		if (keyword.kind == .Default && !self.at(.Colon) && !self.at_foreign_arm()) {
+			self.reports.error(self.span_of(self.current()), "L0248", "`default` takes no values; an arm with values is written `case`");
+			self.tree.damaged = true;
+			mislabeled = true;
+		} else if (keyword.kind == .Case && !self.at(.Colon)) {
+			for (more := true; more; more = self.accept(.Comma)) {
+				// The `:` after `$variant` ends the case rather than annotating the name
+				// (design.md "Per-variant switch cases").
+				if (self.at(.Dollar) && self.kind(1) == .Ident && self.kind(2) == .Colon) {
+					lo := self.advance().lo;
+					name := self.take();
+					values.append(self.expr(.generic(name), lo));
+					break;
+				}
+				value := self.expression(.Case if self.at(.Dollar) else .None);
+				values.append(value);
+				mislabeled = self.bad(value) || mislabeled;
+			}
+		}
+		bad = bad || mislabeled;
+		if (mislabeled && !self.at(.Colon)) {
+			// The label has reported itself, and the rest of it is not statements.
+			self.skip_to([]Kind{.Colon, .Semicolon, .Case, .Default, .Rbrace});
+			_ = self.accept(.Colon);
+		} else if (self.at_foreign_arm()) {
+			// `case 1 => ...`, `case 1 -> ...`, `case 1 { ... }`, and `case 1;`.
+			lo := self.last.hi;
+			kind := self.kind();
+			self.unexpected("L0248", "expected `:` after the case");
+			self.note(ARM);
+			if (kind != .Lbrace) { self.skip(2 if kind == .Assign else 1); }
+			self.correct("Write `:`", self.edit(lo, self.last.hi, ":"));
+		} else if (!self.accept(.Colon)) {
+			self.missing(":", "L0248", "`:` after the case");
+		}
+		statements := self.statements(in_switch = true);
+		listed := add(inout self.tree.expr_lists, values);
+		return {self.since(keyword.lo), listed, statements};
+	}
+
+	defer_statement :: proc(self: inout) -> Stmt_Id {
+		keyword := self.advance();
+		next := self.current();
+		deferred := self.statement();
+		if (deferred == Stmt_Id(0)) {
+			self.error(self.span_of(next), "L0216", "empty statement", source.say("expected a statement after `", self.text_of(keyword), "`"));
+			deferred = self.error_stmt(self.span_of(next));
+		}
+		return self.stmt(.defer({keyword.kind == .Errdefer, deferred}), keyword.lo);
+	}
+
+	return_statement :: proc(self: inout) -> Stmt_Id {
+		lo := self.advance().lo;
+		is_inout := false;
+		value := Expr_Id(0);
+		bad := false;
+		// A `}` is a missing `;`, and no missing value too.
+		if (!self.at(.Semicolon) && !self.at(.Rbrace)) {
+			is_inout = self.accept(.Inout);
+			value = self.expression();
+			bad = self.bad(value);
+			if (self.at(.Comma)) {
+				self.error(
+					self.span_of(self.current()), "L0215", "found `,`",
+					"a `return` carries at most one value; write a record literal to return several",
+				);
+				bad = true;
+				for (self.accept(.Comma)) { _ = self.expression(); }
+			}
+		}
+		if (bad) {
+			self.sync(.Statement);
+		} else if (!self.accept_or_expect(.Semicolon, "L0215", "`;` after `return`")) {
+			self.skip_unread_line();
+		}
+		return self.stmt(.return({is_inout, value}), lo);
+	}
+
+	// `break` or `continue`.
+	branch :: proc(self: inout) -> Stmt_Id {
+		keyword := self.advance();
+		if (self.at(.Ident) && !self.on_new_line()) {
+			label := self.span_of(self.current());
+			self.error(label, "L0215", "a label", source.say("`", self.text_of(keyword), "` takes no label: it acts on the innermost loop"));
+			self.skip();
+		}
+		if (!self.accept_or_expect(.Semicolon, "L0215", "`;` after the branch")) { self.skip_unread_line(); }
+		return self.stmt(.break if keyword.kind == .Break else .continue, keyword.lo);
+	}
+
+	// What leaves after an `or_else`: `break`, `continue`, or `return`, without the `;`
+	// that ends the statement around it.
+	exit :: proc(self: inout) -> Stmt_Id {
+		keyword := self.advance();
+		if (keyword.kind != .Return) { return self.stmt(.break if keyword.kind == .Break else .continue, keyword.lo); }
+		switch (self.kind()) {
+		case .Semicolon, .Rbrace, .Rparen, .Rbracket, .Comma, .EOF: return self.stmt(.return({false, Expr_Id(0)}), keyword.lo);
+		case:
+		}
+		is_inout := self.accept(.Inout);
+		value := self.expression();
+		return self.stmt(.return({is_inout, value}), keyword.lo, mistaken = self.bad(value));
+	}
+
+	// At the start of a statement `parallel` is a keyword only before `{`, or before a header
+	// in parentheses that a `{` follows, so `parallel(pool);` stays a call (grammar.md
+	// "Resolved ambiguities").
+	starts_parallel :: proc(self) -> bool {
+		if (self.kind(1) != .Lbrace && self.kind(1) != .Lparen || !self.at_word("parallel")) { return false; }
+		if (self.kind(1) == .Lbrace) { return true; }
+		close := self.matching(1);
+		return close > 0 && self.kind(close + 1) == .Lbrace;
+	}
+
+	parallel_statement :: proc(self: inout) -> Stmt_Id {
+		keyword := self.take_as(.Parallel);
+		// `parallel{...}.run();` was meant as a literal, which needs parentheses here.
+		close := self.matching(0 if self.at(.Lbrace) else self.matching(0) + 1);
+		if (close > 0) {
+			after := self.peek(close + 1);
+			if (after.kind == .Period || after.kind == .Lparen && after.lo == self.peek(close).hi) {
+				self.error(
+					keyword, "L0261", "a `parallel` block",
+					"a `parallel` block ends with its `}`; parenthesize a composite literal of a type named `parallel` that starts a statement, as in `(parallel{...}).run();`",
+				);
+				self.sync(.Statement);
+				return self.error_stmt(self.since(keyword.lo));
+			}
+		}
+		executor := Expr_Id(0);
+		if (self.accept(.Lparen)) {
+			executor = self.expression();
+			_ = self.expect(.Rparen, "L0245", "`)` to close the `parallel` header");
+		}
+		body := self.block();
+		return self.stmt(.parallel({executor, body}), keyword.lo);
+	}
+
+	// `spawn name = call;`, where the call is the whole expression.
+	spawn_statement :: proc(self: inout) -> Stmt_Id {
+		lo := self.take_as(.Spawn).lo;
+		result: source.Span = {};
+		if (self.kind(1) == .Assign) {
+			result = self.take();
+			self.skip();
+		}
+		call := self.expression();
+		span := self.tree.expr_span(call);
+		bad := self.bad(call);
+		if (!bad && self.at(.Assign)) {
+			self.error(span, "L0261", "not a local variable", "a task's result goes to a local variable: `spawn name = call;`");
+			bad = true;
+		}
+		switch (self.form(call)) {
+		case .call:
+		case .or_return(_, at, _):
+			if (!bad) {
+				self.error(
+					self.span(at, at + 9), "L0261", "found `or_return`",
+					"a task's failure is a value: assign the outcome with `spawn outcome = call;` and propagate it after the block joins",
+				);
+			}
+			bad = true;
+		case:
+			if (!bad) { self.error(span, "L0261", "not a call", "`spawn` starts one call: `spawn work(arguments);`"); }
+			bad = true;
+		}
+		if (bad) { self.sync(.Statement); } else { _ = self.expect(.Semicolon, "L0216", "`;` after the statement"); }
+		return self.stmt(.spawn({result, call}), lo);
+	}
+}

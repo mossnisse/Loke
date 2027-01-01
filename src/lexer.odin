@@ -851,7 +851,9 @@ scan_escape :: proc(text: string) -> (value: rune, width: int, problem: Escape_P
 	case '0' ..= '9':
 		return 0, 2, .Octal
 	}
-	return 0, 2, .Unknown
+	// The whole character, which is what the message quotes.
+	_, size := utf8.decode_rune_in_string(text[1:])
+	return 0, 1 + size, .Unknown
 }
 
 @(private = "file")

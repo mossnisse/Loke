@@ -242,7 +242,6 @@ relative :: proc(root, directory: string_view) -> string {
 	}
 }
 
-@(private)
 is_directory :: proc(name: string_view) -> bool {
 	information := fs.metadata(name) or_else return false;
 	return information.kind == .Directory;

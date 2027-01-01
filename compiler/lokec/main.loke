@@ -124,6 +124,10 @@ run :: proc(compilation: inout session.Session, options: inout Options) -> i32 {
 		}
 		return make(inout compilation, inout options) if compilation.reports.missing == .none else NOT_PORTED;
 	case .Parse_Only, .Dump_Ast, .Dump_Tokens:
+		if (session.is_directory(options.input)) {
+			fmt.eprintln(source.say("error: ", options.flag, " needs a file input"));
+			return NOT_BUILT;
+		}
 		file := compilation.load(options.input) or_else return 1;
 		if (options.action == .Dump_Tokens) {
 			out: strings.String_Builder = {};

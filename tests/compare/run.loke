@@ -134,17 +134,13 @@ impl Comparison {
 			return .ok(left.status);
 		}
 		count(inout self.tallies, {name.copy(), 1, 1 if unported else 0});
-		// The first is asked only where its answer matters, as most of the time goes to it.
-		if (unported && !slice.contains(PORTED[:], name)) {
+		if (unported) {
+			// The first is not asked, as most of the time goes to it.
+			if (slice.contains(PORTED[:], name)) { self.differ(strings.join([]string_view{name, "missing"}, " "), "  not ported"); }
 			remove_outputs(options, output) or_return;
 			return .ok(NOT_PORTED);
 		}
 		left := answer(options, 0, words[:]) or_return;
-		if (unported) {
-			if (left.status == 0) { self.differ(strings.join([]string_view{name, "missing"}, " "), "  not ported, and the first accepts it"); }
-			remove_outputs(options, output) or_return;
-			return .ok(left.status);
-		}
 		if (left.status != right.status) {
 			self.differ(strings.join([]string_view{name, "status"}, " "), fmt.to_string(mem.default_allocator(), "  exits with", left.status, "and", right.status));
 		}

@@ -1,0 +1,483 @@
+@(public)
+package syntax;
+
+import "../source";
+import "core:math";
+import "core:strings";
+
+// What the parser does about a token that does not belong: the report, with what Loke
+// writes instead, and where parsing goes on.
+
+// How far `sync` skips.
+@(private)
+Boundary :: enum {
+	Item,
+	Statement,
+	/// Of an initial statement, which ends before its header's `)` or the body.
+	Header,
+}
+
+@(private)
+TYPE_DECLARATION :: "a type is declared `Name :: struct { ... }`, and so with `union`, `enum`, and `interface`";
+
+@(private)
+PROC_DECLARATION :: "a procedure is declared `name :: proc(...) -> Result { ... }`";
+
+@(private)
+NAMELESS :: "a procedure without a name is written `proc(x: int) -> int { return x; }`";
+
+impl Parser {
+	// ------------------------------------------------------------- reports --
+
+	error :: proc(self: inout, span: source.Span, code: string, label: string, message: string) {
+		// Where one error already stands, a second is about how parsing went on.
+		self.unreported = self.suppress || self.reports.ends_at(span);
+		self.tree.damaged = true;
+		if (!self.unreported) { self.reports.error(span, code, message, label); }
+	}
+
+	// An error at a token that is not what belongs there, labeled with what it is.
+	unexpected_at :: proc(self: inout, token: Token, code: string, message: string) {
+		if (token.kind == .Error || self.last.kind == .Error && self.last.hi == token.lo) {
+			// The lexer has said what is wrong with it, or with what may have taken the one
+			// that belongs here.
+			self.unreported = true;
+			self.tree.damaged = true;
+			return;
+		}
+		label := "end of file";
+		if (token.kind != .EOF) { label = source.say("found `", "=>" if self.at_fat_arrow() else self.text_of(token), "`"); }
+		self.error(self.span_of(token), code, label, message);
+	}
+
+	unexpected :: proc(self: inout, code: string, message: string) { self.unexpected_at(self.current(), code, message); }
+
+	// The same, and what Loke writes for what is there.
+	unexpected_word :: proc(self: inout, code: string, message: string) {
+		self.unexpected(code, message);
+		self.hint();
+	}
+
+	// An error for a `;`, a `,`, or an arm's `:` that is not here. Where the next line
+	// begins what can only follow it, it is missing from the end of the line before.
+	missing :: proc(self: inout, mark: string, code: string, what: string) {
+		message := source.say("expected ", what);
+		if (!self.on_new_line() || !begins_line(self.kind())) {
+			self.unexpected_word(code, message);
+			return;
+		}
+		damaged := self.tree.damaged;
+		end := self.span(self.last.hi, self.last.hi);
+		self.error(end, code, source.say("no `", mark, "` here"), message);
+		self.correct(source.say("Write the missing `", mark, "`"), {span = end, text = mark});
+		// With the `;` supplied, the tree is what was meant.
+		if (mark == ";") { self.tree.damaged = damaged; }
+	}
+
+	// Adds to what was just reported.
+	note :: proc(self: inout, message: string, span: source.Span = {}) {
+		if (!self.unreported) { self.reports.note(span, message); }
+	}
+
+	correct :: proc(self: inout, title: string, edits: ..source.Edit) {
+		if (!self.unreported) { self.reports.correct(title, ..edits); }
+	}
+
+	correct_at :: proc(self: inout, token: Token, text: string) { self.correct(source.say("Write `", text, "`"), {span = self.span_of(token), text = text}); }
+
+	// For a correction whose edits are known only further on: the error just reported, and
+	// the correction, unless something was wrong on the way there.
+	report_mark :: proc(self) -> int { return -1 if self.unreported else self.reports.entries.len(); }
+
+	correct_marked :: proc(self: inout, mark: int, title: string, edits: ..source.Edit) {
+		if (mark == self.reports.entries.len()) { self.reports.correct(title, ..edits); }
+	}
+
+	// Notes which opening the end of the file leaves unclosed. A `}` that is indented
+	// unlike the line of its `{` closes that one by mistake, and tells better than the
+	// count which block lacks its own.
+	note_unclosed :: proc(self: inout) {
+		if (self.unreported) { return; }
+		open: [dynamic]Token = {};
+		for (at := 0; at < self.tokens.len(); at += 1) {
+			token := self.tokens[at];
+			switch (token.kind) {
+			case .Lparen, .Lbracket, .Lbrace: open.append(token);
+			case .Rparen, .Rbracket, .Rbrace:
+				from := open.pop() or_else return;
+				before := self.tokens[math.max(at - 1, 0)];
+				if (token.kind == .Rbrace && from.kind == .Lbrace && self.line_ends_between(before, token) && self.indent_of(from) != self.indent_of(token)) {
+					self.note("this `{` may be the one left open: the `}` that closes it is indented for another", self.span_of(from));
+					return;
+				}
+			case:
+			}
+		}
+		last := open.pop() or_else return;
+		self.note(source.say("this `", self.text_of(last), "` is not closed"), self.span_of(last));
+	}
+
+	// The spaces and tabs that begin the line `token` is on.
+	indent_of :: proc(self, token: Token) -> string_view {
+		before := self.text[:int(token.lo)];
+		lo := (strings.last_index(before, "\n") or_else -1) + 1;
+		hi := lo;
+		for (self.text.bytes()[hi] == ' ' || self.text.bytes()[hi] == '\t') { hi += 1; }
+		return self.text[lo:hi];
+	}
+
+	line_ends_between :: proc(self, first, second: Token) -> bool {
+		return first.hi < second.lo && strings.contains(self.text[int(first.hi):int(second.lo)], "\n");
+	}
+
+	// Whether the next token stands on a later line than the one taken last.
+	on_new_line :: proc(self) -> bool { return self.line_ends_between(self.last, self.current()); }
+
+	// ------------------------------------------------- what Loke writes instead --
+
+	// What Loke writes for the word or operator that stands here, on the error just
+	// reported there.
+	hint :: proc(self: inout) {
+		hint := self.token_spelling();
+		if (hint.len() == 0) { return; }
+		self.note(hint);
+		if (!self.unreported) { self.correct_spelling(); }
+	}
+
+	token_spelling :: proc(self) -> string {
+		token, next := self.current(), self.peek(1);
+		before := self.tokens[math.max(self.index - 1, 0)];
+		hint := "";
+		switch (token.kind) {
+		case .Ident:
+			hint = other_spelling(self.text_of(token));
+			// `Point struct {` and `main proc() {`, without the `::` between.
+			if (hint.len() == 0 && !self.line_ends_between(token, next)) {
+				switch (next.kind) {
+				case .Struct, .Union, .Enum, .Interface: return TYPE_DECLARATION;
+				case .Proc: return PROC_DECLARATION;
+				case .Ident: if (self.kind(2) == .Lparen && self.last.kind != .Ident) { return PROC_DECLARATION; } // `int add(...) {`
+				case:
+				}
+			}
+		case .Mut:
+			if (self.declares_mut()) { return "a local may always be assigned again, so it is declared `name := value;`"; }
+			if (self.last.kind == .Colon) {
+				return "`mut` stands in a type only after its `^` or `[]`, as in `^mut T`; a parameter that its procedure changes is `name: inout T`";
+			}
+		case .Comma:
+			if (self.index >= 2 && self.tokens[self.index - 2].kind == .Arrow) {
+				return "a procedure returns one value; several are the fields of a record: `-> (count: int, name: string)`";
+			}
+		case .Range, .Period:
+			// `...`, before the type or after it.
+			if (before.kind == .Range && before.hi == token.lo || next.kind == .Period && next.lo == token.hi) {
+				return "a parameter that takes any number of arguments is written `values: ..T`";
+			}
+		case .Type: return "another name for a type is declared `Name :: Type;`" if self.kind(2) == .Assign else TYPE_DECLARATION;
+		case .Struct, .Union, .Enum, .Interface: return TYPE_DECLARATION;
+		case .Proc: return PROC_DECLARATION;
+		case .Else:
+			if (next.kind == .Colon) { return "the arm for every other value is written `default:`"; }
+			return "an `else` stands right after the `}` of its `if`";
+		case .Question: return "a value that may be absent has the type `Option(T)`";
+		case .Not:
+			// `assert!(x)`, which names a macro.
+			if (self.last.kind == .Ident && self.last.hi == token.lo && next.kind == .Lparen) {
+				return "a call is the procedure's name and its arguments, `name(value)`";
+			}
+		case .Lt, .Lbracket:
+			switch (self.last.kind) {
+			case .Ident:
+				if (token.kind == .Lbracket) { return "an array's length comes before the type of its elements: `[10]int`, or `[]int` for a slice"; }
+				return source.say("the arguments of a generic type are written in parentheses: `", self.text_of(self.last), "(...)`");
+			case .Map: return "a map type is written `map[Key]Value`";
+			case .Proc, .Struct, .Union:
+				return "a generic parameter is marked by `$` where it is first named: `proc(values: []$T) -> T`, or `struct($T: type) { ... }`";
+			case:
+			}
+		case .Assign:
+			if (self.at_fat_arrow()) { return NAMELESS; }
+			if (before.hi == token.lo) {
+				switch (before.kind) {
+				case .Eq_Eq, .Not_Eq: return "two values are compared with `==` or `!=`";
+				case .And_And, .Or_Or: return "`&&` and `||` have no assignment of their own: write `x = x && y`";
+				case:
+				}
+			}
+		case .Pipe, .Or_Or:
+			if (self.last.kind != .Ident) { return NAMELESS; }
+			return "a type that is one of several is a union with labels: `(number: int | text: string)`";
+		case .Star, .Star_Eq, .Caret, .Amp:
+			if (token.kind == .Amp && self.receiver_follows()) { return other_spelling("self"); }
+			if (token.kind != .Caret && before.kind == .Star && before.hi == token.lo) { return "a power is `x * x`, or `pow(x, y)` of `core:math`"; }
+			return "a pointer type is written `^T`, and what `p` points to is `p^`";
+		case .Arrow:
+			// `p->x`, or a signature with no `proc` before it.
+			if (before.kind == .Ident && before.hi == token.lo) { return "a member is selected by `.`, through a pointer too"; }
+			return "a procedure is written `proc(...) -> Result { ... }`";
+		case .Semicolon, .Rparen:
+			// `x++` reads as `x` plus the operand after a unary `+`.
+			if (self.index >= 2) {
+				first := self.tokens[self.index - 2];
+				if (first.kind == before.kind && first.hi == before.lo) {
+					if (first.kind == .Plus) { return "one is added by `x += 1`"; }
+					if (first.kind == .Minus) { return "one is subtracted by `x -= 1`"; }
+				}
+			}
+		case:
+		}
+		if (hint.len() == 0 && self.follows_cast()) {
+			return source.say("a conversion is written `", self.text_of(self.tokens[self.index - 2]), "(value)`");
+		}
+		return hint;
+	}
+
+	// The edits that `token_spelling` describes, where they are few and need no value the
+	// source does not hold.
+	correct_spelling :: proc(self: inout) {
+		token, next, second := self.current(), self.peek(1), self.peek(2);
+		at := self.span_of(token);
+		switch (token.kind) {
+		case .Mut: self.correct_declaring_word();
+		case .Arrow:
+			before := self.tokens[math.max(self.index - 1, 0)];
+			if (before.kind == .Ident && before.hi == token.lo && next.lo == token.hi && next.kind == .Ident) { self.correct_at(token, "."); }
+		case .Not: self.correct("Remove `!`", {span = at, text = ""});
+		case .Star, .Amp:
+			// `p: *int`, `-> &Node`, and `[]*int`, where a type is due.
+			if (next.kind == .Ident && (self.last.kind == .Colon || self.last.kind == .Arrow || self.last.kind == .Rbracket)) {
+				self.correct("Write `^`", self.edit(token.lo, next.lo, "^"));
+			}
+		case .Else: if (next.kind == .Colon) { self.correct_at(token, "default"); }
+		case .Semicolon, .Rparen:
+			first := self.tokens[self.index - 2];
+			step := "+= 1" if first.kind == .Plus else "-= 1";
+			self.correct(source.say("Write `", step, "`"), self.edit(first.lo, token.lo, source.say(" ", step)));
+		case .Ident:
+			word := self.text_of(token).copy();
+			exact := exact_spelling(word);
+			if (exact.len() > 0) {
+				self.correct_at(token, exact);
+				return;
+			}
+			switch (word) {
+			case "var", "let", "auto": self.correct_declaring_word();
+			case "public", "pub", "export": if (next.kind == .Ident && second.kind == .Colon) { self.correct_at(token, "@(public)"); }
+			case "const":
+				if (next.kind == .Ident && second.kind == .Assign) {
+					self.correct(
+						source.say("Write `", self.text_of(next), " :: ...`"),
+						self.edit(token.lo, next.lo, ""), {span = self.span_of(second), text = "::"},
+					);
+				}
+			case "while": if (next.kind == .Lparen) { self.correct_at(token, "for"); }
+			case "loop": if (next.kind == .Lbrace) { self.correct_at(token, "for (;;)"); }
+			case "elif", "elsif", "elseif": if (next.kind == .Lparen) { self.correct_at(token, "else if"); }
+			case:
+			}
+		case:
+		}
+	}
+
+	// `var x = 1`, `let mut x: T = 1`, and `mut x := 1` without the words before the name.
+	correct_declaring_word :: proc(self: inout) {
+		at := 2 if self.kind(1) == .Mut else 1;
+		word, name, follows := self.current(), self.peek(at), self.peek(at + 1);
+		if (name.kind != .Ident) { return; }
+		dropped := self.span(word.lo, name.lo);
+		if (follows.kind == .Assign) {
+			self.correct(source.say("Write `", self.text_of(name), " := ...`"), {span = dropped, text = ""}, {span = self.span_of(follows), text = ":="});
+		} else if (follows.kind == .Colon) {
+			self.correct(source.say("Remove `", self.text_of(word), "`"), {span = dropped, text = ""});
+		}
+	}
+
+	// Whether `mut x := 1;` or `mut x = 1;` stands here, where a statement may.
+	declares_mut :: proc(self) -> bool {
+		if (!self.at(.Mut) || self.kind(1) != .Ident || self.kind(2) != .Colon && self.kind(2) != .Assign) { return false; }
+		return self.last.kind == .Semicolon || self.last.kind == .Lbrace || self.last.kind == .Rbrace;
+	}
+
+	// Whether `&self` or `&mut self` stands here.
+	receiver_follows :: proc(self) -> bool {
+		name := self.peek(2 if self.kind(1) == .Mut else 1);
+		return name.kind == .Ident && self.text_of(name) == "self";
+	}
+
+	// Whether the operand of `(int)x`, a cast of another language, stands here.
+	follows_cast :: proc(self) -> bool {
+		if (self.index < 4 || self.on_new_line() || !self.begins_operand()) { return false; }
+		switch (self.tokens[self.index - 4].kind) {
+		case .Ident, .Rparen, .Rbracket: return false; // a call
+		case:
+		}
+		return self.tokens[self.index - 3].kind == .Lparen && self.tokens[self.index - 1].kind == .Rparen &&
+			is_predeclared_type_name(self.text_of(self.tokens[self.index - 2]));
+	}
+
+	// Whether a `=>` stands here, which is two tokens.
+	at_fat_arrow :: proc(self) -> bool { return self.at(.Assign) && self.kind(1) == .Gt && self.peek(1).lo == self.current().hi; }
+
+	// The source of `id` for a message that shows a correction made with it: `...` where
+	// it spans lines, or is so long that it would hide what the message says.
+	excerpt :: proc(self, id: Expr_Id) -> string_view {
+		text := self.written(self.tree.expr_span(id));
+		return "..." if text.len() > 60 || strings.contains(text, "\n") else text;
+	}
+
+	written :: proc(self, span: source.Span) -> string_view { return self.text[int(span.lo):int(span.hi)]; }
+
+	// ------------------------------------------------------ where parsing goes on --
+
+	// Skips to where `boundary` says, past its `;`. Nested delimiters are skipped, and an
+	// unmatched `}` belongs to the block around.
+	sync :: proc(self: inout, boundary: Boundary, stop_after_brace := false) {
+		if (boundary == .Statement && self.at_cutting_statement()) { return; }
+		parens, brackets, braces := 0, 0, 0;
+		for (consumed := false; !self.at(.EOF); consumed = true) {
+			kind := self.kind();
+			if (parens == 0 && brackets == 0 && braces == 0) {
+				switch (kind) {
+				case .Semicolon:
+					self.skip();
+					return;
+				case .Rbrace: return;
+				case .Rparen, .Lbrace: if (boundary == .Header) { return; }
+				case .Import, .Foreign, .Impl, .When, .Package: if (boundary == .Item && consumed) { return; }
+				case:
+				}
+			}
+			switch (kind) {
+			case .Lparen:   parens += 1;
+			case .Rparen:   parens = math.max(parens - 1, 0);
+			case .Lbracket: brackets += 1;
+			case .Rbracket: brackets = math.max(brackets - 1, 0);
+			case .Lbrace:   braces += 1;
+			case .Rbrace:   braces = math.max(braces - 1, 0);
+			case:
+			}
+			self.skip();
+			if (stop_after_brace && kind == .Rbrace && parens == 0 && brackets == 0 && braces == 0) { return; }
+		}
+	}
+
+	// Skips one malformed element of a list, and its `,`, but not what closes the list.
+	// Whether there was one.
+	sync_list :: proc(self: inout) -> bool {
+		if (self.at_cutting_statement()) { return false; }
+		parens, brackets, braces := 0, 0, 0;
+		for (!self.at(.EOF)) {
+			kind := self.kind();
+			if (parens == 0 && brackets == 0 && braces == 0) {
+				// What one of these ends is around the list.
+				if (kind == .Semicolon || kind == .Rbrace) { return false; }
+				if (self.accept(.Comma)) { return true; }
+			}
+			switch (kind) {
+			case .Lparen: parens += 1;
+			case .Rparen:
+				if (parens == 0) { return false; }
+				parens -= 1;
+			case .Lbracket: brackets += 1;
+			case .Rbracket:
+				if (brackets == 0) { return false; }
+				brackets -= 1;
+			case .Lbrace: braces += 1;
+			// A stray nested brace leaves the separator visible.
+			case .Rbrace: braces = math.max(braces - 1, 0);
+			case:
+			}
+			self.skip();
+		}
+		return false;
+	}
+
+	// Skips to the next of `kinds` outside braces opened on the way, or to the end.
+	skip_to :: proc(self: inout, kinds: []Kind) {
+		braces := 0;
+		for (!self.at(.EOF)) {
+			if (braces == 0) { foreach (kind in kinds) { if (self.at(kind)) { return; } } }
+			switch (self.advance().kind) {
+			case .Lbrace: braces += 1;
+			case .Rbrace: braces = math.max(braces - 1, 0);
+			case:
+			}
+		}
+	}
+
+	// What follows a statement on its own line, where a `;` was missing, is a part of it
+	// that did not parse, and no statement of its own unless a keyword begins it.
+	skip_unread_line :: proc(self: inout) {
+		for (depth := 0; !self.at(.EOF) && (depth > 0 || !self.on_new_line()); self.skip()) {
+			switch (self.kind()) {
+			case .Lparen, .Lbracket, .Lbrace: depth += 1;
+			case .Rparen, .Rbracket: depth = math.max(depth - 1, 0);
+			case .Rbrace:
+				if (depth == 0) { return; }
+				depth -= 1;
+			case .Semicolon:
+				if (depth == 0) {
+					self.skip();
+					return;
+				}
+			case .If, .For, .Foreach, .Switch, .When, .Return, .Break, .Continue, .Defer, .Errdefer, .Case, .Default, .Else:
+				if (depth == 0) { return; }
+			case:
+			}
+		}
+	}
+
+	// Whether the statement that cut an expression off at a `.` begins here.
+	at_cutting_statement :: proc(self) -> bool { return self.statement_at > 0 && self.here() == self.statement_at; }
+
+	// Whether what stands here, on a line after the `.` it follows, begins the next
+	// statement, as after a half-typed `if (r.`. Only where the program has an error either
+	// way: no `:=`, name, literal, or block follows a member.
+	next_statement_follows :: proc(self) -> bool {
+		if (self.last.kind != .Period || !self.on_new_line()) { return false; }
+		next := self.peek(1);
+		switch (self.kind()) {
+		case .Ident:
+			after := self.peek(2);
+			return next.kind == .Colon && (after.kind == .Assign || after.kind == .Colon) && next.hi == after.lo;
+		case .Return, .Defer, .Errdefer, .Mut, .Case, .Static, .Thread_Local:
+			switch (next.kind) {
+			case .Int, .Float, .String, .Raw_String, .Rune: return true;
+			case .Ident:
+				word := self.text_of(next);
+				return word != "where" && word != "via";
+			case: return false;
+			}
+		case .If, .For, .Foreach, .Switch, .When:
+			// `T.map(int){1}` is a literal, which holds no statement.
+			body := self.matching(1) + 1 if next.kind == .Lparen else 0;
+			if (body == 0 || self.kind(body) != .Lbrace) { return false; }
+			depth := 0;
+			for (at := body; ; at += 1) {
+				switch (self.kind(at)) {
+				case .Lparen, .Lbracket, .Lbrace: depth += 1;
+				case .Rparen, .Rbracket, .Rbrace:
+					depth -= 1;
+					if (depth == 0) { return false; }
+				case .Semicolon: if (depth == 1) { return true; }
+				case .If, .For, .Foreach, .Switch, .When: if (at == body + 1 && self.kind(at + 1) == .Lparen) { return true; }
+				case .EOF: return true;
+				case:
+				}
+			}
+		case: return false;
+		}
+	}
+}
+
+// Whether a token of `kind` begins a statement, a declaration, or an element, or ends
+// what holds them, and continues nothing.
+@(private)
+begins_line :: proc(kind: Kind) -> bool {
+	switch (kind) {
+	case .In, .Or_Else, .Or_Return, .Else: return false;
+	case .EOF, .Ident ..= .Rune, .At, .Rbrace, .Period, .Dollar: return true;
+	case: return is_keyword(kind);
+	}
+}

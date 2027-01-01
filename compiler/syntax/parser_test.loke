@@ -4,12 +4,12 @@ import "../source";
 import "core:strings";
 
 // Trees are compared with the Odin compiler's over the whole corpus (tests/compare).
-// Here is what that does not show: where nodes lie, and when the parser gives up.
+// Here is what that does not show: where nodes lie, and what a correction does.
 
 parse_text :: proc(sources: inout source.Sources, reports: inout source.Diagnostics, text: string) -> Tree {
 	file := sources.add("a.loke", text.clone());
 	tokens, _ := lex(file, sources.get(file).text, inout reports);
-	return parse(file, sources.get(file).text, tokens, inout reports);
+	return parse(file, sources.get(file).text, inout tokens, inout reports);
 }
 
 @(test)
@@ -17,7 +17,7 @@ a_node_spans_what_was_written_for_it :: proc() {
 	sources: source.Sources = {};
 	reports: source.Diagnostics = {};
 	tree := parse_text(inout sources, inout reports, "package a; x :: (1 + 2) * f(3).y;");
-	assert(!reports.failed() && reports.missing == .none);
+	assert(!reports.failed());
 	written: [dynamic]string = {};
 	foreach (span in tree.expr_spans[1:]) { written.append(sources.text(span).copy()); }
 	expected := []string_view{"1", "2", "1 + 2", "f", "3", "f(3)", "f(3).y", "(1 + 2) * f(3).y"};
@@ -41,25 +41,69 @@ a_statement_missing_its_semicolon_is_kept :: proc() {
 	sources: source.Sources = {};
 	reports: source.Diagnostics = {};
 	tree := parse_text(inout sources, inout reports, "package a;\nmain :: proc() {\n\tx := 1\n\ty := 2;\n}\n");
-	assert(reports.missing == .none && tree.items.count == 1);
+	assert(!tree.damaged && tree.items.count == 1);
 	assert(reports.render(&sources) ==
 		"error[L0209]: expected `;` after the declaration\n --> a.loke:3:8\n  |\n3 | \tx := 1\n  | \t      ^ no `;` here\n\n");
 }
 
 @(test)
-other_syntax_errors_stop_the_parser :: proc() {
+what_follows_an_error_is_read :: proc() {
 	sources: source.Sources = {};
 	reports: source.Diagnostics = {};
-	_ = parse_text(inout sources, inout reports, "package a;\nmain :: proc( { }\n");
-	assert(reports.failed() && reports.missing != .none);
+	tree := parse_text(inout sources, inout reports, "package a;\nx :: );\nf :: proc() { y = ; z(; w(); }\nint n = 1;\nlast :: 1;\n");
+	assert(tree.damaged && tree.items.count == 4);
+	codes: strings.String_Builder = {};
+	foreach (report in reports.entries) { codes.append(report.code); codes.append(" "); }
+	if (codes.view() != "L0220 L0220 L0220 L0207 ") { panic("reported:", codes.view()); }
 }
 
-// Whether `text` parses, as one that does not is reported as not ported.
+// `text` after the edits of `correction`, which are in the order they stand in the source.
+corrected :: proc(text: string_view, correction: ^source.Correction) -> string {
+	out: strings.String_Builder = {};
+	at := 0;
+	foreach (edit in correction.edits) {
+		assert(int(edit.span.lo) >= at);
+		out.append(text[at:int(edit.span.lo)]);
+		out.append(edit.text);
+		at = int(edit.span.hi);
+	}
+	out.append(text[at:]);
+	return out.view().copy();
+}
+
+@(test)
+every_correction_corrects :: proc() {
+	broken := []string_view{
+		"x := 'ab';", "x := \"\\033\";", "x := 1\u00a0+ 2;", "x: *int;", "const X = 1;", "import \"core:fmt\" as io;",
+		"S :: struct<T> { a: T }", "E :: enum { A; B }", "f :: proc<T>(x: T) { }", "f :: proc(x: int): int { }",
+		"f :: proc() { x++; }", "f :: proc() { if x { } }", "f :: proc() { while (x) { } }",
+		"f :: proc() { for (x in y) { } }", "f :: proc() { x = &mut a[1:2]; }",
+	};
+	foreach (text in broken) {
+		sources: source.Sources = {};
+		reports: source.Diagnostics = {};
+		whole := source.say("package a; ", text);
+		_ = parse_text(inout sources, inout reports, whole);
+		offered := 0;
+		foreach (report in reports.entries) {
+			foreach (correction in report.corrections) {
+				offered += 1;
+				edited: source.Diagnostics = {};
+				_ = parse_text(inout sources, inout edited, corrected(whole, &correction));
+				foreach (left in edited.entries) {
+					if (left.code == report.code && left.message == report.message) { panic("a correction leaves its error:", correction.title, whole); }
+				}
+			}
+		}
+		if (offered == 0) { panic("no correction is offered for:", whole); }
+	}
+}
+
+// Whether `text` has no syntax error.
 parses :: proc(text: string) -> bool {
 	sources: source.Sources = {};
 	reports: source.Diagnostics = {};
 	_ = parse_text(inout sources, inout reports, text);
-	assert(reports.failed() == (reports.missing != .none));
 	return !reports.failed();
 }
 

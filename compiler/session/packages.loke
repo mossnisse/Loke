@@ -62,7 +62,10 @@ impl Session {
 	@(private)
 	load_file :: proc(self: inout, file: string_view) -> Option(program.File) {
 		id := self.load(file) or_else return .none;
-		return .some({source = id, tree = u32(self.parse(id))});
+		at := self.parse(id);
+		tree := &self.trees[at];
+		if (tree.damaged) { self.reports.not_ported(tree.package_name, "checking what a syntax error leaves of a source"); }
+		return .some({source = id, tree = u32(at)});
 	}
 
 	// The package in `directory`, which is loaded once. `written` is what an import at `at` calls it,
