@@ -59,7 +59,7 @@ link :: proc(
 	ran := run_clang(tools.clang, arguments[:], inout reports) or_else return false;
 	if (ran.status == 0) { return true; }
 	// Microsoft's linker reports on standard output, and Clang and lld on standard error.
-	said := source.say(text_of(ran.stdout[:]), text_of(ran.stderr[:]));
+	said := source.say(source.text_of(ran.stdout[:]), source.text_of(ran.stderr[:]));
 	lacks_name := false;
 	foreach (phrase in UNDEFINED) { lacks_name = lacks_name || strings.contains(said, phrase); }
 	// With nothing foreign in it, a name that is not there is the runtime's.

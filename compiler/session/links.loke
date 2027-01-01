@@ -8,7 +8,7 @@ import "../syntax";
 
 impl Session {
 	/// What each `foreign import` of the program names and where it is, in the order of the
-	/// packages and their sources.
+	/// packages and their sources. No file has the name of one that is not UTF-8.
 	foreign_imports :: proc(self: ^) -> [dynamic](path: string, span: source.Span) {
 		found: [dynamic](path: string, span: source.Span) = {};
 		foreach (id in self.program.order()) {
@@ -16,7 +16,7 @@ impl Session {
 				tree := &self.trees[int(item.tree)];
 				written := tree.stmt(item.statement).as(.foreign_import) or_else continue;
 				name := syntax.decode_string(self.sources.text(written.path));
-				found.append({string.from_utf8(name[:]) or_else continue, tree.stmt_span(item.statement)});
+				found.append({source.text_of(name[:]), tree.stmt_span(item.statement)});
 			}
 		}
 		return found;

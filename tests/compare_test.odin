@@ -433,9 +433,9 @@ answers_as_lokec :: proc(t: ^testing.T, compilers: [2]string, directory: string)
 		{0, {"hello.loke", "-opt=speed"}, ""}, {0, {"hello.loke", "-opt=minimal", "-panic=abort"}, ""}, {0, {"hello.loke", "-cpu=x86-64-v2"}, ""},
 		{0, {"hello.loke", "-build-mode=obj"}, ""}, {0, {"hello.loke", "-build-mode=obj", "-cpu=x86-64-v3", "-opt=size", "-keep-temps"}, ""},
 		{0, {"hello.loke", "-emit-ll", "-o", "x.exe", "-cpu=x86-64-v3", "-panic=abort"}, ""}, {0, {"hello.loke", "-check"}, ""},
-		{0, {"hello.loke", "-o", "x.ll"}, ""}, {0, {"hello.loke", "-runtime=../runtime"}, ""}, {0, {"system.loke"}, ""},
+		{0, {"hello.loke", "-o", "x.ll"}, ""}, {0, {"hello.loke", "-runtime=../runtime"}, ""}, {0, {"system.loke"}, ""}, {0, {"windowed.loke"}, ""},
 		{2, {"hello.loke", "-o", "none/a.exe"}, ""}, {2, {"hello.loke", "-o", "hello.loke"}, ""}, {2, {"hello.loke", "-runtime=none"}, ""},
-		{2, {"missing.loke"}, ""}, {2, {"assembly.loke", "-build-mode=obj"}, ""}, {2, {"assembly.loke"}, "LOKE_NASM=no-such-nasm"},
+		{2, {"missing.loke"}, ""}, {2, {"rooted.loke"}, ""}, {2, {"assembly.loke", "-build-mode=obj"}, ""}, {2, {"assembly.loke"}, "LOKE_NASM=no-such-nasm"},
 		{2, {"hello.loke"}, absent}, {2, {"hello.loke", "-build-mode=obj"}, absent}, {0, {"-print-toolchain"}, absent},
 		{0, {"-print-toolchain", "-cpu=x86-64-v3"}, ""}, {0, {"hello.loke", "-help"}, ""}, {2, {}, ""},
 		{2, {"hello.loke", "-target=linux-amd64" when ODIN_OS == .Windows else "-target=windows-amd64"}, ""}, {2, {"hello.loke", "-api"}, ""},
@@ -455,6 +455,7 @@ answers_as_lokec :: proc(t: ^testing.T, compilers: [2]string, directory: string)
 	sources := [?]struct { name, text: string } {
 		{"hello.loke", string(hello)}, {"a b/bl\u00e5.loke", string(hello)}, {"helper.asm", string(helper)},
 		{"missing.loke", fmt.tprintf(IMPORTS, "a b/none.lib")}, {"assembly.loke", fmt.tprintf(IMPORTS, "helper.asm")},
+		{"rooted.loke", fmt.tprintf(IMPORTS, "/none/a.lib")}, {"windowed.loke", "@(subsystem=\"windows\")\npackage main;\nmain :: proc() { }\n"},
 		{"system.loke", fmt.tprintf(IMPORTS, "system:user32.lib" when ODIN_OS == .Windows else "system:c")},
 	}
 	inherited, _ := os.environ(context.temp_allocator)

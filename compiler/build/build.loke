@@ -121,6 +121,6 @@ compile :: proc(module: string_view, options: ^Options, target: ^source.Target, 
 	append_all(inout arguments, ANY_TRIPLE);
 	ran := run_clang(clang, arguments[:], inout reports) or_else return false;
 	if (ran.status == 0) { return true; }
-	reports.error({}, "L0403", source.say("`", clang, " -c` failed:\n", text_of(ran.stderr[:])));
+	reports.error({}, "L0403", source.say("`", clang, " -c` failed:\n", source.text_of(ran.stderr[:])));
 	return false;
 }

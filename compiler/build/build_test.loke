@@ -70,6 +70,21 @@ the_newest_whole_version_is_taken :: proc() {
 	assert(newest(found[:], "bin") == "");
 }
 
+// What PATH finds is absolute, as it may be run from another directory. Nothing is found in the one that
+// this runs in, unless PATH names it.
+@(test)
+a_program_is_found_where_path_says :: proc() {
+	directory := path.join([]string_view{SCRATCH, "tools"});
+	_ = fs.create_directories(path.join([]string_view{directory, "clang"}));
+	assert(on_path("readme.md", "") == "readme.md" && on_path("clang", directory) == "clang" && on_path("a/clang", directory) == "a/clang");
+	if (LOKE_OS != .Windows) { return; }
+	_ = fs.write_text(path.join([]string_view{directory, "clang.exe"}), "");
+	assert(on_path("clang", source.say(SCRATCH, ";", directory)) == source.absolute(path.join([]string_view{directory, "clang.exe"})));
+	// Windows runs a program by its path without the extension.
+	shell := without_extension(environment("ComSpec")).copy();
+	assert((run(shell, words("/c", "exit 3")[:], "") or_else panic("it does not run:", shell)).status == 3);
+}
+
 // A set of objects is taken for what it was built from: not after a header changed, and not
 // with one missing.
 @(test)
@@ -105,12 +120,6 @@ links_at_the_same_time_are_apart :: proc() {
 	remove_files(first);
 	assert(!has_kind(first, .Directory) && has_kind(second, .Directory));
 	remove_files(second);
-}
-
-@(test)
-what_a_program_writes_need_not_be_text :: proc() {
-	assert(text_of("blå".bytes()) == "blå");
-	assert(text_of([]u8{'b', 'l', 0x86, '\n'}) == "bl?\n");
 }
 
 // The source that checks the processor is never bitcode, and a set that is machine code takes one
