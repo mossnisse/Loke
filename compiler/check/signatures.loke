@@ -198,8 +198,7 @@ impl Checker {
 			if (parameter.mode == .Value || parameter.mode == .Variadic) {
 				// A signature that serves many types may say so of one that borrows nothing.
 				if (self.is_shared()) {
-					why := self.gap_within(written);
-					if (why != program.Name_Id(0)) { return .err(self.depends(why)); }
+					if (!(self.can_hold(written) or_return)) { return .err(self.lacks(parameter.span, "whether a type that is being settled borrows")); }
 					if (!self.program.carries_borrow(written)) { made.escape = .Result; }
 				} else { self.borrowers.append({written, parameter.span, self.here.package}); }
 			}

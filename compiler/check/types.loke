@@ -5,6 +5,7 @@ import "../number";
 import "../program";
 import "../source";
 import "../syntax";
+import "core:slice";
 
 // How many instances may each be asked for by the one before, and how many there may be.
 // `lokec` has the same limit of the first, but here the declarations between them count as
@@ -17,6 +18,10 @@ MAX_INSTANCES :: 32768;
 // Of the targets there are (design.md "`@(align=N)`").
 @(private)
 LARGEST_ALIGNMENT :: 16;
+
+/// Whether the size of a type is known, will be once what is being settled is, or is not ported.
+@(private)
+Room :: enum { Known, Waits, Lacking }
 
 impl Checker {
 	// The type that the syntax `id` names, which a value may have.
@@ -73,7 +78,9 @@ impl Checker {
 			symbol := self.program.add_symbol({span = span, package = self.here.package, place = place});
 			made := self.program.declared_type(.Distinct, symbol);
 			self.program.settle(symbol, .type(made));
-			self.program.settle_element(made, held);
+			waits := !(self.can_hold(held) or_return);
+			self.program.list_members(made, {}, held);
+			self.complete(made, waits);
 			return self.composed(span, made);
 		case .signature(signature): return self.signature_type(span, &signature);
 		case .record(fields):            return self.anonymous_record(span, fields);
@@ -404,7 +411,10 @@ impl Checker {
 		self.program.settle(id, .type(made));
 		self.here.body = program.new_body(id, self.program.symbol(id).span);
 		if (self.hooked.find(id) != .none) { self.program.leave_lifecycle(made, HOOKED); }
-		return self.settle_members(made, form, definition);
+		self.forming += 1;
+		outcome := self.settle_members(made, form, definition);
+		self.finish_forming();
+		return outcome;
 	}
 
 	// Gives a record or a union its members, with the names in reach that `here` has.
@@ -413,23 +423,26 @@ impl Checker {
 		if (form == .Struct) { return self.settle_fields(owner, definition.members); }
 		variants := self.variants(definition.members, "a variant") or_return;
 		members: [dynamic]program.Symbol_Id = {};
+		waits := false;
 		foreach (variant, at in variants.indexed()) {
-			self.can_hold(variant.type) or_return;
+			waits = !(self.can_hold(variant.type) or_return) || waits;
 			span := syntax.part(self.tree().variants[:], definition.members)[at].name;
 			members.append(self.program.add_symbol({name = variant.name, span = span, package = self.here.package, meaning = .field({variant.type, u32(at), false})}));
 		}
 		self.note_designated(owner, variants[:]) or_return;
-		self.program.settle_members(owner, members[:]);
+		self.program.list_members(owner, members[:]);
+		self.complete(owner, waits);
 		return;
 	}
 
 	settle_fields :: proc(self: inout, owner: program.Type_Id, written: syntax.Range) -> Status(Refused) {
 		fields: [dynamic]program.Symbol_Id = {};
 		seen: map[program.Name_Id]bool = {};
+		waits := false;
 		foreach (at in 0 ..< int(written.count)) {
 			group := syntax.part(self.tree().fields[:], written)[at];
 			held := self.written_type(group.type) or_return;
-			self.can_hold(held) or_return;
+			waits = !(self.can_hold(held) or_return) || waits;
 			required := self.tree().has_attribute(self.sources, group.attributes, "required");
 			foreach (index in 0 ..< int(group.names.count)) {
 				span := self.tree().names(group.names)[index];
@@ -448,49 +461,88 @@ impl Checker {
 				}));
 			}
 		}
-		self.program.settle_members(owner, fields[:]);
+		self.program.list_members(owner, fields[:]);
+		self.complete(owner, waits);
 		return;
 	}
 
-	can_hold :: proc(self: inout, held: program.Type_Id) -> Status(Refused) {
-		why := self.gap_within(held);
-		return .err(self.depends(why)) if why != program.Name_Id(0) else .ok({});
+	// Whether it is known already how large a value of the type `held` is.
+	@(private)
+	can_hold :: proc(self: inout, held: program.Type_Id) -> Checked(bool) {
+		switch (self.room_of(held)) {
+		case .Known:   return true;
+		case .Waits:   return false;
+		case .Lacking: return .err(self.depends((self.program.nominal(self.element_of(held)) or_else {}).unported));
+		}
 	}
 
-	// Why it is not known how large a value of the type `held` is, or zero. What a record holds
-	// itself, or holds what does, is still without members.
 	@(private)
-	gap_within :: proc(self: inout, held: program.Type_Id) -> program.Name_Id {
+	room_of :: proc(self: ^, held: program.Type_Id) -> Room {
+		known := self.program.nominal(self.element_of(held)) or_else return .Known;
+		if (known.unported != program.Name_Id(0)) { return .Lacking; }
+		return .Known if known.settled else .Waits;
+	}
+
+	// What an array of arrays is of.
+	@(private)
+	element_of :: proc(self: ^, held: program.Type_Id) -> program.Type_Id {
 		of := held;
 		for (case .array(element, _) = self.program.type(of)) { of = element; }
-		known := self.program.nominal(of) or_else return program.Name_Id(0);
-		if (known.settled || known.unported != program.Name_Id(0)) { return known.unported; }
-		if (known.symbol == program.Symbol_Id(0)) { return self.completed(of); }
-		return self.program.names.intern("a type that holds itself");
+		return of;
 	}
 
 	// The one anonymous type of that form with these members.
 	@(private)
 	anonymous :: proc(self: inout, form: program.Form_Of_Type, members: []program.Member) -> program.Type_Id {
 		made := self.program.anonymous(form, members);
-		if (!(self.program.nominal(made) or_else return made).settled && self.completed(made) != program.Name_Id(0)) { self.incomplete.append(made); }
+		known := self.program.nominal(made) or_else return made;
+		if (!known.settled && known.unported == program.Name_Id(0) && !slice.contains(self.incomplete[:], made)) {
+			if (!self.completed(made)) { self.incomplete.append(made); }
+		}
 		return made;
 	}
 
-	// Settles the anonymous type `id`, or says why one of its members is not. One that is being
-	// settled leads to this one, which is completed after that.
+	// Completes the type `id`, whose members are there, now or where one `waits` after that.
 	@(private)
-	completed :: proc(self: inout, id: program.Type_Id) -> program.Name_Id {
-		members: [dynamic]program.Type_Id = {};
-		foreach (member in self.program.members(id)) { members.append(self.program.type_of(member)); }
-		foreach (member in members) {
-			why := self.gap_within(member);
-			if (why == program.Name_Id(0)) { continue; }
-			if (self.settling.len() == 0) { self.program.leave_members(id, why); }
-			return why;
+	complete :: proc(self: inout, id: program.Type_Id, waits: bool) {
+		if (waits) { self.incomplete.append(id); } else { self.program.complete(id); }
+	}
+
+	// Completes the type `id`, or says why one of its members has none to have, unless one waits.
+	@(private)
+	completed :: proc(self: inout, id: program.Type_Id) -> bool {
+		waits := false;
+		foreach (held in self.program.parts(id)) {
+			switch (self.room_of(held)) {
+			case .Known:
+			case .Waits:   waits = true;
+			case .Lacking:
+				why := (self.program.nominal(self.element_of(held)) or_else {}).unported;
+				self.program.leave_members(id, why);
+				return true;
+			}
 		}
-		self.program.complete(id);
-		return program.Name_Id(0);
+		if (!waits) { self.program.complete(id); }
+		return !waits;
+	}
+
+	// A record may hold another that is being settled, as what a record lists of itself is settled
+	// with it. So those wait until the first of them has its members, and are then completed from the
+	// inside. What is left holds itself.
+	@(private)
+	finish_forming :: proc(self: inout) {
+		self.forming -= 1;
+		if (self.forming > 0) { return; }
+		waiting := exchange(inout self.incomplete, {});
+		for (count := waiting.len() + 1; count > waiting.len();) {
+			count = waiting.len();
+			left: [dynamic]program.Type_Id = {};
+			foreach (id in waiting) { if (!self.completed(id)) { left.append(id); } }
+			waiting = move(left);
+		}
+		reason := self.program.names.intern("a type that holds itself");
+		foreach (id in waiting) { self.program.leave_members(id, reason); }
+		self.program.complete_all();
 	}
 
 	// What the attributes of the declaration of `owner` say of its layout and its values.
@@ -655,12 +707,26 @@ impl Checker {
 		self.program.settle(id, .type(made));
 		self.here.body = program.new_body(id, self.tree().stmt_span(self.sites[id].statement));
 		if (self.hooked.find(id) != .none) { self.program.leave_lifecycle(made, HOOKED); }
-		held := self.wrapped(span, of) or_return;
-		self.can_hold(held) or_return;
-		self.note_traits(made) or_return;
-		self.program.settle_element(made, held);
+		self.forming += 1;
+		held := self.wrapped(span, of);
+		if (case .ok(element) = held) { self.wrap_element(made, element); }
+		self.finish_forming();
+		_ = held or_return;
 		self.keep_definition(id, span, made);
 		return;
+	}
+
+	@(private)
+	wrap_element :: proc(self: inout, owner, element: program.Type_Id) {
+		waits := !(self.can_hold(element) or_else return);
+		_ = self.note_traits(owner) or_else return;
+		for (at := element; at != program.Type_Id(0); at = (self.program.type(at).as(.distinct) or_else {}).element) {
+			if (at != owner) { continue; }
+			_ = self.lacks({}, "a type that holds itself");
+			return;
+		}
+		self.program.list_members(owner, {}, element);
+		self.complete(owner, waits);
 	}
 
 	// What its requirements are is not ported.
@@ -831,6 +897,7 @@ impl Checker {
 		self.settling.append(template);
 		unit := self.begin_unit();
 		self.here.body = program.new_body(of, self.program.symbol(of).span);
+		self.forming += 1;
 		outcome := self.settle_members(made.type, form, definition);
 		self.only_plain_errors(unit);
 		lacked := self.end_unit(unit);
@@ -839,8 +906,9 @@ impl Checker {
 		if (lacked != program.Name_Id(0)) {
 			self.program.leave_members(made.type, lacked);
 			self.leave_package(lacked);
-			return made.type;
 		}
+		self.finish_forming();
+		if (lacked != program.Name_Id(0)) { return made.type; }
 		outcome or_return;
 		return made.type;
 	}

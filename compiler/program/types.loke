@@ -253,28 +253,22 @@ impl Program {
 
 	/// Gives the record, the union, or the enum `id` its members. `element` is what holds an enum.
 	settle_members :: proc(self: inout, id: Type_Id, members: []Symbol_Id, element := Type_Id(0)) {
-		settled := self.nominal(id) or_else return;
-		settled.members = listed(inout self.symbol_lists, members);
-		settled.element = element;
-		self.settle_nominal(id, settled);
+		self.list_members(id, members, element);
+		self.complete(id);
 	}
 
-	/// Makes what there is to know of the anonymous type `id` of its members, which are settled.
-	complete :: proc(self: inout, id: Type_Id) {
+	/// Says what the members of `id` are, or what a `distinct` type wraps. Until `complete` it is known
+	/// neither how large a value is nor what can be done with it.
+	list_members :: proc(self: inout, id: Type_Id, members: []Symbol_Id, element := Type_Id(0)) {
 		known := self.nominal(id) or_else return;
-		self.settle_nominal(id, known);
+		known.members = listed(inout self.symbol_lists, members);
+		known.element = element;
+		self.replace(id, known);
 	}
 
-	/// Says what the `distinct` type `id` wraps.
-	settle_element :: proc(self: inout, id, element: Type_Id) {
+	/// Makes what there is to know of the type `id` of its members, which are complete themselves.
+	complete :: proc(self: inout, id: Type_Id) {
 		settled := self.nominal(id) or_else return;
-		settled.element = element;
-		self.settle_nominal(id, settled);
-	}
-
-	@(private)
-	settle_nominal :: proc(self: inout, id: Type_Id, known: Nominal) {
-		settled := known;
 		settled.settled = true;
 		self.replace(id, settled);
 		settled.layout = self.layout_of_members(id);
@@ -287,25 +281,21 @@ impl Program {
 			waits = waits || self.waits(held);
 		}
 		self.replace(id, settled);
-		if (settled.borrows) {
-			self.settle_waiting();
-		} else if (waits) {
-			self.waiting.append(id);
-		}
+		if (waits) { self.waiting.append(id); }
+		if (settled.borrows) { self.settle_waiting(); }
 	}
 
 	// What is known of the type `id` from now on, which stays of its form.
 	@(private)
 	replace :: proc(self: inout, id: Type_Id, known: Nominal) { self.types[int(id)] = formed(self.form(id), known); }
 
-	/// Says why the type `id` has no members, which then is so of each that may hold it.
+	/// Says why the type `id` has no members. It is so then of no type with a pointer to it, or with
+	/// a list of its values, but what can be done with a value of such a one is not known either.
 	leave_members :: proc(self: inout, id: Type_Id, why: Name_Id) {
-		self.waiting.append(id);
-		foreach (waiting in exchange(inout self.waiting, {})) {
-			known := self.nominal(waiting) or_else continue;
-			known.unported = why;
-			self.replace(waiting, known);
-		}
+		known := self.nominal(id) or_else return;
+		// Nothing that walks through what it holds comes back to it.
+		known.unported, known.members, known.element = why, {}, Type_Id(0);
+		self.replace(id, known);
 	}
 
 	/// Says why it is not known how a value of the type `id` is copied and dropped.
@@ -335,11 +325,17 @@ impl Program {
 		return gap if gap != Name_Id(0) else self.gap_in(other);
 	}
 
-	// Whether it is not known yet that a value of `id` borrows nothing, as that may hold one of a type
-	// whose members are to be settled: one that leads back to itself, through a map or a box.
+	/// Says that every type there is is complete, or never will be.
+	complete_all :: proc(self: inout) {
+		self.settle_waiting();
+		self.waiting.clear();
+	}
+
+	// Whether it is not known yet what a value of `id` holds, as that may be one of a type whose
+	// members are to be settled: one that leads back to itself, through a map or a box.
 	@(private)
 	waits :: proc(self: ^, id: Type_Id) -> bool {
-		if (case .some(known) = self.nominal(id)) { return !known.settled || !known.borrows && slice.contains(self.waiting[:], id); }
+		if (case .some(known) = self.nominal(id)) { return !known.settled || slice.contains(self.waiting[:], id); }
 		held, other := self.held_by(id);
 		return held != Type_Id(0) && (self.waits(held) || self.waits(other));
 	}
@@ -357,8 +353,7 @@ impl Program {
 		}
 	}
 
-	// The types of what a value of the record, the union, or the `distinct` type `id` holds.
-	@(private)
+	/// The types of what a value of the record, the union, or the `distinct` type `id` holds.
 	parts :: proc(self: ^, id: Type_Id) -> [dynamic]Type_Id {
 		switch (self.type(id)) {
 		case .distinct(known): return {known.element};
@@ -370,16 +365,20 @@ impl Program {
 		}
 	}
 
-	// A record that may borrow makes those so that hold it.
+	// A record that may borrow, or of which something is not known, makes those so that hold it.
 	@(private)
 	settle_waiting :: proc(self: inout) {
 		for (changed := true; changed;) {
 			changed = false;
 			foreach (id in self.waiting.clone()) {
 				known := self.nominal(id) or_else continue;
-				if (known.borrows) { continue; }
-				foreach (held in self.parts(id)) { known.borrows = known.borrows || self.carries_borrow(held); }
-				changed = changed || known.borrows;
+				borrows, unhandled := known.borrows, known.unhandled;
+				foreach (held in self.parts(id)) {
+					known.borrows = known.borrows || self.carries_borrow(held);
+					if (known.unhandled == Name_Id(0)) { known.unhandled = self.gap_in(held); }
+				}
+				if (known.borrows == borrows && known.unhandled == unhandled) { continue; }
+				changed = true;
 				self.replace(id, known);
 			}
 		}
