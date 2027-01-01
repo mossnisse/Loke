@@ -303,6 +303,10 @@ impl Machine {
 
 	// ----------------------------------------------------- expressions --
 
+	// Why there is no zero of the type `id` here. Of one that holds itself that was said.
+	@(private)
+	why_no_zero :: proc(self: ^, id: program.Type_Id) -> string { return "" if self.bodies.current().is_endless(id) else NO_ZERO; }
+
 	expression :: proc(self: inout, id: program.Node_Id) -> Run(Held) {
 		node := self.node(id);
 		switch (node.form) {
@@ -317,7 +321,7 @@ impl Machine {
 			self.step(node.span) or_return;
 			// One with an error has had it reported.
 			if (self.bodies.current().values[int(node.value)].as(.refused) != .none) { return .err(self.lacks(node.span, "")); }
-			found := from_constant(self.bodies.current(), node.value, node.type) or_else return .err(self.lacks(node.span, NO_ZERO));
+			found := from_constant(self.bodies.current(), node.value, node.type) or_else return .err(self.lacks(node.span, self.why_no_zero(node.type)));
 			self.spend(&found);
 			return found;
 		}
@@ -344,7 +348,7 @@ impl Machine {
 		case .binary(op, at, left, right): return self.binary(node, op, at, left, right);
 		case .text(op, of): return self.expression(of) if op == .Copy else .err(self.lacks(node.span, "what is done with text at compile time"));
 		case .record(elements):
-			made := zero(self.bodies.current(), node.type) or_else return .err(self.lacks(node.span, NO_ZERO));
+			made := zero(self.bodies.current(), node.type) or_else return .err(self.lacks(node.span, self.why_no_zero(node.type)));
 			self.spend(&made);
 			foreach (at in 0 ..< int(elements.count)) {
 				element := syntax.part(self.body().elements[:], elements)[at];

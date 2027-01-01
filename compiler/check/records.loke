@@ -185,22 +185,36 @@ impl Checker {
 
 	// A record may hold another that is being settled, as what a record lists of itself is settled
 	// with it. So those wait until the first of them has its members, and are then completed from the
-	// inside. What is left holds itself.
+	// inside. What is left holds itself, or one that does.
 	@(private)
 	finish_forming :: proc(self: inout) {
 		self.forming -= 1;
 		if (self.forming > 0) { return; }
-		waiting := exchange(inout self.incomplete, {});
-		for (count := waiting.len() + 1; count > waiting.len();) {
-			count = waiting.len();
-			left: [dynamic]program.Type_Id = {};
-			foreach (id in waiting) { if (!self.completed(id)) { left.append(id); } }
-			waiting = move(left);
+		incomplete := exchange(inout self.incomplete, {});
+		waiting := self.completed_within(move(incomplete));
+		if (waiting.len() > 0) {
+			self.close_cycles(waiting);
+			waiting = self.completed_within(move(waiting));
 		}
 		reason := self.program.names.intern("a type that holds itself");
 		foreach (id in waiting) { self.leave_members(id, reason); }
 		self.program.complete_all();
 	}
+
+	// Completes those of `waiting` that can be, and gives the others.
+	@(private)
+	completed_within :: proc(self: inout, waiting: move [dynamic]program.Type_Id) -> [dynamic]program.Type_Id {
+		for (count := waiting.len() + 1; count > waiting.len();) {
+			count = waiting.len();
+			left: [dynamic]program.Type_Id = {};
+			foreach (id in waiting) { if (!self.is_settled(id) && !self.completed(id)) { left.append(id); } }
+			waiting = move(left);
+		}
+		return waiting;
+	}
+
+	@(private)
+	is_settled :: proc(self: ^, id: program.Type_Id) -> bool { return (self.program.nominal(id) or_else {}).settled; }
 
 	// What the attributes of the declaration of `owner` say of its layout and its values.
 	note_traits :: proc(self: inout, owner: program.Type_Id) -> Status(Refused) {

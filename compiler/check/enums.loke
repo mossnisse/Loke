@@ -100,10 +100,13 @@ impl Checker {
 	wrap_element :: proc(self: inout, owner, element: program.Type_Id) {
 		waits := !(self.can_hold(element) or_else return);
 		_ = self.note_traits(owner) or_else return;
+		cycle := [dynamic]program.Type_Id{owner};
 		for (at := element; at != program.Type_Id(0); at = (self.program.type(at).as(.distinct) or_else {}).element) {
-			if (at != owner) { continue; }
-			_ = self.lacks({}, "a type that holds itself");
-			return;
+			if (at == owner) {
+				self.close_wrapped(cycle[:]);
+				return;
+			}
+			cycle.append(at);
 		}
 		self.program.list_members(owner, {}, element);
 		self.complete(owner, waits);

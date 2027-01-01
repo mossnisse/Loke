@@ -52,7 +52,10 @@ impl Checker {
 		span := self.tree().stmt_span(exit);
 		returns := self.tree().stmt(exit).as(.return) != .none;
 		keyword := "return" if returns else "break" if self.tree().stmt(exit).as(.break) != .none else "continue";
-		if (self.here.body.span == source.Span{} || self.program.symbol(self.here.body.owner).meaning.as(.procedure) == .none) {
+		if (returns && self.here.in_default) {
+			return .err(self.refuse(span, "L0718", "`or_else return` cannot appear in a parameter's default, which is evaluated for the call"));
+		}
+		if (!self.here.in_default && (self.here.body.span == source.Span{} || self.program.symbol(self.here.body.owner).meaning.as(.procedure) == .none)) {
 			return .err(self.refuse(span, "L0718", source.say("`or_else ", keyword, "` is only valid inside a procedure")));
 		}
 		if (self.leaves_deferred(returns)) { return .err(self.refuse(span, "L0369", "a deferred statement cannot leave the construct it is registered in")); }
@@ -114,6 +117,7 @@ impl Checker {
 	/// `value or_return failure`, whose operator is at `at`.
 	success_or_return :: proc(self: inout, node: program.Node, value: syntax.Expr_Id, at: u32, failure: syntax.Expr_Id) -> Checked(program.Node_Id) {
 		sign := source.Span{file = node.span.file, lo = at, hi = at + u32("or_return".len())};
+		if (self.here.in_default) { return .err(self.refuse(sign, "L0429", "`or_return` cannot appear in a parameter's default, which is evaluated for the call")); }
 		if (self.program.symbol(self.here.body.owner).meaning.as(.procedure) == .none) { return .err(self.refuse(sign, "L0429", "`or_return` is only valid inside a procedure")); }
 		if (self.here.defers != .none) { return .err(self.refuse(sign, "L0429", "`or_return` cannot appear inside a deferred statement")); }
 		of := self.effect(value) or_return;

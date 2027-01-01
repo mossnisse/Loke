@@ -192,11 +192,12 @@ impl Checker {
 		held := self.written_type(of) or_return;
 		known := self.program.nominal(held) or_else return held;
 		if (known.symbol != program.Symbol_Id(0)) { return held; }
-		if (!(self.can_hold(held) or_return)) { return .err(self.lacks(span, "a type that holds itself")); }
+		_ = self.can_hold(held) or_return;
 		is_record := self.program.type(held).as(.struct) != .none;
-		return .err(self.refuse(span, "L0717", source.say(
+		_ = self.refuse(span, "L0717", source.say(
 			"`distinct` does not make an anonymous ", "record" if is_record else "union", " nominal; declare a `", "struct" if is_record else "union", "` for that",
-		)));
+		));
+		return held;
 	}
 
 	// The number that `id` is, which `what` has to be. It is a node of the body here.

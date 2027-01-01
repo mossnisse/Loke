@@ -149,9 +149,11 @@ impl Checker {
 	) -> Checked(Candidate) {
 		self.move_to(template);
 		_ = self.bind(literal, arguments);
-		signature := self.signature(template, literal);
+		taken := Taken{};
+		signature := self.signature(template, literal, inout taken);
 		self.move_back();
 		known := signature or_return;
+		if (taken.refused) { return .err({}); }
 		fits := self.fitted(known.type, known.parameters, written) or_return;
 		fits.procedure = template;
 		// What a trial finds it to lack is of ids that are gone after it.
@@ -256,13 +258,16 @@ impl Checker {
 		if (!made.made) { return .ok({made.procedure, false}); }
 		self.move_to(template);
 		names := self.bind(literal, arguments);
-		signature := self.signature(made.procedure, literal);
-		self.move_back();
+		first, taken := self.here.locals.len(), Taken{};
+		signature := self.signature(made.procedure, literal, inout taken);
 		// A trial has found it to fit.
+		if (signature.as(.err) != .none || taken.refused) { self.move_back(); return .err({}); }
 		known := signature or_return;
 		self.program.settle(made.procedure, .procedure({known.type, known.parameters, false}));
 		self.sites[made.procedure] = self.site(template) or_else return .err({});
 		self.applied[made.procedure] = move(names);
+		self.settle_defaults(made.procedure, &taken, first);
+		self.move_back();
 		self.instances += 1;
 		return .ok({made.procedure, true});
 	}

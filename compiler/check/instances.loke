@@ -178,6 +178,7 @@ impl Checker {
 		if (lacked != program.Name_Id(0)) { self.leave_members(made.type, lacked); }
 		self.finish_forming();
 		if (lacked != program.Name_Id(0)) { return made.type; }
+		self.check_held(made.type);
 		outcome or_return;
 		return made.type;
 	}

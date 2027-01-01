@@ -93,6 +93,9 @@ Form :: union {
 	/// Its operand as another type, which the value takes without being written so
 	/// (design.md "Implicit type conversions").
 	convert: Node_Id,
+	/// The address of its operand, which a pack of pointers lends where it is, or from a temporary that lives
+	/// through the call (design.md "Variadic parameters").
+	lent: Node_Id,
 	/// Its operand as it stands, as a type that says less of it or lets less be done with it.
 	weaken: Node_Id,
 	/// A value of its own from a place, which `clones` what it owns.
@@ -359,6 +362,7 @@ impl Body {
 		case .text(_, of):     made.append(of);
 		case .move(moved):       made.append(moved.of);
 		case .convert(of):       made.append(of);
+		case .lent(of):          made.append(of);
 		case .weaken(of):        made.append(of);
 		case .copy(copied):      made.append(copied.of);
 		case .borrow(lent):      made.append(lent.of);
@@ -390,6 +394,7 @@ impl Body {
 			switch (self.nodes[int(at)].form) {
 			case .convert(of):  at = of;
 			case .weaken(of):   at = of;
+			case .lent(of):     at = of;
 			case .copy(copied): at = copied.of;
 			case .borrow(lent): at = lent.of;
 			case:               return at;

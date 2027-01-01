@@ -28,9 +28,13 @@ impl Checker {
 	require_owner :: proc(self: inout, of: program.Node_Id, ending: Ending) -> Status(Refused) {
 		known := self.here.body.node(of);
 		named := known.form.as(.symbol) or_else program.Symbol_Id(0);
-		if (self.program.is_owned(named)) { return; }
 		form := "move" if ending == .Move else "drop";
 		symbol := self.program.symbol(named);
+		// A call evaluates a default before the procedure has its parameters.
+		if (self.here.in_default && (symbol.meaning.as(.parameter) != .none || known.form.as(.dereference) != .none)) {
+			return .err(self.refuse(known.span, "L0497", source.say("a default cannot ", form, " a parameter, which the procedure's body is given")));
+		}
+		if (self.program.is_owned(named)) { return; }
 		kept := "the caller";
 		switch (symbol.meaning) {
 		case .variable:

@@ -33,10 +33,6 @@ impl Checker {
 		signature := self.program.type(called.type).as(.procedure) or_else return .err({});
 		if (signature.c_variadic) { return self.bound_openly(node, &called, written); }
 		count := int(signature.parameters.count);
-		foreach (at in 0 ..< count) {
-			known := self.parameter(&called, at);
-			if (known.crossing != .None || known.resets) { return .err(self.lacks(node.span, "a call of such a procedure")); }
-		}
 		pack := count - 1 if count > 0 && self.parameter(&called, count - 1).mode == .Variadic else count;
 		given := Given{};
 		given.slots.resize(count);
@@ -78,8 +74,10 @@ impl Checker {
 	// The node of the call with one argument for each parameter, which `order` has where they do not run
 	// as they stand.
 	@(private)
-	finished :: proc(self: inout, node: program.Node, called: ^Called, arguments: []program.Node_Id, order: []u32) -> program.Node_Id {
-		result := (self.program.type(called.type).as(.procedure) or_else {}).result;
+	finished :: proc(self: inout, node: program.Node, called: ^Called, arguments: []program.Node_Id, order: []u32) -> Checked(program.Node_Id) {
+		signature := self.program.type(called.type).as(.procedure) or_else return .err({});
+		if (signature.refused) { return .err({}); }
+		result := signature.result;
 		if (result == program.Type_Id(0)) { result = program.VOID; }
 		values := program.listed(inout self.here.body.node_lists, arguments);
 		steps := program.listed(inout self.here.body.orders, order);
@@ -209,6 +207,10 @@ impl Checker {
 				}
 				return .err(refused);
 			}
+			omitted := syntax.part(self.program.symbol_lists[:], called.parameters)[at];
+			if (self.never_settles(omitted)) {
+				return .err(self.refuse(node.span, "L0324", source.say("a default of `", self.program.name_of(called.symbol), "` depends on itself")));
+			}
 			held := self.parameter(called, at).type;
 			switch (self.program.value(fallback)^) {
 			case .unknown:                   return .err(self.lacks(node.span, "a default that is not known"));
@@ -216,7 +218,6 @@ impl Checker {
 			case .located:                   fallback = self.location_of_source(held, node.span, self.procedure_here());
 			case:
 			}
-			omitted := syntax.part(self.program.symbol_lists[:], called.parameters)[at];
 			given.slots[at] = self.add(node, held, .omitted(omitted), fallback);
 			given.order.append(u32(at));
 		}
@@ -229,6 +230,7 @@ impl Checker {
 	passed :: proc(self: inout, argument: Written, parameter: program.Parameter_Type, site: Copy_Site = .Argument) -> Checked(program.Node_Id) {
 		if (argument.refused) { return .err({}); }
 		if (!argument.receives && (parameter.mode == .Inout) != (argument.mode == .Inout)) { return .err(self.refuse_mode(argument, parameter)); }
+		if (self.is_for_refused(argument, parameter.type)) { return .err({}); }
 		node := argument.node;
 		if (node == program.Node_Id(0)) { node = self.expression(argument.value, parameter.type, .Place if argument.mode == .Inout else .Value) or_return; }
 		switch (parameter.mode) {
@@ -248,6 +250,16 @@ impl Checker {
 		// What owns something is lent for the call, and a scalar is no copy worth the name.
 		if (site == .Argument && (!self.program.is_aggregate(parameter.type) || self.program.is_managed(parameter.type))) { return value; }
 		return self.taken(value, site);
+	}
+
+	// Whether the argument is for a parameter of a type `wanted` that was refused where it is written, so
+	// that nothing is said of it here but for errors of its own.
+	@(private)
+	is_for_refused :: proc(self: inout, argument: Written, wanted: program.Type_Id) -> bool {
+		waits := argument.node == program.Node_Id(0) && self.waits_for_type(argument.value);
+		if (waits && (wanted == program.Type_Id(0) || self.program.is_broken(wanted))) { return true; }
+		if (wanted == program.Type_Id(0) && argument.node == program.Node_Id(0)) { _ = self.expression(argument.value); }
+		return wanted == program.Type_Id(0);
 	}
 
 	@(private)
@@ -289,87 +301,6 @@ impl Checker {
 		)));
 	}
 
-	// --------------------------------------------------------- variadic --
-
-	// The slice that a parameter `..element` receives for the arguments `rest`: a new one of these, or the
-	// one that alone is spread (design.md "Variadic parameters").
-	@(private)
-	packed :: proc(self: inout, node: program.Node, element: program.Type_Id, rest: []Written) -> Checked(program.Node_Id) {
-		held := self.program.shaped(.slice({false, element}));
-		if (rest.len() == 1 && rest[0].mode == .Spread) { return self.spread(rest[0], held); }
-		values: [dynamic]program.Node_Id = {};
-		refused, clones := false, false;
-		foreach (argument in rest) {
-			made := self.pack_operand(argument, element, held);
-			switch (made) {
-			case .ok(value):
-				clones = clones || argument.mode == .Spread || self.here.body.node(value).form.as(.copy) != .none;
-				values.append(value);
-			case .err: refused = true;
-			}
-		}
-		if (refused) { return .err({}); }
-		if (clones && self.program.is_managed(element)) {
-			gap := self.program.gap_in(element);
-			if (gap != program.Name_Id(0)) { return .err(self.depends(gap)); }
-			self.copies(element);
-		}
-		listed := program.listed(inout self.here.body.node_lists, values[:]);
-		return self.add(node, held, .pack(listed));
-	}
-
-	@(private)
-	pack_operand :: proc(self: inout, argument: Written, element, held: program.Type_Id) -> Checked(program.Node_Id) {
-		if (argument.name != program.Name_Id(0)) { return .err(self.refuse(argument.span, "L0371", "a variadic argument cannot be named")); }
-		if (argument.mode == .Spread) {
-			of := self.spread(argument, held) or_return;
-			return .ok(self.here.body.wrap(of, held, .spread(of)));
-		}
-		if (argument.mode == .Inout) { return .err(self.refuse(argument.span, "L0370", "a variadic argument is passed by value, so it cannot be `inout`")); }
-		if (self.program.type(element).as(.dyn) != .none) { return self.viewed(argument, element); }
-		if (self.program.type(element).as(.pointer) != .none) { return .err(self.lacks(argument.span, "an argument for a pack of pointers")); }
-		node := argument.node;
-		if (node == program.Node_Id(0)) { node = self.expression(argument.value, element) or_return; }
-		switch (self.value_into(node, element, .Pass)) {
-		// Managed or not, a pack copies what it is given.
-		case .ok(made): return self.taken(made, .Variadic);
-		case .err(refused):
-			given := self.here.body.node(node).type;
-			if (self.lacking == program.Name_Id(0) && self.program.takes(held, given)) { self.reports.note({}, source.say("`..", self.excerpt(argument.value), "` passes each of its elements")); }
-			return .err(refused);
-		}
-	}
-
-	// The slice `held` that `..value` is.
-	@(private)
-	spread :: proc(self: inout, argument: Written, held: program.Type_Id) -> Checked(program.Node_Id) {
-		if (argument.refused) { return .err({}); }
-		node := argument.node;
-		node = (self.expression(argument.value, held) if node == program.Node_Id(0) else self.valued(node, argument.value, held)) or_return;
-		given := self.here.body.node(node).type;
-		if (self.program.takes(held, given)) { return self.materialized(node, held); }
-		element := self.program.type(held).as(.slice) or_else return .err({});
-		if (self.program.type(element.of).as(.pointer) != .none) { return .err(self.lacks(argument.span, "a spread for a pack of pointers")); }
-		return .err(self.refuse(argument.span, "L0574", source.say("`..` spreads a `", self.program.type_name(held), "`, found `", self.program.type_name(given), "`")));
-	}
-
-	// An element of a pack of borrowed interface values. The scalars and text print
-	// themselves, which `core:fmt` asks of it.
-	@(private)
-	viewed :: proc(self: inout, argument: Written, element: program.Type_Id) -> Checked(program.Node_Id) {
-		node := argument.node;
-		if (node == program.Node_Id(0)) { node = self.expression(argument.value) or_return; }
-		node = self.fixed(node) or_return;
-		known := self.here.body.node(node);
-		viewed := self.program.type(element).as(.dyn) or_else return .err({});
-		if (!self.is_formattable(viewed.viewed) || self.program.type(known.type).as(.basic) == .none) {
-			return .err(self.lacks(known.span, "this value as this interface"));
-		}
-		self.printing(self.program.symbol(viewed.viewed).package, known.span) or_return;
-		if (self.trials == 0) { _ = self.program.contribute(known.type, .Format); }
-		return self.here.body.wrap(node, element, .convert(node));
-	}
-
 	// The call of a C-variadic procedure, which takes any values after its parameters (design.md
 	// "`@(c_vararg)`").
 	@(private)
@@ -394,6 +325,22 @@ impl Checker {
 		}
 		if (refused) { return .err({}); }
 		return self.finished(node, called, passed[:], []u32{});
+	}
+
+	// Why a C-variadic procedure among several does not take the argument after its parameters, or none.
+	@(private)
+	unfit_openly :: proc(self: inout, argument: Written) -> Checked(Option(string)) {
+		if (argument.mode == .Spread) { return .ok(.some("a C-variadic call cannot spread")); }
+		if (argument.mode == .Inout) { return .ok(.some("a C-variadic argument is passed by value, so it cannot be `inout`")); }
+		node := self.here.body.node(argument.node);
+		held := self.program.default_type(node.type);
+		if (held == program.Type_Id(0) || self.program.is_class(node.type, .Nil)) { return .ok(.some("a C-variadic argument needs a concrete type")); }
+		if (held != node.type && node.value != program.Value_Id(0) && self.represented(node.value, node.type, held, false) == .none) {
+			return .ok(.some(source.say("the constant does not fit `", self.program.type_name(held), "`, the type it is passed as")));
+		}
+		gap := self.program.gap_in(held);
+		if (gap != program.Name_Id(0)) { return .err(self.depends(gap)); }
+		return .ok(self.program.unsafe_in_c(held));
 	}
 
 	@(private)

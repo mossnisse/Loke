@@ -173,7 +173,7 @@ impl Checker {
 		if (case .some(made) = self.of_enum(node, called, owner, written[:])) { return made; }
 		if (case .some(made) = self.made_text(node, called, owner, written[:])) { return made; }
 		name := self.name(at.member);
-		members := self.members_called(owner, name, false) or_return;
+		members := self.members_called(at.span, owner, name, false) or_return;
 		if (members.count == 0) { return .err(self.missing_associated(at.span, owner, at.member)); }
 		first := self.member_of(owner, name);
 		if (first == program.Symbol_Id(0)) { first = syntax.part(self.program.symbol_lists[:], members)[0]; }
@@ -195,7 +195,7 @@ impl Checker {
 		}
 		// design.md "Calling a value".
 		name := self.program.names.intern("call");
-		found := self.methods_reached(of, name) or_return;
+		found := self.methods_reached(at.span, of, name) or_return;
 		if (found.methods.count > 0) { return self.called_on(node, at, "call", found.of, found.methods, name, inout written); }
 		return .err(self.refuse_called(at, of, written.len()));
 	}
@@ -226,7 +226,7 @@ impl Checker {
 			field := self.field_of({span = at.span, syntax = at.callee}, of, at.member) or_return;
 			return self.value_call(node, at, field, inout written);
 		}
-		found := self.methods_reached(of, name) or_return;
+		found := self.methods_reached(at.span, of, name) or_return;
 		if (found.methods.count == 0) { return .err(self.missing_member(at.span, of, at.member, operand, true)); }
 		return self.called_on(node, at, self.text(at.member).copy(), found.of, found.methods, name, inout written);
 	}

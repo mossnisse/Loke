@@ -473,6 +473,9 @@ impl Dump {
 		case .convert(inner):
 			self.node(body, inner, {to = node.type, copied = around.copied});
 			return;
+		case .lent(of):
+			self.node(body, of, {to = node.type, copied = false});
+			return;
 		case .copy(copied):
 			// That of bits into a weaker type is not said, as it is of no other type's.
 			self.node(body, copied.of, {to = around.to, copied = copied.clones || body.node(copied.of).form.as(.weaken) == .none});

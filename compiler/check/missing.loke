@@ -35,7 +35,7 @@ impl Checker {
 
 	/// The same of the type `owner` itself.
 	missing_associated :: proc(self: inout, span: source.Span, owner: program.Type_Id, member: source.Span) -> Refused {
-		if (self.may_be_given(owner, member) || self.supplied_as(owner, self.text(member)) != .none) { return self.lacks(span, "this member of a type"); }
+		if (self.may_be_given(owner, member)) { return self.lacks(span, "this member of a type"); }
 		if (self.program.may_lack_member(owner)) { return {}; }
 		if (case .some(refused) = self.private_member(span, "L0408", owner, member)) { return refused; }
 		name, text := self.name(member), self.text(member).copy();

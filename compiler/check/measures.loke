@@ -65,7 +65,7 @@ impl Checker {
 		held := self.stored_type(written[0].value, name) or_return;
 		gap := self.program.gap_in(held);
 		if (gap != program.Name_Id(0)) { return .err(self.depends(gap)); }
-		if (self.program.waits(held)) { return .err(self.lacks(call.node.span, "a question about a type in its own definition")); }
+		if (self.program.waits(held)) { return .err(self.refuse_question(call.node.span, name, held) if call.which == .Offset_Of else self.refuse_measure(call.node.span, held)); }
 		whole := self.program.layout(held);
 		if (whole.size > program.LARGEST_LAYOUT) { return .err(self.lacks(call.node.span, TOO_LARGE)); }
 		count := whole.size if call.which == .Size_Of else whole.align;
@@ -94,6 +94,24 @@ impl Checker {
 		return self.program.layout_of_fields(own).offsets[int(known.index)];
 	}
 
+	// Refuses what is asked of the type `held` in the definition of it, or of what it holds (design.md
+	// "Built-in procedures").
+	@(private)
+	refuse_question :: proc(self: inout, span: source.Span, asked: string, held: program.Type_Id) -> Refused {
+		of := self.program.unsettled_part(held) or_else return self.lacks(span, "a question about a type in its own definition");
+		named := self.program.type_name(of);
+		return self.refuse(span, "L0364", source.say("`", asked, "` asks about `", named, "` inside the definition of `", named, "`"));
+	}
+
+	// The same of the layout of `held`, which is said of its declaration.
+	@(private)
+	refuse_measure :: proc(self: inout, span: source.Span, held: program.Type_Id) -> Refused {
+		of := self.program.unsettled_part(held) or_else return self.lacks(span, "a question about a type in its own definition");
+		known := self.program.nominal(of) or_else return {};
+		if (self.program.is_enum(of)) { return self.lacks(span, "the size of an enum in its own definition"); }
+		return self.refuse(self.program.symbol(known.symbol).span, "L0364", source.say("the layout of `", self.program.type_name(of), "` is written in terms of its own layout"));
+	}
+
 	// `is_copyable` and `is_union`.
 	type_predicate :: proc(self: inout, call: Supplied_Call, written: []Written) -> Checked(program.Node_Id) {
 		name := self.program.name_of(call.called).copy();
@@ -107,7 +125,7 @@ impl Checker {
 			held := self.stored_type(written[0].value, name) or_return;
 			gap := self.program.gap_in(held);
 			if (gap != program.Name_Id(0)) { return .err(self.depends(gap)); }
-			if (self.program.waits(held)) { return .err(self.lacks(call.node.span, "a question about a type in its own definition")); }
+			if (self.program.waits(held)) { return .err(self.refuse_question(call.node.span, name, held)); }
 			holds = !self.program.is_only_moved(held);
 		}
 		value := self.program.add_value(.boolean(holds));
