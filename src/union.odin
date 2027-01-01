@@ -88,9 +88,8 @@ resolve_variant_payload :: proc(k: ^Checker, variant: Variant, name: Identifier_
 		}
 		return TYPE_VOID, true
 	}
-	payload := resolve_type_syntax(k, variant.type)
+	payload := resolve_type_reporting(k, variant.type)
 	if payload == INVALID_TYPE {
-		report_unresolved_type(k, variant.type)
 		return INVALID_TYPE, false
 	}
 	if payload == TYPE_VOID || payload == TYPE_UNTYPED_NIL {

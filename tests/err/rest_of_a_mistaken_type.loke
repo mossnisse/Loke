@@ -1,0 +1,8 @@
+package main;
+
+// The syntax error says enough of the type it is in.
+count := 3;
+Twice :: [count count]int;
+unclosed: [?int;
+
+main :: proc() {}

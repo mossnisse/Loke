@@ -15,6 +15,11 @@ MAX_DEPTH :: 64;
 @(private)
 MAX_INSTANCES :: 32768;
 
+// `lokec` reads all of a type before it says that a part names none, and then says so of the first
+// and only if it met no other error, in the type or in the declaration of a part.
+@(private)
+UNORDERED :: "which of the errors in a type `lokec` says";
+
 // Of the targets there are (design.md "`@(align=N)`").
 @(private)
 LARGEST_ALIGNMENT :: 16;
@@ -33,6 +38,26 @@ impl Checker {
 
 	// The type that the syntax `id` names, which is noted.
 	named_type :: proc(self: inout, id: syntax.Expr_Id) -> Checked(program.Type_Id) {
+		if (self.here.in_type) {
+			inner := self.formed_type(id);
+			// One of these is a type for `lokec` with an error in it too, and what is around it has one.
+			stands := self.tree().expr(id).as(.signature) != .none || self.tree().expr(id).as(.distinct) != .none;
+			if (stands && inner.as(.err) != .none) { _ = self.lacks(self.tree().expr_span(id), UNORDERED); }
+			return inner;
+		}
+		self.here.in_type, self.here.gives_twice = true, false;
+		reported := self.reports.entries.len();
+		found := self.formed_type(id);
+		self.here.in_type = false;
+		if (found.as(.err) == .none) { return found; }
+		// A syntax error in the type is one that it met.
+		own, others := false, false;
+		foreach (entry in self.reports.entries[reported:]) { if (entry.unit == self.reports.unit) { own = true; } else { others = true; } }
+		if (own && (others || self.here.gives_twice || self.tree().is_mistaken(id))) { _ = self.lacks(self.tree().expr_span(id), UNORDERED); }
+		return found;
+	}
+
+	formed_type :: proc(self: inout, id: syntax.Expr_Id) -> Checked(program.Type_Id) {
 		span := self.tree().expr_span(id);
 		switch (self.tree().expr(id)) {
 		case .name:
@@ -70,15 +95,23 @@ impl Checker {
 			held := self.written_type(element) or_return;
 			return self.shaped(span, .dynamic_array(held));
 		case .array(length, element):
-			held := self.written_type(element) or_return;
+			held := self.written_type(element) or_else program.Type_Id(0);
+			if (held == program.Type_Id(0)) {
+				reported := self.reports.entries.len();
+				if (length != syntax.Expr_Id(0)) { _ = self.count(length, "an array length", "L0384"); }
+				return .err(self.lacks(span, UNORDERED) if self.reports.entries.len() > reported else {});
+			}
 			if (length == syntax.Expr_Id(0)) { return .err(self.refuse(span, "L0384", "`[?]T` takes its length from a composite literal, so it is not a type on its own")); }
 			count := self.count(length, "an array length", "L0384") or_return;
 			made := self.shaped(span, .array({held, count})) or_return;
 			if (self.program.layout(made).size > program.LARGEST_LAYOUT) { return .err(self.lacks(span, "a type of more bytes than there are")); }
 			return made;
 		case .map(key, value):
-			keys := self.written_type(key) or_return;
-			values := self.written_type(value) or_return;
+			first := self.written_type(key);
+			reported := self.reports.entries.len();
+			second := self.written_type(value);
+			if (first.as(.err) != .none && self.reports.entries.len() > reported) { return .err(self.lacks(span, UNORDERED)); }
+			keys, values := first or_return, second or_return;
 			if (!self.is_key(keys)) { return .err(self.lacks(span, "a map with such a key")); }
 			made := self.shaped(span, .map({keys, values})) or_return;
 			if (!self.is_plain_key(keys)) { self.program.leave_map(made, "a value with a map of such keys"); }
@@ -280,7 +313,17 @@ impl Checker {
 		refused := false;
 		foreach (at in 0 ..< int(fields.count)) {
 			group := syntax.part(self.tree().fields[:], fields)[at];
-			held := or_refused(self.written_type(group.type), inout refused);
+			reported := self.reports.entries.len();
+			held := self.written_type(group.type) or_else program.Type_Id(0);
+			if (held == program.Type_Id(0)) {
+				// `(a, b)` written for a value is a record type of two types.
+				if (!refused && group.names.count == 0) {
+					if (self.reports.entries.len() == reported) { return .err(self.lacks(span, "a record type of what has an error elsewhere")); }
+					self.reports.note(span, "parentheses around a comma list describe a record type; a record value is written `{...}`");
+				}
+				refused = true;
+				continue;
+			}
 			if (group.names.count == 0) {
 				place := self.program.names.intern(source.say(at));
 				members.append({name = place, type = held});
@@ -291,14 +334,32 @@ impl Checker {
 				name := self.name(written) if self.text(written) != "_" else program.Name_Id(0);
 				if (name != program.Name_Id(0) && is_among(members[:], name)) {
 					_ = self.refuse(written, "L0304", source.say("`", self.text(written), "` is already a field of this record"));
+					self.here.gives_twice = true;
 					continue;
 				}
 				members.append({name = name, type = held});
 			}
 		}
-		if (refused) { return .err({}); }
+		if (refused) {
+			names: [dynamic]source.Span = {};
+			foreach (group in syntax.part(self.tree().fields[:], fields)) { names.append(..self.tree().names(group.names)); }
+			return .err(self.beside_refused(names[:]));
+		}
 		made := self.anonymous(.Struct, members[:]);
 		return self.composed(span, made);
+	}
+
+	// The members `names` of a type, of which one has a type that is refused. Whether
+	// another of its name is one too many depends on what `lokec` makes of that.
+	beside_refused :: proc(self: inout, names: []source.Span) -> Refused {
+		given: map[program.Name_Id]bool = {};
+		foreach (written in names) {
+			if (self.text(written) == "_") { continue; }
+			name := self.name(written);
+			if ((name in given)) { return self.lacks(written, "a name given twice beside a type with an error"); }
+			given[name] = true;
+		}
+		return {};
 	}
 
 	anonymous_union :: proc(self: inout, span: source.Span, variants: syntax.Range) -> Checked(program.Type_Id) {
@@ -310,7 +371,7 @@ impl Checker {
 	// What the variants of a union are called, and what each holds.
 	variants :: proc(self: inout, written: syntax.Range, what: string_view) -> Checked([dynamic]program.Member) {
 		members: [dynamic]program.Member = {};
-		refused := false;
+		refused, untyped := false, false;
 		foreach (at in 0 ..< int(written.count)) {
 			variant := syntax.part(self.tree().variants[:], written)[at];
 			name := self.name(variant.name);
@@ -321,7 +382,7 @@ impl Checker {
 			}
 			held := program.VOID;
 			if (variant.value != syntax.Expr_Id(0)) {
-				held = or_refused(self.written_type(variant.value), inout refused);
+				held = or_refused(self.written_type(variant.value), inout untyped);
 				if (held == program.Type_Id(0)) { continue; }
 			} else if (self.is_declared_type(variant.name)) {
 				text := self.text(variant.name);
@@ -330,6 +391,11 @@ impl Checker {
 				continue;
 			}
 			members.append({name = name, type = held});
+		}
+		if (untyped) {
+			names: [dynamic]source.Span = {};
+			foreach (variant in syntax.part(self.tree().variants[:], written)) { names.append(variant.name); }
+			return .err(self.beside_refused(names[:]));
 		}
 		return .err({}) if refused else .ok(members);
 	}
@@ -367,6 +433,7 @@ impl Checker {
 		arguments := syntax.part(self.tree().arguments[:], written).clone();
 		foreach (argument in arguments) { if (argument.name.is_some() || argument.mode != .Value) { return .err(self.lacks(argument.span, "such an argument of a type")); } }
 		if (name == "Range" || arguments.len() != (2 if name == "Simd" else 1)) { return .err(self.lacks(span, source.say("the name `", name, "`"))); }
+		if (!self.names_type(arguments[0].value)) { return .err(self.lacks(arguments[0].span, "an argument that is no type")); }
 		held := self.written_type(arguments[0].value) or_return;
 		if (name == "Box") { return self.shaped(span, .box(held)); }
 		switch (self.program.type(self.program.underlying(held))) {
@@ -796,13 +863,15 @@ impl Checker {
 		template := self.template_at(callee);
 		if (template == program.Symbol_Id(0)) { return .err(self.lacks(span, "this call as a type")); }
 		arguments: [dynamic]program.Type_Id = {};
+		refused := false;
 		foreach (at in 0 ..< int(written.count)) {
 			argument := syntax.part(self.tree().arguments[:], written)[at];
 			if (argument.name.is_some() || argument.mode != .Value || !self.names_type(argument.value)) {
 				return .err(self.lacks(argument.span, "a generic argument that is no type, or is named"));
 			}
-			arguments.append(self.written_type(argument.value) or_return);
+			arguments.append(or_refused(self.written_type(argument.value), inout refused));
 		}
+		if (refused) { return .err({}); }
 		if (self.is_alias(template)) {
 			made := self.expanded(template, arguments[:], span) or_return;
 			self.mention(span, made, template);

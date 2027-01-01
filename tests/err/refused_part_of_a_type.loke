@@ -1,0 +1,10 @@
+package main;
+
+// What names no type is reported once, whatever it is a part of.
+count := 1;
+Payload :: union { a: (x: u8, y: count), b: int }
+Nested :: union { a: (b: count | c: int) }
+positional: (count, int);
+both: ((count, int), count);
+
+main :: proc() {}

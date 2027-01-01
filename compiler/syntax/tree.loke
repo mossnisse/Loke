@@ -235,6 +235,9 @@ impl Tree {
 	expr :: proc(self: ^, id: Expr_Id) -> Expr { return self.exprs[int(id)]; }
 	stmt :: proc(self: ^, id: Stmt_Id) -> Stmt { return self.stmts[int(id)]; }
 
+	/// Whether a syntax error is in the expression `id`, so that it may not be what was meant.
+	is_mistaken :: proc(self: ^, id: Expr_Id) -> bool { return self.mistaken.len() > 0 && self.mistaken.find(id) != .none; }
+
 	expr_span :: proc(self: ^, id: Expr_Id) -> source.Span { return self.expr_spans[int(id)]; }
 	stmt_span :: proc(self: ^, id: Stmt_Id) -> source.Span { return self.stmt_spans[int(id)]; }
 

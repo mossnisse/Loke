@@ -2366,6 +2366,8 @@ checklist.
   `L0364`. A field, a key, a literal, or a comparison of it made the compiler hang or overflow its stack.
 - An error about the type in `value q = 1;`, which is read as `q: value = 1;`, underlines the type alone,
   not the name after it too.
+- A record that is a variant's payload, as in `union { a: (x: u8, y: N) }` for a constant `N`, is no longer
+  reported as a defect of the compiler, `L0350`, beside the error of its field.
 
 ## [0.11.0] - 2026-12-06
 

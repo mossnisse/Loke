@@ -122,6 +122,10 @@ Location :: struct {
 	returned, constructs: syntax.Expr_Id,
 	/// The instance of a generic procedure whose body it is, if it is one.
 	within:  program.Symbol_Id,
+	/// A type that is written there is being read.
+	in_type: bool,
+	/// A record in that type gives a name to two fields.
+	gives_twice: bool,
 	/// An error was reported here.
 	failed:  bool,
 	/// The body moves a local, leaves one without a value, or copies one where that may allocate.
