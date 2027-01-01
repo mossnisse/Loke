@@ -121,8 +121,27 @@ impl Checker {
 		return found;
 	}
 
+	// Every procedure that a type has as `name` where the package here looks, those of a group one by
+	// one, of which a value is called on only what are `methods`. A member that is no procedure is there
+	// alone.
+	members_called :: proc(self: inout, owner: program.Type_Id, name: program.Name_Id, methods: bool) -> Checked(syntax.Range) {
+		found: [dynamic]program.Symbol_Id = {};
+		supplied := self.supplied_member(owner, name, {}) or_return;
+		if (supplied != program.Symbol_Id(0)) { found.append(supplied); }
+		foreach (home in [2]program.Package_Id{program.Package_Id(0), self.here.package}) {
+			member := self.member_at(owner, home, name) or_else continue;
+			if (case .group(members) = (self.known(member, self.program.symbol(member).span) or_return)) {
+				foreach (one in syntax.part(self.program.symbol_lists[:], members)) { found.append(one); }
+			} else { found.append(member); }
+		}
+		kept: [dynamic]program.Symbol_Id = {};
+		foreach (member in found) { if (!methods || self.has_receiver(member)) { kept.append(member); } }
+		return program.listed(inout self.program.symbol_lists, kept[:]);
+	}
+
 	// Whether `id` is a method, and not only associated with its type.
 	has_receiver :: proc(self: ^, id: program.Symbol_Id) -> bool {
+		if (self.program.symbol(id).place.as(.provided) != .none) { return true; }
 		site := self.site(id) or_else return false;
 		literal, _ := self.literal_at(&site) or_else return false;
 		tree := &self.trees[int(site.tree)];
@@ -135,10 +154,16 @@ impl Checker {
 	// The member `name` that the type `owner` has where the package here looks, or zero.
 	member_of :: proc(self: ^, owner: program.Type_Id, name: program.Name_Id) -> program.Symbol_Id {
 		foreach (home in [2]program.Package_Id{program.Package_Id(0), self.here.package}) {
-			found := (self.program.given.find({owner, home, name}) or_else continue)^;
-			site := self.site(found) or_else continue;
-			if (site.public || self.program.symbol(found).package == self.here.package) { return found; }
+			if (case .some(found) = self.member_at(owner, home, name)) { return found; }
 		}
 		return program.Symbol_Id(0);
+	}
+
+	// The same of those of its own package, or those that the package `home` gives it.
+	@(private)
+	member_at :: proc(self: ^, owner: program.Type_Id, home: program.Package_Id, name: program.Name_Id) -> Option(program.Symbol_Id) {
+		found := (self.program.given.find({owner, home, name}) or_return)^;
+		site := self.site(found) or_return;
+		return .some(found) if site.public || self.program.symbol(found).package == self.here.package else .none;
 	}
 }

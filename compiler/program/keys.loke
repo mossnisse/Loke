@@ -55,6 +55,7 @@ impl Keys {
 		case .simd(of, count):      return self.wrapped("Simd", false, of, count);
 		case .dynamic_array(of):    return self.wrapped("Dynamic_Array", false, of, 0);
 		case .box(of):              return self.wrapped("Box", false, of, 0);
+		case .range(of):            return source.say("named:Struct:", self.program.type_name(id), ":mfalse:e{", self.type(of), "}");
 		case .map(key, value):
 			held := self.type(value);
 			return source.say("shape:Map:mfalse:e{", held, "}:k{", self.type(key), "}");
@@ -116,6 +117,7 @@ impl Keys {
 	declared :: proc(self: inout, id: Symbol_Id) -> string {
 		symbol := self.program.symbol(id);
 		key := source.say(self.program.package(symbol.package).key, ":", self.program.names.text(symbol.name));
+		if (symbol.bound) { return key; }
 		switch (symbol.place) {
 		case .file, .member, .provided: return key;
 		case .assertion:     return "static_assert";

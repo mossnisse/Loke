@@ -10,6 +10,11 @@ import "../syntax";
 impl Checker {
 	field :: proc(self: inout, node: program.Node, operand: syntax.Expr_Id, member: source.Span, use: Use) -> Checked(program.Node_Id) {
 		of := self.expression(operand, use = .Place if use != .Value else .Value) or_return;
+		return self.field_of(node, of, member);
+	}
+
+	// The field of `of` that `member` names, as `node`.
+	field_of :: proc(self: inout, node: program.Node, of: program.Node_Id, member: source.Span) -> Checked(program.Node_Id) {
 		known := self.here.body.node(of);
 		name := self.name(member);
 		found := self.program.field_named(known.type, name);

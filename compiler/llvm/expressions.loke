@@ -46,13 +46,25 @@ impl Emitter {
 		case .call(called):        return self.called(called.procedure, called.arguments, called.order);
 		case .slot(called):        return self.called_by_slot(called.view, int(called.index), called.arguments);
 		case .builtin(called):     return self.builtin(called.which, called.arguments, node.type);
-		case .text_copy(of):       return self.copy_of_text(of);
+		case .text(op, of):
+			if (op == .Copy) { return self.copy_of_text(of); }
+			self.lacks("what is done with text");
+			return {self.shape(node.type), ZERO};
 		case .pack(values):        return self.pack(values, node.type);
 		case .borrow(lent):        return address(self.address_of(lent.of));
 		case .procedure:
 			self.lacks("a procedure as a value");
 			return {self.shape(node.type), ZERO};
-		case .missing, .literal, .omitted, .convert, .discard, .unset: return {self.shape(node.type), ZERO};
+		case .invoke, .spread:
+			self.lacks("a call of a value, or a spread");
+			return {self.shape(node.type), ZERO};
+		case .range, .variant:
+			self.lacks("a range, or a variant of a union");
+			return {self.shape(node.type), ZERO};
+		case .omitted:
+			self.lacks("a default that is not constant");
+			return {self.shape(node.type), ZERO};
+		case .missing, .literal, .convert, .discard, .denoted, .unset: return {self.shape(node.type), ZERO};
 		}
 	}
 

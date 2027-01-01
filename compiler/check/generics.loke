@@ -125,13 +125,13 @@ impl Checker {
 
 	/// How the generic procedure `template` takes the arguments, whose nodes are made, or
 	/// none where it does not. Only a call that takes it makes the instance.
-	tried :: proc(self: inout, template: program.Symbol_Id, written: []Written, span: source.Span) -> Checked(Option(Candidate)) {
+	tried :: proc(self: inout, template: program.Symbol_Id, written: []Written, span: source.Span) -> Checked(Candidate) {
 		literal := self.procedure_literal(template) or_else return .err(self.lacks(span, "a generic record in a call"));
 		home := self.site(template) or_else return .err({});
 		if (!self.is_plain(&self.trees[int(home.tree)], &literal)) { return .err(self.lacks(span, "a call of such a generic procedure")); }
 		foreach (outer in self.settling) { if (outer == template) { return .err(self.lacks(span, "a signature in terms of itself")); } }
 		self.room(span) or_return;
-		inferred := self.inferred(template, literal, written, span) or_return or_else return .ok(.none);
+		inferred := self.inferred(template, literal, written, span) or_return or_else return .ok({procedure = template, misfit = .some(.generic)});
 		for (;;) {
 			trial := self.begin();
 			self.settling.append(template);
@@ -146,15 +146,18 @@ impl Checker {
 
 	fitted_instance :: proc(
 		self: inout, template: program.Symbol_Id, literal: syntax.Procedure, arguments: []program.Type_Id, written: []Written, span: source.Span,
-	) -> Checked(Option(Candidate)) {
+	) -> Checked(Candidate) {
 		self.move_to(template);
 		_ = self.bind(literal, arguments);
 		signature := self.signature(template, literal);
 		self.move_back();
-		fits := self.fitted((signature or_return).parameters, written, span) or_return or_else return .ok(.none);
+		known := signature or_return;
+		fits := self.fitted(known.type, known.parameters, written) or_return;
 		fits.procedure = template;
+		// What a trial finds it to lack is of ids that are gone after it.
+		if (fits.misfit != .none) { fits.misfit = .some(.generic); }
 		foreach (argument in arguments) { fits.arguments.append(argument); }
-		return .ok(.some(fits));
+		return fits;
 	}
 
 	location_of :: proc(self: ^, id: program.Symbol_Id) -> Location {
@@ -203,7 +206,6 @@ impl Checker {
 				if (given == .none && parameter.default != syntax.Expr_Id(0)) { continue; }
 				node := self.here.body.node(given or_else return .ok(.none));
 				held := self.program.default_type(node.type);
-				if (held == program.VOID) { return .err(self.lacks(span, "a call without a result as an argument")); }
 				loosely = loosely || held != node.type;
 				known := 0;
 				foreach (name, index in names.indexed()) { if (self.text(name) == self.text(generic)) { known = index; } }

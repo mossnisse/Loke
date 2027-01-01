@@ -68,6 +68,7 @@ impl Checker {
 			value := self.tree().expr_list(declaration.values)[at];
 			keeps := at < count && symbols[at] != program.Symbol_Id(0);
 			made := self.initial_value(span, declaration, value, wanted, keeps);
+			if (!declaration.constant && wanted == program.Type_Id(0)) { made = self.stored(made, span); }
 			meanings.append(self.initial_meaning(made, declaration.constant, wanted));
 			values.append(or_no_node(made, inout refused));
 		}
@@ -104,6 +105,13 @@ impl Checker {
 		return .ok(.declare({locals, listed}));
 	}
 
+	// The value that was `made` for a variable whose declaration is at `span`.
+	stored :: proc(self: inout, made: Checked(program.Node_Id), span: source.Span) -> Checked(program.Node_Id) {
+		node := made or_return;
+		self.has_storage(self.here.body.node(node).type, span) or_return;
+		return node;
+	}
+
 	@(private)
 	refuse_count :: proc(self: inout, span: source.Span, declaration: syntax.Declaration) {
 		// A syntax error says enough of what is not there.
@@ -135,6 +143,17 @@ impl Checker {
 		case .Static:       return self.constant_value(value, wanted, "a `static` initializer", false);
 		case .Thread_Local: return self.constant_value(value, wanted, "a `thread_local` initializer", false);
 		}
+	}
+
+	// The value `id` of a variable, of type `wanted` where that is written.
+	// Nothing `keeps` it under `_`.
+	@(private)
+	initial :: proc(self: inout, id: syntax.Expr_Id, wanted: program.Type_Id, keeps: bool) -> Checked(program.Node_Id) {
+		if (wanted != program.Type_Id(0) && keeps) { return self.kept(id, wanted, .Initialise, .Binding); }
+		node := self.expression(id, wanted) or_return;
+		if (wanted != program.Type_Id(0)) { return self.value_into(node, wanted, .Initialise); }
+		node = self.fixed(node) or_return;
+		return self.taken(node, .Binding) if keeps else .ok(node);
 	}
 
 	// What stands for `---` (design.md "Built-in values").
@@ -249,8 +268,9 @@ impl Checker {
 		}
 		if (literal.captures.count > 0) { return .err(self.lacks(node.span, "a procedure with captures")); }
 		if (self.trials > 0) { return .err(self.lacks(node.span, "a procedure in what is only tried")); }
+		if (case .signature(signature) = self.tree().expr(literal.signature)) { self.check_parameter_attributes(signature.parameters, .Global); }
 		name := self.program.names.intern("proc$literal");
-		place: program.Place = .within(self.here.within) if self.here.within != program.Symbol_Id(0) else .body;
+		place: program.Place = .within(self.here.within) if self.here.within != program.Symbol_Id(0) else .body if self.is_in_procedure() else .file;
 		symbol := self.program.add_symbol({name = name, span = node.span, package = self.here.package, place = place});
 		self.sites[symbol] = {tree = self.here.tree, literal = node.syntax};
 		self.settle_enclosed(symbol, node.span) or_return;
@@ -258,6 +278,13 @@ impl Checker {
 		held := self.program.lending(self.program.type_of(symbol));
 		if (held == program.Type_Id(0)) { return .err({}); }
 		return self.add(node, held, .procedure(symbol));
+	}
+
+	// Whether the body here is one of a procedure, or of what is declared in one.
+	@(private)
+	is_in_procedure :: proc(self: ^) -> bool {
+		owner := self.program.symbol(self.here.body.owner);
+		return owner.place == .body || owner.meaning.as(.procedure) != .none || self.procedure_literal(self.here.body.owner) != .none;
 	}
 
 	// Settles what the body here declares as `id`, which may name what is in reach there.
@@ -296,6 +323,13 @@ impl Checker {
 		if (place.as(.body) != .none && self.here.within != program.Symbol_Id(0)) { where = .within(self.here.within); }
 		symbol := self.program.add_symbol({name = name, span = span, package = self.here.package, place = where, meaning = meaning});
 		self.here.locals.append({name = name, symbol = symbol});
+		return symbol;
+	}
+
+	// The same of what a loop or a `case` binds.
+	bind_local :: proc(self: inout, span: source.Span, meaning: program.Meaning) -> program.Symbol_Id {
+		symbol := self.declare_local(span, meaning);
+		if (symbol != program.Symbol_Id(0)) { self.program.symbols[int(symbol)].bound = true; }
 		return symbol;
 	}
 
@@ -358,7 +392,7 @@ impl Checker {
 		foreach (known in self.here.demanding) { if (known.call == value) { return .some(known.group); } }
 		switch (node.form) {
 		case .call(called): if (self.requires_use(called.procedure)) { return .some(called.procedure); }
-		case .slot, .builtin:
+		case .slot, .builtin, .invoke:
 		case: return .none;
 		}
 		return .some(program.Symbol_Id(0)) if self.program.must_be_used(node.type) else .none;

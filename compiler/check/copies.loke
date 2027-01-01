@@ -15,28 +15,45 @@ impl Checker {
 		case .field, .entry: return true;
 		case .symbol(symbol):
 			switch (self.program.symbol(symbol).meaning) {
-			case .variable, .parameter: return true;
-			case:                       return false;
+			case .variable, .parameter, .binding: return true;
+			case:                                 return false;
 			}
-		case: return false;
+		case: return self.here.body.gives_place(&self.program, node);
 		}
 	}
 
 	is_assignable :: proc(self: ^, id: program.Node_Id) -> bool {
-		switch (self.here.body.node(id).form) {
+		node := self.here.body.node(id);
+		switch (node.form) {
 		case .field(selected): return self.is_assignable(selected.of);
 		case .entry(entry):    return self.is_assignable(entry.of);
 		case .symbol(symbol):
 			switch (self.program.symbol(symbol).meaning) {
 			case .variable:         return true;
 			case .parameter(known): return known.mode == .Inout || known.mode == .Move;
+			case .binding(known):   return known.how == .Place || known.how == .Owned;
 			case:                   return false;
 			}
-		case: return false;
+		case: return self.here.body.gives_place(&self.program, node);
 		}
 	}
 
-	refuse_write :: proc(self: inout, id: program.Node_Id, _: string_view) -> Refused { return self.lacks(self.here.body.node(id).span, "an assignment to what is no place to write"); }
+	refuse_write :: proc(self: inout, id: program.Node_Id, what: string_view) -> Refused {
+		node := self.here.body.node(id);
+		if (case .symbol(symbol) = node.form) {
+			if (case .binding(known) = self.program.symbol(symbol).meaning) { return self.refuse_bound(node.span, known.how, what); }
+		}
+		return self.lacks(node.span, "an assignment to what is no place to write");
+	}
+
+	// Says why what a loop or a `case` bound at `span` may not be written.
+	@(private)
+	refuse_bound :: proc(self: inout, span: source.Span, how: program.Bound, what: string_view) -> Refused {
+		return self.refuse(span, "L0358", source.say(
+			"a case binding names storage the subject still owns and cannot be " if how == .Payload else "a `foreach` binding names the element read-only and cannot be ", what,
+			"; bind it with `&mut` for ", "a mutable payload" if how == .Payload else "mutable traversal",
+		));
+	}
 
 	// Whether the copy of a value of type `held` is warned of for its bytes.
 	costs :: proc(self: ^, held: program.Type_Id) -> bool {

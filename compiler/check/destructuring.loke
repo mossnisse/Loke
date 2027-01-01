@@ -21,7 +21,7 @@ impl Checker {
 		if (wanted != program.Type_Id(0)) {
 			return .err(self.refuse(span, "L0308", "a destructuring declaration takes each binding's type from its field; write `a, b := record`"));
 		}
-		fields := self.fields_of(value, symbols.len(), "L0308", "bound by a destructuring declaration") or_return;
+		fields := self.fields_taken(value, symbols.len(), "L0308", "bound by a destructuring declaration") or_return;
 		foreach (symbol, at in symbols.indexed()) {
 			if (symbol != program.Symbol_Id(0)) { self.program.settle(symbol, .variable(self.program.type_of(fields[at]))); }
 			self.copied_field(value, fields[at], symbol != program.Symbol_Id(0), .Binding) or_return;
@@ -38,7 +38,7 @@ impl Checker {
 			_ = self.refuse(span, "L0360", source.say(count, " destinations but 1 value"));
 			return .err(self.note_replacement(value));
 		}
-		fields := self.fields_of(value, count, "L0360", "bound by a destructuring assignment") or_return;
+		fields := self.fields_taken(value, count, "L0360", "bound by a destructuring assignment") or_return;
 		targets: [dynamic]program.Node_Id = {};
 		refused := false;
 		foreach (at in 0 ..< count) {
@@ -88,23 +88,29 @@ impl Checker {
 		return {};
 	}
 
-	// The fields of the record `value` that `count` names or places take.
 	@(private)
-	fields_of :: proc(self: inout, value: program.Node_Id, count: int, code, action: string) -> Checked([dynamic]program.Symbol_Id) {
+	fields_taken :: proc(self: inout, value: program.Node_Id, count: int, code, action: string) -> Checked([dynamic]program.Symbol_Id) {
 		node := self.here.body.node(value);
-		named: [dynamic]program.Symbol_Id = {};
-		foreach (field in self.program.fields(self.program.underlying(node.type))) {
-			if (self.program.symbol(field).name != program.Name_Id(0)) { named.append(field); }
+		return self.fields_of(node.type, node.span, count, code, action);
+	}
+
+	// The fields of the type `of` that `count` names or places at `span` take.
+	fields_of :: proc(self: inout, of: program.Type_Id, span: source.Span, count: int, code, action: string) -> Checked([dynamic]program.Symbol_Id) {
+		own := self.program.underlying(of);
+		if (self.program.type(own).as(.struct) == .none) {
+			if (self.program.type(own).as(.range) != .none) { return .err(self.lacks(span, "a range taken apart")); }
+			return .err(self.refuse(span, code, source.say("`", self.program.type_name(of), "` is not a record, so it cannot fill ", count, " bindings")));
 		}
+		known := self.program.nominal(own) or_else {};
+		if (known.rejected || known.unported != program.Name_Id(0)) { return .err(self.lacks(span, "a record with an error taken apart")); }
+		named: [dynamic]program.Symbol_Id = {};
+		foreach (field in self.program.fields(own)) { if (self.program.symbol(field).name != program.Name_Id(0)) { named.append(field); } }
 		if (named.len() != count) {
-			fields := source.counted(u64(named.len()), "field");
-			return .err(self.refuse(node.span, code, source.say(
-				"`", self.program.type_name(node.type), "` has ", fields, ", so it fills ", source.counted(u64(named.len()), "binding"), ", not ", count,
+			return .err(self.refuse(span, code, source.say(
+				"`", self.program.type_name(of), "` has ", source.counted(u64(named.len()), "field"), ", so it fills ", source.counted(u64(named.len()), "binding"), ", not ", count,
 			)));
 		}
-		known := self.program.nominal(self.program.underlying(node.type)) or_else {};
-		if (known.rejected) { return .err(self.lacks(node.span, "a record with an error taken apart")); }
-		if (known.symbol != program.Symbol_Id(0) && !self.is_own(known)) { return .err(self.lacks(node.span, source.say("a record of another package that is ", action))); }
+		if (known.symbol != program.Symbol_Id(0) && !self.is_own(known)) { return .err(self.lacks(span, source.say("a record of another package that is ", action))); }
 		return .ok(named);
 	}
 

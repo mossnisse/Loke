@@ -1,0 +1,120 @@
+@(public)
+package check;
+
+import "../program";
+import "../source";
+import "../syntax";
+
+// What the language does with a `string`, a `string_view`, or a `cstring_view`, and makes one of (design.md
+// "string type", "string type conversions", "C string views").
+
+@(private)
+Text_Maker :: struct { name: string_view, target: program.Type_Id, op: program.Text_Op, parameter: string_view }
+
+@(private)
+TEXT_MAKERS :: [?]Text_Maker{
+	{"from_utf8",        program.STRING,       .String_From_Bytes, "bytes"},
+	{"from_utf8",        program.STRING_VIEW,  .View_From_Bytes,   "bytes"},
+	{"from_utf8_prefix", program.STRING_VIEW,  .Prefix_From_Bytes, "bytes"},
+	{"from_bytes",       program.CSTRING_VIEW, .C_View_From_Bytes, "bytes"},
+	{"from_runes",       program.STRING,       .String_From_Runes, "runes"},
+};
+
+// What `text.name()` does, for a text that has it.
+@(private)
+text_operation :: proc(name: string_view) -> Option(program.Text_Op) {
+	switch (name) {
+	case "byte_len":     return .some(.Byte_Len);
+	case "rune_count":   return .some(.Rune_Count);
+	case "bytes":        return .some(.Bytes);
+	case "runes":        return .some(.Runes);
+	case "rune_offsets": return .some(.Rune_Offsets);
+	case "copy":         return .some(.Copy);
+	case "to_c_view":    return .some(.To_C_View);
+	case "to_runes":     return .some(.To_Runes);
+	case:                return .none;
+	}
+}
+
+impl Checker {
+	// Whether `held` is text with the operations, which a `distinct` one has not (design.md "Distinct
+	// types").
+	@(private)
+	is_text :: proc(self: ^, held: program.Type_Id) -> bool {
+		return held == program.STRING || held == program.STRING_VIEW || held == program.CSTRING_VIEW || held == program.UNFIXED_STRING;
+	}
+
+	// `of.name()`, where the name is that of `op`.
+	@(private)
+	of_text :: proc(self: inout, node: program.Node, at: Naming, op: program.Text_Op, of: program.Node_Id, written: []Written) -> Checked(program.Node_Id) {
+		text := of;
+		// A literal is a view of what lasts.
+		if (self.here.body.node(of).type == program.UNFIXED_STRING) { text = self.materialized(of, program.STRING_VIEW) or_return; }
+		held := self.here.body.node(text).type;
+		name := self.text(at.member).copy();
+		if (written.len() > 0) { return .err(self.refuse(node.span, "L0561", source.say("`", name, "` takes no arguments, found ", written.len()))); }
+		if (held == program.CSTRING_VIEW || held == program.STRING_VIEW && op == .To_C_View) {
+			return .err(self.refuse(at.span, "L0561", source.say("`", name, "` is not available on `", self.program.type_name(held), "`")));
+		}
+		if (self.here.body.node(text).value != program.Value_Id(0)) { return .err(self.lacks(node.span, "what is done with constant text")); }
+		made := self.type_of_text(op, node.span) or_return;
+		return self.add(node, made, .text({op, text}));
+	}
+
+	@(private)
+	type_of_text :: proc(self: inout, op: program.Text_Op, span: source.Span) -> Checked(program.Type_Id) {
+		switch (op) {
+		case .Byte_Len, .Rune_Count: return program.INT;
+		case .Bytes:                 return self.program.shaped(.slice({false, program.U8}));
+		case .Runes:                 return program.STRING_VIEW;
+		case .Copy:                  return program.STRING;
+		case .To_C_View:             return program.CSTRING_VIEW;
+		case .To_Runes:
+			made := self.program.shaped(.dynamic_array(program.RUNE));
+			self.copies(made);
+			return made;
+		case: return .err(self.lacks(span, "a view that is traversed"));
+		}
+	}
+
+	// `target.name(...)`, where that makes text, or none.
+	@(private)
+	made_text :: proc(self: inout, node: program.Node, name: string_view, target: program.Type_Id, written: []Written) -> Option(Checked(program.Node_Id)) {
+		foreach (maker in TEXT_MAKERS) { if (maker.name == name && maker.target == target) { return .some(self.text_made(node, maker, written)); } }
+		return .none;
+	}
+
+	@(private)
+	text_made :: proc(self: inout, node: program.Node, maker: Text_Maker, written: []Written) -> Checked(program.Node_Id) {
+		name := source.say(self.program.type_name(maker.target), ".", maker.name);
+		if (written.len() != 1) { return .err(self.refuse(node.span, "L0561", source.say("`", name, "` takes one argument, found ", written.len()))); }
+		argument := written[0].clone();
+		if (argument.mode != .Value || argument.name != program.Name_Id(0) && self.program.names.text(argument.name) != maker.parameter) {
+			return .err(self.refuse(argument.span, "L0561", source.say("`", name, "` takes one value argument named `", maker.parameter, "`")));
+		}
+		wanted := self.program.shaped(.slice({false, program.RUNE if maker.op == .String_From_Runes else program.U8}));
+		of := self.expression(argument.value, wanted) or_return;
+		op := maker.op;
+		if (self.program.takes(wanted, self.here.body.node(of).type)) { of = self.materialized(of, wanted) or_return; }
+		// Text without a type is that of C here, up to its first zero.
+		if (op == .String_From_Bytes && self.here.body.node(of).type == program.UNFIXED_STRING) { of = self.materialized(of, program.CSTRING_VIEW) or_return; }
+		held := self.here.body.node(of).type;
+		if (op == .String_From_Bytes && held == program.CSTRING_VIEW) {
+			op = .String_From_C_View;
+		} else if (self.program.type(held).as(.array) != .none || self.program.type(held).as(.dynamic_array) != .none) {
+			return .err(self.lacks(node.span, "an array as a slice"));
+		} else if (held != wanted && self.slice_of(held) != self.slice_of(wanted)) {
+			return .err(self.refuse(self.tree().expr_span(argument.value), "L0561", source.say(
+				"`", name, "` takes a `", self.program.type_name(wanted), "`", " or `cstring_view`" if op == .String_From_Bytes else "", ", found `", self.program.type_name(held), "`",
+			)));
+		}
+		made := maker.target if op == .Prefix_From_Bytes else self.option_of(maker.target, node.span) or_return;
+		return self.add(node, made, .text({op, of}));
+	}
+
+	// What a slice is of, or zero for another type.
+	@(private)
+	slice_of :: proc(self: ^, held: program.Type_Id) -> program.Type_Id {
+		return (self.program.type(held).as(.slice) or_else {mutable = false, of = program.Type_Id(0)}).of;
+	}
+}

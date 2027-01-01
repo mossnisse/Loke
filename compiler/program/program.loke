@@ -35,8 +35,14 @@ Value :: union {
 	/// That of a declaration which was refused, and of what is made of one. Only what is
 	/// reported may hold one.
 	refused,
-	/// That of a default which this compiler cannot tell.
+	/// What each call makes that leaves an argument out, where its default is none of these.
 	computed,
+	/// The same, which reads what that call passes to the parameters before.
+	computed_apart,
+	/// Where that call is (design.md "`caller_location()`").
+	located,
+	/// That of a default which this compiler cannot tell.
+	unknown,
 }
 
 /// What tells two declarations of one name in one package apart.
@@ -70,6 +76,9 @@ Symbol :: struct {
 	meaning: Meaning,
 	/// An attribute changes what a use of it means.
 	marked:  bool,
+	/// A loop or a `case` binds it. What is written of it is then told apart by where it is used, as of a
+	/// parameter.
+	bound:   bool,
 	/// Of a variable of a body, which lasts as long as the program runs, or its thread, unless that is
 	/// `.Automatic` (design.md "Storage modifiers").
 	storage: syntax.Storage,
@@ -86,6 +95,8 @@ Meaning :: union {
 	type: Type_Id,
 	constant: (type: Type_Id, value: Value_Id),
 	variable: Type_Id,
+	/// What a loop or a `case` binds, where that is no variable.
+	binding: (type: Type_Id, how: Bound),
 	/// `default` is what an argument left out is.
 	parameter: (mode: syntax.Parameter_Mode, type: Type_Id, default: Value_Id),
 	/// One that is `required` has no zero, whatever its type has.
@@ -104,6 +115,11 @@ Meaning :: union {
 	/// decided, so that it may not be part of the program.
 	unported: (why: Name_Id, perhaps: bool),
 }
+
+/// What a name that is bound stands for: an element of what a loop traverses, or a part of one, or the
+/// payload of a union, or a part of that, each of which is read where it is; or such a place, which
+/// `&mut` lets the body write; or a value that a loop hands over, which the body owns and may not write.
+Bound :: enum { Element, Payload, Place, Owned }
 
 /// `tree` is the index of its syntax among the session's.
 File :: struct { source: source.Source_Id, tree: u32 }
@@ -342,14 +358,42 @@ impl Program {
 
 	/**
 		The procedure of that name that the compiler gives the type `of`, or the packages that come
-		with it where that is zero, and that no source declares.
+		with it where that is zero, and that no source declares. `named` are its parameters, if a call
+		may name them.
 	*/
-	provide :: proc(self: inout, of: Type_Id, name: Name_Id, parameters: []Parameter_Type, result: Type_Id) -> Symbol_Id {
-		if (case .some(known) = self.provided.find({of, name})) { return known^; }
+	provide :: proc(self: inout, of: Type_Id, name: Name_Id, parameters: []Parameter_Type, result: Type_Id, named := []Symbol_Id{}) -> Symbol_Id {
+		if (case .some(known) = self.provided_as(of, name)) { return known; }
 		signature := self.procedure_type(parameters, {result = result});
-		made := self.add_symbol({name = name, place = .provided(of) if of != Type_Id(0) else .file, meaning = .procedure({type = signature})});
+		range := listed(inout self.symbol_lists, named);
+		made := self.add_symbol({name = name, place = .provided(of) if of != Type_Id(0) else .file, meaning = .procedure({type = signature, parameters = range})});
 		self.provided[{of, name}] = made;
 		return made;
+	}
+
+	/// The same, if it was provided.
+	provided_as :: proc(self: ^, of: Type_Id, name: Name_Id) -> Option(Symbol_Id) { return .some((self.provided.find({of, name}) or_return)^); }
+
+	/// The default of the parameter `id` that a call gets a copy of its own of.
+	is_apart :: proc(self: ^, id: Symbol_Id) -> bool {
+		known := self.symbol(id).meaning.as(.parameter) or_else return false;
+		return self.value(known.default)^ == .computed_apart || self.value(known.default)^ == .located;
+	}
+
+	/// Whether `id` is the `len` that a map has from the compiler.
+	is_length :: proc(self: ^, id: Symbol_Id) -> bool {
+		owner := self.symbol(id).place.as(.provided) or_else return false;
+		return self.type(owner).as(.map) != .none && self.name_of(id) == "len";
+	}
+
+	/// Whether a call of the procedure `id` is no more than one that gives a value, by the usual
+	/// convention, for an argument for each parameter, and that runs what a program declares or such
+	/// a `len`.
+	is_called_simply :: proc(self: ^, id: Symbol_Id) -> bool {
+		symbol := self.symbol(id);
+		known := symbol.meaning.as(.procedure) or_else return false;
+		signature := self.type(known.type).as(.procedure) or_else return false;
+		if (signature.inout || signature.convention != Name_Id(0) || signature.c_variadic || known.diverges) { return false; }
+		return symbol.place.as(.provided) == .none || self.is_length(id);
 	}
 
 	/// Whether a body declares `id`.
@@ -365,6 +409,7 @@ impl Program {
 		switch (self.symbols[int(id)].meaning) {
 		case .constant(known):  return known.type;
 		case .variable(known):  return known;
+		case .binding(known):   return known.type;
 		case .parameter(known): return known.type;
 		case .field(known):     return known.type;
 		case .procedure(known): return known.type;

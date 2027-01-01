@@ -59,9 +59,9 @@ impl Checker {
 	@(private)
 	is_captured :: proc(self: ^, id: program.Symbol_Id) -> bool {
 		switch (self.program.symbol(id).meaning) {
-		case .variable, .parameter: return true;
-		case .unsettled, .refused:  return self.site(id) == .none;
-		case:                       return false;
+		case .variable, .parameter, .binding: return true;
+		case .unsettled, .refused:            return self.site(id) == .none;
+		case:                                 return false;
 		}
 	}
 
@@ -89,12 +89,13 @@ impl Checker {
 	named_value :: proc(self: inout, node: program.Node, symbol: program.Symbol_Id, name: source.Span, expected: program.Type_Id) -> Checked(program.Node_Id) {
 		switch (self.known(symbol, node.span) or_return) {
 		case .variable(known): return self.add(node, known, .symbol(symbol));
+		case .binding(known):  return self.add(node, known.type, .symbol(symbol));
 		case .parameter(known):
 			held := known.type;
 			if (known.mode == .Variadic) { held = self.program.shaped(.slice({false, held})); }
 			return self.add(node, held, .symbol(symbol));
 		case .constant(known):
-			if (known.type == program.TYPE) { return .err(self.lacks(node.span, "a type as a value")); }
+			if (known.type == program.TYPE) { return self.type_value(node); }
 			return self.add(node, known.type, .symbol(symbol), known.value);
 		case .refused:
 			// Its error is reported once, so it passes for a value of what is asked for.
@@ -112,8 +113,17 @@ impl Checker {
 		case .builtin: return .err(self.refuse(node.span, "L0316", source.say("`", self.text(name), "` is a built-in procedure and must be called")));
 		case .package:
 			return .err(self.refuse(node.span, "L0334", source.say("`", self.text(name), "` names a package; write `", self.text(name), ".name` to use one of its declarations")));
-		case: return .err(self.lacks(node.span, "a type as a value"));
+		case .type: return self.type_value(node);
+		case: return .err(self.lacks(node.span, "this name as a value"));
 		}
+	}
+
+	// A type where a value may be written, of which a program has none that runs (design.md "`type` and
+	// `typeid`").
+	type_value :: proc(self: inout, node: program.Node) -> Checked(program.Node_Id) {
+		named := self.named_type(node.syntax) or_return;
+		value := self.program.add_value(.type(named));
+		return self.add(node, program.TYPE, .denoted, value);
 	}
 
 	// Warns of a use of the procedure `id` at `span` where its declaration says that it is `@(deprecated)`.

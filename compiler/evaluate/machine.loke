@@ -342,7 +342,7 @@ impl Machine {
 			}
 			return .ok(.boolean(!truth(&value)));
 		case .binary(op, at, left, right): return self.binary(node, op, at, left, right);
-		case .text_copy(of): return self.expression(of);
+		case .text(op, of): return self.expression(of) if op == .Copy else .err(self.lacks(node.span, "what is done with text at compile time"));
 		case .record(elements):
 			made := zero(self.bodies.current(), node.type) or_else return .err(self.lacks(node.span, NO_ZERO));
 			self.spend(&made);
@@ -408,7 +408,8 @@ impl Machine {
 	}
 
 	call :: proc(self: inout, node: program.Node, procedure: program.Symbol_Id, arguments, order: program.Range) -> Run(Held) {
-		if (self.bodies.current().symbol(procedure).place.as(.provided) != .none) {
+		if (!self.bodies.current().is_called_simply(procedure)) { return .err(self.lacks(node.span, "a call of such a procedure at compile time")); }
+		if (self.bodies.current().is_length(procedure)) {
 			of := self.place(self.body().nodes_in(arguments)[0], true) or_return;
 			count := 0;
 			if (case .parts(entries) = self.at_place(&of)^) { count = entries.len() / 2; }
@@ -541,13 +542,15 @@ impl Machine {
 				if (post != program.Statement_Id(0)) { _ = self.statement(post) or_return; }
 			}
 		case .declare_parts, .assign_parts: return .err(self.lacks(span, "a record taken apart at compile time"));
-		case .foreach: return .err(self.lacks(span, "a `foreach` at compile time"));
-		case .defer(deferred): self.frames[self.frames.len() - 1].deferred.append(deferred);
+		case .foreach, .switch, .when: return .err(self.lacks(span, "this kind of statement at compile time"));
+		case .defer(on_failure, deferred):
+			if (on_failure) { return .err(self.lacks(span, "an `errdefer` at compile time")); }
+			self.frames[self.frames.len() - 1].deferred.append(deferred);
 		case .return(value):
 			if (value != program.Node_Id(0)) {
 				result := self.expression(value) or_return;
 				self.frames[self.frames.len() - 1].result = move(result);
-			}
+			} else if (self.body().returns_bare(self.bodies.current())) { return .err(self.lacks(span, "a bare success at compile time")); }
 			flow = .Return;
 		case .break:    flow = .Break;
 		case .continue: flow = .Continue;

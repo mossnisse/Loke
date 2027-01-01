@@ -59,7 +59,7 @@ from_constant :: proc(known: ^program.Program, id: program.Value_Id, of: program
 			fields.append(from_constant(known, part, known.type_of(known.fields(of)[at])) or_return);
 		}
 		return .some(.parts(move(fields)));
-	case .missing, .type, .refused, .computed: return .none;
+	case .missing, .type, .refused, .computed, .computed_apart, .located, .unknown: return .none;
 	}
 }
 

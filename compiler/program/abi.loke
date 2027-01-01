@@ -51,6 +51,7 @@ impl Program {
 			if (noun == "") { noun = "not foreign-ABI-safe"; }
 		case .simd:          noun = "a SIMD vector";
 		case .box:           noun = "a `box`";
+		case .range(of):     return self.unsafe_part(of, inout safe);
 		case .slice:         noun = "a slice";
 		case .dynamic_array: noun = "a managed dynamic array";
 		case .map:           noun = "a managed map";

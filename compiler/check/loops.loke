@@ -1,0 +1,308 @@
+@(public)
+package check;
+
+import "../program";
+import "../source";
+import "../syntax";
+
+// `foreach` over what the compiler traverses itself (design.md "foreach statement"): arrays, slices, maps, text,
+// and ranges. What traverses by the iteration protocol is not ported.
+
+/// How a traversal hands over its element, or a part of that.
+@(private)
+Mode :: enum { Owned, Borrowed, Mutable }
+
+/// The same of a whole element: `ordinals` is how often `indexed()` numbers it, each time as a record of
+/// it and the number, and `paired` is that it is then the entry of a map, whose key is always read-only.
+@(private)
+Yield :: struct { ordinals: u32, paired: bool, mode: Mode }
+
+/// What is looked for among the names of a header: `$name`, or `&mut name`.
+@(private)
+Spelt :: enum { Expanded, Mutable }
+
+/// What a header says of its loop: what it goes over, in which direction, and numbered how often.
+@(private)
+Traversal :: struct { over: program.Node_Id, reversed: bool, ordinals: u32 }
+
+impl Yield {
+	// Whether it is a record whose fields are handed over each in its own way.
+	is_record :: proc(self) -> bool { return self.ordinals > 0 || self.paired; }
+
+	// Whether the loop body owns all of it.
+	is_owned :: proc(self) -> bool { return !self.paired && self.mode == .Owned; }
+
+	part :: proc(self, at: int) -> Yield {
+		if (self.ordinals > 0) { return {self.ordinals - 1, self.paired, self.mode} if at == 0 else {mode = .Owned}; }
+		if (self.paired) { return {mode = .Borrowed if at == 0 else self.mode}; }
+		return self;
+	}
+}
+
+impl Checker {
+	traversal :: proc(self: inout, span: source.Span, bindings: syntax.Range, iterable: syntax.Expr_Id, body: syntax.Stmt_Id, flow: inout Flow) -> Checked(program.Statement) {
+		if (self.any_binding(bindings, .Expanded) != .none) { return .err(self.lacks(span, "a `foreach` that is expanded")); }
+		if (bindings.count == 0) { return .err(self.refuse(span, "L0456", "a `foreach` binds at least one name")); }
+		outer := self.enter();
+		by_reference := self.any_binding(bindings, .Mutable);
+		header := self.header_of(iterable) or_return;
+		flow = self.past();
+		if (by_reference != .none && self.tree().expr(iterable).as(.move) != .none) {
+			return .err(self.refuse(by_reference or_else span, "L0457", "a by-reference `foreach` cannot traverse `move(...)`; iterate the source itself to mutate its elements"));
+		}
+		subject := self.here.body.node(header.over).type;
+		yield := Yield{ordinals = header.ordinals, paired = self.program.type(subject).as(.map) != .none};
+		element := self.traversed(subject, header.over) or_return;
+		if (case .some(at) = by_reference) {
+			if (yield.paired && yield.ordinals > 0) { return .err(self.refuse(at, "L0457", "`indexed()` over a map entry is not a mutable traversal; count with a variable")); }
+			self.can_be_written(header.over, element, at) or_return;
+			yield.mode = .Mutable;
+		} else { yield.mode = .Borrowed if self.is_stored(subject) else .Owned; }
+		if (header.reversed && !self.is_sequence(subject)) { return .err(self.lacks(span, "a traversal of this that is reversed")); }
+		foreach (_ in 0 ..< header.ordinals) { element = self.numbered(element); }
+		gap := self.program.gap_in(element);
+		if (gap != program.Name_Id(0)) { return .err(self.depends(gap)); }
+		if (yield.is_owned()) { self.copies(element); }
+
+		leaves: [dynamic]program.Leaf = {};
+		self.bind_names(bindings, element, yield, by_reference == .none, inout leaves, []u32{}) or_return;
+		kept := program.listed(inout self.here.body.leaves, leaves[:]);
+		inside := FLOWS;
+		looped := self.looped(body, inout inside);
+		self.leave(outer);
+		return .ok(.foreach({
+			over = header.over, element = element, ordinals = header.ordinals, reversed = header.reversed,
+			lent = by_reference == .none && !yield.is_owned(), leaves = kept, body = looped,
+		}));
+	}
+
+	// The first binding among `bindings`, at any depth, that is written so.
+	@(private)
+	any_binding :: proc(self: ^, bindings: syntax.Range, written: Spelt) -> Option(source.Span) {
+		foreach (binding in syntax.part(self.tree().loop_bindings[:], bindings)) {
+			if (binding.expanded if written == .Expanded else binding.mutable) { return .some(binding.span); }
+			inner := self.any_binding(binding.group, written);
+			if (inner != .none) { return inner; }
+		}
+		return .none;
+	}
+
+	// What the header's expression `id` goes over, without the `indexed()` and `reversed()` after it,
+	// which a loop over what the compiler traverses does itself.
+	@(private)
+	header_of :: proc(self: inout, id: syntax.Expr_Id) -> Checked(Traversal) {
+		at := id;
+		ordinals: u32 = 0;
+		reversed, wraps := false, false;
+		for (case .call(callee, arguments) = self.tree().expr(at)) {
+			named := self.tree().expr(callee).as(.selector) or_else break;
+			name := self.text(named.member);
+			if (arguments.count > 0 || named.operand == syntax.Expr_Id(0) || name != "indexed" && name != "reversed") { break; }
+			if (self.package_at(named.operand) != .none || self.names_type(named.operand)) { break; }
+			if (name == "reversed") { reversed = !reversed; } else {
+				// An indexed view goes forward only.
+				if (reversed) { return .err(self.lacks(self.tree().expr_span(at), "a reversed view that is numbered, or the reverse")); }
+				ordinals += 1;
+			}
+			wraps = true;
+			at = named.operand;
+		}
+		if (!wraps && self.names_type(at)) { return .err(self.refuse_type_iterable(at)); }
+		over := self.expression(at) or_return;
+		if (self.here.body.node(over).type == program.UNFIXED_STRING) { over = self.materialized(over, program.STRING_VIEW) or_return; }
+		held := self.here.body.node(over).type;
+		gap := self.program.gap_in(held);
+		if (gap != program.Name_Id(0)) { return .err(self.depends(gap)); }
+		if (!self.is_traversed(held)) {
+			if (self.may_traverse(held) || wraps) { return .err(self.lacks(self.tree().expr_span(id), "a traversal by the iteration protocol")); }
+			return .err(self.refuse_iterable(at, over));
+		}
+		return .ok({over, reversed, ordinals});
+	}
+
+	@(private)
+	refuse_type_iterable :: proc(self: inout, id: syntax.Expr_Id) -> Refused {
+		named := self.named_type(id) or_else return {};
+		is_enum := self.program.type(self.program.underlying(named)).as(.enum) != .none;
+		return self.refuse(self.tree().expr_span(id), "L0456", source.say(
+			"`", self.program.type_name(named), "` is a type, so it is not iterable", "; write `.values()` for its members" if is_enum else "",
+		));
+	}
+
+	// Whether the compiler traverses a value of the type `held` itself. A `distinct` one is asked for
+	// the iterator that it declares.
+	@(private)
+	is_traversed :: proc(self: ^, held: program.Type_Id) -> bool {
+		switch (self.program.type(held)) {
+		case .array, .slice, .dynamic_array, .map, .range: return true;
+		case .basic(basic): return !basic.unfixed && (basic.class == .String || basic.class == .String_View);
+		case:               return false;
+		}
+	}
+
+	@(private)
+	is_sequence :: proc(self: ^, held: program.Type_Id) -> bool {
+		switch (self.program.type(held)) {
+		case .array, .slice, .dynamic_array, .range: return true;
+		case:                                        return false;
+		}
+	}
+
+	// Whether the elements are there whether or not they are traversed.
+	@(private)
+	is_stored :: proc(self: ^, held: program.Type_Id) -> bool {
+		switch (self.program.type(held)) {
+		case .array, .slice, .dynamic_array, .map: return true;
+		case:                                      return false;
+		}
+	}
+
+	// Whether a program could say how a value of the type `held` is traversed.
+	@(private)
+	may_traverse :: proc(self: ^, held: program.Type_Id) -> bool {
+		switch (self.program.type(held)) {
+		case .struct, .union, .enum, .distinct, .simd, .box, .dyn, .pointer: return true;
+		case:                                                                return false;
+		}
+	}
+
+	@(private)
+	refuse_iterable :: proc(self: inout, id: syntax.Expr_Id, over: program.Node_Id) -> Refused {
+		span, known := self.tree().expr_span(id), self.here.body.node(over);
+		held := known.type;
+		simple := self.program.type(held).as(.procedure) != .none;
+		is_number := false;
+		if (case .basic(basic) = self.program.type(held)) {
+			switch (basic.class) {
+			case .Integer, .Float, .Bool, .Rune: simple = true;
+			case:
+			}
+			is_number = basic.class == .Integer;
+		}
+		refused := self.refuse(span, "L0456", source.say(
+			"`", self.program.type_name(held), "` is not iterable", "" if simple else ": it needs associated `Element` and `Iterator` members and an `iter` procedure",
+		));
+		if (!is_number) { return refused; }
+		if (case .integer(count) = self.program.value(known.value)^) { if (count.sign() < 0) { return refused; } }
+		self.reports.note({}, source.say("the numbers from 0 up to it are the range `0 ..< ", self.excerpt(id), "`"));
+		return refused;
+	}
+
+	// What the traversal of `over`, which is a `subject`, yields at each step.
+	@(private)
+	traversed :: proc(self: inout, subject: program.Type_Id, over: program.Node_Id) -> Checked(program.Type_Id) {
+		switch (self.program.type(subject)) {
+		case .array(of, _):
+			if (self.reaches_packed(over)) { return .err(self.lacks(self.here.body.node(over).span, "a traversal of what a packed record holds")); }
+			return of;
+		case .slice(_, of):      return of;
+		case .dynamic_array(of): return of;
+		case .range(of):         return of;
+		case .map(key, value):   return self.pair("key", key, "value", value);
+		case:                    return program.RUNE;
+		}
+	}
+
+	@(private)
+	reaches_packed :: proc(self: ^, of: program.Node_Id) -> bool {
+		at := self.here.body.bare(of);
+		for (case .field(selected) = self.here.body.node(at).form) {
+			at = self.here.body.bare(selected.of);
+			record := self.program.underlying(self.here.body.node(at).type);
+			if ((self.program.nominal(record) or_else {}).traits.packed) { return true; }
+		}
+		return false;
+	}
+
+	@(private)
+	pair :: proc(self: inout, first: string_view, one: program.Type_Id, second: string_view, other: program.Type_Id) -> program.Type_Id {
+		members: [2]program.Member = {{name = self.program.names.intern(first), type = one}, {name = self.program.names.intern(second), type = other}};
+		return self.anonymous(.Struct, members[:]);
+	}
+
+	// What `indexed()` yields of an `element`.
+	@(private)
+	numbered :: proc(self: inout, element: program.Type_Id) -> program.Type_Id { return self.pair("value", element, "index", program.INT); }
+
+	// Whether a loop may write the elements of `over`, for the binding at `at` (design.md "By-reference
+	// iteration").
+	@(private)
+	can_be_written :: proc(self: inout, over: program.Node_Id, element: program.Type_Id, at: source.Span) -> Status(Refused) {
+		held := self.here.body.node(over).type;
+		switch (self.program.type(held)) {
+		case .slice(mutable, _):
+			if (mutable) { return; }
+			return .err(self.refuse(at, "L0480", source.say(
+				"`", self.program.type_name(held), "` yields read-only elements, so it cannot be iterated by reference; use `[]mut ", self.program.type_name(element),
+				"` for mutation, or drop the `&mut` to read them",
+			)));
+		case .range: return .err(self.refuse(at, "L0457", "a range produces values, so it cannot be iterated by reference"));
+		case .basic: return .err(self.refuse(at, "L0564", "a string yields decoded code points, so it cannot be iterated by reference"));
+		case:
+			if (!self.is_assignable(over)) { return .err(self.refuse_write(over, "a by-reference `foreach`")); }
+			return;
+		}
+	}
+
+	// Gives the names `bindings` to a value of the type `held`, or to the fields of it, that are handed
+	// over as `yield` says. `path` leads there, and a loop that `projects` lends a whole record as one of
+	// what its parts are lent as.
+	@(private)
+	bind_names :: proc(
+		self: inout, bindings: syntax.Range, held: program.Type_Id, yield: Yield, projects: bool, leaves: inout [dynamic]program.Leaf, path: []u32, outermost := true,
+	) -> Status(Refused) {
+		first := syntax.part(self.tree().loop_bindings[:], bindings)[0];
+		if (bindings.count == 1) {
+			if (first.group.count > 0) { return self.bind_names(first.group, held, yield, projects, inout leaves, path, false); }
+			return self.bind_leaf(first, held, yield, projects, inout leaves, path);
+		}
+		record := self.program.type(self.program.underlying(held)).as(.struct) != .none;
+		fields := self.fields_of(held, first.span, int(bindings.count), "L0459", "bound by a `foreach`");
+		if (fields.as(.err) != .none && outermost && bindings.count == 2 && !record && self.lacking == program.Name_Id(0)) {
+			self.reports.note(first.span, "a loop never invents an index; iterate `source.indexed()` to receive one");
+		}
+		taken := fields or_return;
+		if ((self.program.nominal(self.program.underlying(held)) or_else {}).traits.packed) { return .err(self.lacks(first.span, "a packed record that a loop takes apart")); }
+		foreach (at in 0 ..< int(bindings.count)) {
+			field := self.program.symbol(taken[at]).meaning.as(.field) or_else return .err({});
+			inner: [dynamic]u32 = {};
+			inner.append(..path);
+			inner.append(field.index);
+			one := program.Range{from = bindings.from + u32(at), count = 1};
+			self.bind_names(one, field.type, yield.part(int(field.index)), projects, inout leaves, inner[:], false) or_return;
+		}
+		return;
+	}
+
+	@(private)
+	bind_leaf :: proc(
+		self: inout, binding: syntax.Binding, held: program.Type_Id, yield: Yield, projects: bool, leaves: inout [dynamic]program.Leaf, path: []u32,
+	) -> Status(Refused) {
+		if (binding.mutable && (yield.is_record() || yield.mode != .Mutable)) {
+			name := self.text(binding.span);
+			return .err(self.refuse(binding.span, "L0457", source.say("`", name, "` is a record of parts lent separately; bind its fields, and take the mutable ones by reference") if yield.is_record()
+				else source.say("`", name, "` is made by the traversal, like the `indexed()` counter, so it cannot be taken by reference") if yield.mode == .Owned
+				else source.say("`", name, "` is lent read-only, so it cannot be taken by reference")));
+		}
+		lends := projects && yield.is_record() && !yield.is_owned();
+		bound := self.lent_as(held, yield) if lends else held;
+		how: program.Bound = .Place if binding.mutable else .Owned if lends || yield.is_owned() else .Element;
+		symbol := self.bind_local(binding.span, .binding({bound, how}));
+		leaves.append({symbol = symbol, path = program.listed(inout self.here.body.orders, path)});
+		return;
+	}
+
+	// The record of what the parts of a `held` are lent as: an address each, but for what is owned.
+	@(private)
+	lent_as :: proc(self: inout, held: program.Type_Id, yield: Yield) -> program.Type_Id {
+		if (!yield.is_record()) { return held if yield.mode == .Owned else self.program.shaped(.pointer({yield.mode == .Mutable, held})); }
+		members: [dynamic]program.Member = {};
+		foreach (at in 0 ..< self.program.fields(held).len()) {
+			field := self.program.fields(held)[at];
+			of := self.program.type_of(field);
+			lent := self.lent_as(of, yield.part(at));
+			members.append({name = self.program.symbol(field).name, type = lent});
+		}
+		return self.anonymous(.Struct, members[:]);
+	}
+}

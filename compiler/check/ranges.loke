@@ -1,0 +1,92 @@
+@(public)
+package check;
+
+import "../program";
+import "../source";
+import "../syntax";
+
+// `low ..< high` and `low ..= high` as values, and their type (design.md "Ranges").
+
+impl Checker {
+	// The range from `low` to `high`, whose operator begins at the byte `at`. Where the two ends are of
+	// no type yet, they get the one of the range that is `expected`.
+	written_range :: proc(self: inout, node: program.Node, op: syntax.Kind, at: u32, low, high: syntax.Expr_Id, expected: program.Type_Id) -> Checked(program.Node_Id) {
+		left, right := self.expression(low), self.expression(high);
+		from, to := left or_return, right or_return;
+		self.check_end(from, low) or_return;
+		self.check_end(to, high) or_return;
+		sign := source.Span{file = node.span.file, lo = at, hi = at + u32(syntax.spelling(op).len())};
+		x, y := self.here.body.node(from).type, self.here.body.node(to).type;
+		met := x;
+		if (self.program.is_unfixed(x)) {
+			met = y;
+			if (self.program.is_unfixed(y)) {
+				met = self.program.type(expected).as(.range) or_else self.default_of_ends(x, y);
+			}
+		}
+		if (met == program.Type_Id(0) || !self.program.is_unfixed(x) && !self.program.is_unfixed(y) && x != y) {
+			return .err(self.refuse(sign, "L0458", source.say("a range's endpoints must have the same type, found `", self.program.type_name(x), "` and `", self.program.type_name(y), "`")));
+		}
+		from = self.materialized(from, met) or_return;
+		to = self.materialized(to, met) or_return;
+		if (!self.is_countable(met)) { return .err(self.refuse_endpoint(met, sign)); }
+		held := self.program.shaped(.range(met));
+		return self.add(node, held, .range({op, from, to}));
+	}
+
+	// The type of two constants without one, or zero where there is none that both are of.
+	@(private)
+	default_of_ends :: proc(self: ^, x, y: program.Type_Id) -> program.Type_Id {
+		rank :: proc(class: program.Class) -> int {
+			switch (class) {
+			case .Integer: return 1;
+			case .Rune:    return 2;
+			case .Float:   return 3;
+			case:          return 0;
+			}
+		}
+		one, other := rank(self.program.class_of(x) or_else .Void), rank(self.program.class_of(y) or_else .Void);
+		if (x == y) { return self.program.default_type(x); }
+		if (one == 0 || other == 0) { return program.Type_Id(0); }
+		return self.program.default_type(x if one > other else y);
+	}
+
+	@(private)
+	is_countable :: proc(self: ^, of: program.Type_Id) -> bool {
+		own := self.program.underlying(of);
+		return !self.program.is_unfixed(own) && (self.program.is_class(own, .Integer) || self.program.is_class(own, .Rune));
+	}
+
+	@(private)
+	refuse_endpoint :: proc(self: inout, of: program.Type_Id, span: source.Span) -> Refused {
+		return self.refuse(span, "L0458", source.say("a range needs integer or rune endpoints, found `", self.program.type_name(of), "`"));
+	}
+
+	// An end that is no number is wrong whatever the other is, and is often a container that was meant for
+	// its length.
+	@(private)
+	check_end :: proc(self: inout, id: program.Node_Id, written: syntax.Expr_Id) -> Status(Refused) {
+		held := self.here.body.node(id).type;
+		if (self.program.is_unfixed(held) || self.is_countable(held) || self.program.is_class(self.program.underlying(held), .Float)) { return; }
+		refused := self.refuse_endpoint(held, self.tree().expr_span(written));
+		switch (self.program.type(self.program.underlying(held))) {
+		case .array, .slice, .dynamic_array, .map: self.note_length(written);
+		case .basic(basic): if (basic.class == .String || basic.class == .String_View) { self.note_length(written); }
+		case:
+		}
+		return .err(refused);
+	}
+
+	@(private)
+	note_length :: proc(self: inout, written: syntax.Expr_Id) { self.reports.note({}, source.say("its length is `", self.excerpt(written), ".len()`")); }
+
+	// `Range(T)`.
+	range_type :: proc(self: inout, span: source.Span, arguments: []syntax.Argument) -> Checked(program.Type_Id) {
+		if (arguments.len() != 1 || arguments[0].name.is_some() || arguments[0].mode != .Value) {
+			return .err(self.refuse(span, "L0689", "`Range` takes one endpoint type, as in `Range(int)`"));
+		}
+		of := self.written_type(arguments[0].value) or_return;
+		if (!self.is_countable(of)) { return .err(self.refuse_endpoint(of, self.tree().expr_span(arguments[0].value))); }
+		return self.program.shaped(.range(of));
+	}
+}

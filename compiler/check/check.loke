@@ -130,6 +130,10 @@ Location :: struct {
 	/// The loops around, and those around the deferred statement it is in.
 	loops:   int,
 	defers:  Option(int),
+	/// An `or_else break` that something reaches is in the loop here.
+	broken:  bool,
+	/// What was evaluated last certainly calls what never returns.
+	diverges: bool,
 	/// What a `return` returns while that is checked, and the construction in it whose
 	/// operands it takes (design.md "Returned constructions").
 	returned, constructs: syntax.Expr_Id,
@@ -155,7 +159,7 @@ Location :: struct {
 
 /// What a place is copied for, as the warning about that names it.
 @(private)
-Copy_Site :: enum { Binding, Assignment, Argument, Literal, Return }
+Copy_Site :: enum { Binding, Assignment, Argument, Insertion, Variadic, Literal, Return }
 
 /// The copy node `copy`, which may allocate and is warned of, unless `ownership` finds that it
 /// is a move. `once` is of a local that a returned value names once.
@@ -532,6 +536,7 @@ impl Checker {
 			self.here.subject = owner;
 		} else if (site.block != syntax.Stmt_Id(0)) { self.settle_foreign(id, &site) or_return; }
 		if (self.program.symbol(id).meaning != .unsettled) { return; }
+		if (case .static_assert(call) = self.tree().stmt(site.statement)) { return self.settle_assertion(id, span, call); }
 		declaration := self.tree().stmt(site.statement).as(.declaration) or_else return .err(self.lacks(span, "an item that is no declaration"));
 		if (declaration.via != syntax.Expr_Id(0)) { return .err(self.lacks(span, "a declaration with `via`")); }
 		if (declaration.values.count == 0 && !declaration.constant && declaration.type != syntax.Expr_Id(0)) { return self.settle_zero(id, &declaration, span); }
@@ -571,6 +576,28 @@ impl Checker {
 		return outcome;
 	}
 
+	// The `static_assert` at file scope that `id` stands for.
+	settle_assertion :: proc(self: inout, id: program.Symbol_Id, span: source.Span, written: syntax.Expr_Id) -> Status(Refused) {
+		callee := (self.tree().expr(written).as(.call) or_else return .err({})).callee;
+		if (self.tree().expr(callee).as(.name) == .none) { return .err({}); }
+		named := self.tree().expr_span(callee);
+		found := self.found(named);
+		supplied := self.program.symbol(found).meaning.as(.builtin) or_else return .err(self.refuse(named, "L0387", "a file-scope `static_assert` must name the predeclared built-in"));
+		if (supplied.which != .Static_Assert) { return .err(self.lacks(named, "another built-in procedure as a `static_assert`")); }
+		self.here.body = program.new_body(id, span);
+		self.here.body.value = self.effect(written) or_return;
+		self.program.settle(id, .variable(program.VOID));
+		self.keep_body(id);
+		return;
+	}
+
+	// Keeps the finished body here as that of `id`.
+	@(private)
+	keep_body :: proc(self: inout, id: program.Symbol_Id) {
+		self.program.add_body(exchange(inout self.here.body, {}));
+		self.bodies[id] = .clean(self.program.bodies.len() - 1);
+	}
+
 	// The constant or the variable `id`, of type `wanted` where one is written.
 	settle_value :: proc(self: inout, id: program.Symbol_Id, constant: bool, value: syntax.Expr_Id, wanted: program.Type_Id) -> Status(Refused) {
 		// What the written type names is no part of the value.
@@ -581,7 +608,9 @@ impl Checker {
 			denoted := self.program.add_value(.type(named));
 			self.program.settle(id, .constant({program.TYPE, denoted}));
 		} else {
-			node := self.initial_node(value, wanted, what, constant) or_return;
+			made := self.initial_node(value, wanted, what, constant);
+			if (!constant && wanted == program.Type_Id(0)) { made = self.stored(made, self.here.body.span); }
+			node := made or_return;
 			if (self.here.body.node(node).value == program.Value_Id(0)) {
 				// Not settled until then, as a body that runs may ask for it.
 				computed := self.computed(node, what);
@@ -600,9 +629,7 @@ impl Checker {
 			self.program.settle(id, .constant({known.type, known.value}) if constant else .variable(known.type));
 		}
 		if (self.lacking != program.Name_Id(0)) { return .err({}); }
-		if (self.here.subject != program.Type_Id(0)) { return; }
-		self.program.add_body(exchange(inout self.here.body, {}));
-		self.bodies[id] = .clean(self.program.bodies.len() - 1);
+		if (self.here.subject == program.Type_Id(0)) { self.keep_body(id); }
 		return;
 	}
 
@@ -663,18 +690,15 @@ impl Checker {
 	// Checks what the procedure `id` runs, which is then the body here. Whether it has any.
 	body_of :: proc(self: inout, id: program.Symbol_Id) -> bool {
 		literal := self.begin_body(id) or_else return false;
-		flow := Flow{passes = false};
+		flow := Flow{};
 		self.here.body.root = self.statement_list(literal.body, inout flow);
 		errors := self.here.failed;
+		if (flow.passes && self.ends_in_success()) { flow.passes = false; }
 		self.here.failed = self.here.failed || literal.cut;
 		self.settle_ownership();
 		self.here.body.failed = self.here.body.failed || errors || self.here.failed && !literal.cut;
-		if (flow.passes && self.here.result != program.Type_Id(0) && !literal.cut) {
-			// Its end may be a success (design.md "Success returns").
-			if (self.program.type(self.program.underlying(self.here.result)).as(.union) != .none) { _ = self.lacks(self.here.body.span, "the end of a procedure that returns a union"); }
-			_ = self.refuse(self.here.body.span, "L0365", "this procedure can end without returning a value");
-			if (self.ends_in_endless_loop()) { _ = self.lacks(self.here.body.span, "the note on a loop with a condition that always holds"); }
-		}
+		// What is missing from a body that is cut may be the `return`.
+		if (flow.passes && !literal.cut) { self.refuse_end(); }
 		return true;
 	}
 
@@ -695,7 +719,6 @@ impl Checker {
 		self.here.body = program.new_body(id, span);
 		if (case .procedure(signature) = self.program.type(procedure.type)) {
 			self.here.result = signature.result;
-			if (signature.inout || procedure.diverges) { _ = self.lacks(span, "a procedure that returns a place, or never"); }
 		}
 		unknown := program.Name_Id(0);
 		foreach (parameter in syntax.part(self.program.symbol_lists[:], procedure.parameters)) {
@@ -741,6 +764,8 @@ impl Checker {
 		case .Binding:    site = "binding";
 		case .Assignment: site = "assignment";
 		case .Argument:   site = "argument";
+		case .Insertion:  site = "insertion";
+		case .Variadic:   site = "variadic argument";
 		case .Literal:    site = "aggregate literal";
 		case .Return:     site = "return";
 		}

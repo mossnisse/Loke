@@ -39,7 +39,17 @@ impl Checker {
 	}
 
 	logical :: proc(self: inout, node: program.Node, op: syntax.Kind, at: u32, left, right: syntax.Expr_Id) -> Checked(program.Node_Id) {
-		a, b := self.both(left, right) or_return;
+		a := self.expression(left, program.BOOL);
+		// The right one may not run.
+		diverges := self.here.diverges;
+		b := self.expression(right, program.BOOL);
+		self.here.diverges = diverges;
+		return self.joined(node, op, at, a or_return, b or_return);
+	}
+
+	@(private)
+	joined :: proc(self: inout, node: program.Node, op: syntax.Kind, at: u32, left, right: program.Node_Id) -> Checked(program.Node_Id) {
+		a, b := left, right;
 		first, second := self.here.body.node(a), self.here.body.node(b);
 		if (!self.program.is_class(first.type, .Bool) || !self.program.is_class(second.type, .Bool)) {
 			return .err(self.lacks(node.span, "a logical operator for what is no `bool`"));

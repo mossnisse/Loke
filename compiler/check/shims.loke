@@ -1,0 +1,77 @@
+@(public)
+package check;
+
+import "../program";
+import "../source";
+import "../syntax";
+import "core:strings";
+
+// What the sibling's work has too, until that is merged.
+
+impl Checker {
+	excerpt :: proc(self: ^, id: syntax.Expr_Id) -> string {
+		text := self.text(self.tree().expr_span(id));
+		return "..." if text.len() > 60 || strings.contains(text, "\n") else text.copy();
+	}
+
+	has_zero_value :: proc(self: inout, held: program.Type_Id, span: source.Span, what: string_view) -> Status(Refused) {
+		if (self.program.has_zero(held)) { return; }
+		return .err(self.lacks(span, "a value without a zero"));
+	}
+
+	variant_at :: proc(self: inout, owner: program.Type_Id, member: source.Span) -> Option(int) {
+		name := self.name(member);
+		if (!self.program.is_union(owner)) { return .none; }
+		foreach (known, at in self.program.members(self.program.underlying(owner)).indexed()) { if (self.program.symbol(known).name == name) { return .some(at); } }
+		return .none;
+	}
+
+	require_visible :: proc(self: inout, span: source.Span, _: program.Type_Id, field: program.Symbol_Id, _: string, _: string_view) -> Status(Refused) {
+		if (self.program.symbol(field).package != self.here.package) { return .err(self.lacks(span, "a field of another package")); }
+		return;
+	}
+
+	waits_for_type :: proc(self: ^, id: syntax.Expr_Id) -> bool {
+		switch (self.tree().expr(id)) {
+		case .composite(written, _):  return written == syntax.Expr_Id(0);
+		case .selector(operand, _):   return operand == syntax.Expr_Id(0);
+		case .call(callee, _):        return self.tree().expr(callee).as(.selector) != .none && self.waits_for_type(callee);
+		case .unary(_, _, operand):   return self.waits_for_type(operand);
+		case .conditional(then, _, otherwise): return self.waits_for_type(then) || self.waits_for_type(otherwise);
+		case: return false;
+		}
+	}
+
+	is_written_as_place :: proc(self: ^, id: syntax.Expr_Id) -> bool {
+		switch (self.tree().expr(id)) {
+		case .name, .selector, .index, .dereference: return true;
+		case:                                        return false;
+		}
+	}
+
+	is_constant_procedure_for :: proc(self: ^, id: program.Node_Id, target: program.Type_Id) -> bool { return false; }
+
+	note_named_alike :: proc(self: inout, x, y: program.Type_Id) { if (self.program.type_name(x) == self.program.type_name(y)) { _ = self.lacks({}, "the note on types of one name"); } }
+
+	note_near_member :: proc(self: inout, _: program.Type_Id, member: source.Span) { _ = self.lacks(member, "the note on a near member"); }
+}
+
+impl program.Program {
+	is_union :: proc(self: ^, id: program.Type_Id) -> bool { return self.type(self.underlying(id)).as(.union) != .none; }
+	is_enum :: proc(self: ^, id: program.Type_Id) -> bool { return self.type(self.underlying(id)).as(.enum) != .none; }
+	is_aggregate :: proc(self: ^, id: program.Type_Id) -> bool {
+		switch (self.type(self.underlying(id))) {
+		case .struct, .array, .union: return true;
+		case:                         return false;
+		}
+	}
+	weakens :: proc(self: ^, from, to: program.Type_Id) -> bool { return false; }
+	takes :: proc(self: ^, to, from: program.Type_Id) -> bool {
+		if (to == from || from == program.STRING && to == program.STRING_VIEW) { return true; }
+		if (!self.is_unfixed(from)) { return false; }
+		given, wanted := self.class_of(from) or_else .Void, self.class_of(self.underlying(to)) or_else .Void;
+		return given == wanted || given == .String && wanted == .String_View || given == .Integer && (wanted == .Float || wanted == .Rune) || given == .Rune && wanted == .Integer;
+	}
+	is_comparable :: proc(self: ^, id: program.Type_Id) -> bool { return true; }
+	is_ordered :: proc(self: ^, id: program.Type_Id) -> bool { return !self.is_class(id, .Bool); }
+}

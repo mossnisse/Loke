@@ -8,13 +8,12 @@ import "../source";
 
 /// What a value is given to a destination for, as its error says.
 @(private)
-Purpose :: enum { Initialise, Assign, Pass, Return, Key }
+Purpose :: enum { Initialise, Assign, Pass, Return, Key, Compare }
 
 impl Checker {
 	/// `id` with the type it has where nothing asks for one (design.md "Unfixed constants").
 	fixed :: proc(self: inout, id: program.Node_Id) -> Checked(program.Node_Id) {
 		held := self.here.body.node(id).type;
-		if (held == program.VOID) { return .err(self.lacks(self.here.body.node(id).span, "a call without a result as a value")); }
 		return self.materialized(id, self.program.default_type(held));
 	}
 
@@ -81,6 +80,7 @@ impl Checker {
 		case .Pass:       message = source.say("cannot pass `", found, "` as `", wanted, "`");
 		case .Return:     message = source.say("cannot return `", found, "` as `", wanted, "`");
 		case .Key:        message = source.say("cannot look up `", found, "` among keys of type `", wanted, "`");
+		case .Compare:    message = source.say("cannot compare `", wanted, "` with `", found, "`");
 		}
 		refused := self.refuse(node.span, "L0310", message);
 		class, given := self.program.class_of(target) or_else .Void, self.program.class_of(node.type) or_else .Void;

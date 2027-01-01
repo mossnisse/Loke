@@ -1,0 +1,43 @@
+@(stack_size=64 * 1024 * 1024)
+package depth;
+
+import check "../";
+import "../../program";
+import "../../source";
+import "../../syntax";
+
+// Instances in instances, for which the stack of a usual test is too small (compiler-guide.md
+// "Stack size").
+
+// How deep an instance is counts from the call that began it, and not from the first that
+// comes by: `lokec` checks each where it is asked for.
+@(test)
+instances_without_end_are_not_ported :: proc() {
+	assert(is_lacking("grow :: proc(x: $T) { grow(map[int]T{}); } main :: proc() { grow(1); }"));
+	assert(is_lacking("grow :: proc(x: $T) { grow(map[int]T{}); grow(map[u8]T{}); } main :: proc() { grow(1); }"));
+	assert(!is_lacking("f :: proc(x: $T) { g(true); g(x); } g :: proc(x: $T) { f(x); } main :: proc() { f(1); }"));
+	assert(!is_lacking(chain(64)) && is_lacking(chain(65)));
+}
+
+// `length` generic procedures, each calling the next.
+chain :: proc(length: int) -> string {
+	text := "main :: proc() { c1(1); }\n";
+	for (at := 1; at < length; at += 1) { text = source.say(text, "c", at, " :: proc(x: $T) { c", at + 1, "(x); }\n"); }
+	return source.say(text, "c", length, " :: proc(x: $T) { }\n");
+}
+
+// Whether something in the package `text` is not ported.
+is_lacking :: proc(text: string) -> bool {
+	sources := source.Sources{};
+	reports := source.Diagnostics{};
+	file := sources.add("a.loke", source.say("package main;\n", text));
+	tokens, _ := syntax.lex(file, sources.get(file).text, inout reports);
+	trees := [dynamic]syntax.Tree{syntax.parse(file, sources.get(file).text, inout tokens, inout reports)};
+	checked := program.empty();
+	items: [dynamic]program.Item = {};
+	foreach (item in trees[0].stmt_list(trees[0].items)) { items.append({statement = item}); }
+	name := checked.names.intern("main");
+	checked.runtime = checked.add_package({name = name, files = {{source = file, tree = 0}}, items = move(items)});
+	check.check_program(&sources, trees[:], inout checked, inout reports);
+	return reports.missing != .none;
+}

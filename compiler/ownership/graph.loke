@@ -4,6 +4,7 @@ package ownership;
 import "../program";
 import "../source";
 import "../syntax";
+import "core:slice";
 
 // The way control takes through a body, as blocks of what happens to its locals. It is made
 // for one body and dropped with it (compiler-architecture.md "Disposable control-flow
@@ -81,7 +82,12 @@ Obligation :: struct { block: Block_Id, event: int, by: program.Symbol_Id }
 
 /// What an exit runs. Locals and deferred statements share one order.
 @(private)
-Cleanup :: union { missing, local: Slot, deferred: program.Statement_Id }
+Cleanup :: union { missing, local: Slot, deferred: program.Statement_Id, errdeferred: program.Statement_Id }
+
+/// How a scope is left: at its end or by a branch, with a result that may be a failure, with one that
+/// is, or by a panic.
+@(private)
+Exit :: enum { Ends, Returns, Fails, Unwinds }
 
 /// The copy node `copy` of a whole local, whose `Use` is that event. Where nothing reads the
 /// local afterwards, it is no copy (design.md "Last-use transfer").
@@ -96,6 +102,8 @@ Graph :: struct {
 	blocks:       [dynamic]Block,
 	tracked:      [dynamic]Tracked,
 	slots:        map[program.Symbol_Id]Slot,
+	/// The locals that a loop or a `switch` around the walk reads in place, which move at no last use there.
+	held:         [dynamic]Slot,
 	/// Whether something that may hold a borrow was made of the local.
 	lent:         [dynamic]bool,
 	last_uses:    [dynamic]Last_Use,
@@ -208,7 +216,8 @@ impl Graph {
 	// Runs what was registered after the first `down_to`, newest first. Each is gone while it
 	// runs, and all are there again afterwards for another exit. `unwinding` is that a panic
 	// ends them, and not the scope of what a deferred statement declares on the way of one.
-	clean_up :: proc(self: inout, down_to: int, unwinding: bool = false) {
+	// A `.Returning` exit runs an `errdefer` only if what it returns is a failure.
+	clean_up :: proc(self: inout, down_to: int, exit := Exit.Ends) {
 		if (down_to >= self.in_scope.len()) { return; }
 		tail: [dynamic]Cleanup = {};
 		foreach (cleanup in self.in_scope[down_to:]) { tail.append(cleanup); }
@@ -218,15 +227,31 @@ impl Graph {
 			case .missing:
 			case .local(slot):
 				span := self.program.symbol(self.tracked[int(slot)].symbol).span;
-				self.emit({kind = .Cleanup, slot = slot, span = span, unwinding = unwinding});
-			case .deferred(statement):
-				self.enter();
-				self.in_turn([]program.Statement_Id{statement});
-				self.leave();
+				self.emit({kind = .Cleanup, slot = slot, span = span, unwinding = exit == .Unwinds});
+			case .deferred(statement): self.run_deferred(statement);
+			case .errdeferred(statement):
+				switch (exit) {
+				case .Ends:
+				case .Returns:
+					before, after := self.current, self.block();
+					self.link(before, after);
+					self.next_block();
+					self.run_deferred(statement);
+					self.link(self.current, after);
+					self.current = after;
+				case .Fails, .Unwinds: self.run_deferred(statement);
+				}
 			}
 		}
 		program.cut(inout self.in_scope, down_to);
 		foreach (cleanup in tail) { self.in_scope.append(cleanup); }
+	}
+
+	@(private)
+	run_deferred :: proc(self: inout, statement: program.Statement_Id) {
+		self.enter();
+		self.in_turn([]program.Statement_Id{statement});
+		self.leave();
 	}
 
 	// Where a panic in `id` goes, which begins here: it runs what is registered so far, newest
@@ -236,7 +261,7 @@ impl Graph {
 		if (self.current == Block_Id(0) || self.unwinding) { return Block_Id(0); }
 		deferred, owner := false, false;
 		foreach (cleanup in self.in_scope) {
-			if (cleanup.as(.deferred) != .none) { deferred = true; } else { owner = true; }
+			if (cleanup.as(.local) == .none) { deferred = true; } else { owner = true; }
 		}
 		if (!deferred && !owner || statement_is_calm(self.program, self.body, id)) { return Block_Id(0); }
 		if (owner) { self.emit({kind = .Panic_Point}); }
@@ -247,7 +272,7 @@ impl Graph {
 		self.unwind_at = self.body.statement_spans[int(id)];
 		self.next_block();
 		entry := self.current;
-		self.clean_up(0, unwinding = true);
+		self.clean_up(0, .Unwinds);
 		self.unwinding = false;
 		self.current = from;
 		self.next_block();
@@ -312,13 +337,18 @@ impl Graph {
 			self.current = after;
 			self.end_header(initial);
 		case .for(initial, condition, post, body): self.loop(initial, condition, post, body, condition != program.Node_Id(0));
-		case .foreach(over, _, _, body):
-			self.expression(over);
-			self.loop(program.Statement_Id(0), program.Node_Id(0), program.Statement_Id(0), body, true);
-		case .defer(statement): self.in_scope.append(.deferred(statement));
+		case .foreach(over, element, _, _, lent, leaves, body): self.traverse(over, syntax.part(self.body.leaves[:], leaves), body, !lent && self.program.is_managed(element));
+		case .switch(initial, subject, cases, complete):
+			self.header(initial);
+			self.choose(subject, syntax.part(self.body.cases[:], cases), complete);
+			self.end_header(initial);
+		// What it chose stands for itself, in the scope there is.
+		case .when(_, _, branch):
+			if (case .block(range) = self.body.statements[int(branch)]) { self.in_turn(syntax.part(self.body.statement_lists[:], range)); } else { self.statement(branch); }
+		case .defer(on_failure, statement): self.in_scope.append(.errdeferred(statement) if on_failure else .deferred(statement));
 		case .return(value):
 			if (value != program.Node_Id(0)) { self.returned(value); }
-			self.clean_up(0);
+			self.clean_up(0, .Returns);
 			self.current = Block_Id(0);
 		case .break:    self.jump(self.leaves);
 		case .continue: self.jump(self.repeats);
@@ -358,10 +388,7 @@ impl Graph {
 		if (ends) { self.link(tested, done); }
 		update := self.block();
 		self.next_block();
-		leaves, repeats := exchange(inout self.leaves, done), exchange(inout self.repeats, update);
-		depth := exchange(inout self.loop_depth, self.in_scope.len());
-		self.statement(body);
-		self.leaves, self.repeats, self.loop_depth = leaves, repeats, depth;
+		self.repeated(body, []program.Leaf{}, done, update);
 		self.link(self.current, update);
 		self.current = update;
 		if (post != program.Statement_Id(0)) {
@@ -374,6 +401,80 @@ impl Graph {
 		self.current = done;
 		self.end_header(initial);
 	}
+
+	// The body of a loop that a `break` leaves for `done` and a `continue` for `next`. It owns those of
+	// the `leaves` that are handed over.
+	@(private)
+	repeated :: proc(self: inout, body: program.Statement_Id, leaves: []program.Leaf, done, next: Block_Id) {
+		outer, repeats := exchange(inout self.leaves, done), exchange(inout self.repeats, next);
+		depth := exchange(inout self.loop_depth, self.in_scope.len());
+		self.enter();
+		foreach (leaf in leaves) { if (leaf.symbol != program.Symbol_Id(0) && self.program.is_owned(leaf.symbol)) { self.declared(leaf.symbol, .Init, program.Node_Id(0)); } }
+		self.statement(body);
+		self.leave();
+		self.leaves, self.repeats, self.loop_depth = outer, repeats, depth;
+	}
+
+	// A `foreach`, which reads what it goes over until it ends. Each step `clones` what it hands over
+	// where that owns something, and may panic then.
+	@(private)
+	traverse :: proc(self: inout, over: program.Node_Id, leaves: []program.Leaf, body: program.Statement_Id, clones: bool) {
+		held := self.held.len();
+		self.hold(over);
+		self.next_block();
+		head := self.current;
+		if (clones) { self.link_unwind(); }
+		step := self.current;
+		done := self.block();
+		self.link(step, done);
+		self.next_block();
+		self.repeated(body, leaves, done, head);
+		self.link(self.current, head);
+		self.current = done;
+		program.cut(inout self.held, held);
+	}
+
+	// The cases of a `switch`. Values are tested in their order up to the first match, and the default
+	// runs once all have failed. A union says which variant it has, and a temporary one hands what that
+	// carries to the case.
+	@(private)
+	choose :: proc(self: inout, subject: program.Node_Id, cases: []program.Case, complete: bool) {
+		held := self.held.len();
+		by_variant := self.program.type(self.program.underlying(self.body.node(subject).type)).as(.union) != .none;
+		if (by_variant) { self.hold(subject); } else { self.expression(subject); }
+		kills, unwind_kills := self.kills, self.unwind_kills;
+		after := self.block();
+		bodies: [dynamic]Block_Id = {};
+		foreach (_ in cases) { bodies.append(self.block()); }
+		otherwise := Block_Id(0) if complete else after;
+		foreach (one, at in cases.indexed()) {
+			values := self.body.nodes_in(one.values);
+			if (values.len() == 0) { otherwise = bodies[at]; }
+			if (by_variant) { self.link(self.current, bodies[at]); } else {
+				foreach (value in values) {
+					self.expression(value);
+					self.link(self.current, bodies[at]);
+					self.next_block();
+				}
+			}
+		}
+		if (!by_variant || !complete) { self.link(self.current, otherwise); }
+		foreach (one, at in cases.indexed()) {
+			self.current = bodies[at];
+			self.enter();
+			foreach (local in syntax.part(self.body.locals[:], one.locals)) { if (local != program.Symbol_Id(0) && self.program.is_owned(local)) { self.declared(local, .Init, program.Node_Id(0)); } }
+			self.statement(one.body);
+			self.leave();
+			self.link(self.current, after);
+		}
+		self.current = after;
+		self.relink_after(kills, unwind_kills);
+		program.cut(inout self.held, held);
+	}
+
+	// Where paths meet again, a link to the unwinding that one made did not see what another moved.
+	@(private)
+	relink_after :: proc(self: inout, kills, unwind_kills: int) { if (self.kills != kills) { self.unwind_kills = unwind_kills; } }
 
 	// A `return` of a managed local hands that over.
 	returned :: proc(self: inout, value: program.Node_Id) {
@@ -468,6 +569,8 @@ impl Graph {
 	// The local just used is read by the copy node `id`, where that may be its last use.
 	note_last_use :: proc(self: inout, id: program.Node_Id) {
 		if (self.current == Block_Id(0) || !self.program.clone_may_allocate(self.body.node(id).type)) { return; }
+		read := self.slot_of(self.body.named(id)) or_else return;
+		if (slice.contains(self.held[:], read)) { return; }
 		self.last_uses.append({self.current, self.blocks[int(self.current)].events.len() - 1, id});
 		// What may panic after it unwinds with the local moved, if it is.
 		self.kills += 1;
@@ -494,9 +597,10 @@ impl Graph {
 		case .symbol(named):          return 1 if named == symbol else 0;
 		case .unary(_, operand):      return self.uses(operand, symbol);
 		case .binary(_, _, left, right): return self.uses(left, symbol) + self.uses(right, symbol);
+		case .range(_, low, high):    return self.uses(low, symbol) + self.uses(high, symbol);
 		case .field(selected):        return self.uses(selected.of, symbol);
 		case .entry(found):           return self.uses(found.of, symbol) + self.uses(found.key, symbol);
-		case .text_copy(of):          return self.uses(of, symbol);
+		case .text(_, of):            return self.uses(of, symbol);
 		case .move(moved):            return self.uses(moved.of, symbol);
 		case .convert(of):            return self.uses(of, symbol);
 		case .copy(copied):           return self.uses(copied.of, symbol);
@@ -506,10 +610,12 @@ impl Graph {
 			foreach (element in syntax.part(self.body.elements[:], elements)) { count += self.uses(element.value, symbol); }
 			return count;
 		case .call(called): return self.uses_in(called.arguments, symbol);
+		case .invoke(called): return self.uses(called.callee, symbol) + self.uses_in(called.arguments, symbol);
+		case .spread(of):     return self.uses(of, symbol);
 		case .slot(called): return self.uses(called.view, symbol) + self.uses_in(called.arguments, symbol);
 		case .builtin(called): return self.uses_in(called.arguments, symbol);
 		case .pack(values): return self.uses_in(values, symbol);
-		case .missing, .literal, .omitted, .discard, .unset, .procedure: return 0;
+		case .missing, .literal, .variant, .omitted, .discard, .denoted, .unset, .procedure: return 0;
 		}
 	}
 
@@ -526,12 +632,24 @@ impl Graph {
 			self.expression(value);
 			return;
 		}
+		foreach (slot in self.read_by(value)) { self.lent[int(slot)] = true; }
+	}
+
+	// A place that is read for as long as what reads it runs.
+	@(private)
+	hold :: proc(self: inout, id: program.Node_Id) { foreach (slot in self.read_by(id)) { self.held.append(slot); } }
+
+	// The locals that the expression `id` reads.
+	@(private)
+	read_by :: proc(self: inout, id: program.Node_Id) -> [dynamic]Slot {
 		from := self.reads.len();
 		self.recording += 1;
-		self.expression(value);
+		self.expression(id);
 		self.recording -= 1;
-		foreach (slot in self.reads[from:]) { self.lent[int(slot)] = true; }
+		read: [dynamic]Slot = {};
+		foreach (slot in self.reads[from:]) { read.append(slot); }
 		if (self.recording == 0) { self.reads.clear(); }
+		return read;
 	}
 
 	// What the expression `id` does, in the order of evaluation.
@@ -566,30 +684,42 @@ impl Graph {
 			} else {
 				self.expression(right);
 			}
+		case .range(_, low, high):
+			self.expression(low);
+			self.expression(high);
 		case .field(selected): self.expression(selected.of);
 		case .entry(found):
 			self.expression(found.of);
 			since := self.kills;
 			self.expression(found.key);
 			self.storage_again(found.of, since);
-		case .text_copy(of): self.expression(of);
+		case .text(_, of): self.expression(of);
 		case .move(moved):
 			slot := self.slot_of(self.body.named(moved.of)) or_else return;
 			self.emit({kind = .Kill, slot = slot, span = node.span, written = true, returned = moved.by == .Return || moved.by == .Written_Return});
 		case .record(elements): foreach (element in syntax.part(self.body.elements[:], elements)) { self.expression(element.value); }
-		case .call(called):
-			keeps := false;
-			foreach (parameter in self.program.parameters_of(self.program.type_of(called.procedure))) { keeps = keeps || parameter.mode == .Inout; }
-			passed := self.body.nodes_in(called.arguments);
-			steps := syntax.part(self.body.orders[:], called.order);
-			foreach (at in 0 ..< passed.len()) { self.argument(passed[int(steps[at]) if steps.len() > 0 else at], keeps); }
+		case .call(called): self.passed(self.program.type_of(called.procedure), called.arguments, called.order);
+		case .invoke(called):
+			self.expression(called.callee);
+			self.passed(self.program.underlying(self.body.node(called.callee).type), called.arguments, called.order);
+		case .spread(of): self.expression(of);
 		case .slot(called):
 			self.expression(called.view);
 			foreach (argument in self.body.nodes_in(called.arguments)) { self.expression(argument); }
 		case .builtin(called): foreach (argument in self.body.nodes_in(called.arguments)) { self.expression(argument); }
-		case .missing, .literal, .symbol, .convert, .copy, .borrow, .omitted, .pack, .discard, .unset, .procedure:
+		case .missing, .literal, .variant, .symbol, .convert, .copy, .borrow, .omitted, .pack, .discard, .denoted, .unset, .procedure:
 		}
 		self.link_unwind_after_moves(id);
+		if (self.body.never_ends(self.program, node)) { self.current = Block_Id(0); }
+	}
+
+	// The arguments of a call of a procedure of the type `of`.
+	passed :: proc(self: inout, of: program.Type_Id, arguments, order: program.Range) {
+		keeps := false;
+		foreach (parameter in self.program.parameters_of(of)) { keeps = keeps || parameter.mode == .Inout; }
+		passed := self.body.nodes_in(arguments);
+		steps := syntax.part(self.body.orders[:], order);
+		foreach (at in 0 ..< passed.len()) { self.argument(passed[int(steps[at]) if steps.len() > 0 else at], keeps); }
 	}
 
 	// An argument of a call that `keeps` it, or may, in what it writes.

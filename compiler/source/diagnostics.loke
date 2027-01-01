@@ -114,6 +114,14 @@ impl Diagnostics {
 		}
 	}
 
+	/// Drops what was reported in `span` since there were `from` entries.
+	forget_in :: proc(self: inout, span: Span, from: int) {
+		for (at := self.entries.len() - 1; at >= from; at -= 1) {
+			found := self.entries[at].span;
+			if (found.file == span.file && found.lo >= span.lo && found.hi <= span.hi) { _ = self.entries.remove(at); }
+		}
+	}
+
 	/// Counts what `unit` has reported since there were `from` entries as the report of the unit there is
 	/// now.
 	adopt :: proc(self: inout, from: int, unit: u32) {

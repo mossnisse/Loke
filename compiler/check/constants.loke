@@ -41,6 +41,7 @@ impl Checker {
 		switch (self.program.values[int(x)]) {
 		case .integer(left): order = number.compare(left, self.integer(y));
 		case .text(left):    order = evaluate.order_of_text(left, self.string_of(y));
+		case .type(left):    order = 0 if self.program.value(y)^ == .type(left) else 1;
 		case: order = 0 if self.boolean(x) == self.boolean(y) else 1;
 		}
 		return evaluate.holds(op, order);

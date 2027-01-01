@@ -61,10 +61,16 @@ impl Emitter {
 		case .block: self.scoped(id);
 		case .if(initial, condition, then, otherwise): self.choose(initial, condition, then, otherwise);
 		case .for(initial, condition, post, body):     self.repeat(initial, condition, post, body);
-		case .foreach(over, element, ordinal, body):   self.traverse(over, element, ordinal, body);
-		case .defer(deferred): self.owe_statement(deferred);
+		case .foreach(over, _, ordinals, reversed, _, leaves, body):
+			if (self.program.type(self.node(over).type).as(.slice) == .none || ordinals > 1 || reversed) { self.lacks("a `foreach` over this"); }
+			self.traverse(over, ordinals == 1, syntax.part(self.body().leaves[:], leaves).clone(), body);
+		case .switch: self.lacks("a `switch`");
+		case .when:   self.lacks("a `when` in a body");
+		case .defer(on_failure, deferred):
+			if (on_failure) { self.lacks("an `errdefer`"); }
+			self.owe_statement(deferred);
 		case .return(value):
-			if (value != program.Node_Id(0)) { self.set_result(value); }
+			if (value != program.Node_Id(0)) { self.set_result(value); } else if (self.body().returns_bare(self.program)) { self.lacks("a bare success"); }
 			self.leave_function();
 		case .break:    self.leave_loop(breaks = true);
 		case .continue: self.leave_loop(breaks = false);
@@ -243,7 +249,7 @@ impl Emitter {
 	}
 
 	@(private)
-	traverse :: proc(self: inout, over: program.Node_Id, element, ordinal: program.Symbol_Id, body: program.Statement_Id) {
+	traverse :: proc(self: inout, over: program.Node_Id, numbered: bool, leaves: []program.Leaf, body: program.Statement_Id) {
 		self.enter();
 		slice := self.value(over);
 		data, length := self.view_parts(slice);
@@ -257,15 +263,19 @@ impl Emitter {
 		self.branch_if(goes_on, inside, done);
 		self.place(inside);
 		self.enter();
-		if (element != program.Symbol_Id(0)) {
-			shape := self.shape(self.program.type_of(element));
-			place := self.element_at(shape, data.text, at.text);
-			self.bind(element, place);
-		}
-		if (ordinal != program.Symbol_Id(0)) {
-			count := self.load(I64, counter);
-			place := self.spill(count);
-			self.bind(ordinal, place);
+		foreach (leaf in leaves) {
+			path := syntax.part(self.body().orders[:], leaf.path).clone();
+			if (path.len() != (1 if numbered else 0)) { self.lacks("a part of an element, or an element with its number, as one name"); }
+			if (leaf.symbol == program.Symbol_Id(0)) { continue; }
+			if (path.len() == 0 || path[0] == 0) {
+				shape := self.shape(self.program.type_of(leaf.symbol));
+				place := self.element_at(shape, data.text, at.text);
+				self.bind(leaf.symbol, place);
+			} else {
+				count := self.load(I64, counter);
+				place := self.spill(count);
+				self.bind(leaf.symbol, place);
+			}
 		}
 		self.scoped(body);
 		self.leave();

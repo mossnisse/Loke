@@ -1,0 +1,116 @@
+@(public)
+package check;
+
+import "../program";
+import "../source";
+import "../syntax";
+
+// The built-in procedures that allocate, and that release what is allocated (design.md "Allocators",
+// "Owned values").
+
+impl Checker {
+	// `make` and `try_make` (design.md "Dynamic arrays", "Maps").
+	made_container :: proc(self: inout, call: Supplied_Call, written: []Written) -> Checked(program.Node_Id) {
+		if (written.len() == 0) { return .err(self.refuse(call.node.span, "L0579", "`make` names the container type to create")); }
+		allocator := self.program.names.intern("allocator");
+		foreach (argument, at in written.indexed()) {
+			name := argument.name if at == 0 || argument.name != allocator else program.Name_Id(0);
+			self.takes_value(argument.span, name, argument.mode) or_return;
+		}
+		span := self.tree().expr_span(written[0].value);
+		made := program.Type_Id(0);
+		switch (self.type_or_value(written[0].value) or_return) {
+		case .type(named): made = named;
+		case .value(node):
+			return .err(self.refuse(span, "L0386", source.say("`make` needs a type, found a value of type `", self.program.type_name(self.here.body.node(node).type), "`")));
+		}
+		self.has_storage(made, span) or_return;
+		is_map := false;
+		switch (self.program.type(self.program.underlying(made))) {
+		case .map:           is_map = true;
+		case .dynamic_array:
+		case: return .err(self.refuse(span, "L0579", source.say("`make` creates a `[dynamic]T` or a `map[K]V`, found `", self.program.type_name(made), "`")));
+		}
+		passed: [dynamic]program.Node_Id = {};
+		foreach (argument, at in written.indexed()) {
+			if (at > 0) { passed.append(self.container_argument(argument, is_map, at, at == written.len() - 1) or_return); }
+		}
+		if (!is_map && passed.len() > 0 && self.here.body.node(passed[0]).type == program.INT && !self.is_zero(passed[0])) {
+			element := self.program.type(self.program.underlying(made)).as(.dynamic_array) or_else made;
+			if (!self.program.has_zero(element)) { return .err(self.lacks(span, "a length of elements without a zero")); }
+		}
+		held := self.or_allocation_error(made, call.which == .Try_Make, span) or_return;
+		return self.supplied(call, passed[:], held);
+	}
+
+	// The argument at `at` of a `make`: a count, or an allocator where it is the `last`.
+	@(private)
+	container_argument :: proc(self: inout, argument: Written, is_map: bool, at: int, last: bool) -> Checked(program.Node_Id) {
+		span := self.tree().expr_span(argument.value);
+		is_named := argument.name != program.Name_Id(0);
+		node := self.expression(argument.value, program.ALLOCATOR if is_named else program.Type_Id(0) if last else program.INT) or_return;
+		held := self.here.body.node(node).type;
+		if (is_named || held == program.ALLOCATOR) {
+			if (!last) { return .err(self.refuse(span, "L0579", "the allocator is `make`'s last argument")); }
+			if (held != program.ALLOCATOR) { return .err(self.refuse(span, "L0490", source.say("an allocator argument is an `Allocator`, found `", self.program.type_name(held), "`"))); }
+			return node;
+		}
+		if (at > (1 if is_map else 2)) {
+			return .err(self.refuse(span, "L0579", source.say("`make` takes ", "a map, an optional reservation, and an optional allocator" if is_map
+				else "a dynamic array type, an optional length and capacity, and an optional allocator")));
+		}
+		node = self.materialized(node, program.INT) or_return;
+		held = self.here.body.node(node).type;
+		if (held == program.INT) { return node; }
+		return .err(self.refuse(span, "L0579", source.say("a `make` ", "reservation" if is_map else "length or capacity", " is an `int`, found `", self.program.type_name(held), "`")));
+	}
+
+	// `made`, or for a procedure that may fail a `Result` of that.
+	@(private)
+	or_allocation_error :: proc(self: inout, made: program.Type_Id, fails: bool, span: source.Span) -> Checked(program.Type_Id) {
+		return self.result_of(made, span) if fails else .ok(made);
+	}
+
+	// An allocator that is written as the last argument.
+	@(private)
+	allocator :: proc(self: inout, id: syntax.Expr_Id, asked := "an allocator argument is an `Allocator`") -> Checked(program.Node_Id) {
+		node := self.expression(id, program.ALLOCATOR) or_return;
+		held := self.here.body.node(node).type;
+		if (held == program.ALLOCATOR) { return node; }
+		return .err(self.refuse(self.tree().expr_span(id), "L0490", source.say(asked, ", found `", self.program.type_name(held), "`")));
+	}
+
+	// `box` and `unsafe.new`, and those that may fail.
+	allocated :: proc(self: inout, call: Supplied_Call, written: []Written) -> Checked(program.Node_Id) {
+		return .err(self.lacks(call.node.span, source.say("the built-in procedure `", self.program.name_of(call.called), "`")));
+	}
+
+	// `free_all` and `unsafe.free`.
+	freed :: proc(self: inout, call: Supplied_Call, written: []Written) -> Checked(program.Node_Id) {
+		name := self.program.name_of(call.called).copy();
+		most := 1 if call.which == .Free_All else 2;
+		if (written.len() < 1 || written.len() > most) {
+			return .err(self.refuse(call.node.span, "L0490", source.say("`", name, "` takes ", "one argument" if most == 1 else "an operand and an optional allocator")));
+		}
+		self.takes_plain(written) or_return;
+		if (call.which == .Free_All) {
+			of := self.allocator(written[0].value, "`free_all` names the allocator being reset") or_return;
+			return self.supplied(call, [1]program.Node_Id{of}[:], program.VOID);
+		}
+		pointer := self.expression(written[0].value) or_return;
+		held := self.here.body.node(pointer).type;
+		switch (self.program.type(self.program.underlying(held))) {
+		case .c_pointer:
+		case .pointer(mutable, _): if (!mutable) { return .err(self.refuse_free(written[0].value, held)); }
+		case: return .err(self.refuse_free(written[0].value, held));
+		}
+		passed: [dynamic]program.Node_Id = {pointer};
+		if (written.len() == 2) { passed.append(self.allocator(written[1].value) or_return); }
+		return self.supplied(call, passed[:], program.VOID);
+	}
+
+	@(private)
+	refuse_free :: proc(self: inout, id: syntax.Expr_Id, held: program.Type_Id) -> Refused {
+		return self.refuse(self.tree().expr_span(id), "L0493", source.say("`unsafe.free` takes the `[^]T` or `^mut T` of an allocation, found `", self.program.type_name(held), "`"));
+	}
+}
