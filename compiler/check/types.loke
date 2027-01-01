@@ -366,7 +366,7 @@ impl Checker {
 		case .call(callee, _): return self.builtin_type(callee) != .none || self.template_at(callee) != program.Symbol_Id(0);
 		case .name, .selector:
 			symbol := (self.named(id) or_else return false) or_else return false;
-			meaning := self.settled(symbol, self.tree().expr_span(id)) or_else return false;
+			meaning := self.known(symbol, self.tree().expr_span(id)) or_else return false;
 			return self.denoted(meaning) != program.Type_Id(0);
 		case: return false;
 		}

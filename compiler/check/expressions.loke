@@ -111,7 +111,7 @@ impl Checker {
 			if (expected == program.Type_Id(0)) { return .err({}); }
 			value := self.program.add_value(.refused);
 			return self.add(node, expected, .symbol(symbol), value);
-		case:
+		case: _ = self.settled(symbol, node.span) or_return;
 		}
 		return .err(self.lacks(node.span, "a name that is no value here"));
 	}

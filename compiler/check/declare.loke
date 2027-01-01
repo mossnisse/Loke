@@ -30,7 +30,7 @@ HOOKED :: "a record with lifecycle hooks";
 // The attributes that a use of a declaration asks about. Of the rest the backend reads some, and what
 // others say of a type is in that.
 @(private)
-OF_A_USE :: [?]string_view{"deprecated", "fieldwise_copy", "intrinsic", "synchronized"};
+OF_A_USE :: [?]string_view{"deprecated", "fieldwise_copy", "intrinsic", "synchronized", "test"};
 
 // What `base:runtime` declares and every package has.
 @(private)

@@ -262,6 +262,7 @@ impl Checker {
 		foreach (symbol in declared) {
 			if (symbol == program.Symbol_Id(0)) { continue; }
 			_ = self.known(symbol, self.program.symbol(symbol).span);
+			self.check_test(symbol);
 			self.check_body(symbol);
 		}
 		foreach (symbol in declared) {
@@ -331,7 +332,6 @@ impl Checker {
 			foreach (item in under) {
 				attributes := tree.stmt_attributes[int(item)];
 				if (tree.has_attribute(self.sources, attributes, "intrinsic")) { _ = self.lacks(tree.stmt_span(item), "an `@(intrinsic)` declaration"); }
-				if (tree.has_attribute(self.sources, attributes, "test")) { _ = self.lacks(tree.stmt_span(item), "the signature of a test"); }
 				switch (tree.stmt(item)) {
 				case .foreign_import: _ = self.lacks(tree.stmt_span(item), "a foreign import");
 				case .foreign:        _ = self.lacks(tree.stmt_span(item), "a `foreign` block");
@@ -343,6 +343,49 @@ impl Checker {
 		if (self.may_expose(id)) { _ = self.lacks({}, "the check of private names in public declarations"); }
 		lacked := self.end_unit(unit);
 		if (lacked != program.Name_Id(0)) { self.program.packages[int(id)].unported = lacked; }
+	}
+
+	// Where the attribute `name` of the declaration `id` is, if it has that.
+	attribute_of :: proc(self: ^, id: program.Symbol_Id, name: string_view) -> Option(source.Span) {
+		site := self.site(id) or_else return .none;
+		tree := &self.trees[int(site.tree)];
+		written := tree.attribute(self.sources, tree.stmt_attributes[int(site.statement)], name) or_else return .none;
+		return .some(written.span);
+	}
+
+	// Whether `id`, which is marked, is a test, which a program may not name.
+	is_test :: proc(self: ^, id: program.Symbol_Id) -> bool {
+		switch (self.program.symbol(id).meaning) {
+		case .procedure, .template: return self.attribute_of(id, "test") != .none;
+		case: return false;
+		}
+	}
+
+	refuse_test :: proc(self: inout, id: program.Symbol_Id, span: source.Span) -> Refused {
+		return self.refuse(span, "L0616", source.say("`", self.program.name_of(id), "` is a test procedure, which only a test build calls"));
+	}
+
+	// Whether the procedure `id`, if it is a test, could be one (design.md "Test procedures").
+	check_test :: proc(self: inout, id: program.Symbol_Id) {
+		literal := self.procedure_literal(id) or_else return;
+		// One without a body is of a `foreign` block, where it may be no test.
+		if (!self.program.symbol(id).marked || literal.body == syntax.Stmt_Id(0)) { return; }
+		written := self.attribute_of(id, "test") or_else return;
+		known := self.program.symbol(id);
+		procedure := program.Signature{};
+		switch (known.meaning) {
+		case .template:
+			_ = self.refuse(written, "L0615", "a test procedure cannot be generic: the test build has nothing to instantiate it with");
+			return;
+		case .procedure(settled): procedure = self.program.type(settled.type).as(.procedure) or_else return;
+		case: return;
+		}
+		may_fail := self.program.type(self.program.underlying(procedure.result)).as(.union) != .none;
+		if (procedure.parameters.count > 0 || procedure.result != program.Type_Id(0) && !may_fail) {
+			_ = self.refuse(known.span, "L0615", "a test procedure takes no parameters and returns nothing or a fallible union such as `Status(E)`: `parses_digits :: proc() { ... }`");
+		} else if (procedure.inout || procedure.convention != program.Name_Id(0) || self.attribute_of(id, "export") != .none) {
+			_ = self.refuse(known.span, "L0615", "a test procedure is an ordinary `loke` procedure, called only by the test build");
+		} else if (may_fail) { self.leave_unchecked("the result of a test"); }
 	}
 
 	// Whether a public declaration of the package could name a private one (design.md "Private names
@@ -362,7 +405,10 @@ impl Checker {
 	settled :: proc(self: inout, id: program.Symbol_Id, span: source.Span) -> Checked(program.Meaning) {
 		meaning := self.known(id, span) or_return;
 		if (meaning == .refused) { return .err({}); }
-		if (self.program.symbol(id).marked) { return .err(self.lacks(span, "a use of a name with this attribute")); }
+		if (self.program.symbol(id).marked) {
+			if (self.is_test(id)) { return .err(self.refuse_test(id, span)); }
+			return .err(self.lacks(span, "a use of a name with this attribute"));
+		}
 		return meaning;
 	}
 
@@ -529,6 +575,10 @@ impl Checker {
 			case .group, .package: return .err(self.lacks(span, "a group or a package as a member"));
 			case .refused:         refused = true;
 			case:
+			}
+			if (self.program.symbol(member).marked && self.is_test(member)) {
+				_ = self.refuse_test(member, span);
+				continue;
 			}
 			if (self.procedure_literal(member) == .none) {
 				site := self.site(member) or_else return .err(self.lacks(span, "such a member of a group"));
