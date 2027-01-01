@@ -1432,6 +1432,9 @@ checklist.
 
 ### Fixed
 
+- `-copy-cost=N` and `-test-jobs=N` refuse a count too large for the compiler to hold. It wrapped, so that
+  `-copy-cost=18446744073709551616` warned of every copy. They take decimal digits alone, and no longer `0x200`,
+  `+5`, or `_`, which no document mentioned.
 - A hook whose procedure has a capture clause, as `hook(drop) proc(self: inout T) capture(n) { }`, is an
   `L0716` at the clause, and no longer the syntax error `a hook needs a procedure body`.
 - [`-fmt`](docs/compiler-guide.md#common-options) and `-migrate` leave a source as it was when it cannot be

@@ -146,7 +146,7 @@ src/iteration_yield.odin - check
 src/layout.odin - check ownership emission tools
 src/lexer.odin 2de69737b957b4c7 syntax check emission borrow tools
 src/lifecycle.odin 2246dd09f7d16755 ownership syntax check emission borrow
-src/main.odin 4f98269abdb10b40 tools syntax
+src/main.odin 98ab093d738f55be tools syntax
 src/materialize.odin - check emission borrow
 src/migrate.odin - tools check
 src/operators.odin - check emission borrow

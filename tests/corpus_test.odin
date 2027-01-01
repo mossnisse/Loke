@@ -502,6 +502,8 @@ driver_rejects_invalid_modes :: proc(t: ^testing.T) {
 	// compiler-guide.md "Running tests at once".
 	for pair in ([][2]string{
 		{"-test-jobs=0", "needs a count"}, {"-test-jobs=", "needs a count"}, {"-test-jobs=-1", "needs a count"},
+		{"-test-jobs=18446744073709551617", "needs a count"}, {"-test-jobs=_", "needs a count"},
+		{"-copy-cost=18446744073709551616", "needs a byte count"}, {"-copy-cost=5x", "needs a byte count"},
 		{"-test-jobs=2", "needs -test"},
 	}) {
 		state, _, stderr, err := exec(
