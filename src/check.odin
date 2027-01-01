@@ -1891,7 +1891,8 @@ check_definition_type :: proc(k: ^Checker, d: ^Decl, id: Symbol_Id) {
 
 @(private = "file")
 report_decl_arity :: proc(k: ^Checker, d: ^Decl) {
-	if d.has_error || len(d.values) == 1 && expr_base(d.values[0]).type == INVALID_TYPE {
+	// One that is `---` is nil.
+	if d.has_error || len(d.values) == 1 && d.values[0] != nil && expr_base(d.values[0]).type == INVALID_TYPE {
 		return // an initialiser did not parse, or the only one has no type, and said so
 	}
 	errorf(

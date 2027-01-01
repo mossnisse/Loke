@@ -1,0 +1,12 @@
+package main;
+
+// A variant made as a call is dropped like the result of a call, but no call returned it where it is
+// stored and not read.
+main :: proc() {
+	Result(int, int).ok(3);
+	_ = Result(int, int).ok(3);
+	Option(int).some(2);
+	written := Result(int, int).ok(1);
+	if (case .ok = written) { written = .ok(2); }
+	unread := Result(int, int).err(3);
+}

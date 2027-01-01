@@ -1,0 +1,24 @@
+L0722
+@14:6
+`value` is `@(synchronized)`, so outside `core:sync` it is reached only with exclusive access to its record, not through a read-only `^T`
+use the type's synchronizing operations, or reach it through an owner, `^mut`, `[]mut`, or `inout`
+L0722
+@15:6
+`value` is `@(synchronized)`, so outside `core:sync` it is reached only with exclusive access to its record, not through a read-only `[]T`
+use the type's synchronizing operations, or reach it through an owner, `^mut`, `[]mut`, or `inout`
+L0722
+@16:6
+`value` is `@(synchronized)`, so outside `core:sync` it is reached only with exclusive access to its record, not through a value parameter, which shares its caller's storage
+use the type's synchronizing operations, or reach it through an owner, `^mut`, `[]mut`, or `inout`
+L0722
+@17:38
+`value` is `@(synchronized)`, so outside `core:sync` it is reached only with exclusive access to its record, not through a `foreach` binding, which names the element read-only
+use the type's synchronizing operations, or reach it through an owner, `^mut`, `[]mut`, or `inout`
+L0722
+@21:26
+`value` is `@(synchronized)`, so outside `core:sync` it is reached only with exclusive access to its record, not through a read-only `^T`
+use the type's synchronizing operations, or reach it through an owner, `^mut`, `[]mut`, or `inout`
+L0722
+@31:40
+`value` is `@(synchronized)`, so outside `core:sync` it is reached only with exclusive access to its record, not through a case binding over storage the subject still owns
+use the type's synchronizing operations, or reach it through an owner, `^mut`, `[]mut`, or `inout`

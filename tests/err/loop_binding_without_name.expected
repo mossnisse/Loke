@@ -1,0 +1,13 @@
+L0457
+@6:16
+`indexed()` over `[]int` is a read-only view, so it cannot be iterated by reference
+apply `indexed()` to a mutable view instead, such as `values[mut :].indexed()` for an array or `items.slice().indexed()` for a `Small_Array`
+L0247
+@6:16
+expected a binding name
+L0457
+@7:16
+a range produces values, so it cannot be iterated by reference
+L0247
+@7:16
+expected a binding name

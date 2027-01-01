@@ -1,0 +1,8 @@
+package main;
+
+// A `---` is one initialiser, which is not for two names.
+first, second: int = ---;
+
+main :: proc() {
+	third, fourth: int = ---;
+}

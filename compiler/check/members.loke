@@ -48,7 +48,12 @@ impl Checker {
 				}
 			} else if (!self.place_member(member, owner)) {
 				// A value is checked all the same, as what no name reaches.
-				if (self.defines(member)) { self.program.packages[int(id)].declared[at] = program.Symbol_Id(0); } else { self.program.symbols[int(member)].place = .discarded; }
+				if (self.defines(member)) {
+					self.program.packages[int(id)].declared[at] = program.Symbol_Id(0);
+					continue;
+				}
+				self.program.symbols[int(member)].place = .discarded;
+				self.strays[member] = owner;
 			}
 		}
 	}
@@ -68,6 +73,7 @@ impl Checker {
 				symbol := program.Symbol{span = self.tree().names(declaration.names)[at], package = one.package, place = .discarded};
 				placed := self.place_symbol(self.site_of(one.item, syntax.Stmt_Id(0), at), symbol);
 				self.program.packages[int(one.package)].declared.append(placed);
+				self.strays[placed] = owner;
 			}
 		}
 	}

@@ -89,8 +89,7 @@ impl Checker {
 			value := self.here.body.node(element.value).value;
 			foreach (at in int(element.field) ..< int(element.field + element.count)) { parts[at] = value; }
 		}
-		listed := program.listed(inout self.program.value_lists, parts[:]);
-		return self.program.add_value(.aggregate(listed));
+		return self.made_of(parts[:]);
 	}
 
 	// Which indices each of the `elements` is for: its place, or what its key says.
@@ -119,7 +118,7 @@ impl Checker {
 	keyed_slots :: proc(self: inout, id: syntax.Expr_Id) -> Checked(Slots) {
 		span := self.tree().expr_span(id);
 		if (case .range(op, at, low, high) = self.tree().expr(id)) {
-			sign := sign_at(span, at, op);
+			sign := self.range_sign(span, at, op);
 			if (op != .Range_Incl && op != .Range_Excl) { return .err(self.refuse(sign, "L0372", "an index range is written `lo ..= hi` or `lo ..< hi`")); }
 			first := self.constant_index(low, LAST_INDEX) or_return;
 			last := self.constant_index(high, LAST_INDEX if op == .Range_Incl else LAST_INDEX + 1) or_return;

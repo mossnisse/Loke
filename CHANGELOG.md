@@ -1435,6 +1435,10 @@ checklist.
 
 ### Fixed
 
+- A declaration of several names with `---`, as `first, second: int = ---;`, is the `L0308` that it has too few
+  initialisers. It made the compiler, and the language server, crash.
+- What is wrong with a by-reference `foreach` whose binding has no name, as in `foreach (&mut , i in
+  values[:].indexed())`, is reported where the name would be. It was at the first line of `base:runtime`.
 - A static `foreach` with a binding whose name is missing, as `foreach (, $a in values)`, reports only that
   syntax error. It also reported an `L0454` about a binding without a name, at a place in `base:runtime`.
 - A `switch` with a constant as a case whose declaration has an error, as `SHADE: Shade : 1;`, no longer has
@@ -1449,8 +1453,6 @@ checklist.
 - A constant may name a procedure whose body asks for that constant, as [Constant declarations](docs/design.md#constant-declarations)
   says that they may be in any order. With `later :: down;`, a `down` that calls `later` was `L0344` where it came first, and
   `L0324` where `later` did.
-- `foreach (, b in pairs)`, which lacks its first name, is no longer also reported at the first line of
-  `base/runtime/runtime.loke`, as a value that cannot be taken apart (`L0459`).
 - A foreign file that is named both by a relative and by an absolute path is linked once, as
   [Foreign system](docs/design.md#foreign-system) says. An assembly source named so was assembled twice, and the
   link failed with its names defined twice.
@@ -1467,6 +1469,8 @@ checklist.
   its whole path, not as if it were in the working directory.
 - A source that is there and cannot be opened, as below a directory that one may not search, is no longer said
   not to exist.
+- A negative constant of some 40 digits or more is no longer written with a zero before its digits in an error,
+  as `-0999`.
 - The error on `key not in table` carries its correction where the key is a variable named `key` too.
 - A correction no longer joins what it writes to the word beside it. `return x??0;` became `return xor_else0;`,
   and `return.5;` became `return0.5;`. It writes `return x or_else 0;` and `return 0.5;`.

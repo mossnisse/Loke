@@ -180,27 +180,24 @@ impl Checker {
 	static_assertion :: proc(self: inout, call: Supplied_Call, written: []Written) -> Checked(program.Node_Id) {
 		if (written.len() < 1 || written.len() > 2) { return .err(self.refuse(call.node.span, "L0387", "`static_assert` takes a condition and an optional message")); }
 		self.takes_plain(written) or_return;
-		tested := self.condition(written[0].value);
+		tested := self.tested(written[0].value);
 		said := "";
 		passed: [dynamic]program.Node_Id = {};
-		told := true;
 		if (written.len() == 2) {
 			if (case .ok(node) = self.message(written[1].value, false)) {
 				said = source.say(": ", self.string_of(self.here.body.node(node).value));
 				passed.append(node);
-			} else { told = false; }
+			}
 		}
 		condition := tested or_return;
 		value := self.constant_of(condition, ASSERTION) or_return;
-		if (self.boolean(value)) {
-			if (!told) { return .err({}); }
-			passed.insert(0, condition);
-			return self.supplied(call, passed[:], program.VOID);
+		if (self.program.is_class(self.here.body.node(condition).type, .Bool) && !self.boolean(value)) {
+			if (self.tree().expr(written[0].value).as(.call) != .none) { return .err(self.lacks(call.node.span, "an assertion of an interface that is not met")); }
+			_ = self.refuse(call.node.span, "L0387", source.say("static assertion failed", said));
+			self.note_compared(condition);
 		}
-		if (self.tree().expr(written[0].value).as(.call) != .none) { return .err(self.lacks(call.node.span, "an assertion of an interface that is not met")); }
-		refused := self.refuse(call.node.span, "L0387", source.say("static assertion failed", said));
-		self.note_compared(condition);
-		return .err(refused);
+		passed.insert(0, condition);
+		return self.supplied(call, passed[:], program.VOID);
 	}
 
 	// What the sides of the failed comparison `id` are, where one is no literal.

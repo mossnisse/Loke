@@ -88,6 +88,7 @@ impl Checker {
 		if (!self.program.is_record(self.here.body.node(value).type)) {
 			if (self.lacking != program.Name_Id(0)) { return .err({}); }
 			_ = self.refuse(span, "L0360", source.say(count, " destinations but 1 value"));
+			if (value == program.Node_Id(0) && self.tree().expr(right).as(.index) != .none) { return .err(self.lacks(span, "the note on an element with an error")); }
 			return .err(self.note_replacement(value));
 		}
 		fields := self.fields_taken(value, count, "L0360", "bound by a destructuring assignment") or_return;
@@ -101,7 +102,10 @@ impl Checker {
 			targets.append(or_no_node(made, inout refused));
 			refused = self.copied_field(value, fields[at], !discards, .Assignment).as(.err) != .none || refused;
 		}
-		if (refused) { return .err({}); }
+		if (refused) {
+			self.note_unheld(value);
+			return .err({});
+		}
 		self.check_replaced(targets[:]);
 		places := program.listed(inout self.here.body.node_lists, targets[:]);
 		return .ok(.assign_parts({places, value}));

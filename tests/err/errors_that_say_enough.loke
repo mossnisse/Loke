@@ -1,0 +1,57 @@
+package main;
+
+// What is said of a value, a type, or a declaration once, and what both of two errors are said of.
+
+count := 1;
+entry :: entry() { }
+
+// A type with an error is no type, so what is made of it has no error of its own.
+Callback :: proc() -> unknown;
+called :: Callback();
+given :: proc(call: int = proc(value: unknown)) {}
+
+// The number of values is not asked about where their type is none.
+many: unknown = 1, 2;
+more: int = 1, 2;
+
+// A variable is not its signature.
+looped := proc(value: int) -> int { return looped(value); };
+
+// A condition of another type still has to be known.
+static_assert(count);
+static_assert(static_assert(int));
+
+inner :: proc(value: int) {
+	static_assert(value);
+	static_assert(value == 1, "text");
+	// What is wrong in the procedure is enough to say of a literal that nothing calls.
+	proc() { break; };
+	proc() { };
+}
+
+// A default that reads a parameter without a type has none to be wrong.
+after :: proc(first: unknown, second: int = first, third := first + second) -> int { return second; }
+
+counting :: proc(first: int, _: int) -> int { return first; }
+
+Thing :: struct {}
+impl Thing {
+	plain :: proc(self) {}
+	// A second of the name is checked all the same.
+	plain :: proc(value: unknown);
+	plain :: ^unknown;
+	broken: unknown : 1;
+	Sized :: [unknown]int;
+	failing :: proc() -> Thing.Missing { return 1; }
+}
+
+main :: proc() {
+	_ = after(1);
+	// A parameter that is called `_` has no name to give.
+	_ = counting(1, all = 2);
+	thing := Thing{};
+	// A member with an error in it is there.
+	_ = thing.broken;
+	_ = thing.Sized;
+	thing.failing();
+}

@@ -1,0 +1,7 @@
+package main;
+
+// What is spread is checked first, as the call is another where that is a union.
+main :: proc() {
+	_ = int(..missing);
+	_ = f64(1, ..unknown);
+}

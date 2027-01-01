@@ -140,8 +140,9 @@ impl Diagnostics {
 		foreach (at in from ..< self.entries.len()) { if (self.entries[at].unit == unit) { self.entries[at].unit = self.unit; } }
 	}
 
-	failed :: proc(self: ^) -> bool {
-		foreach (entry in self.entries) { if (entry.severity == .Error) { return true; } }
+	/// Whether there is an error among the entries after the first `from`.
+	failed :: proc(self: ^, from := 0) -> bool {
+		foreach (entry in self.entries[from:]) { if (entry.severity == .Error) { return true; } }
 		return false;
 	}
 

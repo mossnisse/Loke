@@ -493,7 +493,8 @@ impl Checker {
 // Whether the type that `id` writes binds a `$` name.
 @(private)
 has_generic :: proc(tree: ^syntax.Tree, id: syntax.Expr_Id) -> bool {
-	if (tree.expr(id).as(.generic) != .none || has_generic_parameter(tree, id)) { return true; }
+	// A `$` before a name in a signature is one of that type, and binds nothing around it.
+	if (tree.expr(id).as(.generic) != .none) { return true; }
 	foreach (part in tree.children(id)) { if (has_generic(tree, part)) { return true; } }
 	return false;
 }

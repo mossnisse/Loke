@@ -1,0 +1,12 @@
+L0410
+@5:6
+a conversion to `int` takes exactly one plain value argument
+L0315
+@5:12
+unknown name `missing`
+L0410
+@6:6
+a conversion to `f64` takes exactly one plain value argument
+L0315
+@6:15
+unknown name `unknown`

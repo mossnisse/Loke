@@ -1,0 +1,6 @@
+package main;
+
+// The parts of a record type have errors of their own beside a syntax error in what it stands in.
+Pair :: ( (first: Missing, second: Pair);
+
+main :: proc() {}

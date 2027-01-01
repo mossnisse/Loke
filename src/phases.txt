@@ -51,7 +51,7 @@ src/capture.odin - check ownership borrow
 src/carrier_shape.odin - borrow check ownership emission tools
 src/cfg.odin - ownership check borrow
 src/cfg_provenance.odin - borrow ownership
-src/check.odin 9bfcfb5e7e06b162 check syntax ownership emission borrow tools
+src/check.odin 58ad3ee549b34498 check syntax ownership emission borrow tools
 src/check_builtin.odin - check ownership emission borrow
 src/check_calls.odin - check ownership emission borrow
 src/check_composite.odin - check
@@ -157,7 +157,7 @@ src/ownership_forms.odin - ownership check emission borrow
 src/packages.odin 3d14ce081ae940ad check syntax emission tools
 src/panic_free.odin - borrow check ownership emission
 src/parallel.odin b50f375d14d77981 check syntax emission borrow
-src/parser.odin 9c3d69376d87ba1b syntax check tools
+src/parser.odin 6104f0357dc2a31c syntax check tools
 src/paths.odin 3638de1b1d722cac tools syntax check emission
 src/paths_linux.odin - tools check
 src/paths_windows.odin - tools check

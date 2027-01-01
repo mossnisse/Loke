@@ -87,7 +87,6 @@ impl Checker {
 	}
 
 	// Checks the first argument that is spread, as the call is another where that is a union.
-	@(private)
 	check_spread :: proc(self: inout, written: inout [dynamic]Written) -> Status(Refused) {
 		foreach (at in 0 ..< written.len()) {
 			value := written[at].value;

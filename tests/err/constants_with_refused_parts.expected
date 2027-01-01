@@ -1,0 +1,15 @@
+L0225
+@5:17
+expected a name after `.`
+L0385
+@6:21
+`.first` names an enum's member or a union's variant, and `[2]int` is neither
+L0477
+@9:10
+`[2]int` has no storage to slice; bind it to a variable first
+L0477
+@10:9
+`[2]int` has no storage to slice; bind it to a variable first
+L0357
+@11:13
+`&` needs an addressable operand

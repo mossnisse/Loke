@@ -1,0 +1,7 @@
+package main;
+
+// What a `distinct` wraps is checked where no type may stand.
+main :: proc(count: int) {
+	if (distinct count == 1) {}
+	first := distinct unknown;
+}

@@ -106,8 +106,9 @@ impl Checker {
 		}
 		foreach (symbol, at in symbols.indexed()) { if (at < given && symbol != program.Symbol_Id(0)) { self.program.settle(symbol, meanings[at]); } }
 		if (refused) { return .err({}); }
-		if (declaration.constant || declaration.storage != .Automatic) { return .ok(self.defined(symbols, values[:], !declaration.constant)); }
+		if (declaration.constant) { return .ok(self.defined(symbols, values[:])); }
 		foreach (value, at in values.indexed()) { if (symbols[at] != program.Symbol_Id(0)) { self.note_owed(symbols[at], value); } }
+		if (declaration.storage != .Automatic) { return .ok(self.defined(symbols, values[:], true)); }
 		locals := program.listed(inout self.here.body.locals, symbols);
 		listed := program.listed(inout self.here.body.node_lists, values[:]);
 		return .ok(.declare({locals, listed}) if via == program.Node_Id(0) else .declare_via({locals, listed, via}));
@@ -202,13 +203,12 @@ impl Checker {
 		node := made or_return;
 		if (purpose == .none) { return node; }
 		if (self.constant_of(node, asked).as(.err) != .none) {
-			held := self.here.body.node(node).type;
-			if (!constant && self.is_place(node) && self.program.is_managed(held) && held != program.STRING) { self.leave_unchecked("the copy in what is no constant"); }
 			// It has the type all the same.
 			refused := self.program.add_value(.refused);
 			self.here.body.nodes[int(node)].value = refused;
 		} else if (constant) { self.refuse_writable(node); }
-		return node;
+		// What outlives its procedure is given a copy like any other variable, of what is known or not.
+		return node if constant || !keeps else self.taken(node, .Binding);
 	}
 
 	// The value `id` of a variable that a body starts.
@@ -426,7 +426,7 @@ impl Checker {
 			_ = self.refuse(span, "L0304", source.say("`", text, "` is already declared in this scope"));
 			if (found == program.Symbol_Id(0)) { return false; }
 			self.note_declared(found, text);
-			if (self.is_written_to(found)) { self.reports.note({}, source.say("a new value is given by `", text, " = value;`")); }
+			if (!self.here.locals[at].lent && self.is_written_to(found)) { self.reports.note({}, source.say("a new value is given by `", text, " = value;`")); }
 			return false;
 		}
 		_ = self.refuse(span, "L0305", source.say("`", text, "` shadows an outer declaration"));
@@ -444,6 +444,7 @@ impl Checker {
 	is_written_to :: proc(self: ^, id: program.Symbol_Id) -> bool {
 		switch (self.program.symbol(id).meaning) {
 		case .variable:            return true;
+		case .binding(known):      return known.how == .Element_Place || known.how == .Payload_Place;
 		case .unsettled, .refused: return self.site(id) == .none;
 		case:                      return false;
 		}
@@ -467,14 +468,19 @@ impl Checker {
 		}
 	}
 
+	// Notes that `lokec` asks of the result `value` whether it is used, though what it was to be put in cannot
+	// hold it.
+	note_unheld :: proc(self: inout, value: program.Node_Id) { self.here.owns = self.here.owns || self.owed_for(value) != .none; }
+
 	// The procedure that says that its result, which `value` is, has to be used, or zero where the type
-	// of it does, or none.
+	// of it does, or none. No call returned a variant built in place.
 	owed_for :: proc(self: ^, value: program.Node_Id) -> Option(program.Symbol_Id) {
 		node := self.here.body.node(value);
 		foreach (known in self.here.demanding) { if (known.call == value) { return .some(known.group); } }
 		switch (node.form) {
 		case .call(called): if (self.requires_use(called.procedure)) { return .some(called.procedure); }
 		case .slot, .builtin, .invoke:
+		case .conversion: if (!self.is_written_call(node)) { return .none; }
 		case .of_each(_, arms):
 			foreach (arm in syntax.part(self.here.body.steps[:], arms)) {
 				made := self.here.body.statements[int(arm.body)].as(.evaluate) or_else continue;
@@ -483,14 +489,22 @@ impl Checker {
 			return .none;
 		case: return .none;
 		}
-		return .some(program.Symbol_Id(0)) if self.program.must_be_used(node.type) else .none;
+		return self.owed_for_type(node.type);
 	}
 
-	// Refuses the statement that is the call `value`, whose result has to be used.
+	owed_for_type :: proc(self: ^, type_id: program.Type_Id) -> Option(program.Symbol_Id) {
+		return .some(program.Symbol_Id(0)) if self.program.must_be_used(type_id) else .none;
+	}
+
+	is_written_call :: proc(self: ^, node: program.Node) -> bool { return self.tree().expr(node.syntax).as(.call) != .none; }
+
+	// Refuses the statement that is the call `value`, whose result has to be used: that of a variant
+	// built in place too, which no call returned.
 	refuse_unused :: proc(self: inout, value: program.Node_Id) {
 		node := self.here.body.node(value);
 		if (node.type == program.VOID) { return; }
-		by := self.owed_for(value) or_else return;
+		built := node.form.as(.construct) != .none && self.is_written_call(node);
+		by := (self.owed_for_type(node.type) if built else self.owed_for(value)) or_else return;
 		_ = self.refuse(node.span, "L0612", source.say("the result of `", self.program.name_of(by), "` must be used or discarded with `_ = ...`") if by != program.Symbol_Id(0)
 			else source.say("this call produces `", self.program.type_name(node.type), "`, which must be used or discarded with `_ = ...`"));
 	}

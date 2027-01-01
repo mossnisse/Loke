@@ -93,9 +93,10 @@ declare_program :: proc(
 	reports = exchange(inout checker.reports, {});
 }
 
-/// A name in reach of a body, and whether anything there has `named` it.
+/// A name in reach of a body, whether anything there has `named` it, and whether it is `lent` by a `case`
+/// that only reads it.
 @(private)
-Local :: struct { name: program.Name_Id, symbol: program.Symbol_Id, named: bool }
+Local :: struct { name: program.Name_Id, symbol: program.Symbol_Id, named, lent: bool }
 
 /// What is settled by itself, a declaration or a body, while another waits for it. What it lacks
 /// marks it alone, and then nothing stands of what it reported. It is numbers, as a `Trial` is.
@@ -164,6 +165,8 @@ Location :: struct {
 	in_header: bool,
 	/// What is checked is the default of a parameter.
 	in_default: bool,
+	/// The place whose address only becomes a `rawptr`, which is no use of it, or zero.
+	addressed: syntax.Expr_Id,
 	/// The instance of a generic procedure whose body it is, if it is one.
 	within:  program.Symbol_Id,
 	/// The type that is written there and is being read, if one is.
@@ -195,6 +198,8 @@ Checker :: struct {
 	unplaced: map[program.Name_Id]bool,
 	/// What an `impl` block holds that is no member, which is an error where the block is of a type.
 	misplaced: [dynamic](package: program.Package_Id, tree: u32, block, item: syntax.Stmt_Id),
+	/// The types of the blocks with the declarations that they do not take, which are checked there.
+	strays:   map[program.Symbol_Id]program.Type_Id,
 	/// The records that an `impl` block gives a lifecycle hook.
 	hooked:   map[program.Symbol_Id]bool,
 	/// The types whose `==` or `hash` an `impl` block may give.

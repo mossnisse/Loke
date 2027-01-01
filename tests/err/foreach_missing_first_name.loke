@@ -1,8 +1,0 @@
-// A first name that is missing is reported once, and a group has its own place.
-package main;
-TABLE :: [2]int{1, 2};
-main :: proc() {
-	foreach (, b in TABLE) { use(b); }
-	foreach ((a, b), c in TABLE) { use(c); }
-}
-use :: proc(x: int) {}

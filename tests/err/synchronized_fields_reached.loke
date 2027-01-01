@@ -1,0 +1,33 @@
+package main;
+
+import "core:sync";
+
+// The ways to a synchronized field of another package that are not exclusive, and those that are
+// (design.md "`@(synchronized)`").
+
+Count :: sync.Atomic(int);
+Both :: struct { one: Count, more: [2]Count }
+Either :: union { count: Count, number: int }
+ZERO :: Both{};
+
+lent :: proc(at: ^Count, all: []Count, whole: Both, lender: ^Both) {
+	_ = at.value;
+	_ = all[0].value;
+	_ = whole.one.value;
+	foreach (count in whole.more) { _ = count.value; }
+	// An address that only becomes a `rawptr` reaches nothing, but what an index in it reads is reached.
+	_ = rawptr(&at.value);
+	_ = rawptr(&whole.more[1].value);
+	_ = rawptr(&lender.more[lender.one.value].value);
+}
+
+owned :: proc(at: ^mut Count, count: inout Count, all: []mut Count) {
+	at.value = 1;
+	count.value += at.value;
+	all[0].value = count.value;
+	both := Both{};
+	both.one.value = ZERO.one.value + Both{}.more[0].value;
+	held := Either.count({});
+	switch (held) { case .count(one): _ = one.value; case .number: }
+	switch (held) { case .count(&mut one): one.value = 1; case .number: }
+}

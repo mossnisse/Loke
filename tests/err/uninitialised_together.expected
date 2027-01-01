@@ -1,0 +1,12 @@
+L0308
+@4:1
+2 names but 1 initialiser
+L0706
+@4:1
+leaving a variable uninitialised with `---` is unchecked, so this file must import `core:unsafe`
+L0308
+@7:2
+2 names but 1 initialiser
+L0706
+@7:2
+leaving a variable uninitialised with `---` is unchecked, so this file must import `core:unsafe`

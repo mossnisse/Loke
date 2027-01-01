@@ -74,7 +74,7 @@ impl Checker {
 	// own in the same text.
 	@(private)
 	case_of_each :: proc(
-		self: inout, held: program.Type_Id, one: syntax.Case, names: ^Each_Variant, lent: bool, seen: inout Coverage, made: inout [dynamic]program.Case, flow: inout Flow,
+		self: inout, held: program.Type_Id, one: syntax.Case, names: ^Each_Variant, subject: Subject, seen: inout Coverage, made: inout [dynamic]program.Case, flow: inout Flow,
 	) {
 		span := self.tree().expr_span(names.written);
 		foreach (index in 0 ..< self.program.members(held).len()) {
@@ -85,7 +85,7 @@ impl Checker {
 			nodes := [1]program.Node_Id{self.add({span = span, syntax = names.written}, held, .variant(u32(index)))};
 			outer := self.enter();
 			self.describe(names.descriptor);
-			bound := self.bind_of_each(held, names, nodes[:], lent, variant);
+			bound := self.bind_of_each(held, names, nodes[:], subject, variant);
 			inside := FLOWS;
 			body := self.statements(one.statements, one.span, inout inside);
 			self.leave(outer);
@@ -110,8 +110,8 @@ impl Checker {
 	// Gives the payload of `variant` its name, if it has one here. One without a payload has the value of
 	// `Unit`.
 	@(private)
-	bind_of_each :: proc(self: inout, held: program.Type_Id, names: ^Each_Variant, nodes: []program.Node_Id, lent: bool, variant: program.Symbol_Id) -> program.Range {
-		if (self.program.type_of(variant) != program.VOID) { return (self.bind_case(held, &names.payload, nodes, lent) or_else {locals = {}, fields = {}}).locals; }
+	bind_of_each :: proc(self: inout, held: program.Type_Id, names: ^Each_Variant, nodes: []program.Node_Id, subject: Subject, variant: program.Symbol_Id) -> program.Range {
+		if (self.program.type_of(variant) != program.VOID) { return (self.bind_case(held, &names.payload, nodes, subject) or_else {locals = {}, fields = {}}).locals; }
 		unit := self.program.unit();
 		value := self.zero_of(unit);
 		if (names.payload.names.len() > 0) { _ = self.bind_local(names.payload.names[0].span, .constant({unit, value})); }

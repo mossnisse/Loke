@@ -1,0 +1,8 @@
+package main;
+
+// What is wrong with the loop is said where its binding would be.
+main :: proc() {
+	values := [2]int{1, 2};
+	foreach (&mut , index in values[:].indexed()) {}
+	foreach (&mut in 0 ..< 3) {}
+}

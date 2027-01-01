@@ -1,0 +1,16 @@
+L0364
+@6:1
+the layout of `Node` is written in terms of its own layout
+L0306
+@6:24
+`FIRST` is a constant, not a type
+L0352
+@7:16
+1 is not a value of `Node`
+L0364
+@9:1
+the layout of `Row` is written in terms of its own layout
+L0310
+@20:18
+cannot initialise `string` with `int`
+`core:fmt` writes a value as text: `fmt.to_string(allocator, value)`
