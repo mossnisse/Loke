@@ -37,7 +37,7 @@ impl Checker {
 		case .boolean(value):    made = .boolean(value);
 		case .integer, .large:   made = .integer(storage.integer(held));
 		case .float, .exact:     made = .float(storage.float(held));
-		case .text:              made = .text(storage.text(held).copy());
+		case .text:              made = program.Value.of_bytes(storage.text(held));
 		case .type(named):       made = .type(named);
 		case .procedure(named):  made = .procedure(named);
 		// No map or dynamic array but an empty one gets here.

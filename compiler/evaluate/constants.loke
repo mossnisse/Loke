@@ -115,6 +115,16 @@ applied :: proc(known: ^program.Program, op: syntax.Kind, value: number.Integer,
 	}
 }
 
+/// `left op right` of two lanes of a mask.
+calculated_bool :: proc(op: syntax.Kind, left, right: bool) -> bool {
+	switch (op) {
+	case .Amp:   return left && right;
+	case .Pipe:  return left || right;
+	case .Tilde: return left != right;
+	case:        return left && !right;
+	}
+}
+
 /// Whether `left op right` holds, where `order` is negative, zero, or positive as `left` is
 /// before, with, or after `right`.
 holds :: proc(op: syntax.Kind, order: int) -> bool {
@@ -129,6 +139,12 @@ holds :: proc(op: syntax.Kind, order: int) -> bool {
 }
 
 order_of_text :: proc(left, right: string_view) -> int { return 0 if left == right else -1 if left < right else 1; }
+
+/// The same of text that need not be UTF-8.
+order_of_bytes :: proc(left, right: []u8) -> int {
+	foreach (at in 0 ..< math.min(left.len(), right.len())) { if (left[at] != right[at]) { return -1 if left[at] < right[at] else 1; } }
+	return left.len() - right.len();
+}
 
 impl Fault {
 	/// The code and the message of the error that it is for a result of type `of`.

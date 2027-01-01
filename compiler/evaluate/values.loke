@@ -73,7 +73,7 @@ Storage :: struct {
 	@(private)
 	floats:   [dynamic]number.Float,
 	@(private)
-	texts:    [dynamic]string,
+	texts:    [dynamic][dynamic]u8,
 	/// Where the text of a constant is among those.
 	@(private)
 	constants: map[program.Value_Id]u32,
@@ -114,7 +114,7 @@ impl Held {
 
 impl Storage {
 	/// A storage without values.
-	empty :: proc() -> Storage { return {cells = {{}}}; }
+	empty :: proc() -> Storage { return {cells = {{}}, texts = {{}}}; }
 
 	at :: proc(self: ^, cell: Cell) -> Held { return self.cells[int(cell)]; }
 
@@ -239,14 +239,15 @@ impl Storage {
 		return {of, .exact(u32(self.floats.len() - 1))};
 	}
 
-	text :: proc(self: ^, held: Held) -> string_view {
-		of, low, high := held.is.as(.text) or_else return "";
+	/// The bytes of a text, which need not be UTF-8.
+	text :: proc(self: ^, held: Held) -> []u8 {
+		of, low, high := held.is.as(.text) or_else return self.texts[0][:];
 		return self.texts[int(of)][int(low):int(high)];
 	}
 
-	text_of :: proc(self: inout, of: program.Type_Id, value: string) -> Held {
+	text_of :: proc(self: inout, of: program.Type_Id, value: []u8) -> Held {
 		self.spend(cost_of(value.len()));
-		self.texts.append(value);
+		self.texts.append(joined(value, {}));
 		return {of, .text({u32(self.texts.len() - 1), 0, u32(value.len())})};
 	}
 
@@ -280,13 +281,13 @@ impl Storage {
 		case .procedure(named): return {of, .procedure(named)};
 		case .nil:              return {of, .nil};
 		case .zero:             return self.zero(known, of);
-		case .text(value):
-			at := self.constants.find(id);
-			if (at == .none) {
-				self.texts.append(value);
+		case .text, .bytes:
+			if (self.constants.find(id) == .none) {
+				self.texts.append(known.values[int(id)].to_bytes() or_else {});
 				self.constants[id] = u32(self.texts.len() - 1);
 			}
-			return {of, .text({self.constants[id], 0, u32(value.len())})};
+			at := self.constants[id];
+			return {of, .text({at, 0, u32(self.texts[int(at)].len())})};
 		case .aggregate(parts):
 			made := self.reserve(int(parts.count)) or_return;
 			foreach (index in 0 ..< made.len()) {
@@ -313,7 +314,7 @@ impl Storage {
 			case .Bool:                 return {of, .boolean(false)};
 			case .Integer, .Rune:       return {of, .integer(0)};
 			case .Float:                return {of, .float({0, basic.bits})};
-			case .String, .String_View: return self.text_of(of, "");
+			case .String, .String_View: return {of, .text({})};
 			case .Typeid:               return {of, .type(program.Type_Id(0))};
 			case .Type, .Void:          return {type = of};
 			case:                       return {of, .nil};
@@ -354,7 +355,16 @@ impl Storage {
 
 // Whether a code point begins at the byte `at` of `text`, or that ends there.
 @(private)
-is_boundary :: proc(text: string_view, at: int) -> bool { return at == text.len() || text.bytes()[at] & 0xc0 != 0x80; }
+is_boundary :: proc(text: []u8, at: int) -> bool { return at == text.len() || text[at] & 0xc0 != 0x80; }
+
+// The bytes of two texts, one after the other.
+@(private)
+joined :: proc(left, right: []u8) -> [dynamic]u8 {
+	made: [dynamic]u8 = {};
+	made.append(..left);
+	made.append(..right);
+	return made;
+}
 
 // What a block of `bytes` takes at most.
 @(private)

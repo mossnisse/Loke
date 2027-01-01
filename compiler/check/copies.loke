@@ -37,6 +37,8 @@ impl Checker {
 		node := self.here.body.node(id);
 		if (self.program.is_only_moved(node.type) && site == .Return) { return .err(self.refuse_borrowed_result(id)); }
 		if (self.program.is_only_moved(node.type)) { return .err(self.refuse_copy(id, node.span, node.type, source.say("this ", site_text(site), " cannot copy it"))); }
+		// Each of several elements is made from its bits, and the value is read where it is.
+		if (site == .Repeated && !self.program.is_managed(node.type)) { return id; }
 		self.copies(node.type);
 		copy := self.here.body.wrap(id, node.type, .copy({id, self.program.is_managed(node.type)}));
 		self.note_cost(copy, id, node.type, site);

@@ -29,6 +29,8 @@ Value :: union {
 	integer: number.Integer,
 	float: number.Float,
 	text: string,
+	/// Text that is not UTF-8, as an escape can spell it, with the rune of its number for each byte.
+	bytes: string,
 	type: Type_Id,
 	/// The zero of a type that is made of others, each part of which is zero too.
 	zero,
@@ -44,6 +46,27 @@ Value :: union {
 	refused,
 	/// That of a default which this compiler cannot tell.
 	computed,
+}
+
+impl Value {
+	/// The text of these bytes.
+	of_bytes :: proc(bytes: []u8) -> Value {
+		if (case .some(text) = string.from_utf8(bytes)) { return .text(text); }
+		runes: strings.String_Builder = {};
+		foreach (byte in bytes) { runes.append(rune(byte)); }
+		return .bytes(runes.finish());
+	}
+
+	/// Those bytes, or none of what is no text.
+	to_bytes :: proc(self: ^) -> Option([dynamic]u8) {
+		found: [dynamic]u8 = {};
+		switch (self^) {
+		case .text(known):  found.append(..known.bytes());
+		case .bytes(known): foreach (r in known) { found.append(u8(r)); }
+		case:               return .none;
+		}
+		return .some(move(found));
+	}
 }
 
 /// What tells two declarations of one name in one package apart.

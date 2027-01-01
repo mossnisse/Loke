@@ -1,0 +1,41 @@
+// Constants of vectors, lane by lane, and text that is not UTF-8, as constants and at run time.
+package main;
+
+import "core:fmt";
+import "core:simd";
+
+V :: Simd(i32, 4);
+Mask :: Simd(bool, 4);
+Own :: distinct Simd(i32, 4);
+
+A : V : {1, 2, 3};
+B :: A * 2 - 1;
+LESS :: A < B;
+EITHER :: LESS | (A == V{0, 2, 0, 0});
+ONE_OF :: LESS ~ Mask(true);
+ONLY :: ~LESS &~ Mask{true, false};
+HALVES :: Simd(f32, 4)(A) / 2;
+LANE :: B[2];
+OWN : Own : 7;
+SHIFTED :: 1 << A;
+
+Lone :: "\xff";
+Half :: "\xe2\x82";
+
+pick :: proc(v: V, x: i32, v2: inout V) -> i32 {
+	v2[1] = x;
+	w := x * v + V{x, 1, x};
+	m := w > v;
+	return w[0] + (v if m[0] else -v)[3];
+}
+
+main :: proc() {
+	fmt.println(simd.to_array(B), simd.to_array(LESS), simd.to_array(EITHER));
+	fmt.println(simd.to_array(ONE_OF), simd.to_array(ONLY), simd.to_array(HALVES));
+	fmt.println(LANE, simd.to_array(V(OWN)), simd.to_array(SHIFTED));
+	v := A;
+	fmt.println(pick(A, 5, inout v), v[1], v[0]);
+	fmt.println(Lone == "a", Lone > "é", Half + "\xac", Half < Lone);
+	bytes: cstring_view = Lone + "a";
+	_ = bytes;
+}

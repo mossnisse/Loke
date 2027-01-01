@@ -5,6 +5,7 @@ import "../number";
 import "../program";
 import "../source";
 import "../syntax";
+import "core:math";
 
 // What operators and conversions make of values. What they make of numbers is in constants.loke, which
 // checking folds by too.
@@ -26,15 +27,16 @@ impl Machine {
 
 	// `first op second`, of type `of`, for the operator at `sign`.
 	operated :: proc(self: inout, op: syntax.Kind, first, second: Held, of: program.Type_Id, sign: source.Span) -> Run(Held) {
+		if (self.is_vector(of)) { return self.operated_by_lane(op, first, second, of, sign); }
 		if (is_comparison(op)) {
 			if (case .some(answer) = self.compared(op, first, second) or_return) { return .ok({of, .boolean(answer)}); }
 			return .err(self.fail(sign, "L0341", "this comparison has no compile-time meaning"));
 		}
 		switch (first.is) {
 		case .text:
-			joined := self.storage.text(first).copy() + self.storage.text(second).copy();
-			return .ok(self.storage.text_of(of, joined));
-		case .boolean(left): return .ok({of, .boolean(combined_bits(op, left, second.truth()))});
+			both := joined(self.storage.text(first), self.storage.text(second));
+			return .ok(self.storage.text_of(of, both[:]));
+		case .boolean(left): return .ok({of, .boolean(calculated_bool(op, left, second.truth()))});
 		case .float, .exact:
 			left, right := self.storage.float(first), self.storage.float(second);
 			return self.settled_float(calculated_float(op, left, right), of, sign);
@@ -44,9 +46,41 @@ impl Machine {
 		}
 	}
 
+	// The same of vectors, of which either may be a scalar for each lane (design.md "Lane-wise operators").
+	@(private)
+	operated_by_lane :: proc(self: inout, op: syntax.Kind, first, second: Held, of: program.Type_Id, sign: source.Span) -> Run(Held) {
+		made := self.storage.reserve(self.known().count_of_parts(of)) or_return;
+		lane := self.known().part_type(of, 0);
+		foreach (at in 0 ..< made.len()) {
+			result := self.operated(op, self.lane(first, at), self.lane(second, at), lane, sign) or_return;
+			self.storage.put(made.at(at), result);
+		}
+		return .ok({of, .parts(made)});
+	}
+
+	// The lane `at` of `value`, which is in each of them if it is none.
+	@(private)
+	lane :: proc(self: ^, value: Held, at: int) -> Held { return self.storage.at(value.row().at(at)) if is_row(value) else value; }
+
+	// `value` in each lane of a vector of type `of`.
+	@(private)
+	splat :: proc(self: inout, value: Held, of: program.Type_Id) -> Run(Held) {
+		made := self.storage.reserve(self.known().count_of_parts(of)) or_return;
+		foreach (at in 0 ..< made.len()) { self.storage.put(made.at(at), {self.known().part_type(of, at), value.is}); }
+		return .ok({of, .parts(made)});
+	}
+
 	// `op value`, of type `of`.
 	applied :: proc(self: inout, op: syntax.Kind, value: Held, of: program.Type_Id, sign: source.Span) -> Run(Held) {
+		if (op == .Plus) { return .ok({of, value.is}); }
 		switch (value.is) {
+		case .parts(row):
+			made := self.storage.reserve(row.len()) or_return;
+			foreach (at in 0 ..< row.len()) {
+				lane := self.applied(op, self.storage.at(row.at(at)), self.known().part_type(of, at), sign) or_return;
+				self.storage.put(made.at(at), lane);
+			}
+			return .ok({of, .parts(made)});
 		case .boolean(known): return .ok({of, .boolean(!known)});
 		case .float, .exact:
 			held := self.storage.float(value);
@@ -94,9 +128,8 @@ impl Machine {
 		}
 		if (is_row(first) && is_row(second)) { return self.compared_rows(op, first.row(), second.row()); }
 		if (case .text = first.is) {
-			left, right := self.storage.text(first).copy(), self.storage.text(second).copy();
-			self.steps_over(self.origin, left.len() if left.len() < right.len() else right.len()) or_return;
-			return .ok(.some(holds(op, order_of_text(left, right))));
+			self.steps_over(self.origin, math.min(self.storage.text(first).len(), self.storage.text(second).len())) or_return;
+			return .ok(.some(holds(op, order_of_bytes(self.storage.text(first), self.storage.text(second)))));
 		}
 		return .ok(self.ordered(op, first, second));
 	}
@@ -201,7 +234,7 @@ impl Machine {
 		if (self.known().type(into).as(.dyn) != .none) { return .err(self.fail(span, "L0341", "a `dyn` view has no compile-time value")); }
 		if (self.known().widens(from, into)) { return .ok(self.widened(value, from, into)); }
 		if (self.is_view(into) && is_row(value)) { return .ok({into, .view(value.row())}); }
-		if (self.shape(into).as(.simd) != .none && !is_row(value)) { return .err(self.lacks(span, "a scalar for each lane of a vector at compile time")); }
+		if (self.is_vector(into) && !is_row(value)) { return self.splat(value, into); }
 		return .ok({into, value.is});
 	}
 
@@ -220,6 +253,7 @@ impl Machine {
 		if (self.known().underlying(from) == self.known().underlying(node.type)) { return .ok({node.type, value.is}); }
 		if (self.known().widens(from, node.type)) { return .ok(self.widened(value, from, node.type)); }
 		if (self.is_view(node.type) && is_row(value)) { return .ok({node.type, .view(value.row())}); }
+		if (self.is_vector(node.type)) { return self.converted_lanes(node, value, from); }
 		switch (value.is) {
 		case .pointer, .procedure:
 			known := self.known();
@@ -227,25 +261,41 @@ impl Machine {
 			return .err(self.fail(node.span, "L0341", "a pointer's address cannot be observed at compile time"));
 		case .text, .nil, .type, .boolean: return .ok({node.type, value.is});
 		case .integer, .large:
-			held := self.storage.integer(value);
-			if (case .some(made) = number_as(self.known(), .integer(held.clone()), from, node.type, true)) { return .ok(self.number_of(node.type, made)); }
+			if (case .some(made) = self.number_in(value, from, node.type)) { return .ok(made); }
 			if (self.known().is_integral(node.type)) {
-				name := self.known().type_name(node.type);
+				held, name := self.storage.integer(value), self.known().type_name(node.type);
 				return .err(self.fail(node.span, "L0712", source.say("the value ", held, " does not fit `", name, "`; `math.wrap` keeps its low bits")));
 			}
-		case .float, .exact:
-			held := self.storage.float(value);
-			if (case .some(made) = number_as(self.known(), .float(held.clone()), from, node.type, true)) { return .ok(self.number_of(node.type, made)); }
+		case .float, .exact: if (case .some(made) = self.number_in(value, from, node.type)) { return .ok(made); }
 		case: return .err(self.lacks(node.span, "this conversion at compile time"));
 		}
 		return .err(self.fail(node.span, "L0341", "this conversion has no compile-time value"));
 	}
 
+	// The same of a vector, lane by lane, or of a scalar for each.
 	@(private)
-	number_of :: proc(self: inout, of: program.Type_Id, value: Number) -> Held {
-		switch (value) {
-		case .integer(known): return self.storage.integer_of(of, known);
-		case .float(known):   return self.storage.float_of(of, known);
+	converted_lanes :: proc(self: inout, node: program.Node, value: Held, from: program.Type_Id) -> Run(Held) {
+		made := self.storage.reserve(self.known().count_of_parts(node.type)) or_return;
+		given, into := self.known().part_type(from, 0) if is_row(value) else from, self.known().part_type(node.type, 0);
+		foreach (at in 0 ..< made.len()) {
+			lane := self.number_in(self.lane(value, at), given, into) or_else return .err(self.fail(node.span, "L0341", "this conversion has no compile-time value"));
+			self.storage.put(made.at(at), lane);
+		}
+		return .ok({node.type, .parts(made)});
+	}
+
+	// The scalar `value`, converted to the type `into`, if that has such a value.
+	@(private)
+	number_in :: proc(self: inout, value: Held, from, into: program.Type_Id) -> Option(Held) {
+		given := Number.integer({});
+		switch (value.is) {
+		case .integer, .large: given = .integer(self.storage.integer(value));
+		case .float, .exact:   given = .float(self.storage.float(value));
+		case:                  return .some({into, value.is});
+		}
+		switch (number_as(self.known(), given, from, into, true) or_return) {
+		case .integer(known): return .some(self.storage.integer_of(into, known));
+		case .float(known):   return .some(self.storage.float_of(into, known));
 		}
 	}
 }
@@ -269,14 +319,3 @@ is_row :: proc(held: Held) -> bool {
 // What `op` says of two that have no order.
 @(private)
 only_equal :: proc(op: syntax.Kind, same: bool) -> Option(bool) { return .some(same == (op == .Eq_Eq)) if op == .Eq_Eq || op == .Not_Eq else .none; }
-
-// Of two lanes of a mask (design.md "SIMD vectors").
-@(private)
-combined_bits :: proc(op: syntax.Kind, left, right: bool) -> bool {
-	switch (op) {
-	case .Amp:       return left && right;
-	case .Pipe:      return left || right;
-	case .Tilde:     return left != right;
-	case:            return left && !right;
-	}
-}

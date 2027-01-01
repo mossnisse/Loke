@@ -32,7 +32,9 @@ impl Checker {
 			if (node.type != program.UNFIXED_INT) { return .err(self.unrepresentable(node, target)); }
 			return .err(self.refuse(node.span, "L0310", source.say("an enum requires a variant; use `", self.program.type_name(target), ".from_int(value)` to validate a backing integer")));
 		}
-		if (self.program.type(self.program.underlying(target)).as(.simd) != .none) { return .err(self.lacks(node.span, "a scalar for each lane of a vector")); }
+		if (case .simd(lane, _) = self.program.type(target)) {
+			if ((!unfixed || node.value == program.Value_Id(0)) && !self.program.is_vector(node.type)) { return self.splat(id, target, lane); }
+		}
 		if (!unfixed) {
 			if (self.program.type(target).as(.dyn) != .none && self.program.type(node.type).as(.dyn) != .none && !self.program.weakens(node.type, target)) {
 				return .err(self.lacks(node.span, "a borrowed interface value as one of another interface"));
@@ -135,7 +137,7 @@ impl Checker {
 	@(private)
 	unrepresentable :: proc(self: inout, node: program.Node, target: program.Type_Id) -> Refused {
 		name := self.program.type_name(target);
-		numbers := self.program.is_number(target) || self.program.type(self.program.underlying(target)).as(.simd) != .none;
+		numbers := self.program.is_number(target) || self.program.is_vector(target);
 		relation := "representable by" if numbers else "a value of";
 		if (node.type == program.UNFIXED_NIL) { return self.refuse_nil(node.span, target, name); }
 		switch (self.program.values[int(node.value)]) {
@@ -157,12 +159,23 @@ impl Checker {
 			if (known.is_exact() && is_infinite(text)) { return self.refuse(node.span, "L0353", source.say("the constant is too large for `", name, "`")); }
 			return self.refuse(node.span, "L0353", source.say(text, " is not ", relation, " `", name, "`"));
 		case:
+			if (self.refuse_bytes(node, target)) { return {}; }
 			one := false;
 			if (case .text(known) = self.program.values[int(node.value)]) { one = is_one_rune(known); }
 			refused := self.refuse(node.span, "L0310", source.say("a `", self.program.type_name(self.program.default_type(node.type)), "` constant is not a value of `", name, "`"));
 			if (one && self.program.is_rune(target)) { self.reports.note({}, "a rune is written in single quotes"); }
 			return refused;
 		}
+	}
+
+	// Whether the constant `node` is text that no `string` has, which is an error for a `target` but a
+	// `cstring_view` (design.md "string type").
+	refuse_bytes :: proc(self: inout, node: program.Node, target: program.Type_Id) -> bool {
+		if (self.program.values[int(node.value)].as(.bytes) == .none) { return false; }
+		_ = self.refuse(node.span, "L0702", source.say(
+			"this string constant is not valid UTF-8, so it is not a `", self.program.type_name(target), "`; write the bytes as a `[]u8` literal, or use a `cstring_view`",
+		));
+		return true;
 	}
 
 	// `nil` is the null address and nothing else (design.md "Zero values").
