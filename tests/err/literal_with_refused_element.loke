@@ -1,0 +1,25 @@
+// What builds on an element with an error is not run, and nothing more is said of it.
+package main;
+bad :: nope;
+
+mapped :: proc() -> int {
+	held := map[int]int{1 = bad, 2 = 3};
+	return held[5];
+}
+
+keyed :: proc() -> int {
+	held: map[int]int = {nope = 1};
+	return held[5];
+}
+
+listed :: proc() -> int {
+	held := [dynamic]int{bad};
+	at := 7;
+	return held[at];
+}
+
+A :: mapped();
+B :: keyed();
+C :: listed();
+
+main :: proc() {}

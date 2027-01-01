@@ -1,0 +1,11 @@
+L0315
+@3:8
+unknown name `nope`
+L0315
+@11:23
+unknown name `nope`
+a variable is declared by `nope := value;`
+L0344
+@22:6
+`keyed` cannot be called at compile time: its body has errors
+a constant initialiser is required at compile time
