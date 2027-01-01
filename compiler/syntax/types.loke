@@ -939,13 +939,13 @@ impl Parser {
 			if (!malformed) { captures.append(capture); }
 			more = self.another(malformed, "`,` or `)` after the capture", inout bad);
 		}
-		bad = !self.accept_or_expect(.Rparen, "L0259", "`)` to close the capture clause") || bad;
+		closed := self.accept_or_expect(.Rparen, "L0259", "`)` to close the capture clause");
 		if (captures.len() == 0 && !bad) {
 			self.error(self.since(lo), "L0259", "`capture()`", "a capture clause names at least one capture; a literal that captures nothing has no clause");
 			bad = true;
 		}
-		if (bad) { captures.clear(); }
-		return {add(inout self.tree.captures, captures), bad};
+		if (bad || !closed) { captures.clear(); }
+		return {add(inout self.tree.captures, captures), bad || !closed};
 	}
 
 	capture :: proc(self: inout, bad: inout bool) -> Capture {
