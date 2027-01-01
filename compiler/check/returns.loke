@@ -221,8 +221,8 @@ impl Checker {
 		success, failure := self.variant_name(result, shape.success), self.variant_name(result, shape.failure);
 		payload, carried := self.payload_of(result, shape.success), self.payload_of(result, shape.failure);
 		span := self.tree().expr_span(id);
-		if (case .selector(operand, member) = self.tree().expr(id)) {
-			if (operand != syntax.Expr_Id(0)) { return; }
+		operand, member := self.tree().expr(id).as(.selector) or_else {operand = id, member = {}};
+		if (operand == syntax.Expr_Id(0)) {
 			name := self.name(member);
 			owner := "";
 			if (self.has_member(carried, name)) { owner = failure; } else if (self.has_member(payload, name)) { owner = success; }

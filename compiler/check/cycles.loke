@@ -20,7 +20,8 @@ impl Checker {
 			self.program.complete_endless(id);
 			self.has_endless = true;
 		}
-		foreach (cycle in walk.cycles) { self.refuse_endless(cycle[:]); }
+		self.program.settle_zeros(walk.endless[:]);
+		foreach (cycle in walk.cycles) { self.found_endless(cycle[:]); }
 	}
 
 	// The same of `distinct` types of which each wraps the next. The last wraps none.
@@ -29,23 +30,48 @@ impl Checker {
 		foreach (id, at in cycle.indexed()) { if (self.is_declared_before(id, cycle[first])) { first = at; } }
 		turned: [dynamic]program.Type_Id = {};
 		foreach (at in 0 ..< cycle.len()) { turned.append(cycle[(first + at) % cycle.len()]); }
-		self.refuse_endless(turned[:]);
+		self.found_endless(turned[:]);
 		self.has_endless = true;
 		foreach (id in cycle) { self.program.complete_endless(id); }
+		self.program.settle_zeros(cycle);
 	}
 
-	// Notes that `lokec` finds what is wrong with a type that the new instance `id` holds while it makes that,
-	// which it does before it measures the types of the package, and says so.
-	check_held :: proc(self: inout, id: program.Type_Id) {
-		if (self.has_endless && !self.has_sizes && self.holds_endless(id)) { self.leave_unchecked(INSTANCE_ERROR); }
+	// Says what is wrong with the types that hold themselves and were found before `lokec` measures those of
+	// the package, which it does now.
+	report_endless :: proc(self: inout) {
+		self.has_sizes = true;
+		found := exchange(inout self.endless, {});
+		foreach (cycle in found) { if (!slice.contains(self.held[:], cycle[0])) { self.refuse_endless(cycle[:]); } }
 	}
 
 	@(private)
-	holds_endless :: proc(self: ^, id: program.Type_Id) -> bool {
+	found_endless :: proc(self: inout, cycle: []program.Type_Id) {
+		if (self.has_sizes) { self.refuse_endless(cycle); return; }
+		kept: [dynamic]program.Type_Id = {};
+		kept.append(..cycle);
+		self.endless.append(move(kept));
+	}
+
+	// Notes that `lokec` finds what is wrong with a type that the new instance `id` holds while it makes that,
+	// which it does before it measures the types of the package, and says so there.
+	check_held :: proc(self: inout, id: program.Type_Id) {
+		if (!self.has_endless || self.has_sizes) { return; }
+		count := self.held.len();
+		self.hold_endless(id);
+		if (self.held.len() == count) { return; }
+		_ = self.lacks({}, INSTANCE_ERROR);
+		self.leave_unchecked(INSTANCE_ERROR);
+	}
+
+	// Notes which types that hold themselves the type `id` is or holds.
+	@(private)
+	hold_endless :: proc(self: inout, id: program.Type_Id) {
 		of := self.element_of(id);
-		if (self.program.is_endless(of)) { return true; }
-		foreach (part in self.program.parts(of)) { if (self.holds_endless(part)) { return true; } }
-		return false;
+		if (self.program.is_endless(of)) {
+			if (slice.contains(self.held[:], of)) { return; }
+			self.held.append(of);
+		}
+		foreach (part in self.program.parts(of)) { self.hold_endless(part); }
 	}
 
 	// Follows what a value of the type `id` holds.

@@ -1,0 +1,27 @@
+L0358
+@8:36
+a value parameter is immutable and cannot be an assignment destination
+copy it into a variable to change the copy, or declare it `inout` to change the caller's
+L0507
+@8:40
+this assignment clones `b`, which may allocate
+write `b.clone()` if the copy is intended
+L0310
+@10:51
+cannot return `Why` from a procedure that returns `Result(string, Why)`: it is neither the result nor its `.ok` payload `string`
+a returned value builds only `.ok`; write `.err(value)` to fail
+L0207
+@13:20
+a name comes before its type: `name: string`
+L0320
+@18:11
+`int` is not callable
+L0225
+@18:12
+expected a name after `.`
+L0320
+@19:13
+`[]int` is not callable
+L0225
+@19:14
+expected a name after `.`

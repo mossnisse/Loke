@@ -322,6 +322,20 @@ impl Program {
 		self.replace(id, known);
 	}
 
+	/// Settles which of the types `ids`, which hold themselves and are completed so, have no zero value. That one
+	/// holds itself does not keep it from having one.
+	settle_zeros :: proc(self: inout, ids: []Type_Id) {
+		for (changed := true; changed;) {
+			changed = false;
+			foreach (id in ids) {
+				known := self.nominal(id) or_else continue;
+				if (!known.zeroed || self.may_be_zeros(id)) { continue; }
+				known.zeroed, changed = false, true;
+				self.replace(id, known);
+			}
+		}
+	}
+
 	/// Makes what there is to know of the type `id` of its members, which are complete themselves.
 	complete :: proc(self: inout, id: Type_Id) {
 		settled := self.nominal(id) or_else return;

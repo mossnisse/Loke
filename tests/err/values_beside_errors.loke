@@ -1,0 +1,20 @@
+package main;
+
+// What has an error of its own takes nothing from what is said of the rest: what a refused
+// assignment copies, what a wrong result would be wrapped in, and a `.` without a name.
+List :: struct { items: [dynamic]int }
+Why :: union { none, code: int }
+
+copied :: proc(a: List, b: List) { a = b; }
+
+wrapped :: proc() -> Result(string, Why) { return Why.none; }
+
+// ERROR: the field is no field, so which there are is not known.
+Partly :: struct { name string, size: int }
+named: Partly = {other = 3};
+placed: Partly = {"a", 1, 2, 3};
+
+main :: proc() {
+	x: int = .(3);
+	y: []int = .("a");
+}
