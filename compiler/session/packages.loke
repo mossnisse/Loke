@@ -231,12 +231,15 @@ list :: proc(directory: string_view) -> Result(Listing, io.Error) {
 }
 
 // Whether the entry `name` of the directory whose real path is `directory` is a link, which
-// neither a package nor a tree has as its own. One that cannot be opened to say so is none,
-// so that reading it reports why.
+// neither a package nor a tree has as its own; one that leads nowhere is a link too. One
+// that cannot be opened to say so is none, so that reading it reports why.
 @(private)
 is_link :: proc(directory, name: string_view) -> bool {
 	entry := path.join([]string_view{directory, name});
-	return (fs.canonicalize(entry) or_else return false) != entry;
+	switch (fs.canonicalize(entry)) {
+	case .ok(real):    return real != entry;
+	case .err(error): return io.is(error, .Not_Found);
+	}
 }
 
 // `directory` by its absolute path. On Windows that is as written, with its links and its case.

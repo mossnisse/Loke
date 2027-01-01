@@ -223,6 +223,35 @@ diagnostics_show_paths_relative_to_the_working_directory :: proc(t: ^testing.T) 
 	testing.expect_value(t, display_path(join_path({cwd, "..stock", "x.loke"}, context.temp_allocator)), "..stock/x.loke")
 }
 
+// Names that differ by case are one directory on Windows only.
+@(test)
+a_path_is_below_a_directory_as_the_host_reads_names :: proc(t: ^testing.T) {
+	relative, below := path_below("/work/Stock", "/work/stock/x.loke")
+	testing.expect_value(t, below, PATHS_FOLD_CASE)
+	relative, below = path_below("/work/stock/", "/work/other/../stock/x.loke")
+	testing.expect(t, below)
+	testing.expect_value(t, relative, "x.loke")
+	relative, below = path_below("/", "/x.loke")
+	testing.expect(t, below)
+	testing.expect_value(t, relative, "x.loke")
+}
+
+// `C:` is the directory that drive is at, and not its root, and a separator alone is the
+// root of the current drive.
+@(test)
+a_drive_is_listed_where_it_is_at :: proc(t: ^testing.T) {
+	when ODIN_OS == .Windows {
+		cwd, _ := os.get_working_directory(context.temp_allocator)
+		for pair in ([][2]string{{cwd[:2], cwd}, {`\`, cwd[:3]}, {"/", cwd[:3]}}) {
+			listed, err := list_directory(pair[0])
+			testing.expectf(t, err == nil, "%s: %v", pair[0], err)
+			whole, _ := os.read_all_directory_by_path(pair[1], context.temp_allocator)
+			testing.expect_value(t, len(listed), len(whole))
+			testing.expect_value(t, listed[0].name, whole[0].name)
+		}
+	}
+}
+
 // A span running past its line is underlined up to the code, not over a
 // trailing comment. Only a comment the lexer found ends it: not a `//` in a
 // literal, in a block comment, or in a raw string opened on an earlier line.

@@ -103,6 +103,20 @@ absolute_path :: proc(path: string, allocator := context.allocator) -> (absolute
 	}
 }
 
+// The entries of the directory `dir`, in temporary storage. `core:os` reads `C:` as the root
+// of that drive, where Windows means the directory the drive is at, and refuses `\` alone, so
+// those two are listed by their absolute path. No other is, as that drops a name's last dot
+// or space.
+list_directory :: proc(dir: string) -> ([]os.File_Info, os.Error) {
+	listed := dir
+	when ODIN_OS == .Windows {
+		if strings.has_suffix(dir, ":") || dir == `\` || dir == "/" {
+			listed = absolute_path(dir, context.temp_allocator) or_else dir
+		}
+	}
+	return os.read_all_directory_by_path(listed, context.temp_allocator)
+}
+
 // `path` with the host's separators written `/`, temporary where that changes
 // it. Only Windows separates with `\`; on Linux that is a character of a name,
 // and `a\b.loke` is a file beside the directory `a`.
@@ -120,7 +134,14 @@ forward_slashes :: proc(path: string) -> string {
 path_below :: proc(base, path: string) -> (relative: string, below: bool) {
 	found, err := filepath.rel(base, path, context.temp_allocator)
 	relative = forward_slashes(found)
-	return relative, err == nil && relative != ".." && !strings.has_prefix(relative, "../")
+	below = err == nil && relative != ".." && !strings.has_prefix(relative, "../")
+	when !PATHS_FOLD_CASE {
+		// `filepath.rel` takes `/work/Stock` for `/work/stock` on every host.
+		cleaned_base := filepath.clean(base, context.temp_allocator) or_else base
+		cleaned_path := filepath.clean(path, context.temp_allocator) or_else path
+		below &&= strings.has_prefix(cleaned_path, cleaned_base)
+	}
+	return relative, below
 }
 
 // Produces a temporary absolute, cleaned, `/`-separated path, with no short name of the

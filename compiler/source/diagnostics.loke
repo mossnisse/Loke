@@ -102,21 +102,29 @@ impl Diagnostics {
 		Every diagnostic as text, in reading order: by place, those about none
 		last. Reports of one mistake are one, with the notes of each.
 	*/
-	render :: proc(self: inout, sources: ^Sources) -> string {
-		slice.sort_by(self.entries[mut :], proc(a, b: Diagnostic) -> bool { return a.order(b) < 0; });
+	render :: proc(self: ^, sources: ^Sources) -> string {
+		entries := self.entries[:];
+		sorted: [dynamic]int = {};
+		foreach (at in 0 ..< entries.len()) { sorted.append(at); }
+		// Reports of one mistake stay in the order they were made.
+		slice.sort_by(sorted[mut :], proc(a, b: int) -> bool capture(entries) {
+			order := entries[a].order(entries[b]);
+			return order < 0 || order == 0 && a < b;
+		});
 		out: strings.String_Builder = {};
 		first := 0; // of the reports of one mistake
-		foreach (entry, at in self.entries.indexed()) {
-			if (at == 0 || self.entries[first].order(entry) != 0) {
+		foreach (index, at in sorted.indexed()) {
+			entry := &entries[index];
+			if (at == 0 || entries[sorted[first]].order(entry^) != 0) {
 				if (at > 0) { out.append("\n"); }
 				entry.render(sources, inout out);
 				first = at;
 			}
 			shown := false;
-			foreach (earlier in self.entries[first:at]) { shown = shown || slice.equal(earlier.notes[:], entry.notes[:]); }
+			foreach (earlier in sorted[first:at]) { shown = shown || slice.equal(entries[earlier].notes[:], entry.notes[:]); }
 			if (!shown) { foreach (note in entry.notes) { note.render(sources, inout out); } }
 		}
-		if (self.entries.len() > 0) { out.append("\n"); }
+		if (entries.len() > 0) { out.append("\n"); }
 		return out.finish();
 	}
 }
@@ -231,13 +239,25 @@ snippet_window :: proc(text: []u8, at: int) -> (from, to: int) {
 continues_rune :: proc(byte: u8) -> bool { return byte & 0xc0 == 0x80; }
 
 /**
-	`file` as a diagnostic names it: below the working directory by the path from
-	there, and with `/` however it was written.
+	`file` as a diagnostic names it: below the working directory by the path from there, and
+	with `/` on Windows too, however it was written.
 */
 display_path :: proc(file: string_view) -> string {
-	shown := strings.replace(file, "\\", "/");
-	if (!path.is_absolute(file)) { return shown; }
-	directory := strings.replace(os.working_directory() or_else return shown, "\\", "/");
-	below := strings.cut_prefix(shown, directory) or_else return shown;
-	return strings.copy(strings.cut_prefix(below, "/") or_else return shown);
+	shown := below_working_directory(file) or_else file.copy();
+	return strings.replace(shown, "\\", "/") if LOKE_OS == .Windows else shown;
 }
+
+@(private)
+below_working_directory :: proc(file: string_view) -> Option(string) {
+	if (!path.is_absolute(file)) { return .none; }
+	cleaned := path.clean(file);
+	directory := os.working_directory() or_else return .none;
+	end := directory.len();
+	if (end > 0 && path.is_separator(directory.bytes()[end - 1])) { end -= 1; } // a root
+	if (cleaned.len() <= end + 1 || !path.is_separator(cleaned.bytes()[end]) || !is_same_name(cleaned[:end], directory[:end])) { return .none; }
+	return .some(cleaned[end + 1:].copy());
+}
+
+// As the host compares names of files, where Windows does not tell case apart.
+@(private)
+is_same_name :: proc(left, right: string_view) -> bool { return strings.to_lower(left) == strings.to_lower(right) if LOKE_OS == .Windows else left == right; }

@@ -211,7 +211,7 @@ impl Lexer {
 		}
 		end := after;
 		for (self.matches(end, self.text[at:after])) { end += after - at; }
-		self.error("L0102", at, end, source.say("non-ASCII character U+", hexadecimal(first, 4, upper = true), ", which an editor shows as a space or not at all"));
+		self.error("L0102", at, end, source.say("non-ASCII character U+", strings.to_upper(source.hexadecimal(u64(first), 4)), ", which an editor shows as a space or not at all"));
 		// Those from U+200B to U+200F, U+2060, and U+FEFF have no width.
 		empty := first >= 0x200b && first <= 0x200f || first == 0x2060 || first == 0xfeff;
 		self.reports.correct(
@@ -480,9 +480,9 @@ impl Lexer {
 				self.error("L0105", lo, at, "there are no octal escapes; write a byte as `\\xNN` or a character as `\\uNNNN`");
 				return {at, false};
 			}
-			byte := source.say("\\x", hexadecimal(value, 2));
+			byte := source.say("\\x", source.hexadecimal(u64(value), 2));
 			self.error("L0105", lo, at, source.say(
-				"there are no octal escapes; write the byte as `", byte, "` or the character as `\\u", hexadecimal(value, 4), "`",
+				"there are no octal escapes; write the byte as `", byte, "` or the character as `\\u", source.hexadecimal(u64(value), 4), "`",
 			));
 			self.correct(lo, end, byte);
 			return {at, false};
@@ -552,8 +552,7 @@ impl Lexer {
 	// Where an unterminated string that its line ends at `end` stops: before the `;` that
 	// ends the line, and the `)` before it that the text does not open.
 	given_back :: proc(self, lo, end: int) -> int {
-		at := end;
-		for (at > lo && (self.bytes[at - 1] == ' ' || self.bytes[at - 1] == '\t')) { at -= 1; }
+		at := lo + strings.trim_right_space(self.text[lo:end]).len();
 		if (self.bytes[at - 1] != ';') { return end; }
 		at -= 1;
 		surplus := 0;
@@ -682,16 +681,6 @@ ascii_for :: proc(found: u32) -> string {
 	}
 }
 
-// `value` in at least `digits` hexadecimal digits.
-@(private)
-hexadecimal :: proc(value: u32, digits: int, upper := false) -> string {
-	out: strings.String_Builder = {};
-	shown := digits;
-	for (shown < 8 && value >> u32(shown * 4) > 0) { shown += 1; }
-	write_digits(inout out, value, shown);
-	return strings.to_upper(out.view()) if upper else out.finish();
-}
-
 // First match wins, so longer operators must precede their prefixes. `:` stays
 // separate because `::` and `:=` are token pairs.
 @(private)
@@ -735,6 +724,8 @@ plain_operator :: proc(op: Kind) -> Kind {
 	case .Pipe_Eq:       return .Pipe;
 	case .Tilde_Eq:      return .Tilde;
 	case .Amp_Tilde_Eq:  return .Amp_Tilde;
+	case .Shl_Eq:        return .Shl;
+	case .Shr_Eq:        return .Shr;
 	case:                return op;
 	}
 }

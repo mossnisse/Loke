@@ -26,4 +26,19 @@
       )
     )
   )
+  (const names=["add"]
+    (operator "+" (capture (copy n (ident "n")) (proc (proc-type (param ["a","b"] (ident "V")) (result (ident "V")))
+      (block
+        (return (ident "a"))
+      )
+    )))
+  )
+  (impl (ident "V")
+    (const names=["gone"]
+      (hook drop (capture (copy n (ident "n")) (proc (proc-type (param inout ["self"] (ident "V")))
+        (block
+        )
+      )))
+    )
+  )
 )

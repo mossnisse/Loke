@@ -51,7 +51,8 @@ main :: proc() -> i32 {
 			at += 1;
 			if (at == os.args.len()) { return misused("-collection needs name=path"); }
 			named := os.args[at];
-			parts := strings.cut(named, "=") or_else return not_ported("a collection without a directory");
+			parts := strings.cut(named, "=") or_else {before = named, after = ""};
+			if (parts.after.len() == 0) { return not_ported("a collection without a directory"); }
 			if (parts.before != "base" && parts.before != "core") { return not_ported("a collection of the program's own"); }
 			foreach (known in options.collections) { if (known.name == parts.before) { return not_ported("a collection named twice"); } }
 			options.collections.append({name = parts.before.copy(), directory = parts.after.copy()});

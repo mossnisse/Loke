@@ -51,7 +51,7 @@ impl Dump {
 			write_escaped(inout self.out, text);
 			rest = rest[text.len():];
 			if (rest.len() > 0) {
-				write_escape(inout self.out, "\\x", rune(rest[0]), 2);
+				self.out.append(source.say("\\x", source.hexadecimal(u64(rest[0]), 2)));
 				rest = rest[1:];
 			}
 		}
@@ -673,24 +673,9 @@ write_escaped :: proc(out: inout strings.String_Builder, text: string_view) {
 		case '\r': out.append("\\r");
 		case '\t': out.append("\\t");
 		case '\v': out.append("\\v");
-		case '\x00' ..= '\x1f': write_escape(inout out, "\\x", r, 2);
-		case '\x7f' ..= '\uffff': write_escape(inout out, "\\u", r, 4);
-		case: write_escape(inout out, "\\U", r, 8);
+		case '\x00' ..= '\x1f': out.append(source.say("\\x", source.hexadecimal(u64(r), 2)));
+		case '\x7f' ..= '\uffff': out.append(source.say("\\u", source.hexadecimal(u64(r), 4)));
+		case: out.append(source.say("\\U", source.hexadecimal(u64(r), 8)));
 		}
-	}
-}
-
-@(private)
-write_escape :: proc(out: inout strings.String_Builder, prefix: string_view, value: rune, digits: int) {
-	out.append(prefix);
-	write_digits(inout out, u32(value), digits);
-}
-
-// The last `digits` hexadecimal digits of `value`.
-@(private)
-write_digits :: proc(out: inout strings.String_Builder, value: u32, digits: int) {
-	for (at := digits - 1; at >= 0; at -= 1) {
-		digit := value >> u32(at * 4) & 15;
-		out.append("0123456789abcdef"[int(digit):int(digit) + 1]);
 	}
 }

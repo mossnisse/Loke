@@ -1,13 +1,15 @@
 // Everything that lexing and parsing give of each source that a file lists, one to a
-// line, as plain text: what record.loke writes of the compiler in Loke. So the two are
-// compared in what `lokec` prints nowhere, the corrections, and over thousands of
-// sources in two processes (compare_test.odin).
+// line, and the doc comments of one without an error, as plain text: what record.loke
+// writes of the compiler in Loke. So the two are compared in what `lokec` prints nowhere,
+// the corrections and the text of every doc comment, and over thousands of sources in two
+// processes (compare_test.odin).
 package main
 
 import lokec "../../src"
 
 import "core:fmt"
 import "core:os"
+import "core:slice"
 import "core:strings"
 
 main :: proc() {
@@ -28,6 +30,17 @@ main :: proc() {
 			dump := lokec.ast_dump(&ast)
 			defer delete(dump)
 			strings.write_string(&out, dump)
+			if c.error_count == 0 {
+				starts := lokec.documentable_items(&ast)
+				defer delete(starts)
+				slice.sort(starts)
+				for lo in starts {
+					text := lokec.doc_comment(&c, lokec.Span{file = file, lo = lo, hi = lo})
+					defer delete(text)
+					fmt.sbprintfln(&out, "doc %d %q", lo, text)
+				}
+				lokec.check_doc_comments(&c, &ast)
+			}
 		}
 		for d in c.diagnostics {
 			fmt.sbprintfln(&out, "%v %s%s %q %q", d.severity, d.code, place(d.span), d.message, d.label)

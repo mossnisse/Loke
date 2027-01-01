@@ -103,7 +103,7 @@ exact_spelling :: proc(word: string_view) -> string {
 is_predeclared_type_name :: proc(word: string_view) -> bool {
 	switch (word) {
 	case "bool", "i8", "i16", "i32", "i64", "i128", "u8", "u16", "u32", "u64", "u128", "int", "uint", "uintptr", "byte",
-	     "f16", "f32", "f64", "rune", "rawptr", "string", "string_view", "cstring_view", "typeid", "Allocator", "Allocator_Error":
+		"f16", "f32", "f64", "rune", "rawptr", "string", "string_view", "cstring_view", "typeid", "Allocator", "Allocator_Error":
 		return true;
 	case: return false;
 	}

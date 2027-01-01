@@ -176,16 +176,13 @@ impl Parser {
 	starts_foreign_statement :: proc(self) -> bool {
 		if (self.declares_mut()) { return true; }
 		if (!self.at(.Ident)) { return false; }
-		body := 1;
-		switch (self.kind(1)) {
-		case .Ident, .Mut, .String, .Raw_String: return other_spelling(self.text_of(self.current())).len() > 0;
-		case .Lbrace:
-		case .Lparen:
-			if (other_spelling(self.text_of(self.current())).len() == 0) { return false; }
-			body = self.matching(1) + 1;
-		case: return false;
-		}
-		if (body == 0 || self.kind(body) != .Lbrace || other_spelling(self.text_of(self.current())).len() == 0) { return false; }
+		next := self.kind(1);
+		follows := next == .Ident || next == .Mut || next == .String || next == .Raw_String;
+		if (!follows && next != .Lbrace && next != .Lparen) { return false; }
+		if (other_spelling(self.text_of(self.current())).len() == 0) { return false; }
+		if (follows) { return true; }
+		body := self.matching(1) + 1 if next == .Lparen else 1;
+		if (body == 0 || self.kind(body) != .Lbrace) { return false; }
 		after := self.kind(self.matching(body) + 1);
 		return after != .Period && after != .Lbracket;
 	}
