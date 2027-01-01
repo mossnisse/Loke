@@ -5,42 +5,50 @@ package lokec
 
 import "core:strings"
 
-// A function or a global the module defines: `module[lo:hi]`, which is whole
-// lines, from the comment lines directly above it through the blank lines below.
+// A function or a global the module defines or declares: `module[lo:hi]`, which is
+// whole lines, from the comment lines directly above it through the blank lines below.
 @(private = "file")
 Definition :: struct {
 	lo, hi:  int,
+	// The definitions it names, in order: `named[names_lo:names_hi]`, once it is reached.
+	names_lo, names_hi: int,
 	reached: bool,
+	placed:  bool,
 }
 
-// `module` without the functions and globals that nothing reaches from one a
-// linker can see, which is every one not `internal` or `private`. What stays keeps
-// its text and order. A procedure is written only once something names it
-// (`Demand`), but a variable, a constant, or a format thunk is written where it
-// is met, and a body that names one may itself be reached by nothing.
+// `module` without the functions and globals that nothing reaches from one before
+// `tail` that a linker can see, which is every one not `internal` or `private`. What
+// stays of that part keeps its text and order, and what stays of the rest follows in
+// the order the module first names it. A procedure is written only once
+// something names it (`Demand`), but a variable, a constant, or a format thunk is
+// written where it is met, and a body that names one may itself be reached by nothing:
+// neither what it had written nor when shows in the module.
 //
 // This reads the text alone, so no part of the emitter says what it refers to: a
 // witness table keeps its thunks, and a thunk its target, because their names
 // appear. It reads the module before `attach_debug_info` does, so a dropped
 // definition's markers go with it.
 @(private)
-prune_unreachable :: proc(module: string) -> string {
+prune_unreachable :: proc(module: string, tail: int) -> string {
 	definitions := make([dynamic]Definition, 0, 1024)
 	by_name := make(map[string]int, 1024)
 	work := make([dynamic]int, 0, 64)
+	named := make([dynamic]int, 0, 1024)
 	// Where the comment lines directly above the line at `at` begin.
 	lead := 0
 	for at := 0; at < len(module); {
 		line := line_at(module, at)
 		function := strings.has_prefix(line, "define ")
-		if !function && !strings.has_prefix(line, "@") {
+		declared := strings.has_prefix(line, "declare ")
+		if !function && !declared && !strings.has_prefix(line, "@") {
 			at += len(line)
 			if !strings.has_prefix(line, ";") {
 				lead = at
 			}
 			continue
 		}
-		// `define <linkage> <type> @<name>(`, or `@<name> = <linkage> `.
+		// `define <linkage> <type> @<name>(`, or `@<name> = <linkage> `. A declaration
+		// has no linkage.
 		name, after := next_global_name(line, 0)
 		linkage := function ? line[len("define "):] : strings.trim_prefix(line[after:], " = ")
 		at += len(line)
@@ -54,7 +62,7 @@ prune_unreachable :: proc(module: string) -> string {
 		for at < len(module) && module[at] == '\n' {
 			at += 1
 		}
-		root := !strings.has_prefix(linkage, "internal ") && !strings.has_prefix(linkage, "private ")
+		root := lead < tail && !strings.has_prefix(linkage, "internal ") && !strings.has_prefix(linkage, "private ")
 		if root {
 			append(&work, len(definitions))
 		}
@@ -64,30 +72,51 @@ prune_unreachable :: proc(module: string) -> string {
 	}
 
 	for len(work) > 0 {
-		reached := definitions[pop(&work)]
+		reached := &definitions[pop(&work)]
 		text := module[reached.lo:reached.hi]
+		reached.names_lo = len(named)
 		for at := 0; at < len(text); {
 			name, after := next_global_name(text, at)
 			at = after
-			if index, defined := by_name[name]; defined && !definitions[index].reached {
+			index := by_name[name] or_continue
+			append(&named, index)
+			if !definitions[index].reached {
 				definitions[index].reached = true
 				append(&work, index)
 			}
 		}
+		reached.names_hi = len(named)
 	}
 
 	out := strings.builder_make(0, len(module))
+	placed := make([dynamic]int, 0, 1024)
 	kept := 0
-	for definition in definitions {
-		if !definition.reached {
+	for &definition, index in definitions {
+		if definition.lo >= tail {
+			break
+		}
+		if definition.reached {
+			definition.placed = true
+			append(&placed, index)
+		} else {
 			strings.write_string(&out, module[kept:definition.lo])
 			kept = definition.hi
 		}
 	}
-	if kept == 0 {
-		return module
+	strings.write_string(&out, module[kept:tail])
+	before_tail := len(placed)
+	for at := 0; at < len(placed); at += 1 {
+		definition := definitions[placed[at]]
+		if at >= before_tail {
+			strings.write_string(&out, module[definition.lo:definition.hi])
+		}
+		for index in named[definition.names_lo:definition.names_hi] {
+			if !definitions[index].placed {
+				definitions[index].placed = true
+				append(&placed, index)
+			}
+		}
 	}
-	strings.write_string(&out, module[kept:])
 	return strings.to_string(out)
 }
 

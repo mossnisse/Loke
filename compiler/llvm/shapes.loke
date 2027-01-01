@@ -17,11 +17,15 @@ LARGEST :: 128;
 @(private)
 NOT_PORTED :: "%loke.not_ported";
 
-/// Before the id of a type in a name, which `finished` puts a number for: two types may be
+/// Before the id of a type in a name, which `numbered_names` puts a number for: two types may be
 /// spelled alike, and an id follows the order in which checking met them. No other name has
 /// it, as `escaped` writes a `$` as itself and two digits.
 @(private)
 TYPE_TAG :: "$T";
+
+/// The same before the number of a constant, as one that nothing reaches is to leave no gap.
+@(private)
+CONSTANT_TAG :: "$N";
 
 impl Emitter {
 	shape :: proc(self: ^, id: program.Type_Id) -> Shape { return self.shapes[int(id)]; }
@@ -170,9 +174,16 @@ impl Emitter {
 	/// The name of the bytes of `text`, which end in a zero, each text once.
 	literal :: proc(self: inout, text: string_view) -> string {
 		if (case .some(known) = self.literals.find(text)) { return known^; }
-		name := source.say("@.str.", self.literals.len());
+		name := self.constant_named("@.str.", source.say("[", text.len() + 1, " x i8] c\"", quotable(text), "\\00\""));
 		self.literals[text.copy()] = name;
-		self.globals.append(source.say(name, " = private unnamed_addr constant [", text.len() + 1, " x i8] c\"", quotable(text), "\\00\"\n"));
+		return name;
+	}
+
+	/// The name, `prefix` and a number, of a new constant with the type and value `definition`.
+	constant_named :: proc(self: inout, prefix: string_view, definition: string) -> string {
+		self.numbers += 1;
+		name := source.say(prefix, CONSTANT_TAG, self.numbers);
+		self.tail.append(source.say(name, " = private unnamed_addr constant ", definition, "\n"));
 		return name;
 	}
 }

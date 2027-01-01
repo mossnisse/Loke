@@ -20,7 +20,6 @@ Mapper_Error :: struct {
 Emitter :: struct {
 	c:    ^Compiler,
 	b:    strings.Builder,
-	next: int, // temporary and unique-name counter
 	failed: bool,
 	// Set while emitting synthesized members, whose uncallable copies (L0491)
 	// abort instead of failing the build.
@@ -51,9 +50,12 @@ Emitter :: struct {
 	debug_span:   Span,
 	// The function being written; saved and cleared around a nested thunk.
 	using fn: Function_State,
-	// Thunks and panic-cleanup replays generated mid-body, flushed at the end of
-	// the module.
-	pending_thunks: [dynamic]string,
+	// The module's tail: what it holds because something names it, which is thunks,
+	// panic-cleanup replays, constants, and declarations. `prune_unreachable` gives
+	// these their order.
+	tail: [dynamic]string,
+	// How many `value_tag`s there are.
+	value_tags: int,
 	// Interned per type or per name, so each is emitted once.
 	container_ops: map[Type_Id]string,
 	// The same tables with no element clone: an owned element relocates in.
@@ -82,7 +84,6 @@ Emitter :: struct {
 	// module, by LLVM name with its `@`, which a declaration must not repeat
 	// (`emit_foreign_declarations`).
 	defined:  map[string]Declaration,
-	globals:  [dynamic]string,
 	// compiler-architecture.md "CPU dispatch": the copies for a higher level by
 	// name, those still to write, and each level's processor check
 	// (`src/emit_llvm_dispatch.odin`).
@@ -162,12 +163,15 @@ emit_llvm_module :: proc(c: ^Compiler) -> (module: string, ok: bool) {
 	append(&parts, declarations)
 	write_demanded(&e, &parts)
 	append(&parts, entries)
-	append(&parts, ..e.pending_thunks[:])
-	append(&parts, ..e.globals[:])
 	if e.failed || c.error_count != 0 {
 		return "", false
 	}
-	module = number_types(&e, preamble, prune_unreachable(strings.concatenate(parts[:])))
+	tail := 0
+	for part in parts {
+		tail += len(part)
+	}
+	append(&parts, ..e.tail[:])
+	module = number_names(&e, preamble, prune_unreachable(strings.concatenate(parts[:]), tail))
 	if e.failed {
 		return "", false
 	}
@@ -200,6 +204,8 @@ Function_Emission :: struct {
 // share needs adding there too.
 @(private)
 Function_State :: struct {
+	// The newest number in the names of the function's values and labels.
+	next: int,
 	// Whether the current block already ends in a terminator.
 	terminated: bool,
 	// What is written ahead of the function's frame, while its body is written
@@ -391,14 +397,14 @@ finish_function_emission :: proc(e: ^Emitter, state: Function_Emission) {
 	e.fn = state.saved
 }
 
-// A thunk made mid-body waits for the end of the module.
+// A function made mid-body goes in the module's tail.
 @(private)
 finish_pending_thunk :: proc(e: ^Emitter, state: Function_Emission) {
 	thunk := strings.builder_make()
 	close_function(e, &thunk)
 	use_builder(e, state.parent)
 	e.fn = state.saved
-	append(&e.pending_thunks, strings.to_string(thunk))
+	append(&e.tail, strings.to_string(thunk))
 }
 
 // The function in `e.b`, closing brace and all, written to `out` with its frame if
@@ -636,7 +642,7 @@ declare_intrinsic :: proc(e: ^Emitter, key, result, parameters: string) {
 		return
 	}
 	if register_declaration(e, name, signature) {
-		append(&e.globals, fmt.aprintf("declare %s %s(%s)\n", result, name, parameters))
+		append(&e.tail, fmt.aprintf("declare %s %s(%s)\n", result, name, parameters))
 	}
 }
 
@@ -1017,7 +1023,7 @@ begin_thunk :: proc(e: ^Emitter, name: string) -> (thunk: Thunk_Emission, fresh:
 	return thunk, true
 }
 
-// Parks the thunk, once its closing brace is written, in `e.pending_thunks`.
+// Parks the thunk, once its closing brace is written, in `e.tail`.
 @(private)
 end_thunk :: proc(e: ^Emitter, thunk: Thunk_Emission) {
 	fmt.sbprintln(&e.b, "")

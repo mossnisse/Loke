@@ -122,9 +122,9 @@ dispatch_check :: proc(e: ^Emitter, cpu: Cpu_Level) -> string {
 	name := claim_name(e, fmt.aprintf("@loke.cpu_dispatch.%s", cpu_suffix(cpu)))
 	e.dispatch_checks[cpu] = name
 	state := claim_name(e, strings.concatenate({name, ".state"}))
-	append(&e.globals, fmt.aprintf("%s = internal global i8 0\n", state))
+	append(&e.tail, fmt.aprintf("%s = internal global i8 0\n", state))
 	function := begin_function_emission(e)
-	defer finish_function_emission(e, function)
+	defer finish_pending_thunk(e, function)
 	open_function(e, "define internal i1 %s()", name)
 	fmt.sbprintfln(&e.b, "  %%known = load atomic i8, ptr %s monotonic, align 1", state)
 	fmt.sbprintln(&e.b, "  %asked = icmp ne i8 %known, 0")

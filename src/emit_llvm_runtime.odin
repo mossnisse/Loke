@@ -212,12 +212,8 @@ text_literal_global :: proc(e: ^Emitter, text: string) -> string {
 	if existing, found := e.literals[text]; found {
 		return existing
 	}
-	name := claim_name(e, fmt.aprintf("@.str.%d", len(e.literals)))
+	name := private_global(e, "@.str.", fmt.aprintf("private unnamed_addr constant [%d x i8] c\"%s\\00\"", len(text) + 1, llvm_escape(text)))
 	e.literals[text] = name
-	append(&e.globals, fmt.aprintf(
-		"%s = private unnamed_addr constant [%d x i8] c\"%s\\00\"\n",
-		name, len(text) + 1, llvm_escape(text),
-	))
 	return name
 }
 
@@ -238,12 +234,12 @@ emit_carrier_types :: proc(e: ^Emitter) {
 // `static` and `thread_local` locals.
 @(private)
 emit_static_locals :: proc(e: ^Emitter) {
-	for symbol_id, index in e.c.static_locals {
+	for symbol_id in e.c.static_locals {
 		sym := symbol_of(e.c, symbol_id)
 		if sym == nil || sym.kind != .Var || omitted_with_test(e.c, symbol_id) {
 			continue
 		}
-		name := claim_name(e, fmt.aprintf("@loke.s.%d.%s", index, llvm_safe(identifier_text(e.c, sym.name))))
+		name := fmt.aprintf("@loke.s.%s.%s", value_tag(e), llvm_safe(identifier_text(e.c, sym.name)))
 		e.names[symbol_id] = name
 		position, _ := slice.linear_search(sym.decl.symbols, symbol_id)
 		emit_var_global(e, name, symbol_id, sym.decl, position)
@@ -403,20 +399,15 @@ emit_var_global :: proc(e: ^Emitter, name: string, symbol_id: Symbol_Id, d: ^Dec
 
 @(private)
 emit_materialized_constants :: proc(e: ^Emitter) {
-	if len(e.c.materialized_order) == 0 {
-		return
-	}
-	// Claimed after the link names are reserved, so an export cannot take one, and
-	// before any is written, as one constant may hold the address of another.
-	for entry, index in e.c.materialized_order {
-		e.materialized_names[entry] = claim_name(e, fmt.aprintf("@.const.%s.%d", identifier_text(e.c, symbol_of(e.c, entry.key.symbol).name), index))
+	// Named before any is written, as one constant may hold the address of another.
+	for entry in e.c.materialized_order {
+		e.materialized_names[entry] = fmt.aprintf("@.const.%s.%s", identifier_text(e.c, symbol_of(e.c, entry.key.symbol).name), value_tag(e))
 	}
 	for entry in e.c.materialized_order {
 		name := e.materialized_names[entry]
 		value_type, value, align := global_initializer(e, entry.value, entry.type)
-		fmt.sbprintfln(&e.b, "%s = private constant %s %s%s", name, value_type, value, align)
+		append(&e.tail, fmt.aprintf("%s = private constant %s %s%s\n", name, value_type, value, align))
 	}
-	fmt.sbprintln(&e.b, "")
 }
 
 // The constant a static-duration binding starts with: its own initializer, or

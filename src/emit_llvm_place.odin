@@ -268,7 +268,7 @@ store :: proc(e: ^Emitter, type: Type_Id, value, address: string) {
 		// The value is the address of its storage, which a constant has none of.
 		from := value
 		if value[0] != '%' && value[0] != '@' {
-			from = private_constant(e, "@.aggregate.", fmt.aprintf("%s %s", llvm, value))
+			from = private_constant(e, fmt.aprintf("%s %s", llvm, value))
 		}
 		copy_bytes(e, address, from, size)
 	case value == e.loaded.value && loaded_is_newest(e) && is_llvm_aggregate(llvm):

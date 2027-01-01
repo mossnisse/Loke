@@ -81,7 +81,7 @@ container_ops_global :: proc(e: ^Emitter, type: Type_Id, relocating := false) ->
 		name, CONTAINER_OPS_TYPE, type_size(e.c, element), type_align(e.c, element), elem_drop, elem_clone,
 		key_size, key_align, key_drop, key_clone, key_hash, key_equal,
 	)
-	append(&e.globals, table)
+	append(&e.tail, table)
 	return name
 }
 

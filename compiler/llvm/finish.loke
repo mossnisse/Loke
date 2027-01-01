@@ -14,9 +14,10 @@ Names :: struct { text: string_view, sigil: string_view, at: int }
 @(private)
 Part :: struct { lo, hi: int }
 
-/// One definition in a module, with the blank lines after it.
+/// One definition or declaration in a module, with the blank lines after it. `names` is the
+/// part of a list that has those it names, once it is `reached`.
 @(private)
-Definition :: struct { name: string_view, part: Part, reached: bool }
+Definition :: struct { name: string_view, part, names: Part, reached, placed: bool }
 
 impl Names {
 	next :: proc(self: inout) -> Option(Part) {
@@ -43,42 +44,65 @@ is_in_name :: proc(byte: u8) -> bool {
 	return byte >= 'a' && byte <= 'z' || byte >= '0' && byte <= '9' || byte >= 'A' && byte <= 'Z' || byte == '_' || byte == '.' || byte == '$' || byte == '-';
 }
 
-/// `module` without the definitions that nothing reaches from one that others may link to.
+/// `module` without the definitions that nothing reaches from one before `tail` that others may
+/// link to. What stays from `tail` on is put in the order in which the module first names it,
+/// so that the order of writing does not show, nor what was written for nothing.
 @(private)
-reachable :: proc(module: string_view) -> string {
-	definitions := definitions_in(module);
+reachable :: proc(module: string_view, tail: int) -> string {
+	definitions := definitions_in(module, tail);
 	places: map[string_view]int = {};
 	work: [dynamic]int = {};
+	named: [dynamic]int = {};
 	foreach (definition, at in definitions.indexed()) {
 		places[definition.name] = at;
 		if (definition.reached) { work.append(at); }
 	}
 	for (work.len() > 0) {
-		part := definitions[work.pop() or_else 0].part;
+		reached := work.pop() or_else 0;
+		part := definitions[reached].part;
+		from := named.len();
 		names := Names{text = module[part.lo:part.hi], sigil = "@"};
 		for (;;) {
 			name := names.next() or_else break;
 			at := (places.find(names.text[name.lo:name.hi]) or_else continue)^;
+			named.append(at);
 			if (!definitions[at].reached) {
 				definitions[at].reached = true;
 				work.append(at);
 			}
 		}
+		definitions[reached].names = {from, named.len()};
 	}
 	out: strings.String_Builder = {};
 	out.reserve(module.len());
 	kept := 0;
-	foreach (definition in definitions) {
-		if (definition.reached) { continue; }
-		out.append(module[kept:definition.part.lo]);
-		kept = definition.part.hi;
+	order: [dynamic]int = {};
+	foreach (&mut definition, at in definitions[mut :].indexed()) {
+		if (definition.part.lo >= tail) { break; }
+		if (definition.reached) {
+			definition.placed = true;
+			order.append(at);
+		} else {
+			out.append(module[kept:definition.part.lo]);
+			kept = definition.part.hi;
+		}
 	}
-	out.append(module[kept:]);
+	out.append(module[kept:tail]);
+	before := order.len();
+	for (at := 0; at < order.len(); at += 1) {
+		part, names := definitions[order[at]].part, definitions[order[at]].names;
+		if (at >= before) { out.append(module[part.lo:part.hi]); }
+		foreach (name in named[names.lo:names.hi]) {
+			if (definitions[name].placed) { continue; }
+			definitions[name].placed = true;
+			order.append(name);
+		}
+	}
 	return out.finish();
 }
 
 @(private)
-definitions_in :: proc(module: string_view) -> [dynamic]Definition {
+definitions_in :: proc(module: string_view, tail: int) -> [dynamic]Definition {
 	made: [dynamic]Definition = {};
 	at := 0;
 	for (at < module.len()) {
@@ -86,7 +110,7 @@ definitions_in :: proc(module: string_view) -> [dynamic]Definition {
 		line := line_at(module, at);
 		at += line.len();
 		function := strings.starts_with(line, "define ");
-		if (!function && !strings.starts_with(line, "@")) { continue; }
+		if (!function && !strings.starts_with(line, "@") && !strings.starts_with(line, "declare ")) { continue; }
 		names := Names{text = line, sigil = "@"};
 		name := names.next() or_else continue;
 		// `define <linkage> <type> @<name>(`, or `@<name> = <linkage> `.
@@ -99,7 +123,7 @@ definitions_in :: proc(module: string_view) -> [dynamic]Definition {
 		}
 		for (at < module.len() && module.bytes()[at] == '\n') { at += 1; }
 		is_own := strings.starts_with(linkage, "internal ") || strings.starts_with(linkage, "private ");
-		made.append({line[name.lo:name.hi], {lo, at}, !is_own});
+		made.append({name = line[name.lo:name.hi], part = {lo, at}, reached = lo < tail && !is_own});
 	}
 	return made;
 }
@@ -113,15 +137,16 @@ line_at :: proc(text: string_view, at: int) -> string_view {
 	return text[at:hi + 1 if hi < bytes.len() else hi];
 }
 
-/// The numbers that the types have, in the order in which the text names them, and those that
-/// it names as types and so has to define. `lacking` is that it names one that is not ported.
+/// The numbers that the types and the constants have, each in the order in which the text names
+/// them, and the types that it names as such and so has to define. `lacking` is that it names
+/// one that is not ported.
 @(private)
-Numbers :: struct { given: map[int]int, defined: [dynamic]int, listed: map[int]bool, lacking: bool }
+Numbers :: struct { types, constants: map[int]int, defined: [dynamic]int, listed: map[int]bool, lacking: bool }
 
 impl Emitter {
 	/// The whole module of `code`: what is the same in each, the types that it names, and it,
-	/// with a number for each type's id. Or what is not ported of the types.
-	numbered_types :: proc(self: ^, code: string_view) -> Result(string, string) {
+	/// with a number for the id of each type and constant. Or what is not ported of the types.
+	numbered_names :: proc(self: ^, code: string_view) -> Result(string, string) {
 		numbers := Numbers{};
 		numbered := numbers.write(code);
 		types: strings.String_Builder = {};
@@ -138,7 +163,7 @@ impl Emitter {
 }
 
 impl Numbers {
-	// `text` with a number wherever it names a type.
+	// `text` with a number for each tag.
 	write :: proc(self: inout, text: string_view) -> string {
 		out: strings.String_Builder = {};
 		out.reserve(text.len());
@@ -154,13 +179,18 @@ impl Numbers {
 				sigil = bytes[at];
 				self.lacking = self.lacking || strings.starts_with(text[at:], NOT_PORTED);
 			case '$':
-				if (!strings.starts_with(text[at:], TYPE_TAG)) { continue; }
+				is_type := strings.starts_with(text[at:], TYPE_TAG);
+				if (!is_type && !strings.starts_with(text[at:], CONSTANT_TAG)) { continue; }
 				lo := at + TYPE_TAG.len();
 				hi := lo;
 				for (hi < bytes.len() && bytes[hi] >= '0' && bytes[hi] <= '9') { hi += 1; }
 				id := strconv.parse_int(text[lo:hi]) or_else 0;
 				out.append(text[kept:at]);
-				out.append(source.say(self.of(id, defines = sigil == '%')));
+				if (is_type && sigil == '%' && !(id in self.listed)) {
+					self.listed[id] = true;
+					self.defined.append(id);
+				}
+				out.append(source.say(number_in(inout self.types, id) if is_type else number_in(inout self.constants, id)));
 				kept = hi;
 				at = hi - 1;
 			case:
@@ -169,15 +199,13 @@ impl Numbers {
 		out.append(text[kept:]);
 		return out.finish();
 	}
+}
 
-	of :: proc(self: inout, id: int, defines: bool) -> int {
-		if (defines && !(id in self.listed)) {
-			self.listed[id] = true;
-			self.defined.append(id);
-		}
-		if (case .some(known) = self.given.find(id)) { return known^; }
-		number := self.given.len();
-		self.given[id] = number;
-		return number;
-	}
+// The number of `id` in `given`, which is the next one if it has none yet.
+@(private)
+number_in :: proc(given: inout map[int]int, id: int) -> int {
+	if (case .some(known) = given.find(id)) { return known^; }
+	number := given.len();
+	given[id] = number;
+	return number;
 }

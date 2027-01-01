@@ -114,7 +114,7 @@ impl Emitter {
 		id := self.fresh();
 		self.here.frame = {
 			id = id, live = source.say("%ulive.", id), environment = source.say("%uenv.", id),
-			replay = self.claimed(source.say("@loke.u", id, ".", name[1:])),
+			replay = self.claimed(source.say("@loke.u.", name[1:])),
 		};
 	}
 
@@ -244,13 +244,12 @@ impl Emitter {
 		self.here.frame = move(replayed);
 		self.here.frame.replaying = false;
 		self.here.frame.live = live;
-		self.pending.append(done);
+		self.tail.append(done);
 	}
 
 	/// Has the runtime run the actions from `first` to `last`, which only drop something.
 	@(private)
 	replay_drops :: proc(self: inout, first, last: int, environment: string) {
-		table := self.numbered("@.loke.drops.");
 		count := last - first + 1;
 		rows: strings.String_Builder = {};
 		foreach (at in first ..= last) {
@@ -264,7 +263,7 @@ impl Emitter {
 			}
 			rows.append(source.say(", " if at > first else "", "{ ptr, i64 } { ptr ", self.thunk(.Drop, action.type), ", i64 ", index, " }"));
 		}
-		self.globals.append(source.say(table, " = private unnamed_addr constant [", count, " x { ptr, i64 }] [", rows.view(), "]\n"));
+		table := self.constant_named("@.loke.drops.", source.say("[", count, " x { ptr, i64 }] [", rows.view(), "]"));
 		live := self.live_at(first + 1);
 		_ = self.call(VOID, "@loke_rt_v1_replay_drops", address(live), address(environment), address(table), number(count));
 	}
