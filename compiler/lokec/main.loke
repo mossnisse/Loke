@@ -157,11 +157,10 @@ format :: proc(compilation: inout session.Session, options: ^Options) -> i32 {
 	foreach (failure in inputs.failures) { fmt.eprintln("error:", failure); }
 	lists := false;
 	foreach (input in inputs.directories) {
-		foreach (name in compilation.lay_out(input, checks)) {
-			if (!checks) { break; }
-			fmt.println(name);
-			lists = true;
-		}
+		changed := compilation.lay_out(input, checks);
+		if (!checks) { continue; }
+		foreach (name in changed) { fmt.println(name); }
+		lists = lists || changed.len() > 0;
 	}
 	return 1 if lists || inputs.failures.len() > 0 || compilation.reports.failed() else 0;
 }

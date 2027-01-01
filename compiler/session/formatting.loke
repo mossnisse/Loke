@@ -6,7 +6,6 @@ import "../syntax";
 import "core:fs";
 import "core:io";
 import "core:path";
-import "core:slice";
 import "core:strings";
 
 /// The packages of a tree. `failures` says why each part of it that could not be read
