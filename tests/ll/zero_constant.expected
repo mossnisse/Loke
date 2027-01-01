@@ -2,5 +2,5 @@
 @loke.g.empties = internal global [64 x %struct.anon.*] zeroinitializer
 @loke.g.terminators = internal global [2 x ptr] [ ptr @.str.*, ptr @.str.* ]
 i8 0, i64 46272, i1 false)
-not @.image.
+not @.value.
 not { i64 0, i8 0 }

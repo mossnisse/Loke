@@ -74,19 +74,16 @@ TEST_CALL_ATTRIBUTES :: " noinline"
 @(private)
 emit_object_cpu_check :: proc(e: ^Emitter) {
 	name := claim_name(e, "@loke.require_cpu")
+	fmt.sbprintfln(
+		&e.b, "@llvm.global_ctors = appending global [1 x {{ i32, ptr, ptr }}] [{{ i32, ptr, ptr }} {{ i32 65535, ptr %s, ptr null }}]",
+		name,
+	)
 	function := begin_function_emission(e)
 	defer finish_function_emission(e, function)
 	open_function(e, "define internal void %s() %s", name, BASELINE_ATTRIBUTES)
 	fmt.sbprintfln(&e.b, "  call void @loke_rt_v1_require_cpu(i32 %d)", int(e.c.target.cpu))
 	fmt.sbprintln(&e.b, "  ret void")
 	fmt.sbprintln(&e.b, "}")
-	append(
-		&e.globals,
-		fmt.aprintf(
-			"@llvm.global_ctors = appending global [1 x {{ i32, ptr, ptr }}] [{{ i32, ptr, ptr }} {{ i32 65535, ptr %s, ptr null }}]\n",
-			name,
-		),
-	)
 }
 
 // The entry of an executable: startup, then `main`.

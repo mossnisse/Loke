@@ -1,0 +1,21 @@
+package llvm;
+
+import "../source";
+
+// What nothing reaches leaves no gap in the numbers, and no trace in the order of the rest.
+@(test)
+what_is_cut_leaves_no_trace :: proc() {
+	main := "define i32 @main() {\n  call void @second(ptr @.str.$N7)\n  call void @first(ptr @.str.$N2)\n  ret i32 0\n}\n\n";
+	first := "define private void @first(ptr %p) {\n  ret void\n}\n\n";
+	second := "define private void @second(ptr %p) {\n  call void @llvm.used()\n  ret void\n}\n\n";
+	dead := "define private void @dead() {\n  call void @llvm.dead(ptr @.str.$N1)\n  ret void\n}\n\n";
+	module := source.say(
+		main, dead, first, second, "@.str.$N1 = private constant [1 x i8] c\"a\"\n", "@.str.$N2 = private constant [1 x i8] c\"@\"\n",
+		"declare void @llvm.dead(ptr)\n", "declare void @llvm.used()\n", "@.str.$N7 = private constant [2 x i8] c\"$N\"\n",
+	);
+	numbers := Numbers{};
+	assert(numbers.write(reachable(module, main.len())) == source.say(
+		"define i32 @main() {\n  call void @second(ptr @.str.0)\n  call void @first(ptr @.str.1)\n  ret i32 0\n}\n\n", second,
+		"@.str.0 = private constant [2 x i8] c\"$N\"\n", first, "@.str.1 = private constant [1 x i8] c\"@\"\n", "declare void @llvm.used()\n",
+	));
+}

@@ -54,7 +54,7 @@ impl Emitter {
 			self.returns_flag(equal);
 		}
 		done := self.finish(defers = false);
-		self.pending.append(done);
+		self.tail.append(done);
 		return name;
 	}
 

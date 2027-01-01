@@ -239,7 +239,7 @@ impl Emitter {
 	needs :: proc(self: inout, callee, gives, parameters: string_view) {
 		if (callee in self.present) { return; }
 		self.present[callee.copy()] = true;
-		self.globals.append(source.say("declare ", gives, " ", callee, "(", parameters, ")\n"));
+		self.tail.append(source.say("declare ", gives, " ", callee, "(", parameters, ")\n"));
 	}
 
 	@(private)

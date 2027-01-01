@@ -21,6 +21,8 @@ Function :: struct {
 	/// no program declares. A pointer here would make each exchange of a function, and all that
 	/// calls one, slow to check.
 	body:       int,
+	/// The last number that a name in it has.
+	next:       int,
 	/// The line that begins it, then the variables of its entry block, and the rest.
 	head:       string,
 	prologue:   strings.String_Builder,

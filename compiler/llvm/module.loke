@@ -1,7 +1,8 @@
 /**
 	The LLVM IR of a checked program, as text that Clang takes (compiler-architecture.md
-	"LLVM and toolchain"). What nothing reaches from the entry is not in it. The numbers in
-	its names are given in the order of writing, so an order here shows in the text.
+	"LLVM and toolchain"). What nothing reaches from the entry is not in it. Procedures
+	and members are in the order of the program, and the rest in the order in which the text
+	names it, as are the numbers in names, so the order of writing does not show.
 */
 @(public)
 package llvm;
@@ -36,8 +37,6 @@ Emitter :: struct {
 	here:     Function,
 	/// Those begun before it and not finished.
 	around:   [dynamic]Function,
-	/// The last number that a name has.
-	next:     int,
 	/// What the program has that is not ported.
 	missing:  Option(string),
 
@@ -63,10 +62,11 @@ Emitter :: struct {
 	slots:    map[Item_Key]int,
 	queue:    [dynamic]int,
 
-	/// What follows the items: the functions made for the runtime to call, and then constants
-	/// and declarations.
-	pending:  [dynamic]string,
-	globals:  strings.String_Builder,
+	/// What the module has because something names it: the functions made for the runtime to
+	/// call, constants, and declarations. `reachable` puts them in order.
+	tail:     [dynamic]string,
+	/// How many constants have a name with a number.
+	numbers:  int,
 }
 
 /// The text for `known`, which has a `main`, or what it has that is not ported.
@@ -80,7 +80,6 @@ emit :: proc(known: ^program.Program, target: source.Target) -> Result(string, s
 	emitter.list_members();
 	variables := emitter.file_scope(order[:], &bodies);
 	entries := source.say(entry_guards(target.is_windows), emitter.entry());
-	emitter.count_format_thunks();
 	for (at := 0; at < emitter.queue.len(); at += 1) {
 		slot := emitter.queue[at];
 		text := emitter.definition_of(slot);
@@ -92,9 +91,9 @@ emit :: proc(known: ^program.Program, target: source.Target) -> Result(string, s
 	module.append(variables);
 	foreach (item in emitter.items) { module.append(item.text); }
 	module.append(entries);
-	foreach (text in emitter.pending) { module.append(text); }
-	module.append(emitter.globals.view());
-	return emitter.numbered_types(reachable(module.view()));
+	tail := module.len();
+	foreach (text in emitter.tail) { module.append(text); }
+	return emitter.numbered_names(reachable(module.view(), tail));
 }
 
 impl Emitter {
@@ -245,17 +244,5 @@ impl Emitter {
 		_ = self.call(VOID, "@loke_rt_v1_thread_detach");
 		self.returns({I32, status.text});
 		return self.finish(defers = false, last = true);
-	}
-
-	// `lokec` writes a function that prints a value of each type that is viewed, for a panic
-	// that names values. Nothing here reaches one, but the names in them have numbers.
-	@(private)
-	count_format_thunks :: proc(self: inout) {
-		foreach (made in self.program.contributions) {
-			if (made.member != .Format) { continue; }
-			_ = self.literal(self.program.type_name(made.of));
-			self.next += 4;
-			_ = self.item(.Witness, u32(made.of));
-		}
 	}
 }
