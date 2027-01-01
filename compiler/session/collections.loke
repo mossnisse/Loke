@@ -132,16 +132,25 @@ impl Session {
 		}
 	}
 
+	// `canonical`, which is asked once of each path.
+	@(private)
+	true_path :: proc(self: inout, directory: string_view) -> string {
+		if (case .some(known) = self.true_paths.find(directory)) { return known^.clone(); }
+		found := canonical(directory);
+		self.true_paths[directory.copy()] = found.clone();
+		return found;
+	}
+
 	// The directory that an import of `written` names, from the file `from` where that is one.
 	@(private)
-	directory_named :: proc(self: ^, written: string_view, from: Option(source.Source_Id)) -> Result(string, Misnamed) {
+	directory_named :: proc(self: inout, written: string_view, from: Option(source.Source_Id)) -> Result(string, Misnamed) {
 		// design.md "Import statement": `/` separates the elements on every host.
 		if (strings.contains(written, "\\")) { return .err(.Backslash); }
 		at := strings.index_byte(written, ':') or_else 0;
 		if (at > 0) {
 			root := self.collection(written[:at]) or_else return .err(.No_Collection);
 			named := source.say(root, "/", written[at + 1:]);
-			return .ok(spelled(named)) if below(canonical(named), root) != .none else .err(.Outside);
+			return .ok(spelled(named)) if below(self.true_path(named), root) != .none else .err(.Outside);
 		}
 		file := from or_else return .err(.No_Collection);
 		return .ok(spelled(path.join([]string_view{directory_of(self.sources.get(file).path), written})));

@@ -72,7 +72,7 @@ impl Session {
 	// for what is wrong with it. An `optional` one may be missing.
 	@(private)
 	load_package :: proc(self: inout, directory: string_view, written: string_view, at: source.Span, optional: bool) -> Option(program.Package_Id) {
-		where := canonical(directory);
+		where := self.true_path(directory);
 		if (case .some(known) = self.by_directory.find(where)) { return .some(known^); }
 		listing := Listing{};
 		switch (list(where)) {

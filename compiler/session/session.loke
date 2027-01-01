@@ -32,6 +32,9 @@ Session :: struct {
 	root:         string,
 	@(private)
 	by_directory: map[string]program.Package_Id,
+	/// What `canonical` gave for each path that an import leads to, as it asks the file system.
+	@(private)
+	true_paths:   map[string]string,
 	/// Directories of which no file could be read.
 	@(private)
 	unreadable:   [dynamic]string,
