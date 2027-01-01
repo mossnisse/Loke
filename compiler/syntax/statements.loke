@@ -77,8 +77,7 @@ impl Parser {
 		if (token.kind == .Ident || token.kind == .Lparen) {
 			group := self.nested_pattern();
 			if (group.is_some()) {
-				self.reports.error(group, "L0207", "a declaration or assignment destructures one flat list; bind the inner record, then destructure it in a second step");
-				self.tree.damaged = true;
+				self.report(group, "L0207", "a declaration or assignment destructures one flat list; bind the inner record, then destructure it in a second step");
 				self.sync(.Statement);
 				return self.error_stmt(self.span_of(token));
 			}
@@ -347,8 +346,7 @@ impl Parser {
 		pattern := self.expression(.Case if expanded else .None);
 		if (expanded && !self.bad(pattern)) {
 			span := self.tree.expr_span(pattern);
-			self.reports.error(span, "L0245", "an expanded case covers every variant, so it is written in a `switch`, not a `case` header");
-			self.tree.damaged = true;
+			self.report(span, "L0245", "an expanded case covers every variant, so it is written in a `switch`, not a `case` header");
 			pattern = self.error_expr(span);
 		}
 		_ = self.expect(.Assign, "L0245", "`=` and the value the pattern matches");
@@ -610,8 +608,7 @@ impl Parser {
 		at := self.here();
 		mutable := self.accept(.Amp);
 		if (mutable && !self.accept(.Mut)) {
-			self.reports.error(self.span(at, at + 1), "L0247", "a writable binding is written `&mut name`");
-			self.tree.damaged = true;
+			self.report(self.span(at, at + 1), "L0247", "a writable binding is written `&mut name`");
 		}
 		return {self.expect(.Ident, "L0247", "a binding name"), expanded, mutable, {}};
 	}
@@ -650,8 +647,7 @@ impl Parser {
 		values: [dynamic]Expr_Id = {};
 		mislabeled := false;
 		if (keyword.kind == .Default && !self.at(.Colon) && !self.at_foreign_arm()) {
-			self.reports.error(self.span_of(self.current()), "L0248", "`default` takes no values; an arm with values is written `case`");
-			self.tree.damaged = true;
+			self.report(self.span_of(self.current()), "L0248", "`default` takes no values; an arm with values is written `case`");
 			mislabeled = true;
 		} else if (keyword.kind == .Case && !self.at(.Colon)) {
 			for (more := true; more; more = self.accept(.Comma)) {

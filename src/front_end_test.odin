@@ -236,11 +236,11 @@ a_path_is_below_a_directory_as_the_host_reads_names :: proc(t: ^testing.T) {
 	testing.expect_value(t, relative, "x.loke")
 }
 
-// `C:` is the directory that drive is at, and not its root, and a separator alone is the
-// root of the current drive.
-@(test)
-a_drive_is_listed_where_it_is_at :: proc(t: ^testing.T) {
-	when ODIN_OS == .Windows {
+when ODIN_OS == .Windows {
+	// `C:` is the directory that drive is at, and not its root, and a separator alone is the
+	// root of the current drive.
+	@(test)
+	a_drive_is_listed_where_it_is_at :: proc(t: ^testing.T) {
 		cwd, _ := os.get_working_directory(context.temp_allocator)
 		for pair in ([][2]string{{cwd[:2], cwd}, {`\`, cwd[:3]}, {"/", cwd[:3]}}) {
 			listed, err := list_directory(pair[0])

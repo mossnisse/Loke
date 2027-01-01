@@ -497,8 +497,7 @@ impl Parser {
 			self.sync(.Item, stop_after_brace = true);
 			return self.error_item(token);
 		case .Package:
-			self.reports.error(self.span_of(token), "L0205", "a file has exactly one `package` clause, at the top");
-			self.tree.damaged = true;
+			self.report(self.span_of(token), "L0205", "a file has exactly one `package` clause, at the top");
 			self.sync(.Item, stop_after_brace = true);
 			return self.error_item(token);
 		case:
