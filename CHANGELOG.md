@@ -2390,6 +2390,9 @@ checklist.
   type, as they are with the two the other way round.
 - A constant whose value reads something with an error in its own declaration, in a procedure it calls too, is no
   longer reported as not being a compile-time constant, `L0311`: that error is the reason.
+- Which of the procedures that call each other is declared first no longer decides whether a program is
+  accepted where one of them is the `next` of a loop or a copy hook, or returns a view that a string is
+  read through. The element, the copy, or the string could be held to borrow all that was passed.
 
 ## [0.11.0] - 2026-12-06
 
