@@ -74,6 +74,17 @@ impl Dump {
 		}
 	}
 
+	// The same of what describes the variant `of`, which is a record of the language (design.md "Compile-time
+	// reflection").
+	@(private)
+	variant_key :: proc(self: inout, of: Node) -> string {
+		index := of.form.as(.variant) or_else return "";
+		variant := self.program.members(of.type)[int(index)];
+		name, payload, place := self.program.name_of(variant), self.program.type_of(variant), source.say(index);
+		if (payload == VOID) { payload = self.program.unit(); }
+		return bounded_key(source.say("{0,", name.len(), ":", name, ",t{", self.keys.type(payload), "},", place.len(), ":", place, ",t{", self.keys.type(of.type), "}}"));
+	}
+
 	// The same of the zero of the type `of`.
 	@(private)
 	zero_key :: proc(self: inout, of: Type_Id) -> string {

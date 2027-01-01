@@ -102,6 +102,19 @@ impl Checker {
 		return made;
 	}
 
+	/// What `op`, such as `+=` at `sign`, takes on its right for a place of type `vector`.
+	vector_operand :: proc(self: inout, op: syntax.Kind, vector: program.Type_Id, value: syntax.Expr_Id, sign: source.Span) -> Checked(program.Node_Id) {
+		node := self.expression(value, vector if self.waits_for_type(value) else program.Type_Id(0)) or_return;
+		if (self.is_typeless(node)) { return .err({}); }
+		given, plain := self.here.body.node(node).type, syntax.plain_operator(op);
+		if (!self.program.takes(vector, given) && (self.may_be_declared(op, vector, given) || self.may_be_declared(plain, vector, given))) {
+			return .err(self.lacks(sign, DECLARED_OPERATOR));
+		}
+		node = self.value_into(node, vector, .Assign) or_return;
+		self.refuse_lanes(plain, node, vector, sign) or_return;
+		return node;
+	}
+
 	// Refuses a count below zero or a divisor of zero in a lane of the operand `right` that is known,
 	// whatever the others hold (design.md "Lane-wise operators").
 	@(private)

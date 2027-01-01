@@ -134,6 +134,9 @@ impl Parser {
 	// From `lo` to the end of the last token taken.
 	since :: proc(self, lo: u32) -> source.Span { return self.span(lo, math.max(self.last.hi, lo)); }
 
+	// The same from the token `start` on, which it has in it even where that was not taken.
+	from :: proc(self, start: Token) -> source.Span { return self.span(start.lo, math.max(self.last.hi, start.hi)); }
+
 	advance :: proc(self: inout) -> Token {
 		token := self.tokens[self.index];
 		if (self.index < self.tokens.len() - 1) { self.index += 1; }
@@ -383,7 +386,7 @@ impl Parser {
 
 	error_item :: proc(self: inout, token: Token) -> Stmt_Id { return self.stmt_at(.error_item, self.span_of(token)); }
 
-	bad_stmt :: proc(self, id: Stmt_Id) -> bool { return self.tree.mistaken_stmts.find(id) != .none; }
+	bad_stmt :: proc(self, id: Stmt_Id) -> bool { return self.tree.is_mistaken_stmt(id); }
 
 	// A statement with the attributes before it, whose span begins at the first.
 	with_attributes :: proc(self: inout, id: Stmt_Id, attributes: Range) -> Stmt_Id {

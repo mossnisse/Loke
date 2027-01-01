@@ -39,7 +39,7 @@ impl Checker {
 			if (self.program.type(target).as(.dyn) != .none && self.program.type(node.type).as(.dyn) != .none && !self.program.weakens(node.type, target)) {
 				return .err(self.lacks(node.span, "a borrowed interface value as one of another interface"));
 			}
-			if (self.program.weakens(node.type, target)) { return self.weakened(id, target); }
+			if (self.program.weakens(node.type, target)) { return self.here.body.wrap(id, target, .weaken(id)); }
 			if (!self.program.views_as(node.type, target) && !self.program.widens(node.type, target)) {
 				// A `rawptr` is any pointer as it stands.
 				return self.here.body.wrap(id, target, .weaken(id)) if self.program.takes(target, node.type) else id;
@@ -65,15 +65,6 @@ impl Checker {
 			}
 		}
 		return .err(self.unrepresentable(node, wanted));
-	}
-
-	// The value `id` as a type that says less of it. What its body does with a parameter is known only
-	// once its borrows are.
-	@(private)
-	weakened :: proc(self: inout, id: program.Node_Id, target: program.Type_Id) -> Checked(program.Node_Id) {
-		node := self.here.body.node(id);
-		if (self.program.owes_contract(node.type, target)) { return .err(self.lacks(node.span, "a procedure whose contract another type takes")); }
-		return self.here.body.wrap(id, target, .weaken(id));
 	}
 
 	// What is unfixed and known only at run time is made of parts, which take the type, but for the

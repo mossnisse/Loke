@@ -281,6 +281,11 @@ impl Checker {
 				}
 			}
 		}
+		foreach (argument in written) { if (self.program.is_broken(self.here.body.node(argument.node).type)) { return {}; } }
+		foreach (one in all) {
+			misfit := one.misfit.clone() or_else continue;
+			if (case .argument(_, wanted, _) = misfit) { if (self.program.is_broken(wanted)) { return {}; } }
+		}
 		foreach (one in all) { if (one.misfit == .some(.generic)) { return self.lacks(span, "why a generic procedure does not take the arguments"); } }
 		refused := self.refuse(span, "L0392", source.say(described, " does not take these arguments") if all.len() == 1 else source.say("no overload of ", described, " applies to these arguments"));
 		foreach (one in all) {
@@ -315,6 +320,7 @@ impl Checker {
 		}
 		if (argument.receives && mode == .Inout && !self.is_lendable(argument.node)) { return "it takes its receiver by `inout`, and this receiver is not a place the call may write"; }
 		if (mode == .Move && self.is_place(argument.node) && (self.rank(argument, {type = wanted}) or_else .none) != .none) {
+			if (self.program.name_of(self.here.body.named(argument.node)) == PAYLOAD) { return "it takes the payload by `move`, and a place lends it; this is written `..move(...)`"; }
 			if (argument.receives) { return "it consumes its receiver, which is written `move(...)`"; }
 			copyable := self.program.gap_in(self.here.body.node(argument.node).type) == program.Name_Id(0);
 			return source.say("it takes argument ", number, " by `move`, which is written `move(...)`", ", or `.clone()` for a copy" if copyable else "");

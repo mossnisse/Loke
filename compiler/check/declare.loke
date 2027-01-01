@@ -243,7 +243,9 @@ impl Checker {
 		around := tree.attributes;
 		if (tree.stmt(block).as(.foreign) != .none) { around = tree.stmt_attributes[int(block)]; }
 		seen := visibility(tree, self.sources, tree.stmt_attributes[int(item)], visibility(tree, self.sources, around, false).public);
-		return {tree = self.here.tree, statement = item, block = block, name = u32(at), public = seen.public, attributes = seen.weight};
+		// A variable is never public, whatever is written.
+		constant := (tree.stmt(item).as(.declaration) or_else syntax.Declaration{constant = true}).constant;
+		return {tree = self.here.tree, statement = item, block = block, name = u32(at), public = seen.public && constant, attributes = seen.weight};
 	}
 
 	// Notes the type that the `impl` block here is of, where that has a lifecycle hook, or may say how
@@ -492,9 +494,7 @@ impl Checker {
 @(private)
 has_generic :: proc(tree: ^syntax.Tree, id: syntax.Expr_Id) -> bool {
 	if (tree.expr(id).as(.generic) != .none || has_generic_parameter(tree, id)) { return true; }
-	parts: [dynamic]syntax.Expr_Id = {};
-	tree.children(id, inout parts);
-	foreach (part in parts) { if (has_generic(tree, part)) { return true; } }
+	foreach (part in tree.children(id)) { if (has_generic(tree, part)) { return true; } }
 	return false;
 }
 

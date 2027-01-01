@@ -1,0 +1,55 @@
+L0586
+@3:1
+`N` cannot be a map key: it has `next: Option(Box(N))`, which is not hashable, so it needs an inherent `==` and `value.hash(seed: uint) -> uint` pair in its own package
+an extension block does not qualify; wrap the key in a local `distinct` type with its own inherent operations
+L0586
+@9:1
+`Op` cannot be a map key: it has `a: P`, which is not hashable, so it needs an inherent `==` and `value.hash(seed: uint) -> uint` pair in its own package
+an extension block does not qualify; wrap the key in a local `distinct` type with its own inherent operations
+L0586
+@10:1
+`P` cannot be a map key: it needs an inherent `==` and `value.hash(seed: uint) -> uint` pair in its own package
+an extension block does not qualify; wrap the key in a local `distinct` type with its own inherent operations
+L0586
+@12:1
+`cstring_view` cannot be a map key: it needs an inherent `==` and `value.hash(seed: uint) -> uint` pair in its own package
+an extension block does not qualify; wrap the key in a local `distinct` type with its own inherent operations
+L0586
+@13:8
+`[2]P` cannot be a map key: it needs an inherent `==` and `value.hash(seed: uint) -> uint` pair in its own package
+an extension block does not qualify; wrap the key in a local `distinct` type with its own inherent operations
+L0586
+@17:9
+`f64` cannot be a map key: it holds a float, and NaN never equals itself, so no float is hashable; key by an integer image of the value instead
+an extension block does not qualify; wrap the key in a local `distinct` type with its own inherent operations
+L0586
+@20:1
+`Box(E)` cannot be a map key: it needs an inherent `==` and `value.hash(seed: uint) -> uint` pair in its own package
+an extension block does not qualify; wrap the key in a local `distinct` type with its own inherent operations
+L0586
+@22:12
+`proc(int)` cannot be a map key: it needs an inherent `==` and `value.hash(seed: uint) -> uint` pair in its own package
+an extension block does not qualify; wrap the key in a local `distinct` type with its own inherent operations
+L0586
+@24:2
+`[]u8` cannot be a map key: it needs an inherent `==` and `value.hash(seed: uint) -> uint` pair in its own package
+an extension block does not qualify; wrap the key in a local `distinct` type with its own inherent operations
+L0586
+@25:2
+`(x: Local)` cannot be a map key: it has `x: Local`, which is not hashable, so it needs an inherent `==` and `value.hash(seed: uint) -> uint` pair in its own package
+an extension block does not qualify; wrap the key in a local `distinct` type with its own inherent operations
+L0315
+@29:43
+unknown name `zork`
+L0586
+@35:8
+`(f32, int)` cannot be a map key: it has `0: f32`, which is not hashable, so it needs an inherent `==` and `value.hash(seed: uint) -> uint` pair in its own package
+an extension block does not qualify; wrap the key in a local `distinct` type with its own inherent operations
+L0586
+@39:2
+`Allocator` cannot be a map key: it needs an inherent `==` and `value.hash(seed: uint) -> uint` pair in its own package
+an extension block does not qualify; wrap the key in a local `distinct` type with its own inherent operations
+L0586
+@42:12
+`Simd(i32, 4)` cannot be a map key: it needs an inherent `==` and `value.hash(seed: uint) -> uint` pair in its own package
+an extension block does not qualify; wrap the key in a local `distinct` type with its own inherent operations

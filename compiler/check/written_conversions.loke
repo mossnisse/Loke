@@ -12,6 +12,7 @@ import "../syntax";
 impl Checker {
 	written_conversion :: proc(self: inout, node: program.Node, callee: syntax.Expr_Id, arguments: syntax.Range) -> Checked(program.Node_Id) {
 		target := self.named_type(callee) or_return;
+		if (self.program.is_broken(target)) { return .err({}); }
 		name := self.program.type_name(target);
 		gap := self.program.gap_in(target);
 		if (gap != program.Name_Id(0)) { return .err(self.depends(gap)); }
@@ -19,6 +20,7 @@ impl Checker {
 		case .dyn, .interface: return .err(self.lacks(node.span, "a conversion to such a type"));
 		case: if (target == program.TYPE) { return .err(self.lacks(node.span, "a conversion to such a type")); }
 		}
+		self.is_usable(target, node.span) or_return;
 		if (arguments.count != 1 || !is_plain(syntax.part(self.tree().arguments[:], arguments)[0])) {
 			refused := self.refuse(node.span, "L0410", source.say("a conversion to `", name, "` takes exactly one plain value argument"));
 			if (self.program.is_record(target)) { self.reports.note({}, source.say("a value of its fields is written `", name, "{...}`")); }
@@ -26,7 +28,12 @@ impl Checker {
 		}
 		// The conversion has the type, and not what it is of.
 		of := self.expression(syntax.part(self.tree().arguments[:], arguments)[0].value) or_return;
-		if (self.is_typeless(of)) { return .err({}); }
+		return .err({}) if self.is_typeless(of) else self.converted(node, target, of);
+	}
+
+	/// The value `id` as a `target`, which `node` converts it to.
+	converted :: proc(self: inout, node: program.Node, target: program.Type_Id, id: program.Node_Id) -> Checked(program.Node_Id) {
+		of, name := id, self.program.type_name(target);
 		given := self.here.body.node(of);
 		if (self.program.gap_in(given.type) != program.Name_Id(0)) { return .err(self.depends(self.program.gap_in(given.type))); }
 		numbered := self.program.is_number(given.type) || self.program.is_enum(given.type);
@@ -56,7 +63,7 @@ impl Checker {
 				return .err(self.refuse_conversion(node.span, of, target));
 			}
 		}
-		splats := self.program.is_vector(target) && self.program.part_type(target, 0) == given.type;
+		splats := self.program.is_vector(target) && !self.program.is_vector(given.type);
 		if ((views || splats) && !folds) {
 			of = self.materialized(of, target) or_return;
 		} else if (self.program.is_managed(given.type)) {

@@ -1,0 +1,117 @@
+L0352
+@4:7
+99999999999999999999 is not representable by `int`
+L0702
+@5:7
+this string constant is not valid UTF-8, so it is not a `string`; write the bytes as a `[]u8` literal, or use a `cstring_view`
+L0378
+@6:1
+`type` is compile-time only and cannot be stored in a variable
+a type is given a name by `Name :: ...;`
+L0220
+@6:7
+parenthesise a type used as a conversion or an operand, or pass it as an argument
+L0702
+@7:14
+this string constant is not valid UTF-8, so it is not a `string`; write the bytes as a `[]u8` literal, or use a `cstring_view`
+L0384
+@9:10
+an array length must be a constant integer
+a map is written `map[Key]Value`
+L0384
+@10:7
+an array length must be a constant integer
+a map is written `map[Key]Value`
+L0352
+@12:7
+99999999999999999999 is not representable by `int`
+L0702
+@13:7
+this string constant is not valid UTF-8, so it is not a `string`; write the bytes as a `[]u8` literal, or use a `cstring_view`
+L0353
+@14:7
+the constant is too large for `f64`
+L0310
+@15:9
+cannot initialise `P` with `int`
+L0310
+@15:19
+cannot initialise `P` with `string`
+L0310
+@15:29
+cannot initialise `P` with `f64`
+L0310
+@15:39
+cannot initialise `P` with `int`
+L0310
+@15:50
+cannot initialise `P` with `string`
+L0310
+@15:61
+cannot initialise `P` with `string`
+L0310
+@16:6
+cannot assign `string` to `int`
+`core:strconv` reads a number from text, as in `strconv.parse_int(text)`
+L0318
+@16:11
+`&` does not apply to `string`
+L0310
+@16:23
+cannot assign `int` to `string`
+`core:fmt` writes a value as text: `fmt.to_string(allocator, value)`
+L0225
+@20:9
+expected a name after `.`
+L0225
+@21:8
+expected a name after `.`
+L0225
+@22:12
+expected a name after `.`
+L0384
+@23:6
+an array length must be a constant integer
+a map is written `map[Key]Value`
+L0310
+@24:7
+`nil` has no type to infer here
+L0352
+@26:7
+1180591620717411303424 is not representable by `int`
+L0310
+@26:24
+cannot initialise `P` with `int`
+L0317
+@27:17
+`!` does not apply to `string`
+L0376
+@28:7
+nothing here says what type this literal has; write it first, as in `Point{1, 2}`
+L0225
+@29:4
+expected a name after `.`
+L0225
+@33:12
+expected a name after `.`
+L0225
+@34:8
+expected a name after `.`; a union's variant is read with `.as(.name)` or a `switch`, and an interface's behavior through a slot
+L0225
+@35:8
+expected a name after `.`; a union's variant is read with `.as(.name)` or a `switch`, and an interface's behavior through a slot
+L0225
+@36:7
+expected a name after `.`
+L0225
+@37:10
+expected a name after `.`
+L0225
+@38:9
+expected a name after `.`
+L0225
+@39:13
+expected a name after `.`
+L0225
+@40:10
+expected a name after `.`

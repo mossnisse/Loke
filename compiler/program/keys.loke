@@ -136,6 +136,11 @@ impl Keys {
 	@(private)
 	copy_site :: proc(self: inout, symbol: Symbol) -> string {
 		at := self.site(symbol);
+		for (step := symbol.step; step != 0;) {
+			known := self.program.steps[int(step)];
+			at = source.say(at, ":x", known.at);
+			step = known.outer;
+		}
 		switch (symbol.place) {
 		case .instance(owner):
 			known := self.program.nominal(owner) or_else return at;

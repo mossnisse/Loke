@@ -355,6 +355,7 @@ impl Graph {
 			self.current = after;
 			self.end_header(initial);
 		case .for(initial, condition, post, body): self.loop(initial, condition, post, body, condition != program.Node_Id(0));
+		case .expanded(_, steps): foreach (step in syntax.part(self.body.steps[:], steps)) { self.statement(step.body); }
 		case .foreach(over, element, _, _, lent, leaves, body): self.traverse(over, syntax.part(self.body.leaves[:], leaves), body, !lent && self.program.is_managed(element));
 		case .switch(initial, subject, cases, complete):
 			self.header(initial);
@@ -494,6 +495,24 @@ impl Graph {
 			foreach (local in syntax.part(self.body.locals[:], one.locals)) { if (local != program.Symbol_Id(0) && self.program.is_owned(local)) { self.declared(local, .Init, program.Node_Id(0)); } }
 			self.statement(one.body);
 			self.leave();
+			self.link(self.current, after);
+		}
+		self.current = after;
+		self.relink_after(kills, unwind_kills);
+		program.cut(inout self.held, held);
+	}
+
+	// A call for each variant of the union `of`, in the steps `arms`.
+	@(private)
+	of_each :: proc(self: inout, of: program.Node_Id, arms: []program.Step) {
+		held := self.held.len();
+		self.hold(of);
+		kills, unwind_kills := self.kills, self.unwind_kills;
+		before, after := self.current, self.block();
+		foreach (arm in arms) {
+			self.current = before;
+			self.next_block();
+			self.statement(arm.body);
 			self.link(self.current, after);
 		}
 		self.current = after;
@@ -728,6 +747,7 @@ impl Graph {
 		}
 		switch (node.form) {
 		case .conditional(then, condition, otherwise): self.conditional(then, condition, otherwise);
+		case .of_each(of, arms): self.of_each(of, syntax.part(self.body.steps[:], arms));
 		case .or_else(of, _, fallback, exit):
 			self.expression(of);
 			after := self.fork();
@@ -787,7 +807,7 @@ impl Graph {
 			foreach (argument in self.body.nodes_in(called.arguments)) { self.expression(argument); }
 		case .unary, .field, .range, .dereference, .address, .construct, .conversion, .text, .unbox, .from_int, .as:
 			foreach (operand in self.body.operands(bare)) { if (operand != program.Node_Id(0)) { self.expression(operand); } }
-		case .missing, .literal, .variant, .symbol, .convert, .weaken, .copy, .borrow, .omitted, .pack, .discard, .denoted, .unset, .procedure:
+		case .missing, .literal, .variant, .symbol, .convert, .weaken, .copy, .borrow, .failed, .omitted, .pack, .discard, .denoted, .unset, .procedure:
 		}
 		self.link_unwind_after_moves(id);
 		if (self.body.never_ends(self.program, node)) { self.current = Block_Id(0); }

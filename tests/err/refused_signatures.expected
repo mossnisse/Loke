@@ -1,0 +1,18 @@
+L0207
+@3:15
+a name comes before its type: `name: string`
+L0306
+@4:22
+unknown type `nope`
+L0306
+@5:15
+unknown type `nope`
+L0315
+@6:24
+unknown name `bar`
+L0315
+@7:29
+unknown name `bar`
+L0697
+@12:29
+`D` is a parameter name here, not a type: a procedure type is written `proc(value: D)`

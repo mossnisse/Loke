@@ -1,0 +1,24 @@
+L0526
+@6:67
+this pointer cannot be returned: `x` ends when this procedure returns
+`x` is declared here
+the pointer is created here
+L0361
+@10:17
+index 3 is out of range
+a static `foreach` iterable is required at compile time
+evaluation stopped here
+in `faults`, called here
+L0341
+@11:17
+only a pointer to a named constant, or into one, can escape compile-time evaluation
+a static `foreach` iterable is required at compile time
+L0341
+@13:17
+`listed` is a mutable variable and cannot be read at compile time
+a static `foreach` iterable is required at compile time
+L0341
+@14:17
+`listed` is a mutable variable and cannot be used at compile time
+a static `foreach` range is required at compile time
+evaluation stopped here

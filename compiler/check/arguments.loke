@@ -348,6 +348,7 @@ impl Checker {
 		node = (self.expression(argument.value, held) if node == program.Node_Id(0) else self.valued(node, argument.value, held)) or_return;
 		given := self.here.body.node(node).type;
 		if (self.program.takes(held, given)) { return self.materialized(node, held); }
+		if (self.program.is_broken(held) || self.program.is_broken(given)) { return .err({}); }
 		element := self.program.type(held).as(.slice) or_else return .err({});
 		if (self.program.type(element.of).as(.pointer) != .none) { return .err(self.lacks(argument.span, "a spread for a pack of pointers")); }
 		return .err(self.refuse(argument.span, "L0574", source.say("`..` spreads a `", self.program.type_name(held), "`, found `", self.program.type_name(given), "`")));

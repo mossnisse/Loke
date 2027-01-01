@@ -1,0 +1,77 @@
+L0310
+@8:9
+cannot initialise `U` with `proc(move int) -> U`
+`U.num` carries a payload: write `U.num(value)`
+L0310
+@9:6
+cannot assign `proc(move int) -> U` to `U`
+`U.num` carries a payload: write `U.num(value)`
+L0310
+@10:12
+cannot initialise `U` with `proc(move int) -> U`
+`U.num` carries a payload: write `U.num(value)`
+L0310
+@10:20
+cannot initialise `U` with `proc(move int) -> U`
+`U.num` carries a payload: write `U.num(value)`
+L0354
+@11:9
+mismatched operand types `proc(move int) -> U` and `U`
+L0310
+@12:10
+cannot initialise `U` with `proc(move int) -> U`
+`U.num` carries a payload: write `U.num(value)`
+L0310
+@13:4
+cannot pass `proc(move int) -> U` as `U`
+`U.num` carries a payload: write `U.num(value)`
+L0310
+@14:11
+cannot initialise `int` with `proc(move int) -> U`
+L0358
+@15:2
+a value parameter is immutable and cannot be the receiver of a mutating method
+copy it into a variable to change the copy, or declare it `inout` to change the caller's
+L0310
+@16:17
+cannot initialise `Option(U)` with `proc(move int) -> U`
+L0425
+@17:6
+`U.num` carries a payload: write `.num(value)`
+L0310
+@18:21
+cannot supply `proc(move int) -> U` as `int`
+L0320
+@20:58
+`F` is not callable
+L0408
+@20:88
+`F` has no member `Nope`
+it has `Bad`, `Worse`
+L0410
+@20:117
+an enum is closed; use `F.from_int(value)` to validate a backing integer
+L0320
+@20:141
+`E` is not callable
+L0310
+@20:156
+cannot return `proc(move int) -> U` from a procedure that returns `Result(int, U)`: it is neither the result nor its `.ok` payload `int`
+L0408
+@21:88
+`F` has no member `Nope`
+it has `Bad`, `Worse`
+L0410
+@21:117
+an enum is closed; use `F.from_int(value)` to validate a backing integer
+L0320
+@21:141
+`E` is not callable
+L0320
+@21:160
+`F` is not callable
+`Worse` is a field, which is read without `()`
+L0310
+@22:31
+cannot return `proc(move int) -> U` as `U`
+`U.num` carries a payload: write `U.num(value)`

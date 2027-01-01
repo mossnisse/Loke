@@ -1,0 +1,58 @@
+L0310
+@15:14
+cannot initialise `string` with `int`
+the arguments select `one`, which returns `int`; a destination type does not choose an overload
+`two` returns `string`; call it by name, or pass arguments that select it
+`core:fmt` writes a value as text: `fmt.to_string(allocator, value)`
+L0310
+@16:11
+cannot initialise `int` with `string`
+the arguments select `two`, which returns `string`; a destination type does not choose an overload
+`one` returns `int`; call it by name, or pass arguments that select it
+`core:strconv` reads a number from text, as in `strconv.parse_int(text)`
+L0310
+@17:14
+cannot initialise `string` with `int`
+`core:fmt` writes a value as text: `fmt.to_string(allocator, value)`
+L0310
+@18:11
+cannot initialise `f64` with `bool`
+the arguments select `three`, which returns `bool`; a destination type does not choose an overload
+L0310
+@20:12
+cannot initialise `bool` with `int`
+the arguments select `m`, which returns `int`; a destination type does not choose an overload
+L0310
+@21:12
+cannot initialise `bool` with `int`
+L0306
+@22:5
+unknown type `P`
+L0310
+@23:12
+cannot initialise `f32` with `int`
+the arguments select `one`, which returns `int`; a destination type does not choose an overload
+a conversion is written: `f32(value)`
+L0310
+@24:11
+cannot initialise `f32` with `string`
+the arguments select `n`, which returns `string`; a destination type does not choose an overload
+`core:strconv` reads a number from text, as in `strconv.parse_int(text)`
+L0310
+@25:11
+cannot initialise `f32` with `string`
+`core:strconv` reads a number from text, as in `strconv.parse_int(text)`
+L0310
+@27:11
+cannot initialise `f32` with `Option(int)`
+L0310
+@28:11
+cannot initialise `f32` with `int`
+a conversion is written: `f32(value)`
+L0310
+@29:11
+cannot initialise `f32` with `Option(int)`
+L0310
+@30:11
+cannot initialise `f32` with `int`
+a conversion is written: `f32(value)`

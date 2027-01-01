@@ -51,6 +51,7 @@ impl Checker {
 			symbol := self.lookup(span) or_return;
 			return self.named_value(node, symbol, span, expected);
 		case .selector(operand, member):
+			if (self.text(member) == "") { return self.unnamed(node, operand, expected); }
 			if (case .some(alias) = self.package_at(operand)) {
 				self.mention(self.tree().expr_span(operand), program.VOID, alias);
 				symbol := self.member_of_package(span, alias, member) or_return;
@@ -92,8 +93,8 @@ impl Checker {
 		case .or_else(value, fallback):   return self.success_or(node, value, fallback);
 		case .or_else_exit(value, exit):  return self.success_or_exit(node, value, exit);
 		case .or_return(value, at, failure): return self.success_or_return(node, value, at, failure);
-		// The parser said what is wrong.
-		case .error: return .err({});
+		// The parser said what is wrong, or that something is not there.
+		case .error, .missing: return .err({});
 		case: return .err(self.lacks(span, "this kind of expression"));
 		}
 	}

@@ -194,9 +194,7 @@ impl Walk {
 		case .generic: return true;
 		case:
 		}
-		parts: [dynamic]syntax.Expr_Id = {};
-		self.here().children(id, inout parts);
-		foreach (part in parts) { if (self.reads_bound(part)) { return true; } }
+		foreach (part in self.here().children(id)) { if (self.reads_bound(part)) { return true; } }
 		return false;
 	}
 }

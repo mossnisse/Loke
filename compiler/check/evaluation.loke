@@ -78,8 +78,8 @@ impl Checker {
 		case .text:              made = program.Value.of_bytes(storage.text(held));
 		case .type(named):       made = .type(named);
 		case .procedure(named):  made = .procedure(named);
-		// No map or dynamic array but an empty one gets here.
-		case .contents:          made = .zero;
+		// Only an empty one is a constant, and of another each element may be.
+		case .contents(row):     made = .aggregate(self.kept_row(storage, row)) if row.len() > 0 else .zero;
 		case .parts(row):        made = .aggregate(self.kept_row(storage, row));
 		case .view(row):         made = .aggregate(self.kept_row(storage, row));
 		case .variant(index, payload):

@@ -1,0 +1,13 @@
+L0409
+@9:35
+`Record` already has a member `value`
+L0304
+@16:21
+`LAST` is already declared in this scope
+`LAST` is declared here
+L0389
+@20:7
+this `when` condition may use `operator(==)`, which a `when` not selected may declare
+L0389
+@21:7
+`Missing` is not declared, so this `when` condition cannot be answered

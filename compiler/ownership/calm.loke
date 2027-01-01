@@ -36,7 +36,7 @@ statement_is_calm :: proc(known: ^program.Program, body: ^program.Body, id: prog
 	case .for(initial, condition, post, _):
 		tested := condition == program.Node_Id(0) || is_calm(known, body, condition);
 		return statement_is_calm(known, body, initial) && tested && statement_is_calm(known, body, post);
-	case .foreach: return false;
+	case .foreach, .expanded: return false;
 	case .when:    return true;
 	case .switch(initial, subject, cases, _):
 		// What a case of a union binds may be a copy.
@@ -76,7 +76,7 @@ is_calm :: proc(known: ^program.Program, body: ^program.Body, id: program.Node_I
 	if (outer.value != program.Value_Id(0)) { return true; }
 	if (!is_scalar(known, outer.type)) { return false; }
 	switch (node.form) {
-	case .literal, .symbol, .omitted, .discard, .denoted, .unset, .procedure: return true;
+	case .literal, .symbol, .failed, .omitted, .discard, .denoted, .unset, .procedure: return true;
 	case .field, .dereference: return is_reached_calmly(known, body, body.bare(id));
 	case .address(borrowed):   return is_plain_place(body, borrowed.of) && is_reached_calmly(known, body, borrowed.of);
 	case .conditional(then, condition, otherwise): return is_calm(known, body, condition) && is_calm(known, body, then) && is_calm(known, body, otherwise);
@@ -140,7 +140,7 @@ may_panic_itself :: proc(known: ^program.Program, body: ^program.Body, id: progr
 	outer, node := body.node(id), body.node(body.bare(id));
 	if (outer.value != program.Value_Id(0)) { return false; }
 	switch (node.form) {
-	case .missing, .literal, .variant, .move, .omitted, .discard, .denoted, .unset, .procedure, .record, .pack, .spread, .conditional, .range, .or_else, .construct: return false;
+	case .missing, .literal, .variant, .move, .failed, .omitted, .discard, .denoted, .unset, .procedure, .record, .pack, .spread, .conditional, .range, .or_else, .construct: return false;
 	case .symbol, .field, .or_return: return known.is_managed(outer.type);
 	case .dereference(reached): return known.is_managed(outer.type) || is_box(known, body.node(reached.of).type);
 	case .unary, .binary, .address: return !is_calm(known, body, id);
@@ -151,6 +151,6 @@ may_panic_itself :: proc(known: ^program.Program, body: ^program.Body, id: progr
 		if (!known.is_managed(own)) { return false; }
 		foreach (element in syntax.part(body.elements[:], elements)) { if (element.count > 1) { return true; } }
 		return false;
-	case .entry, .element, .slice, .entries, .conversion, .call, .invoke, .slot, .builtin, .text, .unbox, .from_int, .as, .convert, .weaken, .copy, .borrow: return true;
+	case .entry, .element, .slice, .entries, .conversion, .call, .invoke, .slot, .builtin, .of_each, .text, .unbox, .from_int, .as, .convert, .weaken, .copy, .borrow: return true;
 	}
 }

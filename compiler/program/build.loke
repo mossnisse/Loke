@@ -35,10 +35,16 @@ Given :: union { boolean: bool, integer: number.Integer, text: string }
 /// that of `lokec` (`LOKE_VERSION_STRING` in src/build_config.odin).
 RELEASE :: "0.11.0";
 
+@(private)
+DEFAULT_COPY_COST :: 512;
+
 /// A build for this system without any option.
-default_build :: proc() -> Build { return {windows = source.host().is_windows, copy_cost = .some(512)}; }
+default_build :: proc() -> Build { return {windows = source.host().is_windows, copy_cost = .some(DEFAULT_COPY_COST)}; }
 
 impl Build {
+	/// Whether the warnings may be of the bundled packages too, which have none at the default copy cost.
+	warns_of_bundled :: proc(self: ^) -> bool { return (self.copy_cost or_else DEFAULT_COPY_COST) < DEFAULT_COPY_COST; }
+
 	/// Adds the values that the options `-define:` gave, each `written` as `NAME=VALUE`.
 	define :: proc(self: inout, written: []string, reports: inout source.Diagnostics) {
 		foreach (entry in written) {

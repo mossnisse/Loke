@@ -72,7 +72,8 @@ impl Checker {
 
 	/// Checks the body of the procedure `id`, unless that was done or is being done.
 	check_body :: proc(self: inout, id: program.Symbol_Id) {
-		if (self.bodies.find(id) != .none || self.program.symbol(id).meaning.as(.procedure) == .none) { return; }
+		if (self.bodies.find(id) != .none) { return; }
+		if (!self.fits_c((self.program.symbol(id).meaning.as(.procedure) or_else return).type)) { self.bodies[id] = .skipped; return; }
 		self.bodies[id] = .checking;
 		self.move_to(id);
 		unit := self.begin_unit();

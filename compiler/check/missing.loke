@@ -25,7 +25,7 @@ impl Checker {
 		if (self.program.is_unfixed(held) && self.receiver_type(held) != program.Type_Id(0)) { _ = self.materialized(of, self.receiver_type(held)) or_else return {}; }
 		if (self.may_be_given(held, member) || self.program.type(held).as(.dyn) != .none) { return self.lacks(span, "this member"); }
 		owner := (self.program.type(self.program.underlying(held)).as(.pointer) or_else {mutable = false, to = held}).to;
-		if (self.program.is_rejected(owner)) { return {}; }
+		if (self.program.may_lack_member(owner)) { return {}; }
 		if (case .some(refused) = self.unreachable_member(span, owner, member)) { return refused; }
 		refused := self.refuse(span, "L0363", source.say("`", self.program.type_name(held), "` has no field or member `", self.text(member), "`"));
 		self.note_near_own(held, member, false);
@@ -36,8 +36,7 @@ impl Checker {
 	/// The same of the type `owner` itself.
 	missing_associated :: proc(self: inout, span: source.Span, owner: program.Type_Id, member: source.Span) -> Refused {
 		if (self.may_be_given(owner, member) || self.supplied_as(owner, self.text(member)) != .none) { return self.lacks(span, "this member of a type"); }
-		// A struct has each of its fields, though one may have no type.
-		if (self.program.is_rejected(owner) && self.program.type(self.program.underlying(owner)).as(.struct) == .none) { return {}; }
+		if (self.program.may_lack_member(owner)) { return {}; }
 		if (case .some(refused) = self.private_member(span, "L0408", owner, member)) { return refused; }
 		name, text := self.name(member), self.text(member).copy();
 		if (self.program.field_named(self.program.underlying(owner), name) != program.Symbol_Id(0)) {

@@ -1,0 +1,16 @@
+// A procedure where a type belongs, a variant that carries nothing with a payload, and `inout` without a place.
+package main;
+f0 :: proc(a: int = 1) -> f0 { return a; }
+f1 :: proc(a: f1) { }
+f2 :: proc() -> [2]f3 { return {}; }
+f3 :: proc() -> [2]f2 { return {}; }
+ra :: proc(x: inout int) -> inout int { return inout; }
+rb :: proc(x: inout int) -> inout int { return inout ; }
+rc :: proc(x: inout int) -> int { return inout; }
+W :: union { text: string, code: int, none, u: Unit }
+a :: proc() { x: W = .none(1); }
+b :: proc() { _ = W.none(1); }
+e :: proc() { x: W = .u({}); }
+g :: proc() { x: W = .none(); _ = W.none(1, 2); _ = W.nine(1); }
+ff :: proc(r: Result(int, int)) -> Result(int, W) { a := r or_return W.none; b := r or_return .none; c := r or_return W.nope; return .ok(1); }
+main :: proc() { }

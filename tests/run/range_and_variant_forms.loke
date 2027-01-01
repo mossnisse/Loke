@@ -1,0 +1,38 @@
+// Numbers in ranges, vectors changed in place, and the variants of a union as procedures.
+package main;
+
+import "core:fmt";
+
+V :: Simd(i32, 4);
+W :: union { text: string, code: int, none }
+D :: distinct int;
+
+within :: proc(x: int, b: u8, r: Range(int), d: D, c: rune, s: string) -> bool {
+	fmt.println(x in 1 ..< 5, b in 'a' ..= 'z', x in r, 3 in r, 'a' in r);
+	fmt.println(d in D(1) ..= 4, d in 1 ..= 4, c in 'a' ..= 'z', 3 in 1 ..= 4);
+	return x + 1 in 0 ..< s.len() && !(x in r);
+}
+
+change :: proc(v: inout V, x: i32, k: V) {
+	v += 1;
+	v *= x;
+	v <<= k;
+	v -= {1, 2, 3, 4};
+	v &~= k;
+}
+
+made :: proc(f: proc(x: move int) -> W) -> W {
+	g := W.code;
+	h := Option(int).some;
+	assert(h(3) == .some(3));
+	g = W.code;
+	return f(3) if g == f else W.text("another");
+}
+
+main :: proc() {
+	fmt.println(within(4, 'q', 10 ..< 200, 2, 'Z', "a longer text"), within(3, 'Q', 0 ..< 2, 5, 'z', "texts"));
+	v := V{1, 2, 3, 4};
+	change(inout v, 3, 1);
+	fmt.println(v[0], v[1], v[2], v[3]);
+	fmt.println(made(W.code) == .code(3), made(proc(x: move int) -> W { return .code(x + 1); }) == .text("another"));
+}

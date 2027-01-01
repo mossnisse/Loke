@@ -87,6 +87,11 @@ impl Machine {
 		case .for(initial, condition, post, body): return self.loop(span, initial, condition, post, body);
 		case .foreach(loop):   return self.traversal(id, span, loop.over);
 		case .switch:          return self.selection(id);
+		case .expanded(_, steps):
+			foreach (at in 0 ..< int(steps.count)) {
+				flow := self.block(syntax.part(self.body().steps[:], steps)[at].body) or_return;
+				if (flow != .On) { return .ok(flow); }
+			}
 		// It stands for what is in its branch.
 		case .when(_, _, branch):
 			chosen := branch;

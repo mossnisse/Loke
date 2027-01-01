@@ -1,0 +1,31 @@
+// What `or_return` cannot map a failure with, and what only looks as if it did.
+package main;
+F :: enum { Bad }
+W :: union { text: string, code: F, none }
+wrap :: proc(f: F) -> W { return .code(f); }
+none :: proc(f: F) {}
+get :: proc() -> Result(int, F) { return .err(.Bad); }
+e :: proc(r: Result(int, string)) -> Result(int, W) { return .ok(r or_return wrap); }
+f :: proc() -> Result(int, W) { return .ok(get() or_return none); }
+g :: proc() -> Result(int, W) { return .ok(get() or_return .text); }
+h :: proc() -> Result(int, W) { return .ok(get() or_return 5); }
+i :: proc(n: int) -> Result(int, W) { return .ok(get() or_return n); }
+j :: proc() -> Result(int, string) { return .ok(get() or_return wrap); }
+k :: proc() -> Result(int, string) { return .ok(get() or_return.len()); }
+l :: proc() -> Result(int, W) { return .ok(get() or_return nope); }
+m :: proc() -> Result(int, W) { return .ok(get() or_return wrap(.Bad)); }
+n :: proc() -> Result(int, W) { return .ok(get() or_return .none); }
+o :: proc() -> Result(int, W) { return .ok(get() or_return wrap.x); }
+p :: proc() -> Result(int, W) { return .ok(get() or_return int); }
+
+found :: proc() -> Option(int) { return .none; }
+list :: proc() -> Option([]int) { return .none; }
+of_none_a :: proc() -> Result(int, W) { return .ok(found() or_return wrap); }
+of_none_b :: proc() -> Result(int, W) { return .ok(found() or_return 5); }
+of_none_c :: proc() -> Result(int, W) { return .ok(found() or_return nope); }
+of_none_d :: proc() -> Result(int, W) { return .ok(found() or_return "text"); }
+of_none_e :: proc() -> Result(int, F) { x := list() or_return.len(); return .ok(x); }
+of_none_f :: proc() -> Result(int, F) { x := list() or_return.len; return .ok(x); }
+of_none_g :: proc() -> Result(int, F) { x := list() or_return.Worse; return .ok(0); }
+
+main :: proc() {}

@@ -68,9 +68,7 @@ impl Walk {
 	@(private)
 	bind_generics :: proc(self: inout, id: syntax.Expr_Id) {
 		if (case .generic(name) = self.here().expr(id)) { self.bind(name); }
-		parts: [dynamic]syntax.Expr_Id = {};
-		self.here().children(id, inout parts);
-		foreach (part in parts) { self.bind_generics(part); }
+		foreach (part in self.here().children(id)) { self.bind_generics(part); }
 	}
 
 	// A type that is declared with members.

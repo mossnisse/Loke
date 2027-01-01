@@ -1,0 +1,251 @@
+@(public)
+package check;
+
+import "../program";
+import "../source";
+import "../syntax";
+
+impl Checker {
+	// What `id`, which is used at `span`, is, and an error where it has one of its own.
+	settled :: proc(self: inout, id: program.Symbol_Id, span: source.Span) -> Checked(program.Meaning) {
+		meaning := self.known(id, span) or_return;
+		if (meaning == .refused) { return .err({}); }
+		if (self.program.symbol(id).marked) {
+			if (self.is_test(id)) { return .err(self.refuse_test(id, span)); }
+			if (self.attribute_of(id, "deprecated") == .none) { return .err(self.lacks(span, "a use of a name with this attribute")); }
+		}
+		return meaning;
+	}
+
+	// What `id` is, which may be refused. A declaration at file scope is settled when it is
+	// first asked for.
+	known :: proc(self: inout, id: program.Symbol_Id, span: source.Span) -> Checked(program.Meaning) {
+		meaning := self.program.symbol(id).meaning;
+		if (case .unported(mark) = meaning) { return .err(self.depends(mark.why)); }
+		if (meaning != .unsettled) {
+			if (meaning == .refused) { self.here.names_refused = true; }
+			return meaning;
+		}
+		site := self.site(id) or_else return .err(self.refuse(span, "L0500", source.say(
+			"`", self.program.name_of(id), "` cannot be used in the declaration that introduces it: it has no value yet",
+		)));
+		if (slice.contains(self.settling[:], id) || self.program.is_local(id) && !self.defines(id)) { return .err(self.refuse_cycle(id, &site, span)); }
+		if (self.trials > 0) {
+			self.demands.append(.declaration({id, span}));
+			return .err({});
+		}
+		self.move_to(id);
+		self.settling.append(id);
+		unit := self.begin_unit();
+		outcome := self.settle_declaration(id, site);
+		lacked := self.end_unit_of(unit, id);
+		_ = self.settling.pop();
+		self.move_back();
+		if (lacked != program.Name_Id(0)) {
+			self.leave_unported(id, lacked);
+		} else if (outcome != .ok({}) && self.bodies.find(id) == .none) {
+			// Its error is there, and its body is none that could be dumped.
+			self.bodies[id] = .skipped;
+		}
+		if (outcome != .ok({}) && self.program.symbol(id).meaning == .unsettled) { self.program.settle(id, .refused); }
+		return self.known(id, span);
+	}
+
+	// Refuses what is asked at `span` of the declaration `id`, which is being settled and is at `site`.
+	@(private)
+	refuse_cycle :: proc(self: inout, id: program.Symbol_Id, site: ^Site, span: source.Span) -> Refused {
+		name := self.program.name_of(id);
+		// Its type is known where a default is of a written one.
+		if (slice.contains(self.defaulting[:], id)) { return self.lacks(span, "a default in terms of its procedure"); }
+		if (self.program.asked) { return self.lacks(span, ASKED_CYCLE); }
+		if (self.procedure_literal(id) != .none) { return self.refuse(span, "L0324", source.say("the signature of `", name, "` depends on itself")); }
+		declaration := self.trees[int(site.tree)].stmt(site.statement).as(.declaration) or_else return self.lacks(span, "a declaration in terms of itself");
+		return self.refuse(span, "L0324", source.say("constant" if declaration.constant else "global", " initialisation cycle involving `", name, "`"));
+	}
+
+	// Marks the declaration `id`. That a name is of a type is so whatever that has, as is the type
+	// that a variable is written with.
+	leave_unported :: proc(self: inout, id: program.Symbol_Id, why: program.Name_Id) {
+		switch (self.program.symbol(id).meaning) {
+		case .type(made): self.program.leave_members(made, why);
+		case .variable:   self.mark_missing_body(id, why);
+		case:             self.program.settle(id, .unported({why, false}));
+		}
+	}
+
+	// Says that `id` has an error, unless that is known. Where it was to be of type `held` it
+	// still is, so what uses it is checked as if it had a value.
+	refused_as :: proc(self: inout, id: program.Symbol_Id, held: program.Type_Id, constant: bool) {
+		if (held == program.Type_Id(0) || self.program.symbol(id).meaning != .unsettled) { return; }
+		value := self.program.add_value(.refused);
+		self.program.settle(id, .constant({held, value}) if constant else .variable(held));
+	}
+
+	site :: proc(self: ^, id: program.Symbol_Id) -> Option(Site) {
+		if (case .some(known) = self.sites.find(id)) { return .some(known^); }
+		return .none;
+	}
+
+	settle_declaration :: proc(self: inout, id: program.Symbol_Id, site: Site) -> Status(Refused) {
+		if (site.literal != syntax.Expr_Id(0)) { return self.settle_procedure(id, self.tree().expr(site.literal).as(.procedure) or_else return .err({})); }
+		span := self.tree().stmt_span(site.statement);
+		if (case .member(owner) = self.program.symbol(id).place) {
+			self.here.subject = owner;
+		} else if (site.block != syntax.Stmt_Id(0)) { self.settle_foreign(id, &site) or_return; }
+		if (self.program.symbol(id).meaning != .unsettled) { return; }
+		if (case .static_assert(call) = self.tree().stmt(site.statement)) { return self.settle_assertion(id, span, call); }
+		declaration := self.tree().stmt(site.statement).as(.declaration) or_else return .err(self.lacks(span, "an item that is no declaration"));
+		if (declaration.via != syntax.Expr_Id(0)) { return .err(self.refuse_lasting_via(self.tree().expr_span(declaration.via), "file-scope storage")); }
+		if (declaration.values.count == 0 && !declaration.constant && declaration.type != syntax.Expr_Id(0)) { return self.settle_zero(id, &declaration, span); }
+		if (declaration.values.count != declaration.names.count) { return .err(self.lacks(span, "a declaration without a value for each name")); }
+		value := self.tree().expr_list(declaration.values)[int(site.name)];
+		if (self.program.symbol(id).place == .discarded && self.is_definition(&site)) { return .err(self.lacks(span, "a definition that is called `_`")); }
+		if (declaration.constant) {
+			written := self.tree().expr_span(value);
+			if (self.program.symbol(id).place.as(.member) != .none && self.refuse_in_place(written, value)) { return .err({}); }
+			switch (self.tree().expr(value)) {
+			case .procedure(literal):     return self.settle_procedure(id, literal);
+			case .procedure_group(names): return self.settle_group(id, names);
+			case .struct(definition):     return self.settle_record(id, .Struct, definition, self.tree().is_mistaken(value));
+			case .union(definition):      return self.settle_record(id, .Union, definition, self.tree().is_mistaken(value));
+			case .enum(backing, members): return self.settle_enum(id, written, backing, members);
+			case .interface:
+				self.settle_interface(id);
+				return;
+			case .operator, .hook:
+				literal := self.literal_at(&site) or_else return .err(self.lacks(written, "an operator that is a group"));
+				self.leave_unchecked("what an operator or a hook may be");
+				return self.settle_procedure(id, literal.procedure);
+			case:
+			}
+			if (self.is_generic(&site)) {
+				self.leave_unchecked("an alias that takes arguments");
+				self.program.settle(id, .template);
+				return;
+			}
+			if (case .distinct(of) = self.tree().expr(value)) { return self.settle_distinct(id, written, of); }
+		}
+		wanted := program.Type_Id(0);
+		if (declaration.type != syntax.Expr_Id(0)) {
+			wanted = (self.named_type(declaration.type) if declaration.constant else self.type_of_declaration(declaration.type)) or_return;
+			self.is_usable(wanted, span) or_return;
+		}
+		outcome := self.settle_value(id, declaration.constant, value, wanted);
+		if (outcome != .ok({})) { self.refused_as(id, wanted, declaration.constant); }
+		return outcome;
+	}
+
+	// The `static_assert` at file scope that `id` stands for.
+	settle_assertion :: proc(self: inout, id: program.Symbol_Id, span: source.Span, written: syntax.Expr_Id) -> Status(Refused) {
+		callee := (self.tree().expr(written).as(.call) or_else return .err({})).callee;
+		if (self.tree().expr(callee).as(.name) == .none) { return .err({}); }
+		named := self.tree().expr_span(callee);
+		found := self.found(named);
+		supplied := self.program.symbol(found).meaning.as(.builtin) or_else return .err(self.refuse(named, "L0387", "a file-scope `static_assert` must name the predeclared built-in"));
+		if (supplied.which != .Static_Assert) { return .err(self.lacks(named, "another built-in procedure as a `static_assert`")); }
+		self.here.body = program.new_body(id, span);
+		self.here.body.value = self.effect(written) or_return;
+		self.program.settle(id, .variable(program.VOID));
+		self.keep_body(id);
+		return;
+	}
+
+	// Keeps the finished body here as that of `id`.
+	@(private)
+	keep_body :: proc(self: inout, id: program.Symbol_Id) {
+		self.program.add_body(exchange(inout self.here.body, {}));
+		self.bodies[id] = .clean(self.program.bodies.len() - 1);
+	}
+
+	// The constant or the variable `id`, of type `wanted` where one is written.
+	settle_value :: proc(self: inout, id: program.Symbol_Id, constant: bool, value: syntax.Expr_Id, wanted: program.Type_Id) -> Status(Refused) {
+		// What the written type names is no part of the value.
+		self.here.body = program.new_body(id, self.tree().stmt_span(self.sites[id].statement));
+		purpose := CONSTANT if constant else INITIALISER;
+		if (value == syntax.Expr_Id(0)) {
+			// What `---` leaves there is no value that could be computed.
+			self.here.body.value = self.unset_value(self.here.body.span, constant, wanted) or_return;
+			self.program.settle(id, .variable(wanted));
+		} else if (constant && wanted == program.Type_Id(0) && self.names_type(value)) {
+			named := self.named_type(value) or_return;
+			denoted := self.program.add_value(.type(named));
+			self.program.settle(id, .constant({program.TYPE, denoted}));
+		} else {
+			made := self.initial_node(value, wanted, purpose, constant);
+			if (wanted == program.Type_Id(0)) { made = self.stored(made, self.here.body.span, constant); }
+			node := made or_return;
+			if (self.here.body.node(node).value == program.Value_Id(0)) {
+				// Not settled until then, as a body that runs may ask for it.
+				computed := self.computed(node, purpose);
+				if (computed.as(.err) != .none) { self.refused_as(id, self.here.body.node(node).type, constant); }
+				self.here.body.nodes[int(node)].value = computed or_return;
+			}
+			known := self.here.body.node(node);
+			switch (self.program.values[int(known.value)]) {
+			case .refused:
+				self.refused_as(id, known.type, constant);
+				return .err({});
+			case:
+			}
+			self.here.body.value = node;
+			if (constant) { self.refuse_writable(node); }
+			self.program.settle(id, .constant({known.type, known.value}) if constant else .variable(known.type));
+		}
+		if (self.lacking != program.Name_Id(0)) { return .err({}); }
+		if (self.here.subject == program.Type_Id(0)) { self.keep_body(id); }
+		return;
+	}
+
+	// The variable `id`, which is written without a value.
+	settle_zero :: proc(self: inout, id: program.Symbol_Id, declaration: ^syntax.Declaration, span: source.Span) -> Status(Refused) {
+		held := self.written_type(declaration.type) or_return;
+		self.is_usable(held, span) or_return;
+		self.lasts_as_zero(held, span) or_return;
+		self.program.settle(id, .variable(held));
+		self.program.add_body(program.new_body(id, span));
+		self.bodies[id] = .clean(self.program.bodies.len() - 1);
+		return;
+	}
+
+	settle_group :: proc(self: inout, id: program.Symbol_Id, names: syntax.Range) -> Status(Refused) {
+		seen: [dynamic]program.Symbol_Id = {};
+		members: [dynamic]program.Symbol_Id = {};
+		foreach (at in 0 ..< int(names.count)) {
+			span := self.tree().names(names)[at];
+			member := program.Symbol_Id(0);
+			if (self.here.subject == program.Type_Id(0)) { member = self.found(span); } else {
+				name := self.name(span);
+				member = self.member_of(self.here.subject, name);
+			}
+			if (member == program.Symbol_Id(0)) {
+				if (case .some(why) = self.unsaid(span)) { return .err(self.lacks(span, why)); }
+				_ = self.refuse(span, "L0395", source.say("unknown name `", self.text(span), "` in this procedure group"));
+				continue;
+			}
+			refused := false;
+			switch (self.known(member, span) or_return) {
+			case .group, .package: return .err(self.lacks(span, "a group or a package as a member"));
+			case .refused:         refused = true;
+			case:
+			}
+			if (self.program.symbol(member).marked && self.is_test(member)) {
+				_ = self.refuse_test(member, span);
+				continue;
+			}
+			if (self.procedure_literal(member) == .none) {
+				site := self.site(member) or_else return .err(self.lacks(span, "such a member of a group"));
+				if (self.literal_at(&site) != .none) { return .err(self.lacks(span, "an operator or a hook as a member of a group")); }
+				_ = self.refuse(span, "L0393", source.say("`", self.text(span), "` is not a procedure, so it cannot be a group member"));
+				continue;
+			}
+			repeated := false;
+			foreach (other in seen) { repeated = repeated || other == member; }
+			if (repeated) { _ = self.refuse(span, "L0394", source.say("`", self.text(span), "` is already a member of this group")); }
+			seen.append(member);
+			if (!repeated && !refused) { members.append(member); }
+		}
+		listed := program.listed(inout self.program.symbol_lists, members[:]);
+		self.program.settle(id, .group(listed));
+		return;
+	}
+}

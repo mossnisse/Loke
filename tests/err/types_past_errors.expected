@@ -1,0 +1,108 @@
+L0310
+@5:12
+cannot initialise `^int` with `int`
+L0355
+@5:24
+a condition must be `bool`, found `M`
+L0310
+@6:12
+cannot initialise `^int` with `int`
+L0355
+@6:24
+a condition must be `bool`, found `untyped int`
+the constant conditions are `true` and `false`
+L0352
+@7:12
+2 is not a value of `^int`
+L0355
+@7:17
+a condition must be `bool`, found `M`
+L0315
+@8:24
+unknown name `nope`
+L0355
+@9:25
+a condition must be `bool`, found `M`
+L0355
+@10:20
+a condition must be `bool`, found `M`
+L0310
+@12:12
+cannot initialise `^int` with `int`
+L0355
+@12:24
+a condition must be `bool`, found `M`
+L0310
+@13:12
+cannot initialise `^int` with `int`
+L0355
+@13:18
+a condition must be `bool`, found `M`
+L0352
+@14:14
+1 is not a value of `string`
+L0355
+@14:19
+a condition must be `bool`, found `M`
+L0310
+@15:14
+cannot initialise `string` with `int`
+`core:fmt` writes a value as text: `fmt.to_string(allocator, value)`
+L0355
+@15:21
+a condition must be `bool`, found `M`
+L0354
+@16:8
+mismatched operand types `untyped int` and `P`
+L0355
+@16:13
+a condition must be `bool`, found `untyped int`
+the constant conditions are `true` and `false`
+L0354
+@18:7
+mismatched operand types `int` and `P`
+L0355
+@18:12
+a condition must be `bool`, found `untyped int`
+the constant conditions are `true` and `false`
+L0354
+@19:8
+mismatched operand types `untyped int` and `P`
+L0306
+@22:6
+unknown type `Nope`
+L0355
+@24:12
+a condition must be `bool`, found `untyped int`
+the constant conditions are `true` and `false`
+L0355
+@25:19
+a condition must be `bool`, found `M`
+L0355
+@26:12
+a condition must be `bool`, found `untyped int`
+the constant conditions are `true` and `false`
+L0355
+@27:19
+a condition must be `bool`, found `M`
+L0310
+@29:14
+cannot initialise `string` with `int`
+`core:fmt` writes a value as text: `fmt.to_string(allocator, value)`
+L0310
+@29:30
+cannot initialise `string` with `P`
+L0355
+@30:19
+a condition must be `bool`, found `untyped int`
+the constant conditions are `true` and `false`
+L0355
+@31:26
+a condition must be `bool`, found `M`
+L0310
+@32:14
+cannot initialise `string` with `int`
+`core:fmt` writes a value as text: `fmt.to_string(allocator, value)`
+L0310
+@32:29
+cannot initialise `string` with `P`

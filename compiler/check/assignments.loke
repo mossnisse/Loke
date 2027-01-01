@@ -124,8 +124,8 @@ impl Checker {
 	// What `op`, such as `+=` at `sign`, takes on its right for a place of type `held`.
 	compound_operand :: proc(self: inout, op: syntax.Kind, held: program.Type_Id, value: syntax.Expr_Id, sign: source.Span) -> Checked(program.Node_Id) {
 		plain := syntax.plain_operator(op);
-		if (self.program.type(self.program.underlying(held)).as(.simd) != .none) { return .err(self.lacks(sign, "an operator of vectors")); }
 		if (self.program.is_text(held) || !self.program.is_builtin(held) || !self.program.operates(plain, held)) { return self.joined_operand(op, held, value, sign); }
+		if (self.is_lanes(held)) { return self.vector_operand(op, held, value, sign); }
 		if (plain == .Shl || plain == .Shr) {
 			count := self.expression(value) or_return;
 			return .err({}) if self.is_typeless(count) else self.shift_count(count);

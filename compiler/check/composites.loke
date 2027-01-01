@@ -23,6 +23,7 @@ impl Checker {
 		if (target == program.Type_Id(0)) { return .err(self.refuse_typeless_literal(node.span)); }
 		gap := self.program.gap_in(target);
 		if (gap != program.Name_Id(0)) { return .err(self.depends(gap)); }
+		self.is_usable(target, node.span) or_return;
 		self.copies(target);
 		own := self.program.type(self.program.underlying(target));
 		if (listed.len() == 0) {
@@ -73,7 +74,7 @@ impl Checker {
 	literal_type :: proc(self: inout, written: syntax.Expr_Id, elements: []syntax.Element, slots: inout [dynamic]Slots) -> Checked(program.Type_Id) {
 		if (case .array(length, element) = self.tree().expr(written)) {
 			if (length == syntax.Expr_Id(0)) {
-				held := self.written_type(element) or_return;
+				held := self.value_type(element) or_return;
 				slots = self.slots_of(elements) or_return;
 				count := i64(0);
 				foreach (taken in slots) { count = math.max(count, taken.high); }
@@ -82,7 +83,7 @@ impl Checker {
 				return made;
 			}
 		}
-		return self.written_type(written);
+		return self.value_type(written);
 	}
 
 	// The value of an element of a literal for a place of type `held`, which is `returned` with that.
@@ -148,7 +149,7 @@ impl Checker {
 			name := self.name(key);
 			found := self.program.field_named(own, name);
 			if (found == program.Symbol_Id(0)) {
-				if (self.program.is_rejected(own)) { return .err({}); }
+				if (self.program.may_lack_member(own)) { return .err({}); }
 				refused := self.refuse(element.span, "L0363", source.say("`", self.program.type_name(target), "` has no field `", self.text(key), "`"));
 				self.note_near_member(target, key);
 				return .err(refused);
@@ -163,7 +164,7 @@ impl Checker {
 		fields: [dynamic]program.Symbol_Id = {};
 		foreach (field in self.program.fields(own)) { if (self.program.symbol(field).name != program.Name_Id(0)) { fields.append(field); } }
 		if (index >= fields.len()) {
-			if (self.program.is_rejected(own)) { return .err({}); }
+			if (self.program.may_lack_member(own)) { return .err({}); }
 			return .err(self.refuse(element.span, "L0376", source.say("`", self.program.type_name(target), "` has ", fields.len(), " field", "" if fields.len() == 1 else "s")));
 		}
 		self.require_visible(element.span, target, fields[index], "L0474", "initialised positionally") or_return;

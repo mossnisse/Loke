@@ -51,17 +51,6 @@ impl Program {
 		return .some(self.with_contract(one, joined));
 	}
 
-	/// Whether a procedure of type `from` as one of type `to` has to keep what only its body shows: the
-	/// contract of that, or a written `@(escape=none)`.
-	owes_contract :: proc(self: ^, from, to: Type_Id) -> bool {
-		contract := self.contract_of(from);
-		if (contract == Symbol_Id(0) || contract == self.contract_of(to)) { return false; }
-		if (self.contract_of(to) != Symbol_Id(0)) { return true; }
-		taken := self.parameters_of(to);
-		foreach (one, at in self.parameters_of(from).indexed()) { if (one.escape == .Result && taken[at].escape == .None) { return true; } }
-		return false;
-	}
-
 	@(private)
 	contract_of :: proc(self: ^, id: Type_Id) -> Symbol_Id {
 		if (case .procedure(signature) = self.type(id)) { return signature.contract; }

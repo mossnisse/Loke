@@ -13,6 +13,16 @@ impl Checker {
 		return self.field_of(node, of, member);
 	}
 
+	// `operand.` with a syntax error for the name, which is enough said of it.
+	unnamed :: proc(self: inout, node: program.Node, operand: syntax.Expr_Id, expected: program.Type_Id) -> Checked(program.Node_Id) {
+		if (operand == syntax.Expr_Id(0) && expected != program.Type_Id(0)) {
+			value := self.program.add_value(.refused);
+			return self.add(node, expected, .missing, value);
+		}
+		if (operand != syntax.Expr_Id(0) && self.package_at(operand) == .none) { _ = self.expression(operand); }
+		return .err({});
+	}
+
 	// The field of `of` that `member` names, as `node`.
 	field_of :: proc(self: inout, node: program.Node, whole: program.Node_Id, member: source.Span) -> Checked(program.Node_Id) {
 		of := whole;

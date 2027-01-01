@@ -350,10 +350,7 @@ impl Program {
 		self.replace(id, known);
 	}
 
-	/// Whether a member of the type `id` was refused, so that another may be missing for that.
-	is_rejected :: proc(self: ^, id: Type_Id) -> bool { return (self.nominal(self.underlying(id)) or_else {}).rejected; }
-
-	/// Says that a member of the type `id` was refused.
+	/// Says that a member of the type `id` was refused, and is not among the others.
 	reject_members :: proc(self: inout, id: Type_Id) {
 		known := self.nominal(id) or_else return;
 		known.rejected = true;

@@ -1,0 +1,37 @@
+L0381
+@5:1
+a constant cannot be left uninitialised
+L0262
+@5:10
+a constant needs a value; `Name :: ---;` describes a type the compiler supplies, with `@(intrinsic)`
+L0381
+@6:1
+`---` needs an explicitly written type
+L0262
+@6:7
+a constant needs a value; `Name :: ---;` describes a type the compiler supplies, with `@(intrinsic)`
+L0381
+@7:1
+`string` has a lifecycle, so it cannot be left uninitialised with `---`
+declare it without an initializer, or give it `{}` or `nil`
+L0381
+@8:1
+`[]int` is or contains a reference, so it cannot be left uninitialised with `---`
+declare it without an initializer, or give it `{}` or `nil`
+L0381
+@9:1
+`---` needs an explicitly written type
+L0235
+@9:6
+`---` needs a written type, as in `x: T = ---;`
+L0306
+@11:4
+unknown type `nope`
+L0310
+@12:57
+cannot initialise `int` with `string`
+`core:strconv` reads a number from text, as in `strconv.parse_int(text)`
+L0310
+@12:84
+cannot initialise `string` with `int`
+`core:fmt` writes a value as text: `fmt.to_string(allocator, value)`

@@ -32,6 +32,8 @@ impl Checker {
 		signature := self.tree().expr(literal.signature).as(.signature) or_else return .err({});
 		diverges := signature.result != 0 && self.tree().results[int(signature.result)].form == .Diverges;
 		self.program.settle(id, .procedure({known.type, known.parameters, diverges}));
+		misnamed := signature.convention.is_some() && (self.program.type(known.type).as(.procedure) or_else {}).convention == program.Name_Id(0);
+		if (misnamed || self.program.is_broken(known.type)) { self.bodies[id] = .skipped; }
 		return;
 	}
 
@@ -39,6 +41,8 @@ impl Checker {
 	// names stand for in reach.
 	signature :: proc(self: inout, id: program.Symbol_Id, literal: syntax.Procedure) -> Checked((type: program.Type_Id, parameters: program.Range)) {
 		signature := self.tree().expr(literal.signature).as(.signature) or_else return .err({});
+		// The lengths in its types are of nodes.
+		self.here.body = program.new_body(id, self.tree().expr_span(literal.signature));
 		refused := false;
 		outer := self.here.locals.len();
 		known := self.signature_start(&signature, self.here.convention, self.literal_span(id), inout refused);
@@ -98,9 +102,6 @@ impl Checker {
 				}
 				self.take(name.span, of, {of.mode, written, fallback}, inout taken) or_return;
 			}
-		}
-		if (known.result != program.Type_Id(0) && self.program.type(self.program.underlying(known.result)) == .missing) {
-			return .err(self.lacks(self.program.symbol(id).span, "a result of a type that is not known"));
 		}
 		if (literal.body != syntax.Stmt_Id(0) && self.needs_contract(known.result, known.inout)) { known.contract = id; }
 		if (taken.repeats) {
@@ -298,7 +299,7 @@ impl Checker {
 
 	// Whether what is settled here is one instance of a declaration that serves many.
 	is_shared :: proc(self: ^) -> bool {
-		if (self.here.within != program.Symbol_Id(0)) { return true; }
+		if (self.here.within != program.Symbol_Id(0) || self.here.step != 0) { return true; }
 		foreach (local in self.here.locals) {
 			known := self.program.symbol(local.symbol);
 			if (known.place == .file && known.meaning.as(.type) != .none) { return true; }

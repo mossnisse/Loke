@@ -41,7 +41,7 @@ impl Yield {
 
 impl Checker {
 	traversal :: proc(self: inout, span: source.Span, bindings: syntax.Range, iterable: syntax.Expr_Id, body: syntax.Stmt_Id, flow: inout Flow) -> Checked(program.Statement) {
-		if (self.any_binding(bindings, .Expanded) != .none) { return .err(self.lacks(span, "a `foreach` that is expanded")); }
+		if (self.any_binding(bindings, .Expanded) != .none) { return self.expansion(span, bindings, iterable, body, inout flow); }
 		if (bindings.count == 0) { return .err(self.refuse(span, "L0456", "a `foreach` binds at least one name")); }
 		outer := self.enter();
 		by_reference := self.any_binding(bindings, .Mutable);
@@ -109,7 +109,7 @@ impl Checker {
 			wraps = true;
 			at = named.operand;
 		}
-		if (!wraps && self.names_type(at)) { return .err(self.refuse_type_iterable(at)); }
+		if (!wraps && self.names_type(at)) { return .err(self.refuse_type_iterable(at, "L0456")); }
 		over := self.expression(at) or_return;
 		if (self.here.body.node(over).type == program.UNFIXED_STRING) { over = self.materialized(over, program.STRING_VIEW) or_return; }
 		held := self.here.body.node(over).type;
@@ -123,10 +123,10 @@ impl Checker {
 	}
 
 	@(private)
-	refuse_type_iterable :: proc(self: inout, id: syntax.Expr_Id) -> Refused {
+	refuse_type_iterable :: proc(self: inout, id: syntax.Expr_Id, code: string) -> Refused {
 		named := self.named_type(id) or_else return {};
 		is_enum := self.program.type(self.program.underlying(named)).as(.enum) != .none;
-		return self.refuse(self.tree().expr_span(id), "L0456", source.say(
+		return self.refuse(self.tree().expr_span(id), code, source.say(
 			"`", self.program.type_name(named), "` is a type, so it is not iterable", "; write `.values()` for its members" if is_enum else "",
 		));
 	}

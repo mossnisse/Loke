@@ -50,8 +50,9 @@ Bodies :: interface($Self: type) {
 /// Without a message either, the error is that of something it reads, which is reported.
 Failure :: struct { span: source.Span, code, message: string, notes: [dynamic]source.Note }
 
-/// What a run is for, and the code of the error where it has no value and nothing says why.
-Purpose :: struct { what, code: string }
+/// What a run is for, and the code of the error where it has no value and nothing says why. With `parts`
+/// it is for each element of what that is, which need not be a constant itself.
+Purpose :: struct { what, code: string, parts: bool }
 
 /// The reason is in the machine, or the frame says where it goes on.
 @(private)
@@ -106,10 +107,10 @@ value_of :: proc(bodies: dyn mut Bodies, id: program.Node_Id, purpose: Purpose) 
 	span := bodies.current().bodies[0].node(id).span;
 	machine := Machine{bodies = bodies, origin = span, purpose = purpose, storage = Storage.empty(), frames = {{}}};
 	if (case .ok(held) = machine.value(id)) {
-		if (machine.escapes(held) == .ok({})) { return .ok({held, exchange(inout machine.storage, {})}); }
+		if ((machine.each_escapes(held.row()) if purpose.parts else machine.escapes(held)) == .ok({})) { return .ok({held, exchange(inout machine.storage, {})}); }
 	}
 	machine.note_room();
-	if (!machine.has_failed()) { _ = machine.fail(span, purpose.code, source.say(purpose.what, " must be a compile-time constant")); }
+	if (!machine.has_failed()) { _ = machine.fail(span, purpose.code, source.say(purpose.what, " must be ", "compile-time evaluable" if purpose.parts else "a compile-time constant")); }
 	return .err(exchange(inout machine.failure, .none) or_else Failure{});
 }
 
@@ -388,6 +389,11 @@ impl Machine {
 	@(private)
 	all_escape :: proc(self: inout, row: Row) -> Status(Stopped) {
 		self.storage.keep(row.len() * KEPT_SIZE) or_return;
+		return self.each_escapes(row);
+	}
+
+	@(private)
+	each_escapes :: proc(self: inout, row: Row) -> Status(Stopped) {
 		foreach (index in 0 ..< row.len()) { self.escapes(self.storage.at(row.at(index))) or_return; }
 		return;
 	}

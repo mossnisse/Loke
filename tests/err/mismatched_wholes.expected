@@ -1,0 +1,87 @@
+L0306
+@5:6
+unknown type `Nope`
+L0315
+@7:36
+unknown name `nope`
+L0315
+@9:37
+unknown name `nope`
+L0315
+@11:36
+unknown name `nope`
+L0315
+@12:32
+unknown name `nope`
+L0310
+@13:28
+cannot initialise `string` with `map[int]int`
+L0310
+@14:30
+cannot initialise `string` with `map[int]int`
+L0315
+@14:42
+unknown name `nope`
+a variable is declared by `nope := value;`
+L0310
+@15:28
+cannot initialise `string` with `[dynamic]int`
+L0310
+@16:30
+cannot initialise `string` with `[dynamic]int`
+L0315
+@16:43
+unknown name `nope`
+L0315
+@19:34
+unknown name `nope`
+L0315
+@21:43
+unknown name `nope`
+L0315
+@25:30
+unknown name `nope`
+L0310
+@26:34
+a `string` constant is not a value of `int`
+L0310
+@27:30
+a `string` constant is not a value of `int`
+L0310
+@28:35
+a `string` constant is not a value of `int`
+L0310
+@29:28
+cannot initialise `string` with `[dynamic]int`
+L0310
+@29:41
+a `string` constant is not a value of `int`
+L0373
+@30:32
+`untyped string` cannot be converted to `int`
+`core:strconv` reads a number from text, as in `strconv.parse_int(text)`
+L0315
+@31:45
+unknown name `nope`
+L0210
+@32:35
+expected a type
+L0210
+@33:34
+expected a type
+L0315
+@34:34
+unknown name `nope`
+L0315
+@35:36
+unknown name `nope`
+L0318
+@36:33
+`&&` does not apply to `untyped bool` and `untyped int`
+a number is compared, as in `value != 0`
+L0315
+@37:29
+unknown name `nope`
+L0315
+@38:41
+unknown name `nope`

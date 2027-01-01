@@ -100,8 +100,7 @@ impl Walk {
 		case .struct, .union, .enum, .interface: return self.definition(id);
 		case:
 		}
-		parts: [dynamic]syntax.Expr_Id = {};
-		self.here().children(id, inout parts);
+		parts := self.here().children(id);
 		self.all_settled(parts[:]) or_return;
 		switch (self.here().expr(id)) {
 		case .binary(op, _, left, right): return self.binary(op, left, right);

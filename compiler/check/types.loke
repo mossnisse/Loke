@@ -1,35 +1,17 @@
 @(public)
 package check;
 
-import "../number";
 import "../program";
 import "../source";
 import "../syntax";
-import "core:slice";
-
-// How many instances may each be asked for by the one before, and how many there may be.
-// `lokec` has the same limit of the first, but here the declarations between them count as
-// well, and it has twice the second. So what is within these is within its own.
-@(private)
-MAX_DEPTH :: 64;
-@(private)
-MAX_INSTANCES :: 32768;
 
 // `lokec` reads all of a type before it says that a part names none, and then says so of the first
 // and only if it met no other error in the type.
 @(private)
 UNORDERED :: "which of the errors in a type `lokec` says";
 
-// Of the targets there are (design.md "`@(align=N)`").
-@(private)
-LARGEST_ALIGNMENT :: 16;
-
 @(private)
 TOO_LARGE :: "a type of more bytes than there are";
-
-/// Whether the size of a type is known, will be once what is being settled is, or is not ported.
-@(private)
-Room :: enum { Known, Waits, Lacking }
 
 impl Checker {
 	// The type that the syntax `id` names, which a value may have.
@@ -39,10 +21,17 @@ impl Checker {
 		return found;
 	}
 
+	// The same of a value that is written here. One of a type with an error in what it holds or leads to
+	// has an error already.
+	value_type :: proc(self: inout, id: syntax.Expr_Id) -> Checked(program.Type_Id) {
+		found := self.written_type(id) or_return;
+		return .err({}) if self.program.is_broken(found) else .ok(found);
+	}
+
 	// The type `id` of something else that is declared with it, which may have errors of its own
 	// beside that: a distinct type is one for `lokec` with an error in it too.
 	type_of_declaration :: proc(self: inout, id: syntax.Expr_Id) -> Checked(program.Type_Id) {
-		found := self.written_type(id);
+		found := self.value_type(id);
 		if (found.as(.err) != .none && self.tree().expr(id).as(.distinct) != .none) { _ = self.lacks(self.tree().expr_span(id), UNORDERED); }
 		return found;
 	}
@@ -112,7 +101,10 @@ impl Checker {
 		case .array(length, element):
 			held := self.written_type(element) or_return;
 			if (length == syntax.Expr_Id(0)) { return .err(self.refuse(span, "L0384", "`[?]T` takes its length from a composite literal, so it is not a type on its own")); }
-			count := self.count(length, "an array length", "L0384") or_return;
+			reported := self.reports.entries.len();
+			counted := self.count(length, "an array length", "L0384");
+			if (counted.as(.err) != .none && self.has_reported(reported) && self.names_type(length)) { self.reports.note({}, "a map is written `map[Key]Value`"); }
+			count := counted or_return;
 			made := self.shaped(span, .array({held, count})) or_return;
 			if (self.program.layout(made).size > program.LARGEST_LAYOUT) { return .err(self.lacks(span, TOO_LARGE)); }
 			return made;
@@ -124,13 +116,12 @@ impl Checker {
 				if (self.has_reported(reported)) { _ = self.lacks(span, UNORDERED); }
 			}
 			keys, values := found or_return, self.written_type(value) or_return;
-			if (!self.program.is_key(keys) || self.program.is_only_moved(keys)) { return .err(self.lacks(span, "a map with such a key")); }
-			return self.shaped(span, .map({keys, values}));
+			return self.map_type(span, keys, values);
 		case .distinct(of):
 			// Each that is written in place is another type.
 			held := self.wrapped(span, of) or_return;
 			place: program.Place = .within(self.here.within) if self.here.within != program.Symbol_Id(0) else .body;
-			symbol := self.program.add_symbol({span = span, package = self.here.package, place = place});
+			symbol := self.program.add_symbol({span = span, package = self.here.package, place = place, step = self.here.step});
 			made := self.program.declared_type(.Distinct, symbol);
 			self.program.settle(symbol, .type(made));
 			waits := !(self.can_hold(held) or_return);
@@ -156,11 +147,9 @@ impl Checker {
 
 	// The type that `symbol` stands for where it is written at `span`.
 	type_called :: proc(self: inout, span: source.Span, symbol: program.Symbol_Id) -> Checked(program.Type_Id) {
-		// A procedure is no type, whatever its signature is or whether that is known yet.
-		is_procedure := self.procedure_literal(symbol) != .none;
-		if (is_procedure && slice.contains(self.settling[:], symbol)) { return .err(self.refuse_type(span, .procedure({}))); }
+		// Nothing more is asked of a procedure, whose own signature may be what names it.
+		if (self.is_plain_procedure(symbol)) { return .err(self.refuse_as_type(span, "a procedure")); }
 		meaning := self.known(symbol, span) or_return;
-		if (is_procedure && meaning == .refused) { return .err(self.refuse_type(span, .procedure({}))); }
 		if (meaning == .refused) {
 			// A variable is no type, whatever its own is.
 			place := self.program.symbol(symbol).place;
@@ -189,8 +178,13 @@ impl Checker {
 			return self.refuse(span, "L0431", source.say("`", name, "` is generic and needs its arguments, as in `", name, "(...)`"));
 		case: return self.lacks(span, "a name that is no plain type here");
 		}
+		return self.refuse_as_type(span, what);
+	}
+	@(private)
+	refuse_as_type :: proc(self: inout, span: source.Span, what: string) -> Refused {
 		return self.refuse(span, "L0306", source.say("`", self.text(span), "` is ", what, ", not a type"));
 	}
+
 
 	composed :: proc(self: inout, span: source.Span, made: program.Type_Id) -> program.Type_Id {
 		self.mention(span, made, program.Symbol_Id(0));
@@ -337,15 +331,16 @@ impl Checker {
 	}
 
 	anonymous_union :: proc(self: inout, span: source.Span, variants: syntax.Range) -> Checked(program.Type_Id) {
-		members := self.variants(variants, "an alternative") or_return;
+		refused := false;
+		members, _ := self.variants(variants, "an alternative", inout refused);
+		if (refused) { return .err({}); }
 		made := self.anonymous(.Union, members[:]);
 		return self.composed(span, made);
 	}
 
-	// What the variants of a union are called, and what each holds.
-	variants :: proc(self: inout, written: syntax.Range, what: string_view) -> Checked([dynamic]program.Member) {
-		members: [dynamic]program.Member = {};
-		refused, untyped := false, false;
+	// What the variants of a union are called, where, and what each holds, but for those that are `refused`.
+	variants :: proc(self: inout, written: syntax.Range, what: string_view, refused: inout bool) -> (members: [dynamic]program.Member, names: [dynamic]source.Span) {
+		members, names := [dynamic]program.Member{}, [dynamic]source.Span{};
 		foreach (at in 0 ..< int(written.count)) {
 			variant := syntax.part(self.tree().variants[:], written)[at];
 			name := self.name(variant.name);
@@ -356,7 +351,7 @@ impl Checker {
 			}
 			held := program.VOID;
 			if (variant.value != syntax.Expr_Id(0)) {
-				held = or_refused(self.written_type(variant.value), inout untyped);
+				held = or_refused(self.written_type(variant.value), inout refused);
 				if (held == program.Type_Id(0)) { continue; }
 			} else if (self.is_declared_type(variant.name)) {
 				text := self.text(variant.name);
@@ -365,13 +360,9 @@ impl Checker {
 				continue;
 			}
 			members.append({name = name, type = held});
+			names.append(variant.name);
 		}
-		if (untyped) {
-			names: [dynamic]source.Span = {};
-			foreach (variant in syntax.part(self.tree().variants[:], written)) { names.append(variant.name); }
-			return .err(self.beside_refused(names[:]));
-		}
-		return .err({}) if refused else .ok(members);
+		return {members, names};
 	}
 
 	// Whether the name at `span` is one that a type of its own is declared by, and no alias.
@@ -405,8 +396,8 @@ impl Checker {
 
 	applied_builtin :: proc(self: inout, span: source.Span, name: string, written: syntax.Range) -> Checked(program.Type_Id) {
 		arguments := syntax.part(self.tree().arguments[:], written).clone();
-		if (name == "Simd") { return self.vector_type(span, arguments[:]); }
 		if (name == "Range") { return self.range_type(span, arguments); }
+		if (name == "Simd") { return self.vector_type(span, arguments[:]); }
 		foreach (argument in arguments) { if (argument.name.is_some() || argument.mode != .Value) { return .err(self.lacks(argument.span, "such an argument of a type")); } }
 		if (arguments.len() != 1) { return .err(self.lacks(span, source.say("the name `", name, "`"))); }
 		if (!self.names_type(arguments[0].value)) { return .err(self.lacks(arguments[0].span, "an argument that is no type")); }
@@ -470,620 +461,4 @@ impl Checker {
 		case: return .none;
 		}
 	}
-
-	// ---------------------------------------------------------- records --
-
-	// The record or the union `id`.
-	settle_record :: proc(self: inout, id: program.Symbol_Id, form: program.Form_Of_Type, definition: syntax.Definition) -> Status(Refused) {
-		if (definition.generics.count > 0) {
-			self.check_generic_names(definition);
-			self.program.settle(id, .template);
-			return;
-		}
-		if (definition.conditions.count > 0) { self.leave_unchecked("a `where` clause"); }
-		made := self.declared_type(form, id);
-		self.here.body = program.new_body(id, self.program.symbol(id).span);
-		self.forming += 1;
-		outcome := self.settle_members(made, form, definition);
-		if (outcome != .ok({})) { self.program.reject_members(made); }
-		self.finish_forming();
-		return outcome;
-	}
-
-	// The type that the declaration `id` makes, which is settled before its members, as they may name it.
-	@(private)
-	declared_type :: proc(self: inout, form: program.Form_Of_Type, id: program.Symbol_Id) -> program.Type_Id {
-		made := self.program.declared_type(form, id);
-		self.program.settle(id, .type(made));
-		self.note_impls(made, id);
-		return made;
-	}
-
-	// Notes what the `impl` blocks of `declared`, which the type `made` is of, may give it.
-	@(private)
-	note_impls :: proc(self: inout, made: program.Type_Id, declared: program.Symbol_Id) {
-		if (self.hooked.find(declared) != .none) { self.program.leave_lifecycle(made, HOOKED); }
-		if (self.operated.find(declared) != .none) { self.program.note_traits(made, {operated = true}); }
-	}
-
-	// What is known already of what the declaration of `owner` says.
-	@(private)
-	traits_of :: proc(self: ^, owner: program.Type_Id) -> program.Traits { return (self.program.nominal(owner) or_else {}).traits; }
-
-	// Gives a record or a union its members, with the names in reach that `here` has.
-	settle_members :: proc(self: inout, owner: program.Type_Id, form: program.Form_Of_Type, definition: syntax.Definition) -> Status(Refused) {
-		self.note_traits(owner) or_return;
-		if (form == .Struct) { return self.settle_fields(owner, definition.members); }
-		variants := self.variants(definition.members, "a variant") or_return;
-		members: [dynamic]program.Symbol_Id = {};
-		waits := false;
-		foreach (variant, at in variants.indexed()) {
-			waits = !(self.can_hold(variant.type) or_return) || waits;
-			span := syntax.part(self.tree().variants[:], definition.members)[at].name;
-			members.append(self.program.add_symbol({name = variant.name, span = span, package = self.here.package, meaning = .field({variant.type, u32(at), false, true})}));
-		}
-		self.note_designated(owner, variants[:]) or_return;
-		self.program.list_members(owner, members[:]);
-		self.complete(owner, waits);
-		return;
-	}
-
-	settle_fields :: proc(self: inout, owner: program.Type_Id, written: syntax.Range) -> Status(Refused) {
-		fields: [dynamic]program.Symbol_Id = {};
-		seen: map[program.Name_Id]bool = {};
-		waits, refused := false, false;
-		// Nothing imports a `package main`.
-		by_default := self.text(self.tree().package_name) == "main" || visibility(self.tree(), self.sources, self.tree().attributes, false).public;
-		foreach (at in 0 ..< int(written.count)) {
-			group := syntax.part(self.tree().fields[:], written)[at];
-			held := or_refused(self.written_type(group.type), inout refused);
-			if (!refused) { waits = !(self.can_hold(held) or_return) || waits; }
-			required := self.tree().has_attribute(self.sources, group.attributes, "required");
-			public := visibility(self.tree(), self.sources, group.attributes, by_default).public;
-			foreach (index in 0 ..< int(group.names.count)) {
-				span := self.tree().names(group.names)[index];
-				name := program.Name_Id(0);
-				// `_` has room and no name.
-				if (self.text(span) != "_") {
-					name = self.name(span);
-					if (name in seen) {
-						_ = self.refuse(span, "L0304", source.say("`", self.text(span), "` is already a field of this record"));
-						continue;
-					}
-					seen[name] = true;
-				}
-				fields.append(self.program.add_symbol({
-					name = name, span = span, package = self.here.package,
-					meaning = .field({held, u32(fields.len()), required, public && name != program.Name_Id(0)}),
-				}));
-			}
-		}
-		if (refused) { return .err({}); }
-		self.program.list_members(owner, fields[:]);
-		self.complete(owner, waits);
-		return;
-	}
-
-	// Whether it is known already how large a value of the type `held` is.
-	@(private)
-	can_hold :: proc(self: inout, held: program.Type_Id) -> Checked(bool) {
-		switch (self.room_of(held)) {
-		case .Known:   return true;
-		case .Waits:   return false;
-		case .Lacking: return .err(self.depends((self.program.nominal(self.element_of(held)) or_else {}).unported));
-		}
-	}
-
-	@(private)
-	room_of :: proc(self: ^, held: program.Type_Id) -> Room {
-		known := self.program.nominal(self.element_of(held)) or_else return .Known;
-		if (known.unported != program.Name_Id(0)) { return .Lacking; }
-		return .Known if known.settled else .Waits;
-	}
-
-	// What an array of arrays is of.
-	@(private)
-	element_of :: proc(self: ^, held: program.Type_Id) -> program.Type_Id {
-		of := held;
-		for (case .array(element, _) = self.program.type(of)) { of = element; }
-		return of;
-	}
-
-	// The one anonymous type of that form with these members.
-	@(private)
-	anonymous :: proc(self: inout, form: program.Form_Of_Type, members: []program.Member) -> program.Type_Id {
-		made := self.program.anonymous(form, members);
-		known := self.program.nominal(made) or_else return made;
-		if (!known.settled && known.unported == program.Name_Id(0) && !slice.contains(self.incomplete[:], made)) {
-			if (!self.completed(made)) { self.incomplete.append(made); }
-		}
-		return made;
-	}
-
-	// Completes the type `id`, whose members are there, now or where one `waits` after that.
-	@(private)
-	complete :: proc(self: inout, id: program.Type_Id, waits: bool) {
-		if (waits) { self.incomplete.append(id); } else { self.finish(id); }
-	}
-
-	@(private)
-	finish :: proc(self: inout, id: program.Type_Id) {
-		self.program.complete(id);
-		if (self.program.layout(id).size <= program.LARGEST_LAYOUT) { return; }
-		reason := self.program.names.intern(TOO_LARGE);
-		self.leave_members(id, reason);
-	}
-
-	// Says why the type `id` has no members. That of one that no declaration shows is of the package here.
-	@(private)
-	leave_members :: proc(self: inout, id: program.Type_Id, why: program.Name_Id) {
-		self.program.leave_members(id, why);
-		known := self.program.nominal(id) or_else return;
-		if (known.symbol == program.Symbol_Id(0) || known.template != program.Symbol_Id(0)) { self.leave_package(why); }
-	}
-
-	// Completes the type `id`, or says why one of its members has none to have, unless one waits.
-	@(private)
-	completed :: proc(self: inout, id: program.Type_Id) -> bool {
-		waits := false;
-		foreach (held in self.program.parts(id)) {
-			switch (self.room_of(held)) {
-			case .Known:
-			case .Waits:   waits = true;
-			case .Lacking:
-				why := (self.program.nominal(self.element_of(held)) or_else {}).unported;
-				self.leave_members(id, why);
-				return true;
-			}
-		}
-		if (!waits) { self.finish(id); }
-		return !waits;
-	}
-
-	// A record may hold another that is being settled, as what a record lists of itself is settled
-	// with it. So those wait until the first of them has its members, and are then completed from the
-	// inside. What is left holds itself.
-	@(private)
-	finish_forming :: proc(self: inout) {
-		self.forming -= 1;
-		if (self.forming > 0) { return; }
-		waiting := exchange(inout self.incomplete, {});
-		for (count := waiting.len() + 1; count > waiting.len();) {
-			count = waiting.len();
-			left: [dynamic]program.Type_Id = {};
-			foreach (id in waiting) { if (!self.completed(id)) { left.append(id); } }
-			waiting = move(left);
-		}
-		reason := self.program.names.intern("a type that holds itself");
-		foreach (id in waiting) { self.leave_members(id, reason); }
-		self.program.complete_all();
-	}
-
-	// What the attributes of the declaration of `owner` say of its layout and its values.
-	note_traits :: proc(self: inout, owner: program.Type_Id) -> Status(Refused) {
-		attributes := self.attributes_of(owner);
-		if (attributes.count == 0) { return; }
-		tree := self.tree();
-		traits := self.traits_of(owner);
-		traits.packed = tree.has_attribute(self.sources, attributes, "packed");
-		traits.required = tree.has_attribute(self.sources, attributes, "require_results");
-		traits.only_moved = tree.has_attribute(self.sources, attributes, "move_only");
-		traits.positional = tree.has_attribute(self.sources, attributes, "positional");
-		if (tree.has_attribute(self.sources, attributes, "fieldwise_copy")) { self.leave_unchecked("whether a record may be copied field by field"); }
-		if (tree.has_attribute(self.sources, attributes, "thread_affine") || tree.has_attribute(self.sources, attributes, "wakes_on_drop")) {
-			self.program.leave_lifecycle(owner, "a type that threads matter to");
-		}
-		if (case .some(aligned) = self.tree().attribute(self.sources, attributes, "align")) {
-			if (aligned.value == syntax.Expr_Id(0)) { return .err(self.refuse(aligned.span, "L0423", "`@(align=N)` needs a value")); }
-			node := self.expression(aligned.value, program.INT) or_return;
-			value := self.constant_of(node, {what = "an alignment", code = "L0423"}) or_return;
-			if (case .integer(number) = self.program.values[int(value)]) {
-				wide := number.to_i64() or_else 0;
-				if (wide <= 0 || wide > LARGEST_ALIGNMENT || wide & (wide - 1) != 0) {
-					_ = self.refuse(aligned.span, "L0423", source.say("`@(align=", number.to_text(), ")` must be a power of two between 1 and ", LARGEST_ALIGNMENT));
-				} else { traits.align = u32(wide); }
-			} else { _ = self.refuse(aligned.span, "L0423", "`@(align=N)` needs a constant integer"); }
-		}
-		self.program.note_traits(owner, traits);
-		return;
-	}
-
-	// The attributes of the declaration that the type `owner` is of, or is an instance of.
-	attributes_of :: proc(self: ^, owner: program.Type_Id) -> syntax.Range {
-		known := self.program.nominal(owner) or_else return {};
-		site := self.site(known.template if known.template != program.Symbol_Id(0) else known.symbol) or_else return {};
-		return self.trees[int(site.tree)].stmt_attributes[int(site.statement)];
-	}
-
-	// Which variant a union says is its zero, and which its failure (design.md "Zero values and
-	// `@(zero=)`", "The failure protocol and `@(failure=)`").
-	note_designated :: proc(self: inout, owner: program.Type_Id, variants: []program.Member) -> Status(Refused) {
-		attributes := self.attributes_of(owner);
-		if (case .some(index) = self.designated(attributes, "zero", variants)) {
-			span := (self.tree().attribute(self.sources, attributes, "zero") or_else return).span;
-			if (index != 0) {
-				_ = self.refuse(span, "L0423", source.say("`@(zero=", self.program.names.text(variants[index].name), ")` must name the first variant, so the zero value stays all-zero"));
-			} else {
-				traits := self.traits_of(owner);
-				traits.zero = true;
-				self.program.note_traits(owner, traits);
-				self.ask_later(.zero_of(owner), span);
-			}
-		}
-		if (case .some(index) = self.designated(attributes, "failure", variants)) {
-			if (variants.len() == 2) {
-				traits := self.traits_of(owner);
-				traits.failure = .some(u32(index));
-				self.program.note_traits(owner, traits);
-			} else {
-				span := (self.tree().attribute(self.sources, attributes, "failure") or_else return).span;
-				_ = self.refuse(span, "L0423", source.say("`@(failure=...)` needs a union of exactly two variants, found ", variants.len()));
-			}
-		}
-		return;
-	}
-
-	// The variant that the attribute called `what` names, or none, which is reported where it
-	// is written.
-	designated :: proc(self: inout, attributes: syntax.Range, what: string, variants: []program.Member) -> Option(int) {
-		attribute := self.tree().attribute(self.sources, attributes, what) or_return;
-		if (self.tree().expr(attribute.value).as(.name) == .none) {
-			_ = self.refuse(attribute.span, "L0423", source.say("`@(", what, "=name)` needs a variant name"));
-			return .none;
-		}
-		name := self.name(self.tree().expr_span(attribute.value));
-		foreach (variant, at in variants.indexed()) { if (variant.name == name) { return .some(at); } }
-		_ = self.refuse(attribute.span, "L0423", source.say("`@(", what, "=", self.program.names.text(name), ")` names no variant of this union"));
-		return .none;
-	}
-
-	// Asks whether the variant that the union `of` says is its zero has one itself.
-	check_zero :: proc(self: inout, of: program.Type_Id, span: source.Span) {
-		known := self.program.nominal(of) or_else return;
-		// Where it has no members there is a mark.
-		if (known.unported != program.Name_Id(0) || self.program.has_zero(of)) { return; }
-		if (known.template != program.Symbol_Id(0)) {
-			self.leave_unchecked(INSTANCE_ERROR);
-			return;
-		}
-		variant := self.program.members(of)[0];
-		_ = self.refuse(span, "L0423", source.say(
-			"`@(zero=", self.program.name_of(variant), ")` needs an all-zero payload, and `", self.program.type_name(self.program.type_of(variant)), "` has no zero value",
-		));
-	}
-
-	// ------------------------------------------------- enums and others --
-
-	// design.md "Enumerations".
-	settle_enum :: proc(self: inout, id: program.Symbol_Id, span: source.Span, backing: syntax.Expr_Id, written: syntax.Range) -> Status(Refused) {
-		made := self.declared_type(.Enum, id);
-		self.here.body = program.new_body(id, self.tree().stmt_span(self.sites[id].statement));
-		self.note_traits(made) or_return;
-		holds := program.INT;
-		if (backing != syntax.Expr_Id(0)) {
-			traits := self.traits_of(made);
-			traits.backed = true;
-			self.program.note_traits(made, traits);
-			holds = self.type_of_declaration(backing) or_return;
-			if (!self.program.is_class(self.program.underlying(holds), .Integer)) {
-				_ = self.refuse(self.tree().expr_span(backing), "L0380", "an enum's backing type must be an integer type");
-				holds = program.INT;
-			}
-		}
-		range := self.program.type(self.program.underlying(holds)).as(.basic) or_else return .err({});
-		members: [dynamic]program.Symbol_Id = {};
-		names: map[program.Name_Id]bool = {};
-		holders: map[number.Integer]program.Symbol_Id = {};
-		next := number.Integer{};
-		foreach (at in 0 ..< int(written.count)) {
-			member := syntax.part(self.tree().variants[:], written)[at];
-			// A syntax error, whose place is no member.
-			if (!member.name.is_some()) { continue; }
-			if (member.value != syntax.Expr_Id(0)) {
-				if (case .ok(value) = self.enum_value(member.value, holds, range.bits, range.signed)) { next = value; }
-				if (self.lacking != program.Name_Id(0)) { return .err({}); }
-			} else if (!next.fits(int(range.bits), range.signed)) {
-				_ = self.refuse(member.name, "L0352", source.say("enum member representation does not fit `", self.program.type_name(holds), "`"));
-			}
-			// `_` keeps its value from the others.
-			named := self.text(member.name) != "_";
-			name := self.name(member.name) if named else program.Name_Id(0);
-			if (named) {
-				if (name in names) {
-					_ = self.refuse(member.name, "L0304", source.say("`", self.text(member.name), "` is already a member of this enum"));
-					continue;
-				}
-				names[name] = true;
-				if (self.is_reserved(member.name)) { return .err(self.lacks(member.name, "a member that spells a literal")); }
-			}
-			value := self.program.add_value(.integer(next.clone()));
-			symbol := program.Symbol_Id(0);
-			if (named) {
-				symbol = self.program.add_symbol({name = name, span = member.name, package = self.here.package, meaning = .constant({made, value})});
-			}
-			if (case .some(other) = holders.find(next)) {
-				_ = self.refuse(member.name, "L0380", "enum variants must have distinct integer representations");
-				if (other^ != program.Symbol_Id(0)) {
-					self.reports.note(self.program.symbol(other^).span, source.say("`", self.program.name_of(other^), "` is ", next.to_text(), " too"));
-				}
-			} else { holders[next.clone()] = symbol; }
-			if (named) { members.append(symbol); }
-			next = next + number.Integer.from_i64(1);
-		}
-		self.program.settle_members(made, members[:], holds);
-		// What its members are written to be is no part of its body.
-		self.here.body = program.new_body(id, self.here.body.span);
-		self.keep_definition(id, span, made);
-		return;
-	}
-
-	// What a member of an enum is written to be.
-	enum_value :: proc(self: inout, id: syntax.Expr_Id, holds: program.Type_Id, bits: u32, signed: bool) -> Checked(number.Integer) {
-		span := self.tree().expr_span(id);
-		node := self.expression(id, holds) or_return;
-		value := self.constant_of(node, {what = "an enum member's value", code = "L0380"}) or_return;
-		if (case .integer(written) = self.program.values[int(value)]) {
-			if (written.fits(int(bits), signed)) { return written.clone(); }
-			return .err(self.refuse(span, "L0352", source.say(written.to_text(), " is not representable by `", self.program.type_name(holds), "`")));
-		}
-		return .err(self.refuse(span, "L0380", "an enum member's value must be a constant integer"));
-	}
-
-	settle_distinct :: proc(self: inout, id: program.Symbol_Id, span: source.Span, of: syntax.Expr_Id) -> Status(Refused) {
-		made := self.declared_type(.Distinct, id);
-		self.here.body = program.new_body(id, self.tree().stmt_span(self.sites[id].statement));
-		self.forming += 1;
-		held := self.wrapped(span, of);
-		if (case .ok(element) = held) { self.wrap_element(made, element); }
-		self.finish_forming();
-		_ = held or_return;
-		self.keep_definition(id, span, made);
-		return;
-	}
-
-	@(private)
-	wrap_element :: proc(self: inout, owner, element: program.Type_Id) {
-		waits := !(self.can_hold(element) or_else return);
-		_ = self.note_traits(owner) or_else return;
-		for (at := element; at != program.Type_Id(0); at = (self.program.type(at).as(.distinct) or_else {}).element) {
-			if (at != owner) { continue; }
-			_ = self.lacks({}, "a type that holds itself");
-			return;
-		}
-		self.program.list_members(owner, {}, element);
-		self.complete(owner, waits);
-	}
-
-	// What its requirements are is not ported.
-	settle_interface :: proc(self: inout, id: program.Symbol_Id) {
-		made := self.program.shaped(.interface(id));
-		self.program.settle(id, .type(made));
-		self.leave_unchecked("the requirements of an interface");
-	}
-
-	// Keeps the body of a type that is the value of a declaration, which says what that is called.
-	keep_definition :: proc(self: inout, id: program.Symbol_Id, span: source.Span, made: program.Type_Id) {
-		// The body that declares a local one shows it.
-		if (self.lacking != program.Name_Id(0) || self.program.symbol(id).place != .file) { return; }
-		self.mention(span, made, id);
-		self.program.add_body(exchange(inout self.here.body, {}));
-		self.bodies[id] = .clean(self.program.bodies.len() - 1);
-	}
-
-	// `Record(int, string)`: the instance, made where it is first named.
-	applied_type :: proc(self: inout, span: source.Span, callee: syntax.Expr_Id, written: syntax.Range) -> Checked(program.Type_Id) {
-		template := self.template_at(callee);
-		if (template == program.Symbol_Id(0)) { return .err(self.lacks(span, "this call as a type")); }
-		arguments: [dynamic]program.Type_Id = {};
-		refused := false;
-		foreach (at in 0 ..< int(written.count)) {
-			argument := syntax.part(self.tree().arguments[:], written)[at];
-			if (argument.name.is_some() || argument.mode != .Value || !self.names_type(argument.value)) {
-				return .err(self.lacks(argument.span, "a generic argument that is no type, or is named"));
-			}
-			arguments.append(or_refused(self.written_type(argument.value), inout refused));
-		}
-		if (refused) { return .err({}); }
-		if (self.is_alias(template)) {
-			made := self.expanded(template, arguments[:], span) or_return;
-			self.mention(span, made, template);
-			self.mention(self.tree().expr_span(callee), program.Type_Id(0), template);
-			self.mention_package(callee);
-			return made;
-		}
-		made := self.instance(template, arguments[:], span) or_return;
-		symbol := (self.program.nominal(made) or_else return .err({})).symbol;
-		self.mention(span, made, symbol);
-		self.mention_package(callee);
-		return made;
-	}
-
-	// Notes the package that `name` is selected from, if it is.
-	@(private)
-	mention_package :: proc(self: inout, name: syntax.Expr_Id) {
-		if (case .selector(operand, _) = self.tree().expr(name)) {
-			if (case .some(alias) = self.package_at(operand)) { self.mention(self.tree().expr_span(operand), program.VOID, alias); }
-		}
-	}
-
-	// Whether the generic declaration `id` is a type with `$` names in it, which has no instances.
-	@(private)
-	is_alias :: proc(self: ^, id: program.Symbol_Id) -> bool {
-		site := self.site(id) or_else return false;
-		switch (self.declared_value(&site)) {
-		case .struct, .union: return false;
-		case:                 return true;
-		}
-	}
-
-	// The type that the alias `template` is with these arguments, in the order of the first use of each
-	// `$` name there (design.md "Parametric aliases").
-	@(private)
-	expanded :: proc(self: inout, template: program.Symbol_Id, arguments: []program.Type_Id, span: source.Span) -> Checked(program.Type_Id) {
-		site := self.site(template) or_else return .err({});
-		tree := &self.trees[int(site.tree)];
-		declaration := tree.stmt(site.statement).as(.declaration) or_else return .err({});
-		value := tree.expr_list(declaration.values)[int(site.name)];
-		bound: [dynamic]source.Span = {};
-		names_bound(tree, value, inout bound);
-		names: [dynamic]source.Span = {};
-		foreach (name in bound) {
-			known := false;
-			foreach (other in names) { known = known || self.text(other) == self.text(name); }
-			if (!known) { names.append(name); }
-		}
-		if (names.len() != arguments.len()) { return .err(self.lacks(span, "another number of generic arguments")); }
-		self.no_literal(names[:], span) or_return;
-		foreach (outer in self.settling) { if (outer == template) { return .err(self.lacks(span, "an alias in terms of itself")); } }
-		self.move_to(template);
-		self.bind_types(names[:], arguments);
-		self.settling.append(template);
-		unit := self.begin_unit();
-		made := self.named_type(value);
-		self.only_plain_errors(unit);
-		lacked := self.end_unit(unit);
-		_ = self.settling.pop();
-		self.move_back();
-		return .err(self.depends(lacked)) if lacked != program.Name_Id(0) else made;
-	}
-
-	// Brings `names` in reach here, each for one of the types.
-	@(private)
-	bind_types :: proc(self: inout, names: []source.Span, types: []program.Type_Id) {
-		foreach (name, at in names.indexed()) {
-			bound := self.name(name);
-			symbol := self.program.add_symbol({name = bound, span = name, package = self.here.package, meaning = .type(types[at])});
-			self.here.locals.append({name = bound, symbol = symbol});
-		}
-	}
-
-	// Whether one more instance may be made here. Where one may not, none is after it, as
-	// each of those around could ask for others.
-	room :: proc(self: inout, span: source.Span) -> Status(Refused) {
-		if (self.settling.len() >= MAX_DEPTH) { self.instances = MAX_INSTANCES; }
-		if (self.instances >= MAX_INSTANCES) { return .err(self.lacks(span, "this many instances, or this deep in each other")); }
-		return;
-	}
-
-	// Refuses a `$` name that spells a literal (design.md "Predeclared names"). What has it
-	// is a generic declaration all the same, but no use of it is ported.
-	check_generic_name :: proc(self: inout, name: source.Span) {
-		if (!self.is_reserved(name)) { return; }
-		if (self.text(name) == "_") {
-			_ = self.lacks(name, "a `$` name that is `_`");
-		} else {
-			_ = self.refuse(name, "L0700", source.say("`", self.text(name), "` spells a literal, so it cannot be declared"));
-		}
-	}
-
-	no_literal :: proc(self: inout, names: []source.Span, span: source.Span) -> Status(Refused) {
-		foreach (name in names) { if (self.is_reserved(name)) { return .err(self.lacks(span, "this use of a declaration with an error")); } }
-		return;
-	}
-
-	// The `$` names of a generic record, and the types that are written for them.
-	check_generic_names :: proc(self: inout, definition: syntax.Definition) {
-		foreach (at in 0 ..< int(definition.generics.count)) {
-			group := syntax.part(self.tree().fields[:], definition.generics)[at];
-			foreach (name in self.tree().names(group.names).clone()) { self.check_generic_name(name); }
-			if (self.tree().expr(group.type).as(.type) == .none) { self.leave_unchecked("a generic parameter that is no `type`"); }
-		}
-		if (definition.conditions.count > 0) { self.leave_unchecked("a `where` clause"); }
-	}
-
-	instance :: proc(self: inout, template: program.Symbol_Id, arguments: []program.Type_Id, span: source.Span) -> Checked(program.Type_Id) {
-		site := self.site(template) or_else return .err({});
-		tree := &self.trees[int(site.tree)];
-		declaration := tree.stmt(site.statement).as(.declaration) or_else return .err({});
-		value := tree.expr_list(declaration.values)[int(site.name)];
-		definition, form := syntax.Definition{}, program.Form_Of_Type.Struct;
-		switch (tree.expr(value)) {
-		case .struct(known): definition = known;
-		case .union(known):  definition, form = known, .Union;
-		case: return .err(self.lacks(span, "an alias that takes arguments"));
-		}
-		if (definition.conditions.count > 0) { return .err(self.lacks(span, "a `where` clause")); }
-		names: [dynamic]source.Span = {};
-		foreach (group in syntax.part(tree.fields[:], definition.generics)) {
-			if (tree.expr(group.type).as(.type) == .none) { return .err(self.lacks(span, "a generic parameter that is no `type`")); }
-			foreach (name in tree.names(group.names)) { names.append(name); }
-		}
-		if (names.len() != arguments.len()) { return .err(self.lacks(span, "another number of generic arguments")); }
-		self.no_literal(names[:], span) or_return;
-		self.room(span) or_return;
-		made := self.program.instance_type(form, template, arguments);
-		if (!made.made) { return made.type; }
-		// It is where the whole declaration is, and not the name as the generic one.
-		of := (self.program.nominal(made.type) or_else return .err({})).symbol;
-		if (case .some(declared) = self.site(template)) {
-			self.program.symbols[int(of)].span = self.trees[int(declared.tree)].stmt_span(declared.statement);
-		}
-		self.note_impls(made.type, template);
-		self.instances += 1;
-		self.move_to(template);
-		self.bind_types(names[:], arguments);
-		self.settling.append(template);
-		unit := self.begin_unit();
-		self.here.body = program.new_body(of, self.program.symbol(of).span);
-		self.forming += 1;
-		outcome := self.settle_members(made.type, form, definition);
-		self.only_plain_errors(unit);
-		lacked := self.end_unit(unit);
-		_ = self.settling.pop();
-		self.move_back();
-		if (lacked != program.Name_Id(0)) { self.leave_members(made.type, lacked); }
-		self.finish_forming();
-		if (lacked != program.Name_Id(0)) { return made.type; }
-		outcome or_return;
-		return made.type;
-	}
-}
-
-@(private)
-is_among :: proc(members: []program.Member, name: program.Name_Id) -> bool {
-	foreach (member in members) { if (member.name == name) { return true; } }
-	return false;
-}
-
-// Whether the type that `id` writes names `name`.
-@(private)
-names_any :: proc(tree: ^syntax.Tree, sources: ^source.Sources, id: syntax.Expr_Id, name: string_view) -> bool {
-	parts: [dynamic]syntax.Expr_Id = {};
-	if (tree.expr(id).as(.name) != .none && sources.text(tree.expr_span(id)) == name) { return true; }
-	type_parts(tree, id, inout parts);
-	foreach (part in parts) { if (names_any(tree, sources, part, name)) { return true; } }
-	return false;
-}
-
-// The expressions that the type that `id` writes is made of.
-@(private)
-type_parts :: proc(tree: ^syntax.Tree, id: syntax.Expr_Id, parts: inout [dynamic]syntax.Expr_Id) {
-	switch (tree.expr(id)) {
-	case .pointer(_, to):         parts.append(to);
-	case .c_pointer(to):          parts.append(to);
-	case .slice_type(_, element): parts.append(element);
-	case .dynamic_array(element): parts.append(element);
-	case .array(length, element): parts.append(length, element);
-	case .map(key, value):        parts.append(key, value);
-	case .distinct(of):           parts.append(of);
-	case .dyn(_, viewed):         parts.append(viewed);
-	case .selector(operand, _):   parts.append(operand);
-	case .call(callee, arguments):
-		parts.append(callee);
-		foreach (argument in syntax.part(tree.arguments[:], arguments)) { parts.append(argument.value); }
-	case .signature(signature):
-		if (signature.result != 0) { parts.append(tree.results[int(signature.result)].type); }
-		foreach (parameter in syntax.part(tree.parameters[:], signature.parameters)) { parts.append(parameter.type); }
-	case .record(fields):            foreach (field in syntax.part(tree.fields[:], fields)) { parts.append(field.type); }
-	case .anonymous_union(variants): foreach (variant in syntax.part(tree.variants[:], variants)) { parts.append(variant.value); }
-	case:
-	}
-}
-
-// The type that was `found`, or zero, which makes what holds it `refused` and is no reason to leave the
-// rest of that unchecked.
-@(private)
-or_refused :: proc(found: Checked(program.Type_Id), refused: inout bool) -> program.Type_Id {
-	if (found == .err({})) { refused = true; }
-	return found or_else program.Type_Id(0);
 }

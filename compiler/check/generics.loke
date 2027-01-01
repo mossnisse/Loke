@@ -15,6 +15,12 @@ impl Checker {
 		return self.declared_value(&site).as(.procedure);
 	}
 
+	// Whether `id` is declared as a procedure, at file scope and without generic parameters.
+	is_plain_procedure :: proc(self: ^, id: program.Symbol_Id) -> bool {
+		site := self.site(id) or_else return false;
+		return self.is_constant_at(&site) && self.declared_value(&site).as(.procedure) != .none && !self.is_generic(&site);
+	}
+
 	// Where the procedure is written that `id` is declared as.
 	literal_span :: proc(self: ^, id: program.Symbol_Id) -> source.Span {
 		symbol := self.program.symbol(id);
@@ -167,6 +173,7 @@ impl Checker {
 		if (case .some(known) = self.enclosed.find(id)) {
 			there.locals = known^.clone();
 			there.captured, there.outer = known.len(), known.len();
+			there.step = self.program.symbol(id).step;
 			if (case .within(owner) = self.program.symbol(id).place) { there.within = owner; }
 		}
 		return there;
