@@ -29,7 +29,7 @@ comment_block :: proc(file: ^source.Source, offset: u32) -> (first, last: int) {
 		comment := file.comments[first - 1];
 		gap := file.text[int(comment.hi):below];
 		before := file.text[file.line_start(file.line_of(comment.lo)):int(comment.lo)];
-		if (strings.count(gap, "\n") != 1 || !is_blank_text(gap) || !is_blank_text(before)) { break; }
+		if (strings.count(gap, "\n") != 1 || !has_only_blanks(gap) || !has_only_blanks(before)) { break; }
 		below = int(comment.lo);
 	}
 	return {first, low};
@@ -117,7 +117,7 @@ documentable_items :: proc(file: ^source.Source, tree: ^Tree) -> [dynamic]u32 {
 first_token :: proc(file: ^source.Source) -> u32 {
 	end := 0;
 	foreach (comment in file.comments) {
-		if (!is_blank_text(file.text[end:int(comment.lo)])) { break; }
+		if (!has_only_blanks(file.text[end:int(comment.lo)])) { break; }
 		end = int(comment.hi);
 	}
 	return u32(file.text.len() - strings.trim_left_space(file.text[end:]).len());
@@ -158,4 +158,4 @@ shared_start :: proc(left, right: string_view) -> string_view {
 }
 
 @(private)
-is_blank_text :: proc(text: string_view) -> bool { return strings.trim_left_space(text).len() == 0; }
+has_only_blanks :: proc(text: string_view) -> bool { return strings.trim_left_space(text).len() == 0; }

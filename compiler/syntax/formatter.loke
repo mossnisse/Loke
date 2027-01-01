@@ -6,11 +6,12 @@ import "core:math";
 import "core:strings";
 
 // The canonical layout of a source (comments.md "Formatting"). It is made from the tokens,
-// so that it changes whitespace only, and keeps the author's line breaks.
+// so that it changes whitespace only, and keeps the author's line breaks. Which words are
+// keywords where they stand is the parser's to say, in the kinds of the tokens.
 
 /**
-	The text of `file`, which is `id`, as `lokec -fmt` writes it. Its `tokens` are of the kinds
-	that `parse` read them as, which found no error. `.none` where the layout would change how the file reads, which is reported.
+	The text of `file` as `lokec -fmt` writes it, from its tokens as `parse` left them
+	without an error. `.none` where the layout would change how the file reads, which is reported.
 */
 format :: proc(id: source.Source_Id, file: ^source.Source, tokens: []Token, reports: inout source.Diagnostics) -> Option(string) {
 	formatted := lay_out(file.text, tokens, file.comments[:]);
@@ -332,9 +333,9 @@ impl Layout {
 			// `inout (^mut T)(p)^` has a parenthesized operand, and every other keyword
 			// hugs its bracket: `proc(`, `move(x)`, `map[K]V`.
 			case .Inout, .Mut, .Distinct, .Or_Return: return written;
-			case: if (operand || is_written_word(last) && (next.kind == .Lparen || last == .Map)) { return ""; }
+			case: if (operand || any_keyword(last) && (next.kind == .Lparen || last == .Map)) { return ""; }
 			}
-			if (is_written_word(last)) { return spaced; } // `impl []int`
+			if (any_keyword(last)) { return spaced; } // `impl []int`
 		case .Caret: if (operand) { return ""; }
 		case:
 		}
@@ -352,13 +353,18 @@ impl Layout {
 		}
 		if (is_binary(next.kind, operand)) { return "" if self.is_tight(next) else spaced; }
 		if (self.last_tight) { return ""; }
-		return spaced if is_operator(last) || is_written_word(last) else written;
+		return spaced if is_operator(last) || any_keyword(last) else written;
 	}
 }
 
-// A keyword, also one that the lexer takes for a name.
+// A keyword, also one that is only where it stands.
 @(private)
-is_written_word :: proc(kind: Kind) -> bool { return is_keyword(kind) || kind == .Where || kind == .Via || kind == .Parallel; }
+any_keyword :: proc(kind: Kind) -> bool {
+	switch (kind) {
+	case .Break ..= .Where: return true;
+	case: return false;
+	}
+}
 
 // An operator that stands between two operands, or may.
 @(private)
@@ -388,7 +394,7 @@ may_prefix :: proc(kind: Kind) -> bool {
 @(private)
 starts_operand :: proc(kind: Kind) -> bool {
 	switch (kind) {
-	case .Ident ..= .Rune, .Lparen, .Lbracket, .Period, .Proc, .Struct, .Union, .Map, .Distinct, .Dyn, .Mut, .Move, .Inout: return true;
+	case .Ident ..= .Rune, .Lparen, .Lbracket, .Period, .Proc, .Struct, .Union, .Map, .Dynamic, .Distinct, .Dyn, .Mut, .Move, .Inout: return true;
 	case: return may_prefix(kind);
 	}
 }

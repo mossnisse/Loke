@@ -11,7 +11,7 @@
 # The phases: syntax, check (with generics and evaluation), ownership, emission,
 # borrow, tools (sessions, queries, documentation, and the language server).
 # Those ported so far follow `ported`.
-ported
+ported syntax
 lsp/actions.odin - tools
 lsp/calls.odin - tools
 lsp/disk.odin - tools
@@ -27,10 +27,10 @@ lsp/tools.odin - tools
 src/abi.odin - check emission borrow
 src/arguments_linux.odin - tools
 src/arguments_windows.odin - tools
-src/ast.odin - syntax check ownership emission borrow tools
+src/ast.odin 111897f187bca998 syntax check ownership emission borrow tools
 src/ast_clone.odin - check
-src/ast_dump.odin - syntax tools
-src/atomics.odin - check syntax emission
+src/ast_dump.odin 419d05483c26ba7f syntax tools
+src/atomics.odin 49b38e94599cd8a1 check syntax emission
 src/attributes.odin - check ownership emission tools
 src/bigint.odin - check emission borrow tools
 src/body_pass.odin - borrow
@@ -50,7 +50,7 @@ src/capture.odin - check ownership borrow
 src/carrier_shape.odin - borrow check ownership emission tools
 src/cfg.odin - ownership check borrow
 src/cfg_provenance.odin - borrow ownership
-src/check.odin - check syntax ownership emission borrow tools
+src/check.odin abd6dc75fe2a6f33 check syntax ownership emission borrow tools
 src/check_builtin.odin - check ownership emission borrow
 src/check_calls.odin - check ownership emission borrow
 src/check_composite.odin - check
@@ -59,15 +59,15 @@ src/check_index.odin - check borrow
 src/check_stmt.odin - check ownership emission borrow
 src/check_types.odin - check ownership borrow
 src/checked_dump.odin - tools
-src/compiler.odin - check syntax ownership emission borrow tools
+src/compiler.odin bfddd3caa2d89ebc check syntax ownership emission borrow tools
 src/const_float.odin - check emission
-src/const_ops.odin - check syntax emission borrow tools
+src/const_ops.odin 314bff2cdfb3b83e check syntax emission borrow tools
 src/container.odin - check ownership emission borrow
 src/conversions.odin - check ownership emission borrow
 src/copy_sites.odin - ownership check emission borrow
 src/customization.odin - check
 src/doc.odin - tools check
-src/doc_comments.odin - syntax check tools
+src/doc_comments.odin 086e30ab1d7a8285 syntax check tools
 src/emission_contract.odin - emission check ownership
 src/emit_llvm.odin - emission tools
 src/emit_llvm_abi.odin - emission
@@ -108,7 +108,7 @@ src/emit_llvm_type_info.odin - emission
 src/emit_llvm_union.odin - emission
 src/emit_llvm_unwind.odin - emission
 src/enums.odin - check emission borrow
-src/erased.odin - check syntax ownership emission borrow
+src/erased.odin 7da7351779302947 check syntax ownership emission borrow
 src/eval.odin - check
 src/eval_containers.odin - check
 src/eval_iteration.odin - check
@@ -118,16 +118,16 @@ src/eval_text.odin - check
 src/expand.odin - check ownership
 src/extended_temporaries.odin - ownership check emission borrow
 src/fact_index.odin - borrow
-src/fixes.odin - syntax check ownership tools
+src/fixes.odin 96effe9f8881d60e syntax check ownership tools
 src/foreign.odin - check emission tools
 src/format.odin - check ownership emission borrow tools
-src/formatter.odin - syntax tools
+src/formatter.odin 15cac17b177e850e syntax tools
 src/generic.odin - check ownership emission borrow tools
 src/generic_alias.odin - check
 src/generic_impl.odin - check ownership
 src/global_effects.odin - borrow check
 src/hash.odin - check emission borrow
-src/hints.odin - check syntax tools
+src/hints.odin 0a926215967e0853 check syntax tools
 src/hook_validation.odin - ownership check
 src/hooks.odin - ownership check emission borrow tools
 src/impl.odin - check
@@ -143,21 +143,21 @@ src/iteration_foreach.odin - check ownership emission borrow
 src/iteration_mutable.odin - check
 src/iteration_yield.odin - check
 src/layout.odin - check ownership emission tools
-src/lexer.odin - syntax check emission borrow tools
-src/lifecycle.odin - ownership syntax check emission borrow
+src/lexer.odin 2de69737b957b4c7 syntax check emission borrow tools
+src/lifecycle.odin 2246dd09f7d16755 ownership syntax check emission borrow
 src/main.odin - tools
 src/materialize.odin - check emission borrow
 src/migrate.odin - tools check
 src/operators.odin - check emission borrow
 src/optional.odin - check ownership emission borrow
-src/overlays.odin - tools syntax check
+src/overlays.odin d5948de6b453e7f2 tools syntax check
 src/overload.odin - check
 src/ownership_forms.odin - ownership check emission borrow
-src/packages.odin - check syntax emission tools
+src/packages.odin 9afd1a3892983c06 check syntax emission tools
 src/panic_free.odin - borrow check ownership emission
-src/parallel.odin - check syntax emission borrow
-src/parser.odin - syntax check tools
-src/paths.odin - tools syntax check emission
+src/parallel.odin b50f375d14d77981 check syntax emission borrow
+src/parser.odin d93e400279cc8b26 syntax check tools
+src/paths.odin 2b272b7bf1246e0d tools syntax check emission
 src/paths_linux.odin - tools check
 src/paths_windows.odin - tools check
 src/precision.odin - borrow ownership
@@ -207,16 +207,16 @@ src/replaced_storage.odin - borrow check
 src/result_summary.odin - borrow check
 src/scratch_arena.odin - borrow check ownership
 src/select.odin - check tools
-src/semantic.odin - check syntax ownership emission borrow tools
+src/semantic.odin 50dab18fb280b09b check syntax ownership emission borrow tools
 src/session.odin - tools
-src/simd.odin - check syntax emission
+src/simd.odin 63f66df654b02e34 check syntax emission
 src/slice.odin - check emission borrow
-src/source.odin - syntax check ownership emission borrow tools
-src/speculation.odin - check syntax ownership emission borrow
-src/stack.odin - tools syntax
-src/stack_linux.odin - tools syntax check
-src/stack_windows.odin - tools syntax check
-src/stdlib.odin - check syntax emission borrow
+src/source.odin df44d4fac2bf5356 syntax check ownership emission borrow tools
+src/speculation.odin 8d764daabe03984b check syntax ownership emission borrow
+src/stack.odin ca9fc40352adfe75 tools syntax
+src/stack_linux.odin 666ab139fbba0302 tools syntax check
+src/stack_windows.odin 304dea29fe18bfa0 tools syntax check
+src/stdlib.odin d12c52ec057e82aa check syntax emission borrow
 src/subprocess/subprocess.odin - emission tools
 src/subprocess/subprocess_linux.odin - emission tools
 src/subprocess/subprocess_windows.odin - emission tools
@@ -230,7 +230,7 @@ src/thread_summaries.odin - borrow check
 src/transfer_facts.odin - ownership check borrow
 src/tree.odin - tools
 src/typeid.odin - check emission tools
-src/types.odin - check syntax ownership emission borrow tools
+src/types.odin 1d9fe01854780c99 check syntax ownership emission borrow tools
 src/union.odin - check ownership emission borrow
 src/universe.odin - check emission tools
 src/variadic_lend.odin - borrow check emission

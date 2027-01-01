@@ -1029,8 +1029,10 @@ impl Parser {
 			self.expect(.Rparen) or_return;
 		}
 		body := self.block() or_return;
-		// `parallel{...}.run();` was meant as a literal, which needs parentheses here.
-		if (self.at(.Period) || self.at(.Lparen)) { return .err({start.lo, "a `parallel` block ends at its `}`"}); }
+		// `parallel{...}.run();` was meant as a literal, which needs parentheses here. With a
+		// space between, a statement of its own follows.
+		next := self.tokens[self.index];
+		if ((next.kind == .Period || next.kind == .Lparen) && next.lo == self.tokens[self.index - 1].hi) { return .err({start.lo, "a `parallel` block ends at its `}`"}); }
 		return .ok(.parallel({executor, body}));
 	}
 
