@@ -1,0 +1,156 @@
+package main;
+
+import "../source";
+import "core:fs";
+import "core:strings";
+
+// What `-help` prints, which is that of `lokec`, also where an option is not ported.
+USAGE :: `lokec - the Loke compiler
+
+An input is a .loke file or a directory; a directory compiles every .loke file
+directly in it as one package. A tree, a directory followed by /..., names
+each package in it and below it; -test, -fmt, -migrate, and -api take one.
+
+usage:
+    lokec <file.loke | directory | directory/...> [options]
+
+options:
+    -h, --help    print this message and stop
+    -version      print the compiler version and stop
+    -print-toolchain
+                  print the clang, toolset (MSVC's on Windows), and flags a
+                  build and a link would use here, and whether one could run
+                  at all, then stop
+    -o <path>     output path (default: input name with .exe, .obj or .test.exe
+                  by build mode on Windows, and nothing, .o or .test on
+                  Linux, where a directory or an extensionless file takes
+                  .out; never the input itself); with a tree, the directory
+                  that takes the place of the one holding it
+    -test         build the root package's @(test) procedures into a test
+                  executable, run each in its own process, and report them;
+                  with a tree, do so for each package that declares a test
+    -test-jobs=N  with -test, run up to N tests at once (default: one for
+                  each logical processor)
+    -check        report the program's errors and warnings and stop, with
+                  nothing built; a package not named main is a library, which
+                  needs no main
+    -emit-ll      write the LLVM IR next to the output and stop
+    -keep-temps   keep the generated .ll, and any object assembled from a .asm
+                  import, after linking
+    -parse-only   stop after lexing and parsing (file inputs only)
+    -dump-ast     print a deterministic syntax tree and stop after parsing
+                  (file inputs only)
+    -dump-tokens  print each token's byte span and kind and stop after lexing
+                  (file inputs only)
+    -dump-checked print each declaration as resolved and what checking settled
+                  of each body, and stop before the whole-program analyses
+    -check-layout compare every folded size/alignment/offset with LLVM's own
+    -doc          print the root package's public API as Markdown and stop
+    -api          write api.loki, the interface file, in the directory of the
+                  root package and of each project package, or of each package
+                  of a tree, and stop
+    -api-check    list the interface files -api would change, exit 1 if there
+                  are any, and stop
+    -fmt          rewrite the input file, a directory's .loke files, or
+                  those of each package of a tree, in the canonical layout,
+                  and stop
+    -fmt-check    list the files -fmt would change, exit 1 if there are any,
+                  and stop
+    -migrate      rewrite spellings an earlier release accepted in the input
+                  file, a directory's .loke files, or those of each package
+                  of a tree, and stop
+    -migrate-check
+                  list the files -migrate would change, exit 1 if there are
+                  any, and stop
+    -collection name=path
+    -collection:name=path
+                  register an import-path prefix; base: and core: are seeded
+                  from the directories beside the compiler, and an explicit
+                  entry replaces one of those
+    -define:NAME=VALUE
+                  set a project-wide build_config value: true, false, an integer,
+                  or a string
+    -copy-cost=N  warn at a copy that may allocate, and at one duplicating N
+                  or more inline bytes (default 512; "off" disables both)
+    -runtime=<dir>
+                  the seed runtime's C sources; defaults to the runtime
+                  directory beside the compiler
+    -panic=unwind|abort
+                  whether a panic runs each active frame's registered cleanup
+                  before the program stops (default: unwind)
+    -opt=none|minimal|size|speed|aggressive
+                  optimization level, mapped to clang -O0/-O1/-Os/-O2/-O3;
+                  speed also unswitches loops
+                  (default: none)
+    -target=windows-amd64|linux-amd64
+                  the platform to build for; only the host's own is supported
+                  (default: the host's)
+    -cpu=x86-64|x86-64-v2|x86-64-v3
+                  the instruction set the build may use; an executable checks
+                  at startup that the processor has it (default: x86-64)
+    -g            emit debug information, at any -opt level: on Windows an
+                  executable gets a .pdb beside it
+    -debug        set LOKE_DEBUG to true
+    -build-mode=exe|obj|test
+                  build an executable, a relocatable object, or a test
+                  executable that -test would run (default: exe)
+    -log-level=debug|info|warning|error|off
+                  the compiled LOKE_LOG_LEVEL; core:log suppresses every call
+                  below it (default: debug)
+`;
+
+// What an unknown option was probably meant as, by the options that `USAGE` lists.
+option_hint :: proc(argument: string_view) -> string {
+	switch (argument) {
+	case "-O", "-O1", "-O2", "-O3", "-Os", "-release", "--release": return "; `-opt=speed` optimizes, and `-opt=size` for a smaller program";
+	case "-run", "--run": return "; `lokec` builds a program, and the executable it writes runs it";
+	case:
+	}
+	if (strings.starts_with(argument, "-D")) { return "; a build value is set by `-define:NAME=VALUE`"; }
+	dashes := 0;
+	for (dashes < argument.len() && argument.bytes()[dashes] == '-') { dashes += 1; }
+	written := source.say("-", argument[dashes:]);
+	name := written[:first_of(written, "=:")];
+	near := source.near_name(name);
+	foreach (form in option_forms()) {
+		listed := form[:first_of(form, "=: ,")];
+		if (listed == name) { return meant(form); }
+		near.consider(listed);
+	}
+	if (near.best == "") { return ""; }
+	foreach (form in option_forms()) { if (form[:first_of(form, "=: ,")] == near.best) { return meant(form); } }
+	return "";
+}
+
+meant :: proc(form: string_view) -> string { return source.say("; did you mean `", form, "`?"); }
+
+// Each option that `USAGE` lists, with a form of its value.
+option_forms :: proc() -> [dynamic]string_view {
+	forms: [dynamic]string_view = {};
+	foreach (line in strings.split(USAGE, "\n")) {
+		if (!strings.starts_with(line, "    -")) { continue; }
+		form := strings.trim_space(line);
+		forms.append(form[:strings.index(form, "  ") or_else form.len()]);
+	}
+	return forms;
+}
+
+// Where the first of the ASCII characters `any` is in `text`, or its end.
+first_of :: proc(text, any: string_view) -> int {
+	foreach (byte, at in text.bytes().indexed()) { if (byte < 0x80 && strings.index_byte(any, byte) != .none) { return at; } }
+	return text.len();
+}
+
+// What two inputs were probably meant as: a command of another tool, or the files of one
+// package.
+input_hint :: proc(first, second: string_view) -> string {
+	if (!(fs.exists(first) or_else true)) {
+		switch (first) {
+		case "build", "run": return source.say("; `lokec` has no commands, so write `lokec ", second, "`");
+		case "check", "test", "fmt", "doc": return source.say("; `lokec` has no commands, so write `lokec ", second, " -", first, "`");
+		case:
+		}
+	}
+	both := strings.ends_with(first, ".loke") && strings.ends_with(second, ".loke");
+	return "; a package of several files is given as their directory" if both else "";
+}

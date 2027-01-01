@@ -1,0 +1,34 @@
+@(public)
+package session;
+
+import "../source";
+import "../syntax";
+
+// What the sources say of the link (design.md "Foreign system", "`@(subsystem=<string>)`").
+
+impl Session {
+	/// What each `foreign import` of the program names and where it is, in the order of the
+	/// packages and their sources.
+	foreign_imports :: proc(self: ^) -> [dynamic](path: string, span: source.Span) {
+		found: [dynamic](path: string, span: source.Span) = {};
+		foreach (id in self.program.order()) {
+			foreach (item in self.program.package(id).items) {
+				tree := &self.trees[int(item.tree)];
+				written := tree.stmt(item.statement).as(.foreign_import) or_else continue;
+				name := syntax.decode_string(self.sources.text(written.path));
+				found.append({string.from_utf8(name[:]) or_else continue, tree.stmt_span(item.statement)});
+			}
+		}
+		return found;
+	}
+
+	/// Whether the program asks for no console of its own on Windows.
+	is_windowed :: proc(self: ^) -> bool {
+		foreach (file in self.program.package(self.program.root).files) {
+			tree := &self.trees[int(file.tree)];
+			attribute := tree.attribute(&self.sources, tree.attributes, "subsystem") or_else continue;
+			return tree.string_value(&self.sources, attribute.value) == .some("windows");
+		}
+		return false;
+	}
+}

@@ -1,6 +1,7 @@
 package build;
 
 import "../source";
+import "core:cstrings";
 import "core:fs";
 import "core:os";
 import "core:path";
@@ -11,7 +12,14 @@ has_kind :: proc(name: string_view, kind: fs.Kind) -> bool {
 	return found.kind == kind;
 }
 
-without_extension :: proc(file: string_view) -> string_view { return file[:file.len() - path.extension(file).len()]; }
+// What follows the name of `file` from its last dot on, which the name may begin with.
+extension :: proc(file: string_view) -> string_view {
+	bytes := file.bytes();
+	for (at := bytes.len() - 1; at >= 0 && !path.is_separator(bytes[at]); at -= 1) { if (bytes[at] == '.') { return file[at:]; } }
+	return "";
+}
+
+without_extension :: proc(file: string_view) -> string_view { return file[:file.len() - extension(file).len()]; }
 
 // `file` with `extension` in place of its own, if any.
 beside :: proc(file, extension: string_view) -> string { return source.say(without_extension(file), extension); }
@@ -26,7 +34,7 @@ without_end :: proc(directory: string_view) -> string_view {
 // Whether two paths are of one file, which need not be there where the host takes the spellings
 // for one.
 same_path :: proc(left, right: string_view) -> bool {
-	if (left == right || LOKE_OS == .Windows && strings.to_lower(left) == strings.to_lower(right)) { return true; }
+	if (folded(left) == folded(right)) { return true; }
 	one := fs.canonicalize(left, .Keep) or_else return false;
 	return one == (fs.canonicalize(right, .Keep) or_else return false);
 }
@@ -51,4 +59,45 @@ directories_in :: proc(directory: string_view) -> [dynamic]string {
 		if (entry.kind == .Directory) { found.append(path.join([]string_view{directory, entry.name})); }
 	}
 	return found;
+}
+
+when (LOKE_OS == .Windows) {
+	foreign import ntdll "system:ntdll.lib";
+
+	foreign ntdll {
+		// By the table that the file system compares names with.
+		@(link_name="RtlUpcaseUnicodeChar")
+		upper_case :: proc "c" (unit: u16) -> u16 ---;
+	}
+
+	// `file` as the host compares it: with one case for each letter that has two, which is the lower one
+	// in ASCII. `lokec` names an assembled object by the digest of this.
+	folded :: proc(file: string_view) -> string {
+		out: strings.String_Builder = {};
+		foreach (letter in file) {
+			plain := u32(letter) < 0x80 || u32(letter) > 0xffff;
+			out.append(letter if plain else rune(u32(upper_case(u16(u32(letter))))));
+		}
+		return strings.to_lower(out.view());
+	}
+
+	// Windows goes by the name.
+	may_run :: proc(file: string_view) -> bool { return true; }
+} else {
+	// `file` as the host compares it, which is as it is.
+	folded :: proc(file: string_view) -> string { return file.copy(); }
+
+	foreign import libc "system:c";
+
+	foreign libc {
+		access :: proc "c" (path: cstring_view, mode: i32) -> i32 ---;
+	}
+
+	MAY_EXECUTE :: 1;
+
+	// Whether the host would run `file`.
+	may_run :: proc(file: string_view) -> bool {
+		name := cstrings.from_string(file) or_else return false;
+		return access(name.view(), MAY_EXECUTE) == 0;
+	}
 }

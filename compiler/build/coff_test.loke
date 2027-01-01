@@ -1,0 +1,104 @@
+package build;
+
+import "../source";
+import "core:slice";
+import "core:strings";
+
+// An object with one section, which holds `directives`.
+object_with :: proc(directives: string_view) -> [dynamic]u8 {
+	made: [dynamic]u8 = {};
+	made.resize(HEADER + SECTION_HEADER);
+	made[2] = 1;
+	place(inout made, HEADER, ".drectve");
+	made[HEADER + 16] = u8(directives.len());
+	made[HEADER + 20] = u8(made.len());
+	made.append(..directives.bytes());
+	return made;
+}
+
+place :: proc(into: inout [dynamic]u8, at: int, text: string_view) { foreach (byte, index in text.bytes().indexed()) { into[at + index] = byte; } }
+
+archive_of :: proc(members: [](name: string_view, body: [dynamic]u8)) -> [dynamic]u8 {
+	made: [dynamic]u8 = {};
+	made.append(..ARCHIVE.bytes());
+	foreach (member in members) {
+		header := made.len();
+		made.append(..strings.repeat(" ", MEMBER_HEADER).bytes());
+		place(inout made, header, member.name);
+		place(inout made, header + 48, source.say(member.body.len()));
+		made.append(..member.body[:]);
+		if (member.body.len() % 2 == 1) { made.append('\n'); }
+	}
+	return made;
+}
+
+bytes_of :: proc(text: string_view) -> [dynamic]u8 {
+	made: [dynamic]u8 = {};
+	made.append(..text.bytes());
+	return made;
+}
+
+asks_for :: proc(data: []u8, which: ..int) -> bool {
+	expected := Requested{};
+	foreach (one in which) { expected[one] = true; }
+	return requested_crts(data) == expected;
+}
+
+@(test)
+an_object_names_its_c_runtime_in_its_directives :: proc() {
+	foreach (known in [](directives: string_view, crt: int){
+		{"/DEFAULTLIB:\"MSVCRT\" /DEFAULTLIB:\"OLDNAMES\"", 2}, {"-defaultlib:libcmt.lib ", 0}, {"/defaultlib:LIBCMTD", 1}, {"\"/DEFAULTLIB:msvcrtd.lib\"", 3},
+		{"\ufeff /EXPORT:\"a b\",DATA\t/DefaultLib:msvcrt.LIB", 2},
+	}) {
+		object := object_with(known.directives);
+		assert(asks_for(object[:], known.crt), "the directives ask for another:", known.directives);
+	}
+	foreach (directives in []string_view{"", "/DEFAULTLIB", "/DEFAULTLIB:", "DEFAULTLIB:msvcrt", "/DEFAULTLIB:msvcrt.dll", "/INCLUDE:\"x /DEFAULTLIB:msvcrt\"", "/NODEFAULTLIB:msvcrt"}) {
+		object := object_with(directives);
+		assert(asks_for(object[:]), "the directives ask for one:", directives);
+	}
+}
+
+@(test)
+an_archive_asks_for_what_its_objects_do :: proc() {
+	// It shares its first bytes with an object of many sections, and so does not ask for its own.
+	imported := bytes_of("\x00\x00");
+	imported.append(0xff);
+	imported.append(0xff);
+	imported.append(..strings.repeat("\x00", 60).bytes());
+	members: [dynamic](name: string_view, body: [dynamic]u8) = {};
+	members.append({"/", bytes_of("\x00\x00\x00\x00")});
+	members.append({"//", bytes_of("a-long-member-name.obj/\n")});
+	members.append({"/<ECSYMBOLS>/", object_with("/DEFAULTLIB:msvcrtd")});
+	members.append({"foo.dll/", imported});
+	members.append({"a.obj/", object_with("-defaultlib:libcmt.lib ")});
+	members.append({"/0", object_with("/DEFAULTLIB:\"MSVCRT\"")});
+	archive := archive_of(members[:]);
+	assert(is_archive(archive[:]) && asks_for(archive[:], 0, 2));
+	assert(!is_archive(members[4].body[:]));
+	// The last member is not whole.
+	assert(asks_for(archive[:archive.len() - 4], 0));
+}
+
+@(test)
+an_object_of_many_sections_is_read :: proc() {
+	plain := object_with("/DEFAULTLIB:msvcrt");
+	big: [dynamic]u8 = {};
+	big.resize(BIG_HEADER);
+	big[2], big[3], big[4], big[44] = 0xff, 0xff, 2, 1;
+	foreach (byte, at in BIG_CLASS[:].indexed()) { big[12 + at] = byte; }
+	big.append(..plain[HEADER:]);
+	big[BIG_HEADER + 20] = u8(BIG_HEADER + SECTION_HEADER);
+	assert(asks_for(big[:], 2));
+	big[12] = 0;
+	assert(asks_for(big[:]));
+}
+
+// The linker is the one to refuse what is damaged.
+@(test)
+what_is_damaged_asks_for_nothing :: proc() {
+	object := object_with("/DEFAULTLIB:MSVCRT");
+	foreach (length in []int{0, 10, 30, object.len() - 1}) { assert(asks_for(object[:length]), "a part asks for one:", length); }
+	object[HEADER + 20] = 0xff;
+	assert(asks_for(object[:]) && asks_for(ARCHIVE.bytes()));
+}

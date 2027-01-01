@@ -157,7 +157,7 @@ impl Emitter {
 		if (numbers.lacking) { return .err("a float, or a value of more than 128 bytes, or aligned by more than 8, in what runs"); }
 		return .ok(source.say(
 			"target datalayout = \"", self.target.data_layout, "\"\ntarget triple = \"", self.target.triple, "\"\n\n",
-			RUNTIME, "\n", types.view(), "\n", numbered,
+			declarations(self.target.cpu), "\n", types.view(), "\n", numbered,
 		));
 	}
 }

@@ -1,31 +1,42 @@
 @(public)
 package source;
 
+/// The instruction sets that a build may use, each with all that the one before it has
+/// (compiler-guide.md "CPU levels").
+Cpu :: enum { X86_64, X86_64_V2, X86_64_V3 }
+
+/// As the command line and Clang call them.
+CPU_NAMES :: [?]string_view{"x86-64", "x86-64-v2", "x86-64-v3"};
+
+/// What `-target` may name, which is the system and the processor.
+TARGET_NAMES :: [?]string_view{"windows-amd64", "linux-amd64"};
+
 /// What a program is compiled for, as LLVM and Clang name it.
 Target :: struct {
+	/// Of the `TARGET_NAMES`.
+	name:       string_view,
 	triple, data_layout: string_view,
-	/// The instruction set that a build may use.
-	cpu:        string_view,
+	cpu:        Cpu,
 	/// The procedure that the C runtime starts, which has the arguments as UTF-16 on Windows
 	/// (compiler-guide.md "C runtime").
 	entry:      string_view,
-	/// Of an executable, with its dot.
-	extension:  string_view,
+	/// Of an executable and of an object, with their dots.
+	extension, object: string_view,
 	is_windows: bool,
 }
 
-/// The machine that this compiler runs on, which is all it compiles for yet.
-host :: proc() -> Target {
+/// The machine that this compiler runs on, which is all it compiles for.
+host :: proc(cpu: Cpu = .X86_64) -> Target {
 	if (LOKE_OS == .Windows) {
 		return {
-			triple = "x86_64-pc-windows-msvc",
+			name = TARGET_NAMES[0], triple = "x86_64-pc-windows-msvc",
 			data_layout = "e-m:w-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128",
-			cpu = "x86-64", entry = "wmain", extension = ".exe", is_windows = true,
+			cpu = cpu, entry = "wmain", extension = ".exe", object = ".obj", is_windows = true,
 		};
 	}
 	return {
-		triple = "x86_64-pc-linux-gnu",
+		name = TARGET_NAMES[1], triple = "x86_64-pc-linux-gnu",
 		data_layout = "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128",
-		cpu = "x86-64", entry = "main", extension = "", is_windows = false,
+		cpu = cpu, entry = "main", extension = "", object = ".o", is_windows = false,
 	};
 }

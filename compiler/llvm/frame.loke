@@ -111,6 +111,7 @@ impl Frame {
 
 impl Emitter {
 	open_frame :: proc(self: inout, name: string_view) {
+		if (!self.unwinds) { return; }
 		id := self.fresh();
 		self.here.frame = {
 			id = id, live = source.say("%ulive.", id), environment = source.say("%uenv.", id),
