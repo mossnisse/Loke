@@ -17,7 +17,7 @@ impl Graph {
 		made := node.form.as(.record) != .none || node.form.as(.unary) != .none || node.form.as(.binary) != .none;
 		if (node.value != program.Value_Id(0) && !made) { return {}; }
 		switch (node.form) {
-		case .missing, .literal, .omitted, .discard: return {};
+		case .missing, .literal, .omitted, .discard, .unset, .procedure: return {};
 		case .symbol, .field, .entry: return self.read(id);
 		case .unary(_, operand):
 			_ = self.expression(operand);
@@ -53,7 +53,7 @@ impl Graph {
 			if (self.writes_through(node.type)) { self.lacks(node.span, "borrow analysis of a copy of what writes through a borrow"); }
 			return self.expression(copied.of);
 		case .borrow(lent): return self.expression(lent.of);
-		case .slot, .intrinsic, .pack:
+		case .slot, .builtin, .pack:
 			self.lacks(node.span, "borrow analysis of this call");
 			return {};
 		}
@@ -138,7 +138,7 @@ impl Graph {
 		node := self.body.node(id);
 		if (node.value != program.Value_Id(0)) { return false; }
 		switch (node.form) {
-		case .missing, .literal, .symbol, .omitted, .discard: return false;
+		case .missing, .literal, .symbol, .omitted, .discard, .unset, .procedure: return false;
 		case .field(selected): return self.may_write(selected.of);
 		case .convert(of):     return self.may_write(of);
 		case .copy(copied):    return self.may_write(copied.of);
@@ -150,7 +150,7 @@ impl Graph {
 		case .call(called):
 			if (!self.is_length(called.procedure)) { return true; }
 			return self.any_may_write(self.body.nodes_in(called.arguments));
-		case .entry, .record, .slot, .intrinsic, .text_copy, .move, .pack: return true;
+		case .entry, .record, .slot, .builtin, .text_copy, .move, .pack: return true;
 		}
 	}
 

@@ -39,7 +39,6 @@ impl Checker {
 		called := program.Symbol_Id(0);
 		switch (self.tree().expr(callee)) {
 		case .name:
-			if (case .some(which) = self.intrinsic_at(span)) { return self.intrinsic(node, span, which, written[:]); }
 			called = self.lookup(span) or_return;
 		case .selector(operand, member):
 			if (case .some(alias) = self.package_at(operand)) {
@@ -55,10 +54,17 @@ impl Checker {
 		case: return .err(self.lacks(span, "a call of what is no name"));
 		}
 		switch (self.callable(called, span) or_return) {
+		case .builtin(known): return self.builtin_call(node, span, called, known.which, written[:]);
 		case .procedure:
 		case .group(members):
-			if (self.requires_use(called)) { return .err(self.lacks(span, "a group whose results may not be passed over")); }
+			group := called;
 			called = self.chosen(node.span, members, inout written) or_return;
+			if (self.requires_use(group)) {
+				self.mention(span, self.program.type_of(called), called);
+				made := self.bound(node, called, written[:]) or_return;
+				if (!self.requires_use(called)) { self.here.demanding.append({made, group}); }
+				return made;
+			}
 		case .template:
 			alone := program.listed(inout self.program.symbol_lists, []program.Symbol_Id{called});
 			called = self.chosen(node.span, alone, inout written) or_return;
@@ -135,52 +141,6 @@ impl Checker {
 		tree := &self.trees[int(site.tree)];
 		return tree.has_attribute(self.sources, tree.stmt_attributes[int(site.statement)], "require_results")
 			|| tree.has_attribute(self.sources, tree.stmt_attributes[int(site.block)], "require_results");
-	}
-
-	// What `core:fmt` calls by the name at `span` and does not declare, if it is that.
-	intrinsic_at :: proc(self: ^, span: source.Span) -> Option(program.Intrinsic) {
-		if (self.program.package(self.here.package).key != "core:fmt") { return .none; }
-		switch (self.text(span)) {
-		case "stdout_writer": return .some(.Stdout_Writer);
-		case "stderr_writer": return .some(.Stderr_Writer);
-		case "write_bytes":   return .some(.Write_Bytes);
-		case:                 return .none;
-		}
-	}
-
-	intrinsic :: proc(self: inout, node: program.Node, callee: source.Span, which: program.Intrinsic, written: []Written) -> Checked(program.Node_Id) {
-		self.printing(self.here.package, node.span) or_return;
-		name := self.name(callee);
-		called := self.program.provide(program.Type_Id(0), name, {}, program.Type_Id(0));
-		self.mention(callee, self.program.type_of(called), called);
-		writer := self.program.printing.writer;
-		arguments: [dynamic]program.Node_Id = {};
-		if (which == .Write_Bytes) {
-			if (written.len() != 2) { return .err(self.lacks(node.span, "this call of `write_bytes`")); }
-			arguments.append(self.passed(written[0], {.Value, writer, program.Value_Id(0)}) or_return);
-			arguments.append(self.passed(written[1], {.Value, program.STRING_VIEW, program.Value_Id(0)}) or_return);
-		}
-		listed := program.listed(inout self.here.body.node_lists, arguments[:]);
-		return self.add(node, program.VOID if which == .Write_Bytes else writer, .intrinsic({called, which, listed}));
-	}
-
-	is_formattable :: proc(self: ^, id: program.Symbol_Id) -> bool {
-		symbol := self.program.symbol(id);
-		return self.program.package(symbol.package).key == "core:fmt" && self.program.names.text(symbol.name) == "Formattable";
-	}
-
-	// Finds the types that printing is in terms of, in the package `fmt`.
-	printing :: proc(self: inout, fmt: program.Package_Id, span: source.Span) -> Status(Refused) {
-		if (self.trials > 0 || self.program.printing.writer != program.Type_Id(0)) { return; }
-		found: [2]program.Type_Id = {program.Type_Id(0), program.Type_Id(0)};
-		foreach (name, at in [2]string_view{"Writer", "Options"}[:].indexed()) {
-			wanted := self.program.names.intern(name);
-			meaning := self.known(self.program.declared(fmt, wanted), span) or_return;
-			found[at] = self.denoted(meaning);
-			if (found[at] == program.Type_Id(0)) { return .err(self.lacks(span, "a `core:fmt` without its types")); }
-		}
-		self.program.printing = {found[0], found[1]};
-		return;
 	}
 
 	// ------------------------------------------------------- overloads --

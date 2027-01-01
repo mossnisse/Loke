@@ -27,7 +27,7 @@ impl Graph {
 		first := self.temporaries.len();
 		outside := exchange(inout self.outside, first);
 		switch (self.body.statements[int(id)]) {
-		case .missing:
+		case .missing, .define:
 		case .declare(symbols, values): self.declare(symbols, values, lends);
 		case .assign(op, _, targets, values): self.assign(op, targets, values, lends);
 		case .evaluate(value): _ = self.expression(value);
@@ -54,6 +54,7 @@ impl Graph {
 			self.current = after;
 			self.end_header(initial);
 		case .for(initial, condition, post, body): self.loop(initial, condition, post, body);
+		case .declare_parts, .assign_parts: self.lacks(self.body.statement_spans[int(id)], "borrow analysis of a record taken apart");
 		case .foreach: self.lacks(self.body.statement_spans[int(id)], "borrow analysis of `foreach`");
 		case .defer(statement): self.clean_later(.deferred(statement));
 		case .return(value): self.returned(value);

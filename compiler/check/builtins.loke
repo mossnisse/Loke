@@ -1,0 +1,65 @@
+@(public)
+package check;
+
+import "../program";
+import "../source";
+import "../syntax";
+
+// Calls of what the compiler supplies, each of which has rules of its own (design.md "Built-in
+// procedures").
+
+impl Checker {
+	// The call of the built-in procedure `called`, which `callee` names.
+	builtin_call :: proc(
+		self: inout, node: program.Node, callee: source.Span, called: program.Symbol_Id, which: program.Builtin, written: []Written,
+	) -> Checked(program.Node_Id) {
+		self.mention(callee, self.program.type_of(called), called);
+		switch (which) {
+		case .Stdout_Writer, .Stderr_Writer, .Write_Bytes: return self.write_call(node, called, which, written);
+		case: return .err(self.lacks(node.span, source.say("the built-in procedure `", self.program.name_of(called), "`")));
+		}
+	}
+
+	// A call of what `core:fmt` writes by (standard-library.md "`core:fmt`").
+	@(private)
+	write_call :: proc(self: inout, node: program.Node, called: program.Symbol_Id, which: program.Builtin, written: []Written) -> Checked(program.Node_Id) {
+		self.printing(self.here.package, node.span) or_return;
+		writer := self.program.printing.writer;
+		arguments: [dynamic]program.Node_Id = {};
+		if (which == .Write_Bytes) {
+			if (written.len() != 2) { return .err(self.lacks(node.span, "this call of `write_bytes`")); }
+			arguments.append(self.passed(written[0], {.Value, writer, program.Value_Id(0)}) or_return);
+			arguments.append(self.passed(written[1], {.Value, program.STRING_VIEW, program.Value_Id(0)}) or_return);
+		}
+		return self.built_in(node, called, which, arguments[:], program.VOID if which == .Write_Bytes else writer);
+	}
+
+	// The node of such a call with these arguments, whose result is of type `held`.
+	@(private)
+	built_in :: proc(
+		self: inout, node: program.Node, called: program.Symbol_Id, which: program.Builtin, arguments: []program.Node_Id, held: program.Type_Id,
+		value := program.Value_Id(0),
+	) -> program.Node_Id {
+		listed := program.listed(inout self.here.body.node_lists, arguments);
+		return self.add(node, held, .builtin({called, which, listed}), value);
+	}
+
+	is_formattable :: proc(self: ^, id: program.Symbol_Id) -> bool {
+		symbol := self.program.symbol(id);
+		return self.program.package(symbol.package).key == "core:fmt" && self.program.names.text(symbol.name) == "Formattable";
+	}
+
+	// Finds the types that printing is in terms of, in the package `fmt`.
+	printing :: proc(self: inout, fmt: program.Package_Id, span: source.Span) -> Status(Refused) {
+		if (self.trials > 0 || self.program.printing.writer != program.Type_Id(0)) { return; }
+		found: [2]program.Type_Id = {program.Type_Id(0), program.Type_Id(0)};
+		foreach (name, at in [2]string_view{"Writer", "Options"}[:].indexed()) {
+			wanted := self.program.names.intern(name);
+			meaning := self.known(self.program.declared(fmt, wanted), span) or_return;
+			found[at] = self.denoted(meaning);
+			if (found[at] == program.Type_Id(0)) { return .err(self.lacks(span, "a `core:fmt` without its types")); }
+		}
+		self.program.printing = {found[0], found[1]};
+		return;
+	}
+}

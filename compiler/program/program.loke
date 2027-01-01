@@ -70,6 +70,9 @@ Symbol :: struct {
 	meaning: Meaning,
 	/// An attribute changes what a use of it means.
 	marked:  bool,
+	/// Of a variable of a body, which lasts as long as the program runs, or its thread, unless that is
+	/// `.Automatic` (design.md "Storage modifiers").
+	storage: syntax.Storage,
 }
 
 @(zero=unsettled)
@@ -91,6 +94,9 @@ Meaning :: union {
 	procedure: (type: Type_Id, parameters: Range, diverges: bool),
 	/// A procedure group's members.
 	group: Range,
+	/// What the compiler supplies, which a package that imports the one it is given to may name where
+	/// it is `public`.
+	builtin: (type: Type_Id, which: Builtin, public: bool),
 	/// A generic declaration, which only its instances give a meaning.
 	template,
 	/// This compiler lacks what it takes to settle it, which `why` says (self-hosting.md "How a
@@ -105,6 +111,11 @@ File :: struct { source: source.Source_Id, tree: u32 }
 /// `span` is the whole of it, or the use of what an `implied` one is for, and `named` the alias
 /// where one is written. `round` is that of its item.
 Import :: struct { alias: Name_Id, span, named: source.Span, target: Package_Id, implied: bool, round: u32 }
+
+/// An import that binds no name in its `file`: one that failed, or whose path ends in no identifier.
+/// `name` is what a use would write, and `path` is as written. Where it is `reported` the uses need
+/// no error of their own.
+Unbound :: struct { file: source.Source_Id, name, path: string, span: source.Span, reported: bool }
 
 /// A statement at file scope that is part of the program, in the tree of that index. One that is
 /// `undecided` is a `when` whose condition this compiler cannot answer, with both its branches. In a
@@ -181,6 +192,7 @@ Program :: struct {
 	root:            Package_Id,
 	/// `base:runtime`, once it is there.
 	runtime:         Package_Id,
+	unbound:         [dynamic]Unbound,
 	/// Why it may have more packages than there are, or zero.
 	unloaded:        Name_Id,
 }
@@ -209,6 +221,7 @@ empty :: proc() -> Program {
 	yes, no := made.add_value(.boolean(true)), made.add_value(.boolean(false));
 	made.predeclare("true", .constant({UNFIXED_BOOL, yes}));
 	made.predeclare("false", .constant({UNFIXED_BOOL, no}));
+	made.supply(Package_Id(0), "");
 	return made;
 }
 
@@ -339,6 +352,14 @@ impl Program {
 		return made;
 	}
 
+	/// Whether a body declares `id`.
+	is_local :: proc(self: ^, id: Symbol_Id) -> bool {
+		switch (self.symbols[int(id)].place) {
+		case .body, .within: return true;
+		case:                return false;
+		}
+	}
+
 	/// The type of what `id` names, or zero where it has none.
 	type_of :: proc(self: ^, id: Symbol_Id) -> Type_Id {
 		switch (self.symbols[int(id)].meaning) {
@@ -347,6 +368,7 @@ impl Program {
 		case .parameter(known): return known.type;
 		case .field(known):     return known.type;
 		case .procedure(known): return known.type;
+		case .builtin(known):   return known.type;
 		case:                   return Type_Id(0);
 		}
 	}

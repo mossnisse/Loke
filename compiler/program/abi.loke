@@ -77,8 +77,9 @@ impl Program {
 			}
 			noun = "a tagged union";
 		case .array(of, _): return self.unsafe_part(of, inout safe);
-		case .struct:
-			if (own in safe) { return .none; }
+		case .struct(known):
+			// What is wrong with it is reported where it is declared.
+			if (known.rejected || own in safe) { return .none; }
 			foreach (field in self.members(own)) {
 				found := self.unsafe_part(self.type_of(field), inout safe) or_else continue;
 				name := self.name_of(field);

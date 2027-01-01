@@ -20,19 +20,12 @@ impl Checker {
 		self.here.outer = outer;
 	}
 
-	// Refuses a name that a body cannot declare again: one of a scope around it.
-	not_in_reach :: proc(self: inout, span: source.Span) -> Status(Refused) {
-		name := self.name(span);
-		foreach (local in self.here.locals) { if (local.name == name) { return .err(self.lacks(span, "a name declared twice in reach")); } }
-		if (self.is_reserved(span)) { return .err(self.lacks(span, "a reserved name declared")); }
-		return;
-	}
-
 	// The statements of the block `id`, in the scope there is.
 	statement_list :: proc(self: inout, id: syntax.Stmt_Id, flow: inout Flow) -> program.Statement_Id {
 		span := self.tree().stmt_span(id);
 		range := self.tree().stmt(id).as(.block) or_else return program.Statement_Id(0);
 		checked: [dynamic]program.Statement_Id = {};
+		owed := self.here.owed.len();
 		flow = {passes = true};
 		foreach (at in 0 ..< int(range.count)) {
 			statement := self.tree().stmt_list(range)[at];
@@ -48,6 +41,7 @@ impl Checker {
 			}
 			flow = {next.passes, flow.breaks || next.breaks};
 		}
+		self.report_unread(owed);
 		statements := program.listed(inout self.here.body.statement_lists, checked[:]);
 		return self.here.body.add_statement(.block(statements), span);
 	}
@@ -79,18 +73,13 @@ impl Checker {
 		if (self.tree().stmt_attributes[int(id)].count > 0) { return .err(self.lacks(span, "an attribute of a statement")); }
 		made: program.Statement = .missing;
 		switch (self.tree().stmt(id)) {
-		case .declaration(declaration): made = self.local_declaration(span, declaration) or_return;
-		case .assign(assignment):
-			assigned := self.assignment(assignment.op, assignment.at, assignment.left, assignment.right, span);
-			if (assignment.left.count > 1 && assigned.as(.err) != .none) { _ = self.lacks(span, "what else is wrong in an assignment of several values"); }
-			made = assigned or_return;
+		case .declaration(declaration): made = self.local_declaration(id, span, declaration) or_return;
+		case .assign(assignment): made = self.assignment(assignment.op, assignment.at, assignment.left, assignment.right, span) or_return;
 		case .expressions(range):
 			value := self.tree().expr_list(range)[0];
 			if (range.count != 1 || self.tree().expr(value).as(.call) == .none) { return .err(self.lacks(span, "an expression that is no call as a statement")); }
 			result := self.expression(value) or_return;
-			known := self.program.nominal(self.here.body.node(result).type) or_else {};
-			called := self.here.body.node(result).form.as(.call);
-			if (known.traits.required || self.requires_use((called or_else {}).procedure)) { return .err(self.lacks(span, "a result that may not be passed over")); }
+			self.refuse_unused(result);
 			made = .evaluate(result);
 		case .block: return self.block(id, inout flow);
 		case .if(initial, condition, then, otherwise):
@@ -167,7 +156,7 @@ impl Checker {
 			bound[at] = self.declare_local(
 				binding.span, .parameter({.Borrow, element, program.Value_Id(0)}) if at == 0 else .parameter({.Value, program.INT, program.Value_Id(0)}),
 				place = .file,
-			) or_return;
+			);
 		}
 		self.here.loops += 1;
 		inside := Flow{passes = true};
@@ -176,99 +165,73 @@ impl Checker {
 		return .ok(.foreach({pack, bound[0], bound[1], looped}));
 	}
 
-	local_declaration :: proc(self: inout, span: source.Span, declaration: syntax.Declaration) -> Checked(program.Statement) {
-		count := int(declaration.names.count);
-		if (declaration.constant || declaration.storage != .Automatic || declaration.via != syntax.Expr_Id(0)) {
-			return .err(self.lacks(span, "a declaration in a body but for a plain variable"));
-		}
-		// Without a value it has none until an assignment (design.md "Variable declarations").
-		unwritten := declaration.values.count == 0 && declaration.type != syntax.Expr_Id(0);
-		if (!unwritten && int(declaration.values.count) != count) { return .err(self.lacks(span, "a declaration without a value for each name")); }
-		wanted := program.Type_Id(0);
-		if (declaration.type != syntax.Expr_Id(0)) {
-			switch (self.type_of_declaration(declaration.type)) {
-			case .ok(written): wanted = written;
-			case .err:
-				// The names are declared all the same, and nothing is said of their values.
-				foreach (at in 0 ..< count) { _ = self.declare_local(self.tree().names(declaration.names)[at], .refused) or_return; }
-				return .ok(.missing);
-			}
-		}
-		values: [dynamic]program.Node_Id = {};
-		if (unwritten) {
-			self.here.owns = true;
-			values.resize(count);
-		} else {
-			foreach (at in 0 ..< count) { values.append(self.initial(self.tree().expr_list(declaration.values)[at], wanted) or_else program.Node_Id(0)); }
-		}
-		foreach (value in values) {
-			node := self.here.body.node(value);
-			is_due := (self.program.nominal(node.type) or_else {}).traits.required || self.requires_use((node.form.as(.call) or_else {}).procedure);
-			if (is_due) { return .err(self.lacks(span, "a local whose value may not be passed over")); }
-		}
-		symbols: [dynamic]program.Symbol_Id = {};
-		foreach (at in 0 ..< count) {
-			// A name whose value was refused is declared all the same.
-			held := self.here.body.node(values[at]).type if wanted == program.Type_Id(0) else wanted;
-			symbol := self.declare_local(self.tree().names(declaration.names)[at], .refused if held == program.Type_Id(0) else .variable(held)) or_return;
-			symbols.append(symbol);
-		}
-		locals := program.listed(inout self.here.body.locals, symbols[:]);
-		listed := program.listed(inout self.here.body.node_lists, values[:]);
-		return .ok(.declare({locals, listed}));
-	}
-
-	// Declares the name at `span` in the body, at the `place` of its variables where none is given.
-	declare_local :: proc(self: inout, span: source.Span, meaning: program.Meaning, place := program.Place.body) -> Checked(program.Symbol_Id) {
-		self.not_in_reach(span) or_return;
-		name := self.name(span);
-		where := place;
-		if (place.as(.body) != .none && self.here.within != program.Symbol_Id(0)) { where = .within(self.here.within); }
-		symbol := self.program.add_symbol({name = name, span = span, package = self.here.package, place = where, meaning = meaning});
-		self.here.locals.append({name, symbol});
-		return symbol;
-	}
 
 	// The value `id` of a variable, of type `wanted` where that is written.
-	initial :: proc(self: inout, id: syntax.Expr_Id, wanted: program.Type_Id) -> Checked(program.Node_Id) {
-		if (wanted != program.Type_Id(0)) { return self.kept(id, wanted, .Initialise, .Binding); }
-		node := self.expression(id) or_return;
+	// Nothing `keeps` it under `_`.
+	initial :: proc(self: inout, id: syntax.Expr_Id, wanted: program.Type_Id, keeps: bool) -> Checked(program.Node_Id) {
+		if (wanted != program.Type_Id(0) && keeps) { return self.kept(id, wanted, .Initialise, .Binding); }
+		node := self.expression(id, wanted) or_return;
+		if (wanted != program.Type_Id(0)) { return self.value_into(node, wanted, .Initialise); }
 		node = self.fixed(node) or_return;
-		return self.taken(node, .Binding);
+		return self.taken(node, .Binding) if keeps else .ok(node);
 	}
 
 	assignment :: proc(self: inout, op: syntax.Kind, operator_at: u32, left, right: syntax.Range, span: source.Span) -> Checked(program.Statement) {
-		if (left.count != right.count) { return .err(self.lacks(span, "an assignment that takes a record apart")); }
+		if (op == .Assign && right.count == 1 && left.count > 1) { return self.parts_assigned(left, self.tree().expr_list(right)[0], span); }
+		if (left.count != right.count) {
+			return .err(self.refuse(span, "L0360", source.say(source.counted(u64(left.count), "destination"), " but ", source.counted(u64(right.count), "value"))));
+		}
 		targets, values: [dynamic]program.Node_Id = {}, {};
+		refused := false;
 		foreach (at in 0 ..< int(left.count)) {
 			target, value := self.tree().expr_list(left)[at], self.tree().expr_list(right)[at];
-			if (op == .Assign && self.text(self.tree().expr_span(target)) == "_") {
-				node := self.expression(value) or_return;
-				node = self.fixed(node) or_return;
-				held := self.here.body.node(node).type;
-				targets.append(self.add({span = self.tree().expr_span(target), syntax = target}, held, .discard));
-				values.append(node);
-				continue;
+			// Where one is refused, the others may have errors of their own.
+			switch (self.assigned(op, target, value, span)) {
+			case .ok(made):
+				targets.append(made.target);
+				values.append(made.value);
+			case .err: refused = true;
 			}
-			found := self.expression(target, use = .Insert if op == .Assign else .Place);
-			// The value may have errors of its own.
-			if (case .err = found) { _ = self.expression(value); }
-			place := found or_return;
-			if (!self.is_assignable(place)) { return .err(self.lacks(self.tree().expr_span(target), "an assignment to what is no place to write")); }
-			held := self.here.body.node(place).type;
-			node := program.Node_Id(0);
-			if (op == .Assign) {
-				node = self.kept(value, held, .Assign, .Assignment) or_return;
-			} else {
-				node = self.compound_operand(op, held, value, span) or_return;
-			}
-			targets.append(place);
-			values.append(node);
 		}
+		if (refused) { return .err({}); }
 		self.check_replaced(targets[:]);
 		places := program.listed(inout self.here.body.node_lists, targets[:]);
 		listed := program.listed(inout self.here.body.node_lists, values[:]);
 		return .ok(.assign({op, operator_at, places, listed}));
+	}
+
+	// One destination of an assignment and what it is given.
+	@(private)
+	assigned :: proc(self: inout, op: syntax.Kind, target, value: syntax.Expr_Id, span: source.Span) -> Checked((target, value: program.Node_Id)) {
+		if (op == .Assign && self.is_discard(target)) {
+			given := self.expression(value) or_return;
+			given = self.fixed(given) or_return;
+			held := self.here.body.node(given).type;
+			discarded := self.add({span = self.tree().expr_span(target), syntax = target}, held, .discard);
+			return .ok({discarded, given});
+		}
+		found := self.destination(target, .Insert if op == .Assign else .Place);
+		// The value may have errors of its own.
+		if (case .err = found) { _ = self.expression(value); }
+		place := found or_return;
+		held := self.here.body.node(place).type;
+		if (op == .Assign) {
+			given := self.kept(value, held, .Assign, .Assignment) or_return;
+			self.note_owed(program.Symbol_Id(0), given);
+			return .ok({place, given});
+		}
+		operand := self.compound_operand(op, held, value, span) or_return;
+		return .ok({place, operand});
+	}
+
+	// Whether `target` is the `_` of `_ = value;`.
+	is_discard :: proc(self: ^, target: syntax.Expr_Id) -> bool { return self.tree().expr(target).as(.name) != .none && self.text(self.tree().expr_span(target)) == "_"; }
+
+	// The place `target`, which an assignment writes.
+	destination :: proc(self: inout, target: syntax.Expr_Id, use: Use) -> Checked(program.Node_Id) {
+		place := self.expression(target, use = use) or_return;
+		if (!self.is_assignable(place)) { return .err(self.refuse_write(place, "an assignment destination")); }
+		return place;
 	}
 
 	// design.md "Evaluation order": every destination is found before the first write, so none may

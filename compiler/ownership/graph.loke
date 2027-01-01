@@ -69,9 +69,15 @@ Tracked :: struct {
 	live_exit, dead_exit: bool,
 	live_at_panic:       bool,
 	conditional_assign:  bool,
+	/// It was declared with `---`, so that a use before it got a value is no mistake.
+	unchecked:           bool,
 	/// A use before any value was given is reported once for all.
 	unwritten_reported:  bool,
 }
+
+/// The event that puts a result that has to be used in a local (design.md "`@(require_results)`").
+@(private)
+Obligation :: struct { block: Block_Id, event: int, by: program.Symbol_Id }
 
 /// What an exit runs. Locals and deferred statements share one order.
 @(private)
@@ -93,8 +99,13 @@ Graph :: struct {
 	/// Whether something that may hold a borrow was made of the local.
 	lent:         [dynamic]bool,
 	last_uses:    [dynamic]Last_Use,
+	/// The calls whose results have to be used, and where a local gets one.
+	owed:         []Owed,
+	obligations:  [dynamic]Obligation,
 	/// Of each assignment to a whole local that some path gets to.
 	replaced:     [dynamic]program.Replaced,
+	/// Whether some path gets to each block.
+	reached:      [dynamic]bool,
 
 	// Where the walk is.
 	current:      Block_Id,
@@ -120,8 +131,8 @@ Graph :: struct {
 }
 
 impl Graph {
-	of_body :: proc(known: ^program.Program, body: ^program.Body) -> Graph {
-		graph := Graph{program = known, body = body, blocks = {{}}};
+	of_body :: proc(known: ^program.Program, body: ^program.Body, owed: []Owed) -> Graph {
+		graph := Graph{program = known, body = body, owed = owed, blocks = {{}}};
 		graph.current = graph.block();
 		// Parameters are in a scope around the body's.
 		graph.enter();
@@ -270,8 +281,14 @@ impl Graph {
 
 	statement :: proc(self: inout, id: program.Statement_Id) {
 		switch (self.body.statements[int(id)]) {
-		case .missing:
+		case .missing, .define:
 		case .declare(symbols, values): self.declare(symbols, values);
+		case .declare_parts(symbols, value):
+			self.stored(value);
+			foreach (symbol in syntax.part(self.body.locals[:], symbols)) { self.declared(symbol, .Init, value); }
+		case .assign_parts(targets, value):
+			self.stored(value);
+			self.write(targets, []program.Node_Id{});
 		case .assign(op, _, targets, values): self.assign(op, targets, values);
 		case .evaluate(value): self.expression(value);
 		case .block(range):
@@ -376,8 +393,25 @@ impl Graph {
 		written := self.body.nodes_in(values);
 		foreach (value in written) { self.bound(value, []program.Node_Id{}, written, program.Symbol_Id(0)); }
 		foreach (symbol, at in syntax.part(self.body.locals[:], symbols).indexed()) {
-			slot := self.track(symbol);
-			self.emit({kind = .Init if written[at] != program.Node_Id(0) else .Declare, slot = slot, span = self.program.symbol(symbol).span});
+			unset := self.body.node(written[at]).form == .unset;
+			self.declared(symbol, .Declare if unset || written[at] == program.Node_Id(0) else .Init, written[at]);
+			if (unset && symbol != program.Symbol_Id(0)) { self.tracked[int(self.slots[symbol])].unchecked = true; }
+		}
+	}
+
+	// The local `symbol`, if the declaration names one, which holds `value` from here on.
+	declared :: proc(self: inout, symbol: program.Symbol_Id, kind: Event_Kind, value: program.Node_Id) {
+		if (symbol == program.Symbol_Id(0)) { return; }
+		slot := self.track(symbol);
+		self.emit({kind = kind, slot = slot, span = self.program.symbol(symbol).span});
+		self.note_obligation(value);
+	}
+
+	// The event that was just emitted puts `value` in a local.
+	note_obligation :: proc(self: inout, value: program.Node_Id) {
+		if (self.current == Block_Id(0)) { return; }
+		foreach (owed in self.owed) {
+			if (owed.value == value) { self.obligations.append({self.current, self.blocks[int(self.current)].events.len() - 1, owed.by}); }
 		}
 	}
 
@@ -391,16 +425,22 @@ impl Graph {
 			return;
 		}
 		foreach (value, at in written.indexed()) { self.bound(value, places, written, self.body.root_symbol(places[at])); }
-		// Every destination is found before any is written.
+		self.write(targets, written);
+	}
+
+	// Writes the places `targets`, each of which is found before any is written.
+	write :: proc(self: inout, targets: program.Range, written: []program.Node_Id) {
+		places := self.body.nodes_in(targets);
 		found: [dynamic]int = {};
 		foreach (place in places) {
 			if (self.whole(place) == .none) { self.expression(place); }
 			found.append(self.kills);
 		}
 		foreach (place, at in places.indexed()) { if (self.whole(place) == .none) { self.storage_again(place, found[at]); } }
-		foreach (place in places) {
+		foreach (place, at in places.indexed()) {
 			slot := self.whole(place) or_else continue;
 			self.emit({kind = .Assign, slot = slot, span = self.body.node(place).span, target = place});
+			if (at < written.len()) { self.note_obligation(written[at]); }
 		}
 	}
 
@@ -467,9 +507,9 @@ impl Graph {
 			return count;
 		case .call(called): return self.uses_in(called.arguments, symbol);
 		case .slot(called): return self.uses(called.view, symbol) + self.uses_in(called.arguments, symbol);
-		case .intrinsic(called): return self.uses_in(called.arguments, symbol);
+		case .builtin(called): return self.uses_in(called.arguments, symbol);
 		case .pack(values): return self.uses_in(values, symbol);
-		case .missing, .literal, .omitted, .discard: return 0;
+		case .missing, .literal, .omitted, .discard, .unset, .procedure: return 0;
 		}
 	}
 
@@ -546,8 +586,8 @@ impl Graph {
 		case .slot(called):
 			self.expression(called.view);
 			foreach (argument in self.body.nodes_in(called.arguments)) { self.expression(argument); }
-		case .intrinsic(called): foreach (argument in self.body.nodes_in(called.arguments)) { self.expression(argument); }
-		case .missing, .literal, .symbol, .convert, .copy, .borrow, .omitted, .pack, .discard:
+		case .builtin(called): foreach (argument in self.body.nodes_in(called.arguments)) { self.expression(argument); }
+		case .missing, .literal, .symbol, .convert, .copy, .borrow, .omitted, .pack, .discard, .unset, .procedure:
 		}
 		self.link_unwind_after_moves(id);
 	}

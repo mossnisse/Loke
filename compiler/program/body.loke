@@ -46,8 +46,8 @@ Form :: union {
 	call: (procedure: Symbol_Id, arguments: Range, order: Range),
 	/// A call of the slot `index` of a borrowed interface value.
 	slot: (view: Node_Id, index: u32, arguments: Range),
-	/// A call of what `core:fmt` has from the compiler.
-	intrinsic: (procedure: Symbol_Id, which: Intrinsic, arguments: Range),
+	/// A call of what the compiler supplies.
+	builtin: (procedure: Symbol_Id, which: Builtin, arguments: Range),
 	/// A new string of a view's text.
 	text_copy: Node_Id,
 	/// What a local held, which holds nothing afterwards.
@@ -68,10 +68,11 @@ Form :: union {
 	pack: Range,
 	/// Where `_ =` puts a value.
 	discard,
+	/// What `---` leaves in a variable, which is whatever was there.
+	unset,
+	/// A procedure that is written where its value is, and has a body of its own.
+	procedure: Symbol_Id,
 }
-
-/// The two streams as writers, and a write of text to one (standard-library.md "`core:fmt`").
-Intrinsic :: enum { Stdout_Writer, Stderr_Writer, Write_Bytes }
 
 /// Why a local is moved: `move` is written, or no path reads it again (design.md "Last-use
 /// transfer"), or a `return` takes it into its result (design.md "Returned constructions"),
@@ -84,10 +85,19 @@ Element :: struct { key: source.Span, field: u32, value: Node_Id }
 @(zero=missing)
 Statement :: union {
 	missing,
-	/// Local variables, each with its value, or zero where it has none yet.
+	/// Local variables, each with its value, or zero where it has none yet. Its name is zero where that
+	/// is `_`.
 	declare: (symbols, values: Range),
+	/// Local variables that are the fields of one record, of which a place keeps its own. A name is zero
+	/// for a field that is dropped.
+	declare_parts: (symbols: Range, value: Node_Id),
+	/// What nothing runs for: constants, types, procedures, and variables that last, each with its
+	/// value if that is a node.
+	define: (symbols, values: Range),
 	/// `op` is `.Assign`, or that of a compound assignment, and begins at the byte `at`.
 	assign: (op: syntax.Kind, at: u32, targets, values: Range),
+	/// The same, of one record.
+	assign_parts: (targets: Range, value: Node_Id),
 	evaluate: Node_Id,
 	block: Range,
 	if: (initial: Statement_Id, condition: Node_Id, then, otherwise: Statement_Id),

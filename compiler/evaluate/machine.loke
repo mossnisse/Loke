@@ -272,6 +272,7 @@ impl Machine {
 				self.step(node.span) or_return;
 				if (case .some(place) = self.frames[self.frames.len() - 1].locals.find(symbol)) { return .ok(place^.clone()); }
 				name := self.name(symbol);
+				if (self.bodies.current().symbol(symbol).meaning.as(.procedure) != .none) { return .err(self.lacks(node.span, "a procedure as a value at compile time")); }
 				if (self.bodies.current().symbol(symbol).meaning.as(.variable) == .none) {
 					return .err(self.fail(node.span, "L0341", source.say("`", name, "` ", "has no compile-time value" if reads else "is not compile-time storage")));
 				}
@@ -494,6 +495,14 @@ impl Machine {
 		flow := Flow.On;
 		switch (statement) {
 		case .missing:
+		case .define(symbols, _):
+			foreach (symbol in syntax.part(self.body().locals[:], symbols)) {
+				switch (self.bodies.current().symbol(symbol).storage) {
+				case .Automatic:
+				case .Static:       return .err(self.fail(span, "L0341", "a `static` local has no compile-time meaning"));
+				case .Thread_Local: return .err(self.fail(span, "L0341", "a `thread_local` local has no compile-time meaning"));
+				}
+			}
 		case .declare(symbols, values):
 			self.declare(symbols, values) or_return;
 			// Its slots stay to the end of the block.
@@ -531,6 +540,7 @@ impl Machine {
 				if (inside == .Return || inside == .Break) { break; }
 				if (post != program.Statement_Id(0)) { _ = self.statement(post) or_return; }
 			}
+		case .declare_parts, .assign_parts: return .err(self.lacks(span, "a record taken apart at compile time"));
 		case .foreach: return .err(self.lacks(span, "a `foreach` at compile time"));
 		case .defer(deferred): self.frames[self.frames.len() - 1].deferred.append(deferred);
 		case .return(value):

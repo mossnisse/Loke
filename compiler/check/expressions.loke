@@ -18,9 +18,15 @@ impl Checker {
 		node := program.Node{span = span, syntax = id};
 		switch (self.tree().expr(id)) {
 		case .literal(kind): return self.literal(node, kind);
-		case .name:          return self.name_used(node, expected);
+		case .name:
+			symbol := self.lookup(span) or_return;
+			return self.named_value(node, symbol, span, expected);
 		case .selector(operand, member):
-			if (case .some(alias) = self.package_at(operand)) { return .err(self.lacks(span, "a value of another package")); }
+			if (case .some(alias) = self.package_at(operand)) {
+				self.mention(self.tree().expr_span(operand), program.VOID, alias);
+				symbol := self.member_of_package(span, alias, member) or_return;
+				return self.named_value(node, symbol, member, expected);
+			}
 			if (operand == syntax.Expr_Id(0)) { return .err(self.lacks(span, "a `.name` without what it is of")); }
 			if (self.names_type(operand)) {
 				symbol := self.member_of_type(operand, member) or_return;
@@ -43,6 +49,7 @@ impl Checker {
 			}
 		case .composite(written, elements): return self.composite(node, written, elements, expected);
 		case .move(operand): return self.moved(node, operand);
+		case .procedure(literal): return self.written_procedure(node, literal);
 		case: return .err(self.lacks(span, "this kind of expression"));
 		}
 	}
@@ -86,27 +93,6 @@ impl Checker {
 			return self.add(node, program.UNFIXED_STRING, .literal, constant);
 		case: return .err(self.lacks(node.span, "this kind of literal"));
 		}
-	}
-
-	name_used :: proc(self: inout, node: program.Node, expected: program.Type_Id) -> Checked(program.Node_Id) {
-		symbol := self.lookup(node.span) or_return;
-		meaning := self.known(symbol, node.span) or_return;
-		switch (meaning) {
-		case .variable(known):  return self.add(node, known, .symbol(symbol));
-		case .parameter(known):
-			held := known.type;
-			if (known.mode == .Variadic) { held = self.program.shaped(.slice({false, held})); }
-			return self.add(node, held, .symbol(symbol));
-		case .constant(known):
-			if (known.type != program.TYPE) { return self.add(node, known.type, .symbol(symbol), known.value); }
-		case .refused:
-			// Its error is reported once, so it passes for a value of what is asked for.
-			if (expected == program.Type_Id(0)) { return .err({}); }
-			value := self.program.add_value(.refused);
-			return self.add(node, expected, .symbol(symbol), value);
-		case: _ = self.settled(symbol, node.span) or_return;
-		}
-		return .err(self.lacks(node.span, "a name that is no value here"));
 	}
 
 	// Whether the node names what has not even a type, and only passes for what was asked for.

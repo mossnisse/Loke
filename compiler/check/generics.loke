@@ -26,6 +26,7 @@ impl Checker {
 	// The syntax of what is declared at `site`, which may have no value.
 	declared_value :: proc(self: ^, site: ^Site) -> syntax.Expr {
 		tree := &self.trees[int(site.tree)];
+		if (site.literal != syntax.Expr_Id(0)) { return tree.expr(site.literal); }
 		declaration := tree.stmt(site.statement).as(.declaration) or_else return .missing;
 		if (site.name >= declaration.values.count) { return .missing; }
 		return tree.expr(tree.expr_list(declaration.values)[int(site.name)]);
@@ -34,6 +35,7 @@ impl Checker {
 	// The procedure that is declared at `site`, as an operator or a hook too, and its syntax.
 	literal_at :: proc(self: ^, site: ^Site) -> Option((procedure: syntax.Procedure, written: syntax.Expr_Id)) {
 		tree := &self.trees[int(site.tree)];
+		if (site.literal != syntax.Expr_Id(0)) { return .some({tree.expr(site.literal).as(.procedure) or_return, site.literal}); }
 		declaration := tree.stmt(site.statement).as(.declaration) or_return;
 		if (site.name >= declaration.values.count) { return .none; }
 		written := tree.expr_list(declaration.values)[int(site.name)];
@@ -101,7 +103,7 @@ impl Checker {
 			span := self.tree().expr_span(next);
 			known := self.tree().expr(next).as(.name) == .none || self.builtin_type(next) != .none;
 			foreach (name in bound) { known = known || self.text(name) == self.text(span); }
-			if (!known && self.package_at(next) == .none && self.is_unknown(span)) { self.leave_unchecked("a name that a generic signature lacks"); }
+			if (!known && self.package_at(next) == .none && self.found(span) == program.Symbol_Id(0)) { self.leave_unchecked("a name that a generic signature lacks"); }
 			type_parts(self.tree(), next, inout types);
 		}
 		self.program.settle(id, .template);
@@ -158,7 +160,13 @@ impl Checker {
 	location_of :: proc(self: ^, id: program.Symbol_Id) -> Location {
 		tree := u32(0);
 		if (case .some(site) = self.site(id)) { tree = site.tree; }
-		return {package = self.program.symbol(id).package, tree = tree};
+		there := Location{package = self.program.symbol(id).package, tree = tree};
+		if (case .some(known) = self.enclosed.find(id)) {
+			there.locals = known^.clone();
+			there.captured, there.outer = known.len(), known.len();
+			if (case .within(owner) = self.program.symbol(id).place) { there.within = owner; }
+		}
+		return there;
 	}
 
 	// Gives the `$` names of the signature in `here` their types, as names in reach.
@@ -168,8 +176,8 @@ impl Checker {
 		foreach (span, at in self.generic_names(self.tree(), signature.parameters).indexed()) {
 			name := self.name(span);
 			symbol := self.program.add_symbol({name = name, span = span, package = self.here.package, meaning = .type(arguments[at])});
-			bound.append({name, symbol});
-			self.here.locals.append({name, symbol});
+			bound.append({name = name, symbol = symbol});
+			self.here.locals.append({name = name, symbol = symbol});
 		}
 		return bound;
 	}

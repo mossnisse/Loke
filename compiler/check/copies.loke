@@ -36,15 +36,21 @@ impl Checker {
 		}
 	}
 
+	refuse_write :: proc(self: inout, id: program.Node_Id, _: string_view) -> Refused { return self.lacks(self.here.body.node(id).span, "an assignment to what is no place to write"); }
+
+	// Whether the copy of a value of type `held` is warned of for its bytes.
+	costs :: proc(self: ^, held: program.Type_Id) -> bool {
+		costly := self.program.build.copy_cost or_else return false;
+		return !self.program.clone_may_allocate(held) && held != program.STRING && self.program.layout(held).size >= u64(costly);
+	}
+
 	/// `id` as something that a destination keeps: a copy of a place, and any other value
 	/// as it is (design.md "Value semantics and the ownership rule").
 	taken :: proc(self: inout, id: program.Node_Id, site: Copy_Site) -> Checked(program.Node_Id) {
 		if (!self.is_place(id)) { return id; }
 		node := self.here.body.node(id);
 		allocates := self.program.clone_may_allocate(node.type);
-		if (case .some(costly) = self.program.build.copy_cost) {
-			if (!allocates && node.type != program.STRING && self.program.layout(node.type).size >= u64(costly)) { return .err(self.lacks(node.span, "the warning of a copy of this many bytes")); }
-		}
+		if (self.costs(node.type)) { return .err(self.lacks(node.span, "the warning of a copy of this many bytes")); }
 		self.copies(node.type);
 		copy := self.here.body.wrap(id, node.type, .copy({id, self.program.is_managed(node.type)}));
 		if (allocates && self.trials == 0 && self.program.build.copy_cost != .none) {

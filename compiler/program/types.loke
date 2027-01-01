@@ -56,6 +56,8 @@ Nominal :: struct {
 	template:  Symbol_Id,
 	arguments: Range,
 	settled:   bool,
+	/// A member was refused, so those that are there are not all.
+	rejected:  bool,
 	/// What this compiler lacks for its members, which are then not settled, or zero, and what for how
 	/// a value of it is copied, dropped, and moved, which the members alone do not say.
 	unported:  Name_Id,
@@ -309,6 +311,13 @@ impl Program {
 		self.replace(id, known);
 	}
 
+	/// Says that a member of the type `id` was refused.
+	reject_members :: proc(self: inout, id: Type_Id) {
+		known := self.nominal(id) or_else return;
+		known.rejected = true;
+		self.replace(id, known);
+	}
+
 	/// Says why it is not known how a value of the type `id` is copied and dropped.
 	leave_lifecycle :: proc(self: inout, id: Type_Id, why: string_view) {
 		known := self.nominal(id) or_else return;
@@ -465,9 +474,27 @@ impl Program {
 		return Symbol_Id(0);
 	}
 
+	/// The member of the enum, or the variant of the union, or the field that is called `name`, or zero.
+	member_named :: proc(self: ^, id: Type_Id, name: Name_Id) -> Symbol_Id {
+		foreach (member in self.members(id)) { if (self.symbol(member).name == name) { return member; } }
+		return Symbol_Id(0);
+	}
+
 	parameters_of :: proc(self: ^, id: Type_Id) -> []Parameter_Type {
 		if (case .procedure(signature) = self.type(id)) { return syntax.part(self.parameter_types[:], signature.parameters); }
 		return self.parameter_types[0:0];
+	}
+
+	/// The type `id` of a procedure as a value, for which a `self` that is borrowed is a pointer (design.md
+	/// "Receiver forms").
+	lending :: proc(self: inout, id: Type_Id) -> Type_Id {
+		signature := self.type(id).as(.procedure) or_else return id;
+		taken: [dynamic]Parameter_Type = {};
+		taken.append(..self.parameters_of(id));
+		if (taken.len() == 0 || taken[0].mode != .Borrow) { return id; }
+		taken[0].type = self.shaped(.pointer({false, taken[0].type}));
+		taken[0].mode = .Value;
+		return self.procedure_type(taken[:], signature);
 	}
 
 	/// Whether a value owns something, so that a copy is a clone and its end is a drop.
@@ -599,12 +626,21 @@ impl Program {
 		return Symbol_Id(0);
 	}
 
+	/// Whether a call may not pass over a result of the type `id`, or of one that holds such a value
+	/// (design.md "`@(require_results)`").
+	must_be_used :: proc(self: ^, id: Type_Id) -> bool {
+		if ((self.nominal(id) or_else {}).traits.required) { return true; }
+		if (case .array(of, _) = self.type(id)) { return self.must_be_used(of); }
+		foreach (held in self.parts(id)) { if (self.must_be_used(held)) { return true; } }
+		return false;
+	}
+
 	/// Whether `symbol`, which is of a body, is a local of it or a `move` parameter, and so owns
 	/// what it holds.
 	is_owned :: proc(self: ^, id: Symbol_Id) -> bool {
 		symbol := self.symbol(id);
 		switch (symbol.meaning) {
-		case .variable:         return symbol.place != .file;
+		case .variable:         return symbol.place != .file && symbol.storage == .Automatic;
 		case .parameter(known): return known.mode == .Move;
 		case:                   return false;
 		}

@@ -44,6 +44,9 @@ Diagnostic :: struct {
 	unit:     u32,
 }
 
+/// `count` and what there are so many of, as in `2 names`.
+counted :: proc(count: u64, noun: string_view) -> string { return say(count, " ", noun, "" if count == 1 else "s"); }
+
 /// The text of `parts`, back to back.
 say :: proc(parts: ..dyn fmt.Formattable) -> string { return fmt.concat(mem.default_allocator(), ..parts); }
 
@@ -109,6 +112,12 @@ impl Diagnostics {
 		for (at := self.entries.len() - 1; at >= from; at -= 1) {
 			if (self.entries[at].unit == self.unit) { _ = self.entries.remove(at); }
 		}
+	}
+
+	/// Counts what `unit` has reported since there were `from` entries as the report of the unit there is
+	/// now.
+	adopt :: proc(self: inout, from: int, unit: u32) {
+		foreach (at in from ..< self.entries.len()) { if (self.entries[at].unit == unit) { self.entries[at].unit = self.unit; } }
 	}
 
 	failed :: proc(self: ^) -> bool {

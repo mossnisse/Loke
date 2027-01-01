@@ -12,7 +12,7 @@ import "../syntax";
 /// since each of those is asked where it runs.
 statement_is_calm :: proc(known: ^program.Program, body: ^program.Body, id: program.Statement_Id) -> bool {
 	switch (body.statements[int(id)]) {
-	case .missing, .block, .defer, .break, .continue: return true;
+	case .missing, .block, .defer, .break, .continue, .define: return true;
 	case .declare(symbols, values):
 		locals := syntax.part(body.locals[:], symbols);
 		foreach (value, at in body.nodes_in(values).indexed()) {
@@ -26,6 +26,7 @@ statement_is_calm :: proc(known: ^program.Program, body: ^program.Body, id: prog
 		foreach (target in body.nodes_in(targets)) { if (!is_calm(known, body, target)) { return false; } }
 		foreach (value in body.nodes_in(values)) { if (!is_calm(known, body, value)) { return false; } }
 		return true;
+	case .declare_parts, .assign_parts: return false;
 	case .evaluate(value): return is_calm(known, body, value);
 	case .if(initial, condition, _, otherwise):
 		return statement_is_calm(known, body, initial) && is_calm(known, body, condition) && statement_is_calm(known, body, otherwise);
@@ -64,7 +65,7 @@ is_calm :: proc(known: ^program.Program, body: ^program.Body, id: program.Node_I
 	if (outer.value != program.Value_Id(0)) { return true; }
 	if (!is_scalar(known, outer.type)) { return false; }
 	switch (node.form) {
-	case .literal, .symbol, .omitted, .discard: return true;
+	case .literal, .symbol, .omitted, .discard, .unset, .procedure: return true;
 	case .field(selected): return is_named_place(body, selected.of);
 	case .unary(op, operand): return (op == .Not || op == .Tilde) && is_calm(known, body, operand);
 	case .binary(op, _, left, right):
@@ -103,9 +104,9 @@ may_panic_itself :: proc(known: ^program.Program, body: ^program.Body, id: progr
 	outer, node := body.node(id), body.node(body.bare(id));
 	if (outer.value != program.Value_Id(0)) { return false; }
 	switch (node.form) {
-	case .missing, .literal, .move, .omitted, .discard, .record, .pack: return false;
+	case .missing, .literal, .move, .omitted, .discard, .unset, .procedure, .record, .pack: return false;
 	case .symbol, .field: return known.is_managed(outer.type);
 	case .unary, .binary: return !is_calm(known, body, id);
-	case .entry, .call, .slot, .intrinsic, .text_copy, .convert, .copy, .borrow: return true;
+	case .entry, .call, .slot, .builtin, .text_copy, .convert, .copy, .borrow: return true;
 	}
 }

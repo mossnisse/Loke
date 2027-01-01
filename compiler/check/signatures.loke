@@ -128,12 +128,15 @@ impl Checker {
 			if (repeated) {
 				_ = self.refuse(span, "L0304", source.say("`", self.text(span), "` is already a parameter of this procedure"));
 				taken.repeats = true;
-			} else { self.not_in_reach(span) or_return; }
+			} else if (!self.refuse_literal(span, span)) {
+				// It may be called as what a procedure around this one has.
+				foreach (known in self.here.locals[self.here.captured:]) { if (known.name == local) { return .err(self.lacks(span, "a parameter called as a `$` name is")); } }
+			}
 		}
 		// `lokec` makes such a default again for each call.
 		if (bound.default != program.Value_Id(0) && self.names_symbol(local)) { return .err(self.lacks(span, "a default that names what its parameter is called")); }
 		symbol := self.program.add_symbol({name = local, span = span, package = self.here.package, meaning = .parameter(bound)});
-		self.here.locals.append({local, symbol});
+		self.here.locals.append({name = local, symbol = symbol});
 		taken.symbols.append(symbol);
 		taken.types.append(of);
 		return;
@@ -294,7 +297,10 @@ impl Checker {
 	// Whether what is settled here is one instance of a declaration that serves many.
 	is_shared :: proc(self: ^) -> bool {
 		if (self.here.within != program.Symbol_Id(0)) { return true; }
-		foreach (local in self.here.locals) { if (self.program.symbol(local.symbol).meaning.as(.type) != .none) { return true; } }
+		foreach (local in self.here.locals) {
+			known := self.program.symbol(local.symbol);
+			if (known.place == .file && known.meaning.as(.type) != .none) { return true; }
+		}
 		return false;
 	}
 

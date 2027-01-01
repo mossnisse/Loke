@@ -121,6 +121,17 @@ impl Checker {
 		return found;
 	}
 
+	// Whether `id` is a method, and not only associated with its type.
+	has_receiver :: proc(self: ^, id: program.Symbol_Id) -> bool {
+		site := self.site(id) or_else return false;
+		literal, _ := self.literal_at(&site) or_else return false;
+		tree := &self.trees[int(site.tree)];
+		signature := tree.expr(literal.signature).as(.signature) or_else return false;
+		if (signature.parameters.count == 0) { return false; }
+		names := syntax.part(tree.parameter_names[:], syntax.part(tree.parameters[:], signature.parameters)[0].names);
+		return names.len() > 0 && !names[0].inferred && self.text(names[0].span) == "self";
+	}
+
 	// The member `name` that the type `owner` has where the package here looks, or zero.
 	member_of :: proc(self: ^, owner: program.Type_Id, name: program.Name_Id) -> program.Symbol_Id {
 		foreach (home in [2]program.Package_Id{program.Package_Id(0), self.here.package}) {
