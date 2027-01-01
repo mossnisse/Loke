@@ -51,7 +51,7 @@ Form :: union {
 	or_else: (of: Node_Id, copied: Copied, fallback: Node_Id, exit: Statement_Id),
 	/// The same, where a failure is returned: as that of the result, or by `exit` as another.
 	or_return: (of: Node_Id, copied: Copied, exit: Statement_Id),
-	/// Both ends, of which the last is in it by `..=` and not by `..<`.
+	/// Both ends, of which the last is in it by `..=` and not by `..<`. In a `case` its type is theirs.
 	range: (op: syntax.Kind, low, high: Node_Id),
 	/// A record, as `elements` in written order.
 	record: Range,
@@ -68,12 +68,20 @@ Form :: union {
 	/// indices in the order of evaluation where that is another (design.md "Evaluation
 	/// order"), and is empty where it is the same.
 	call: (procedure: Symbol_Id, arguments: Range, order: Range),
+	/// A call of the value `callee`, with the same.
+	invoke: (callee: Node_Id, arguments: Range, order: Range),
 	/// A call of the slot `index` of a borrowed interface value.
 	slot: (view: Node_Id, index: u32, arguments: Range),
-	/// A call of what `core:fmt` has from the compiler.
-	intrinsic: (procedure: Symbol_Id, which: Intrinsic, arguments: Range),
-	/// A new string of a view's text.
-	text_copy: Node_Id,
+	/// A call of what the compiler supplies.
+	builtin: (procedure: Symbol_Id, which: Builtin, arguments: Range),
+	/// What the language does with text, or makes text of.
+	text: (op: Text_Op, of: Node_Id),
+	/// What the box held, which ends.
+	unbox: Node_Id,
+	/// The member of the enum `owner` that has the representation `of`, where there is one.
+	from_int: (owner: Type_Id, of: Node_Id),
+	/// A copy of what the union `of` carries where it is the variant at `index`, which is named at `named`.
+	as: (of: Node_Id, index: u32, named: source.Span),
 	/// What a local held, which holds nothing afterwards.
 	move: (of: Node_Id, by: Mover),
 
@@ -90,17 +98,31 @@ Form :: union {
 	borrow: (mutable: bool, of: Node_Id),
 	/// The default of a parameter that no argument is written for.
 	omitted: Symbol_Id,
-	/// What a variadic parameter receives, as `node_lists`.
+	/// What a variadic parameter receives, as `node_lists`. Of a place in it that is a copy, and a
+	/// `.spread` is each element of its slice.
 	pack: Range,
+	spread: Node_Id,
+	/// The variant of that index, which a `case` names.
+	variant: u32,
+
 	/// Where `_ =` puts a value.
 	discard,
+	/// A type where a value may be. What names it is among the mentions.
+	denoted,
+	/// What `---` leaves in a variable, which is whatever was there.
+	unset,
+	/// A procedure that is written where its value is, and has a body of its own.
+	procedure: Symbol_Id,
 }
 
-/// The two streams as writers, and a write of text to one (standard-library.md "`core:fmt`").
-Intrinsic :: enum { Stdout_Writer, Stderr_Writer, Write_Bytes }
+/// See design.md "string type" and "string type conversions".
+Text_Op :: enum {
+	Byte_Len, Rune_Count, Bytes, Runes, Rune_Offsets, Copy, To_C_View, To_Runes,
+	String_From_Bytes, String_From_C_View, String_From_Runes, View_From_Bytes, Prefix_From_Bytes, C_View_From_Bytes,
+}
 
 /// How a program comes by what a pointer or a box leads to: `^` is written, or an index or a method
-/// goes through it, or a selection does, which is one step with that.
+/// goes through it, or a selection or `T.method(&value)` does, which is one step with that.
 Reached :: enum { Written, Implied, Selected }
 
 /// What becomes of a union when what it carries is taken out of it: a value is gone, and a place keeps
@@ -112,6 +134,15 @@ Copied :: enum { No, Bits, Clone }
 /// which it may do of one that `move` is written for.
 Mover :: enum { Written, Last_Use, Return, Written_Return }
 
+/// A name that a loop gives to its element, or to the part of it that the fields `path`, as `orders`,
+/// lead to. The name is zero where that is `_`.
+Leaf :: struct { symbol: Symbol_Id, path: Range }
+
+/// What a `switch` runs for any of `values`, or for what no other has where there is none. In a switch
+/// over a union each is a `.variant`, and the `locals` are the payload of the one there is, or those
+/// of its fields that have the indices `fields`, as `orders`, unless these are none.
+Case :: struct { span: source.Span, values, locals, fields: Range, body: Statement_Id }
+
 /// A value for the field with that index, whose name `key` is where that is written. Of a sequence
 /// or a map, `at` is where the element goes, or zero, and of a sequence it is for `count` of them
 /// from the index `field` on.
@@ -120,18 +151,36 @@ Element :: struct { key: source.Span, field, count: u32, at, value: Node_Id }
 @(zero=missing)
 Statement :: union {
 	missing,
-	/// Local variables, each with its value, or zero where it has none yet.
+	/// Local variables, each with its value, or zero where it has none yet. Its name is zero where that
+	/// is `_`.
 	declare: (symbols, values: Range),
+	/// The same where the allocator `via` is what their values are made with.
+	declare_via: (symbols, values: Range, via: Node_Id),
+	/// Local variables that are the fields of one record, of which a place keeps its own. A name is zero
+	/// for a field that is dropped.
+	declare_parts: (symbols: Range, value: Node_Id),
+	/// What nothing runs for: constants, types, procedures, and variables that last, each with its
+	/// value if that is a node.
+	define: (symbols, values: Range),
 	/// `op` is `.Assign`, or that of a compound assignment, and begins at the byte `at`.
 	assign: (op: syntax.Kind, at: u32, targets, values: Range),
+	/// The same, of one record.
+	assign_parts: (targets: Range, value: Node_Id),
 	evaluate: Node_Id,
 	block: Range,
 	if: (initial: Statement_Id, condition: Node_Id, then, otherwise: Statement_Id),
 	for: (initial: Statement_Id, condition: Node_Id, post, body: Statement_Id),
-	/// Over a slice, whose elements are bound where they are. `ordinal` counts them. Either name
-	/// is zero where it is not written.
-	foreach: (over: Node_Id, element, ordinal: Symbol_Id, body: Statement_Id),
-	defer: Statement_Id,
+	/// What the loop yields is an `element`, which is that of `over`, and its place for each `ordinal`
+	/// around it: `(value: T, index: int)`. It is `lent` where it is read in what is traversed.
+	foreach: (over: Node_Id, element: Type_Id, ordinals: u32, reversed, lent: bool, leaves: Range, body: Statement_Id),
+	/// The first case with the value of the `subject`. It is `complete` where some case has any.
+	switch: (initial: Statement_Id, subject: Node_Id, cases: Range, complete: bool),
+	/// The branch of a `when` that is part of the program, which is zero where there is none.
+	when: (condition: Node_Id, taken: bool, branch: Statement_Id),
+	/// It runs only where the procedure fails if that is what it says.
+	defer: (on_failure: bool, statement: Statement_Id),
+	/// The value is zero where the procedure returns nothing, or a success that carries nothing, as
+	/// reaching the end of its body does.
 	return: Node_Id,
 	break,
 	continue,
@@ -186,6 +235,8 @@ Body :: struct {
 	locals:          [dynamic]Symbol_Id,
 	elements:        [dynamic]Element,
 	orders:          [dynamic]u32,
+	leaves:          [dynamic]Leaf,
+	cases:           [dynamic]Case,
 
 	// What `ownership` finds once the body is whole, which no trial adds to.
 	drops:           [dynamic]Drop,
@@ -194,7 +245,7 @@ Body :: struct {
 }
 
 /// How long each table of a body was, which `restore` goes back to.
-Body_Mark :: struct { nodes, statements, statement_spans, mentions, asides, node_lists, statement_lists, locals, elements, orders: int }
+Body_Mark :: struct { nodes, statements, statement_spans, mentions, asides, node_lists, statement_lists, locals, elements, orders, leaves, cases: int }
 
 new_body :: proc(owner: Symbol_Id, span: source.Span) -> Body {
 	return {owner = owner, span = span, nodes = {{}}, statements = {.missing}, statement_spans = {{}}};
@@ -214,6 +265,16 @@ impl Body {
 		return Statement_Id(self.statements.len() - 1);
 	}
 
+	/// The allocator that the declaration of `local` says its values are made with, or zero.
+	provider_of :: proc(self: ^, local: Symbol_Id) -> Node_Id {
+		if (local == Symbol_Id(0)) { return Node_Id(0); }
+		foreach (statement in self.statements) {
+			symbols, _, via := statement.as(.declare_via) or_else continue;
+			foreach (one in syntax.part(self.locals[:], symbols)) { if (one == local) { return via; } }
+		}
+		return Node_Id(0);
+	}
+
 	/// Puts a node of `form` and `type` around `inner`, with its span and its value.
 	wrap :: proc(self: inout, inner: Node_Id, as: Type_Id, form: Form) -> Node_Id {
 		outer := self.nodes[int(inner)];
@@ -227,6 +288,7 @@ impl Body {
 			nodes = self.nodes.len(), statements = self.statements.len(), statement_spans = self.statement_spans.len(),
 			mentions = self.mentions.len(), asides = self.asides.len(), node_lists = self.node_lists.len(),
 			statement_lists = self.statement_lists.len(), locals = self.locals.len(), elements = self.elements.len(), orders = self.orders.len(),
+			leaves = self.leaves.len(), cases = self.cases.len(),
 		};
 	}
 
@@ -242,13 +304,15 @@ impl Body {
 		cut(inout self.locals, mark.locals);
 		cut(inout self.elements, mark.elements);
 		cut(inout self.orders, mark.orders);
+		cut(inout self.leaves, mark.leaves);
+		cut(inout self.cases, mark.cases);
 	}
 
 	/// What the node `id` is made of, in written order, without what a program does not write.
 	operands :: proc(self: ^, id: Node_Id) -> [dynamic]Node_Id {
 		made: [dynamic]Node_Id = {};
 		switch (self.nodes[int(id)].form) {
-		case .missing, .literal, .symbol, .omitted, .discard:
+		case .missing, .literal, .symbol, .omitted, .variant, .discard, .denoted, .unset, .procedure:
 		case .unary(_, operand):         made.append(operand);
 		case .binary(_, _, left, right): made.append(left, right);
 		case .field(selected):           made.append(selected.of);
@@ -266,18 +330,25 @@ impl Body {
 		case .entries(elements):  self.add_elements(elements, inout made);
 		case .construct(held):  made.append(held.payload);
 		case .conversion(of):   made.append(of);
+		case .unbox(of):        made.append(of);
+		case .from_int(_, of):  made.append(of);
+		case .as(of, _, _):     made.append(of);
 		case .call(called):     made.append(..self.nodes_in(called.arguments));
+		case .invoke(called):
+			made.append(called.callee);
+			made.append(..self.nodes_in(called.arguments));
 		case .slot(called):
 			made.append(called.view);
 			made.append(..self.nodes_in(called.arguments));
-		case .intrinsic(called): made.append(..self.nodes_in(called.arguments));
-		case .text_copy(of):     made.append(of);
+		case .builtin(called): made.append(..self.nodes_in(called.arguments));
+		case .text(_, of):     made.append(of);
 		case .move(moved):       made.append(moved.of);
 		case .convert(of):       made.append(of);
 		case .weaken(of):        made.append(of);
 		case .copy(copied):      made.append(copied.of);
 		case .borrow(lent):      made.append(lent.of);
 		case .pack(values):      made.append(..self.nodes_in(values));
+		case .spread(of):        made.append(of);
 		}
 		return made;
 	}
@@ -347,6 +418,26 @@ impl Body {
 
 	/// The name that the place `id` is a part of, or zero for a part of a value.
 	root_symbol :: proc(self: ^, id: Node_Id) -> Symbol_Id { return self.named(self.root_of(id)); }
+
+	/// Whether `node` is a call of what never returns (design.md "Diverging procedures").
+	never_ends :: proc(self: ^, known: ^Program, node: Node) -> bool {
+		switch (node.form) {
+		case .call(called):    return (known.symbol(called.procedure).meaning.as(.procedure) or_else return false).diverges;
+		case .builtin(called): return called.which == .Panic || called.which == .Allocation_Failed;
+		case:                  return false;
+		}
+	}
+
+	/// Whether `node` is a call whose result is a place of the caller's (design.md "`inout` results").
+	gives_place :: proc(self: ^, known: ^Program, node: Node) -> bool {
+		called := Type_Id(0);
+		switch (node.form) {
+		case .call(call):   called = known.type_of(call.procedure);
+		case .invoke(call): called = known.underlying(self.node(call.callee).type);
+		case:               return false;
+		}
+		return (known.type(called).as(.procedure) or_else return false).inout;
+	}
 
 	nodes_in :: proc(self: ^, range: Range) -> []Node_Id { return syntax.part(self.node_lists[:], range); }
 }

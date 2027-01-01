@@ -41,6 +41,9 @@ impl Float {
 	/// `value` rounded to a type of `bits`.
 	of :: proc(value: f64, bits: int) -> Float { return {pattern = pattern_of(value, bits), bits = bits}; }
 
+	/// The float of a type of `bits` that is stored as `pattern`.
+	stored :: proc(pattern: u64, bits: int) -> Float { return {pattern = pattern, bits = bits}; }
+
 	/// The decimal literal `text` without a type, or none where it is not valid.
 	literal :: proc(text: string_view) -> Option(Result(Float, Too_Large)) {
 		digits, exponent := scanned(strings.replace(text, "_", "")) or_return;
@@ -78,6 +81,9 @@ impl Float {
 		case:    return math.from_bits(self.pattern);
 		}
 	}
+
+	/// How it is stored in a type of `bits`.
+	pattern_at :: proc(self, bits: int) -> u64 { return self.pattern if self.bits == bits else pattern_of(self.value(), bits); }
 
 	is_exact :: proc(self) -> bool { return self.exact.find() != .none; }
 

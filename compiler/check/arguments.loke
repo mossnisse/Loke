@@ -1,0 +1,415 @@
+@(public)
+package check;
+
+import "../program";
+import "../source";
+import "../syntax";
+
+// What a call passes for each parameter (design.md "Parameters", "Named arguments", "Variadic
+// parameters").
+
+/// The nodes for the parameters as far as they are there, the order in which they run, and which
+/// parameters something is written for, whether or not that is right.
+@(private)
+Given :: struct { slots: [dynamic]program.Node_Id, order: [dynamic]u32, filled: [dynamic]bool, refused: bool }
+
+impl Checker {
+	parameter :: proc(self: ^, called: ^Called, at: int) -> program.Parameter_Type { return self.program.parameters_of(called.type)[at]; }
+
+	// What an argument that is left out is, or zero.
+	default_at :: proc(self: ^, parameters: syntax.Range, at: int) -> program.Value_Id {
+		if (at >= int(parameters.count)) { return program.Value_Id(0); }
+		symbol := syntax.part(self.program.symbol_lists[:], parameters)[at];
+		return (self.program.symbol(symbol).meaning.as(.parameter) or_else return program.Value_Id(0)).default;
+	}
+
+	slot_named :: proc(self: ^, parameters: syntax.Range, name: program.Name_Id) -> Option(int) {
+		foreach (symbol, at in syntax.part(self.program.symbol_lists[:], parameters).indexed()) { if (self.program.symbol(symbol).name == name) { return .some(at); } }
+		return .none;
+	}
+
+	// The call of `called` with what is written, in the order of its parameters.
+	bound :: proc(self: inout, node: program.Node, called: Called, written: []Written) -> Checked(program.Node_Id) {
+		signature := self.program.type(called.type).as(.procedure) or_else return .err({});
+		if (signature.c_variadic) { return self.bound_openly(node, &called, written); }
+		count := int(signature.parameters.count);
+		foreach (at in 0 ..< count) {
+			known := self.parameter(&called, at);
+			if (known.crossing != .None || known.resets) { return .err(self.lacks(node.span, "a call of such a procedure")); }
+		}
+		pack := count - 1 if count > 0 && self.parameter(&called, count - 1).mode == .Variadic else count;
+		given := Given{};
+		given.slots.resize(count);
+		given.filled.resize(count);
+		rest := self.give_until(pack, node.span, &called, written, inout given) or_return if pack < count else self.give_each(node.span, &called, written, inout given) or_return;
+		self.give_defaults(node, &called, written, pack, inout given) or_return;
+		if (pack < count) {
+			switch (self.packed(node, self.parameter(&called, pack).type, written[rest:])) {
+			case .ok(made): given.slots[pack] = made;
+			case .err:      given.refused = true;
+			}
+		}
+		if (given.refused) { return .err({}); }
+		foreach (slot, at in given.slots.indexed()) { if (self.parameter(&called, at).mode == .Move) { self.require_transfer(&called, slot, at); } }
+		sorted := true;
+		foreach (slot, at in given.order.indexed()) { sorted = sorted && int(slot) == at; }
+		if (sorted) { given.order.clear(); }
+		return self.finished(node, &called, given.slots[:], given.order[:]);
+	}
+
+	// Refuses the place `id` as the argument for the `move` parameter at `at`, which ends with the call.
+	// What the call gives is known all the same.
+	@(private)
+	require_transfer :: proc(self: inout, called: ^Called, id: program.Node_Id, at: int) {
+		if (!self.is_place(id)) { return; }
+		named := "this parameter";
+		if (at < int(called.parameters.count)) {
+			symbol := syntax.part(self.program.symbol_lists[:], called.parameters)[at];
+			if (symbol != program.Symbol_Id(0)) { named = source.say("`", self.program.name_of(symbol), "`"); }
+		}
+		taking, node := self.how_to_take(id), self.here.body.node(id);
+		_ = self.refuse(node.span, "L0501", source.say(
+			named, " is a `move` parameter, so this argument is ", source.say("written `", taking.form, "`") if taking.form != "" else "a value this procedure owns",
+			self.clone_advice(node.type),
+		));
+		if (taking.why != "") { self.reports.note(taking.at, taking.why); }
+	}
+
+	// The node of the call with one argument for each parameter, which `order` has where they do not run
+	// as they stand.
+	@(private)
+	finished :: proc(self: inout, node: program.Node, called: ^Called, arguments: []program.Node_Id, order: []u32) -> program.Node_Id {
+		result := (self.program.type(called.type).as(.procedure) or_else {}).result;
+		if (result == program.Type_Id(0)) { result = program.VOID; }
+		values := program.listed(inout self.here.body.node_lists, arguments);
+		steps := program.listed(inout self.here.body.orders, order);
+		if (called.symbol == program.Symbol_Id(0)) { return self.add(node, result, .invoke({called.callee, values, steps})); }
+		if (case .procedure(known) = self.program.symbol(called.symbol).meaning) { self.here.diverges = self.here.diverges || known.diverges; }
+		return self.add(node, result, .call({called.symbol, values, steps}));
+	}
+
+	// ------------------------------------------------------ parameters --
+
+	// Gives each parameter the argument that is written for it, where none is variadic. How many there
+	// are.
+	@(private)
+	give_each :: proc(self: inout, span: source.Span, called: ^Called, written: []Written, given: inout Given) -> Checked(int) {
+		count, named := given.slots.len(), false;
+		foreach (argument, index in written.indexed()) {
+			if (argument.mode == .Spread) {
+				_ = self.refuse(argument.span, "L0371", "`..` needs a variadic parameter to spread into");
+				given.refused = true;
+			} else if (argument.name != program.Name_Id(0)) {
+				named = true;
+				self.give_named(called, argument, count, inout given);
+			} else if (named) {
+				_ = self.refuse(argument.span, "L0372", "a positional argument cannot follow a named one");
+				given.refused = true;
+			} else if (index >= count) {
+				first := 1 if written[0].receives else 0;
+				return .err(self.refuse_arity(span, count - first, written.len() - first, false));
+			} else {
+				self.give(called, argument, index, inout given);
+			}
+		}
+		return written.len();
+	}
+
+	// The same for the parameters before the variadic one at `pack`. How many arguments these are, after
+	// which come those for the pack.
+	@(private)
+	give_until :: proc(self: inout, pack: int, span: source.Span, called: ^Called, written: []Written, given: inout Given) -> Checked(int) {
+		at := 0;
+		for (at < written.len() && at < pack && written[at].name == program.Name_Id(0) && written[at].mode != .Spread) {
+			self.give(called, written[at], at, inout given);
+			at += 1;
+		}
+		before := at;
+		for (at < written.len() && written[at].name != program.Name_Id(0)) {
+			self.give_named(called, written[at], pack, inout given);
+			at += 1;
+		}
+		if (at > before && at < written.len()) { return .err(self.refuse(written[at].span, "L0372", "a positional argument cannot follow a named one")); }
+		given.order.append(u32(pack));
+		return at;
+	}
+
+	@(private)
+	give :: proc(self: inout, called: ^Called, argument: Written, slot: int, given: inout Given) {
+		given.order.append(u32(slot));
+		given.filled[slot] = true;
+		switch (self.passed(argument, self.parameter(called, slot), .Insertion if slot == called.inserted && slot > 0 else .Argument)) {
+		case .ok(node):
+			given.slots[slot] = node;
+			// With one that has no type, neither has the call.
+			given.refused = given.refused || self.is_typeless(node);
+		case .err: given.refused = true;
+		}
+	}
+
+	// Gives the argument to the parameter among the first `count` that has its name.
+	@(private)
+	give_named :: proc(self: inout, called: ^Called, argument: Written, count: int, given: inout Given) {
+		name := self.program.names.text(argument.name).copy();
+		if (called.symbol == program.Symbol_Id(0)) {
+			_ = self.refuse(argument.span, "L0371", "a call through a procedure value cannot use named arguments");
+		} else if (case .some(slot) = self.slot_named(called.parameters, argument.name)) {
+			if (slot < count) {
+				if (!given.filled[slot]) {
+					self.give(called, argument, slot, inout given);
+					return;
+				}
+				_ = self.refuse(argument.span, "L0371", source.say("`", name, "` is given twice"));
+			} else {
+				self.refuse_name(called.parameters, argument, name);
+			}
+		} else {
+			self.refuse_name(called.parameters, argument, name);
+		}
+		given.refused = true;
+	}
+
+	@(private)
+	refuse_name :: proc(self: inout, parameters: syntax.Range, argument: Written, name: string) {
+		_ = self.refuse(argument.span, "L0371", source.say("no parameter named `", name, "`"));
+		near, names := source.near_name(name), "";
+		foreach (symbol in syntax.part(self.program.symbol_lists[:], parameters)) {
+			if (symbol == program.Symbol_Id(0)) { continue; }
+			known := self.program.name_of(symbol);
+			near.consider(known);
+			names = source.say(names, ", " if names != "" else "", "`", known, "`");
+		}
+		if (near.best != "") {
+			self.note_near(&near, {file = argument.span.file, lo = argument.span.lo, hi = argument.span.lo + u32(name.len())});
+		} else if (names != "" && parameters.count <= RELATED_NAMES) { self.reports.note({}, source.say("it takes ", names)); }
+	}
+
+	@(private)
+	refuse_arity :: proc(self: inout, span: source.Span, wanted, found: int, or_more: bool) -> Refused {
+		return self.refuse(span, "L0322", source.say("this procedure takes ", "at least " if or_more else "", source.counted(u64(wanted), "argument"), ", found ", found));
+	}
+
+	// Gives each of the first `count` parameters without an argument its default. They run after what is
+	// written (design.md "Evaluation order").
+	@(private)
+	give_defaults :: proc(self: inout, node: program.Node, called: ^Called, written: []Written, count: int, given: inout Given) -> Status(Refused) {
+		first := 1 if written.len() > 0 && written[0].receives else 0;
+		packs, found := count < given.slots.len(), written.len() - first;
+		foreach (at in first ..< count) {
+			if (given.filled[at]) { continue; }
+			if (given.refused) { return .err({}); }
+			fallback := self.default_at(called.parameters, at);
+			if (fallback == program.Value_Id(0)) {
+				symbol := syntax.part(self.program.symbol_lists[:], called.parameters)[at] if at < int(called.parameters.count) else program.Symbol_Id(0);
+				if (packs && found < count - first || symbol == program.Symbol_Id(0)) { return .err(self.refuse_arity(node.span, count - first, found, packs)); }
+				refused := self.refuse(node.span, "L0322", source.say("missing an argument for `", self.program.name_of(symbol), "`"));
+				if (at == 0 && called.member.is_some() && self.has_receiver(called.symbol)) {
+					name := self.text(called.member);
+					self.reports.note({}, source.say("`", name, "` is a method, which is called on a value: `value.", name, "(...)`"));
+				}
+				return .err(refused);
+			}
+			held := self.parameter(called, at).type;
+			switch (self.program.value(fallback)^) {
+			case .unknown:                   return .err(self.lacks(node.span, "a default that is not known"));
+			case .computed, .computed_apart: fallback = program.Value_Id(0);
+			case .located:                   fallback = self.location_of_source(held, node.span, self.procedure_here());
+			case:
+			}
+			omitted := syntax.part(self.program.symbol_lists[:], called.parameters)[at];
+			given.slots[at] = self.add(node, held, .omitted(omitted), fallback);
+			given.order.append(u32(at));
+		}
+		return;
+	}
+
+	// ------------------------------------------------------- arguments --
+
+	// The argument as what `parameter` takes, which is a copy for an `.Insertion`.
+	passed :: proc(self: inout, argument: Written, parameter: program.Parameter_Type, site: Copy_Site = .Argument) -> Checked(program.Node_Id) {
+		if (argument.refused) { return .err({}); }
+		if (!argument.receives && (parameter.mode == .Inout) != (argument.mode == .Inout)) { return .err(self.refuse_mode(argument, parameter)); }
+		node := argument.node;
+		if (node == program.Node_Id(0)) { node = self.expression(argument.value, parameter.type, .Place if argument.mode == .Inout else .Value) or_return; }
+		switch (parameter.mode) {
+		case .Inout:
+			_ = self.value_into(node, parameter.type, .Pass) or_return;
+			self.check_lent(node, parameter.type) or_return;
+			return self.here.body.wrap(node, parameter.type, .borrow({true, node}));
+		case .Borrow:
+			if (case .pointer(_, to) = self.program.type(self.here.body.node(node).type)) { if (!argument.receives && to == parameter.type) { node = self.reached(node, to, .Selected); } }
+			node = self.value_into(node, parameter.type, .Pass) or_return;
+			if (self.refuse_packed(node, self.here.body.node(node).span, "borrow")) { return .err({}); }
+			return self.here.body.wrap(node, parameter.type, .borrow({false, node}));
+		case .Value, .Move, .Variadic:
+		}
+		value := self.value_into(node, parameter.type, .Pass) or_return;
+		if (parameter.mode == .Move) { return value; }
+		// What owns something is lent for the call, and a scalar is no copy worth the name.
+		if (site == .Argument && (!self.program.is_aggregate(parameter.type) || self.program.is_managed(parameter.type))) { return value; }
+		return self.taken(value, site);
+	}
+
+	@(private)
+	refuse_mode :: proc(self: inout, argument: Written, parameter: program.Parameter_Type) -> Refused {
+		if (parameter.mode != .Inout) {
+			refused := self.refuse(argument.span, "L0370", "this parameter is not `inout`");
+			if (case .pointer(mutable, _) = self.program.type(parameter.type)) {
+				self.reports.note({}, source.say(
+					"it takes a pointer, `", self.program.type_name(parameter.type), "`, which is written `", "&mut " if mutable else "&", self.excerpt(argument.value), "`",
+				));
+			}
+			return refused;
+		}
+		refused := self.refuse(argument.span, "L0370", "this parameter is `inout`; write `inout` at the call site");
+		if (case .unary(op, _, operand) = self.tree().expr(argument.value)) {
+			if (op == .Amp && self.program.type(parameter.type).as(.pointer) == .none && self.is_written_as_place(operand)) {
+				self.reports.note({}, source.say("it takes the variable, not a pointer to it: `inout ", self.excerpt(operand), "`"));
+			}
+		}
+		return refused;
+	}
+
+	// Refuses what may not be written where it stands, as `what` is to be (design.md "Parameter semantics
+	// and ABI lowering").
+	check_written :: proc(self: inout, id: program.Node_Id, span: source.Span, what: string) -> Status(Refused) {
+		if (self.refuse_packed(id, span, "take the address of")) { return .err({}); }
+		if (!self.is_assignable(id)) { return .err(self.refuse_write(id, what)); }
+		return;
+	}
+
+	// The same of an `inout` argument, which the callee writes itself, so that no conversion to a
+	// `wanted` may stand between them.
+	check_lent :: proc(self: inout, id: program.Node_Id, wanted: program.Type_Id) -> Status(Refused) {
+		node := self.here.body.node(id);
+		self.check_written(id, node.span, "an `inout` argument") or_return;
+		if (node.type == wanted) { return; }
+		return .err(self.refuse(node.span, "L0310", source.say(
+			"an `inout` argument must be a `", self.program.type_name(wanted), "`, found `", self.program.type_name(node.type), "`",
+		)));
+	}
+
+	// --------------------------------------------------------- variadic --
+
+	// The slice that a parameter `..element` receives for the arguments `rest`: a new one of these, or the
+	// one that alone is spread (design.md "Variadic parameters").
+	@(private)
+	packed :: proc(self: inout, node: program.Node, element: program.Type_Id, rest: []Written) -> Checked(program.Node_Id) {
+		held := self.program.shaped(.slice({false, element}));
+		if (rest.len() == 1 && rest[0].mode == .Spread) { return self.spread(rest[0], held); }
+		values: [dynamic]program.Node_Id = {};
+		refused, clones := false, false;
+		foreach (argument in rest) {
+			made := self.pack_operand(argument, element, held);
+			switch (made) {
+			case .ok(value):
+				clones = clones || argument.mode == .Spread || self.here.body.node(value).form.as(.copy) != .none;
+				values.append(value);
+			case .err: refused = true;
+			}
+		}
+		if (refused) { return .err({}); }
+		if (clones && self.program.is_managed(element)) {
+			gap := self.program.gap_in(element);
+			if (gap != program.Name_Id(0)) { return .err(self.depends(gap)); }
+			self.copies(element);
+		}
+		listed := program.listed(inout self.here.body.node_lists, values[:]);
+		return self.add(node, held, .pack(listed));
+	}
+
+	@(private)
+	pack_operand :: proc(self: inout, argument: Written, element, held: program.Type_Id) -> Checked(program.Node_Id) {
+		if (argument.name != program.Name_Id(0)) { return .err(self.refuse(argument.span, "L0371", "a variadic argument cannot be named")); }
+		if (argument.mode == .Spread) {
+			of := self.spread(argument, held) or_return;
+			return .ok(self.here.body.wrap(of, held, .spread(of)));
+		}
+		if (argument.mode == .Inout) { return .err(self.refuse(argument.span, "L0370", "a variadic argument is passed by value, so it cannot be `inout`")); }
+		if (self.program.type(element).as(.dyn) != .none) { return self.viewed(argument, element); }
+		if (self.program.type(element).as(.pointer) != .none) { return .err(self.lacks(argument.span, "an argument for a pack of pointers")); }
+		node := argument.node;
+		if (node == program.Node_Id(0)) { node = self.expression(argument.value, element) or_return; }
+		switch (self.value_into(node, element, .Pass)) {
+		// Managed or not, a pack copies what it is given.
+		case .ok(made): return self.taken(made, .Variadic);
+		case .err(refused):
+			given := self.here.body.node(node).type;
+			if (self.lacking == program.Name_Id(0) && self.program.takes(held, given)) { self.reports.note({}, source.say("`..", self.excerpt(argument.value), "` passes each of its elements")); }
+			return .err(refused);
+		}
+	}
+
+	// The slice `held` that `..value` is.
+	@(private)
+	spread :: proc(self: inout, argument: Written, held: program.Type_Id) -> Checked(program.Node_Id) {
+		if (argument.refused) { return .err({}); }
+		node := argument.node;
+		node = (self.expression(argument.value, held) if node == program.Node_Id(0) else self.valued(node, argument.value, held)) or_return;
+		given := self.here.body.node(node).type;
+		if (self.program.takes(held, given)) { return self.materialized(node, held); }
+		element := self.program.type(held).as(.slice) or_else return .err({});
+		if (self.program.type(element.of).as(.pointer) != .none) { return .err(self.lacks(argument.span, "a spread for a pack of pointers")); }
+		return .err(self.refuse(argument.span, "L0574", source.say("`..` spreads a `", self.program.type_name(held), "`, found `", self.program.type_name(given), "`")));
+	}
+
+	// An element of a pack of borrowed interface values. The scalars and text print
+	// themselves, which `core:fmt` asks of it.
+	@(private)
+	viewed :: proc(self: inout, argument: Written, element: program.Type_Id) -> Checked(program.Node_Id) {
+		node := argument.node;
+		if (node == program.Node_Id(0)) { node = self.expression(argument.value) or_return; }
+		node = self.fixed(node) or_return;
+		known := self.here.body.node(node);
+		viewed := self.program.type(element).as(.dyn) or_else return .err({});
+		if (!self.is_formattable(viewed.viewed) || self.program.type(known.type).as(.basic) == .none) {
+			return .err(self.lacks(known.span, "this value as this interface"));
+		}
+		self.printing(self.program.symbol(viewed.viewed).package, known.span) or_return;
+		if (self.trials == 0) { _ = self.program.contribute(known.type, .Format); }
+		return self.here.body.wrap(node, element, .convert(node));
+	}
+
+	// The call of a C-variadic procedure, which takes any values after its parameters (design.md
+	// "`@(c_vararg)`").
+	@(private)
+	bound_openly :: proc(self: inout, node: program.Node, called: ^Called, written: []Written) -> Checked(program.Node_Id) {
+		count := int((self.program.type(called.type).as(.procedure) or_else return .err({})).parameters.count);
+		if (written.len() < count) { return .err(self.refuse_arity(node.span, count, written.len(), true)); }
+		passed: [dynamic]program.Node_Id = {};
+		refused := false;
+		foreach (argument, at in written.indexed()) {
+			made := Checked(program.Node_Id).err({});
+			if (argument.mode == .Spread) {
+				_ = self.refuse(argument.span, "L0628", "a C-variadic call cannot spread; pass each concrete argument");
+			} else if (argument.name != program.Name_Id(0)) {
+				_ = self.refuse(argument.span, "L0371", "a C-variadic call takes positional arguments only");
+			} else {
+				made = self.passed(argument, self.parameter(called, at)) if at < count else self.passed_openly(argument);
+			}
+			switch (made) {
+			case .ok(value): passed.append(value);
+			case .err:       refused = true;
+			}
+		}
+		if (refused) { return .err({}); }
+		return self.finished(node, called, passed[:], []u32{});
+	}
+
+	@(private)
+	passed_openly :: proc(self: inout, argument: Written) -> Checked(program.Node_Id) {
+		if (argument.mode == .Inout) { return .err(self.refuse(argument.span, "L0370", "a C-variadic argument is passed by value, so it cannot be `inout`")); }
+		node := argument.node;
+		if (node == program.Node_Id(0)) { node = self.expression(argument.value) or_return; }
+		held := self.here.body.node(node).type;
+		if (self.program.is_class(held, .Nil)) {
+			return .err(self.refuse(argument.span, "L0619", source.say("a C-variadic argument needs a concrete type, found `", self.program.type_name(held), "`")));
+		}
+		node = self.fixed(node) or_return;
+		held = self.here.body.node(node).type;
+		gap := self.program.gap_in(held);
+		if (gap != program.Name_Id(0)) { return .err(self.depends(gap)); }
+		if (case .some(why) = self.program.unsafe_in_c(held)) { return .err(self.refuse(argument.span, "L0619", source.say("a C-variadic argument is not ABI-safe: ", why))); }
+		return node;
+	}
+}

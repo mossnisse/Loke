@@ -51,6 +51,7 @@ impl Program {
 			if (noun == "") { noun = "not foreign-ABI-safe"; }
 		case .simd:          noun = "a SIMD vector";
 		case .box:           noun = "a `box`";
+		case .range(of):     return self.unsafe_part(of, inout safe);
 		case .slice:         noun = "a slice";
 		case .dynamic_array: noun = "a managed dynamic array";
 		case .map:           noun = "a managed map";
@@ -77,8 +78,9 @@ impl Program {
 			}
 			noun = "a tagged union";
 		case .array(of, _): return self.unsafe_part(of, inout safe);
-		case .struct:
-			if (own in safe) { return .none; }
+		case .struct(known):
+			// What is wrong with it is reported where it is declared.
+			if (known.rejected || own in safe) { return .none; }
 			foreach (field in self.members(own)) {
 				found := self.unsafe_part(self.type_of(field), inout safe) or_else continue;
 				name := self.name_of(field);
@@ -108,15 +110,5 @@ impl Program {
 		case .variable(held): return right == .variable(held);
 		case: return false;
 		}
-	}
-
-	/// The procedure type `id` without what the body it was found in says of the result.
-	without_contract :: proc(self: inout, id: Type_Id) -> Type_Id {
-		signature := self.type(id).as(.procedure) or_else return id;
-		if (signature.contract == Symbol_Id(0)) { return id; }
-		taken: [dynamic]Parameter_Type = {};
-		foreach (parameter in syntax.part(self.parameter_types[:], signature.parameters)) { taken.append(parameter); }
-		signature.contract = Symbol_Id(0);
-		return self.procedure_type(taken[:], signature);
 	}
 }

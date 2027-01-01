@@ -81,10 +81,10 @@ impl Checker {
 			case "Box":  return .err(self.refuse(span, "L0713", "`Box` needs its element type, as in `Box(Node)`"));
 			case:
 			}
-			symbol := self.lookup(span) or_return;
+			symbol := self.lookup(span, .Type) or_return;
 			return self.type_called(span, symbol);
 		case .selector(operand, member):
-			alias := self.package_at(operand) or_else return .err(self.lacks(span, "an associated type"));
+			alias := self.package_at(operand) or_else return self.associated_type(span, operand, member);
 			symbol := self.member_of_package(span, alias, member) or_return;
 			name := self.text(member);
 			switch (self.settled(symbol, span) or_return) {
@@ -143,7 +143,8 @@ impl Checker {
 		case .dyn(mutable, viewed):      return self.viewing_type(span, mutable, viewed);
 		case .generic(name):
 			// What it stands for in an instance.
-			symbol := self.lookup(name) or_return;
+			symbol := self.found(name);
+			if (symbol == program.Symbol_Id(0)) { return .err(self.refuse(span, "L0437", source.say("`$", self.text(name), "` is not bound here"))); }
 			return self.denoted(self.program.symbol(symbol).meaning);
 		case .call(callee, arguments):
 			if (case .some(name) = self.builtin_type(callee)) { return self.applied_builtin(span, name, arguments); }
@@ -176,7 +177,7 @@ impl Checker {
 		switch (meaning) {
 		case .variable:          what = "a variable";
 		case .parameter:         what = "a parameter";
-		case .procedure, .group: what = "a procedure";
+		case .procedure, .group, .builtin: what = "a procedure";
 		case .package:           what = "a package";
 		case .constant(known):   what = "a `typeid` value" if self.program.is_class(self.program.underlying(known.type), .Typeid) else "a constant";
 		case .template:
@@ -245,7 +246,7 @@ impl Checker {
 			symbol = self.member_of_package(named, alias, member) or_return;
 			self.mention(self.tree().expr_span((self.tree().expr(viewed).as(.selector) or_else return .err({})).operand), program.VOID, alias);
 		} else if (self.tree().expr(viewed).as(.name) != .none) {
-			symbol = self.lookup(named) or_return;
+			symbol = self.lookup(named, .Type) or_return;
 		} else { return .err(self.lacks(span, "this kind of `dyn`")); }
 		site := self.site(symbol) or_else return .err(self.lacks(named, "a predeclared interface"));
 		if (self.declared_value(&site).as(.interface) == .none) {
@@ -404,9 +405,10 @@ impl Checker {
 
 	applied_builtin :: proc(self: inout, span: source.Span, name: string, written: syntax.Range) -> Checked(program.Type_Id) {
 		arguments := syntax.part(self.tree().arguments[:], written).clone();
+		if (name == "Range") { return self.range_type(span, arguments); }
 		if (name == "Simd") { return self.vector_type(span, arguments[:]); }
 		foreach (argument in arguments) { if (argument.name.is_some() || argument.mode != .Value) { return .err(self.lacks(argument.span, "such an argument of a type")); } }
-		if (name == "Range" || arguments.len() != 1) { return .err(self.lacks(span, source.say("the name `", name, "`"))); }
+		if (arguments.len() != 1) { return .err(self.lacks(span, source.say("the name `", name, "`"))); }
 		if (!self.names_type(arguments[0].value)) { return .err(self.lacks(arguments[0].span, "an argument that is no type")); }
 		held := self.written_type(arguments[0].value) or_return;
 		return self.shaped(span, .box(held));
@@ -416,11 +418,10 @@ impl Checker {
 	denoted :: proc(self: ^, meaning: program.Meaning) -> program.Type_Id {
 		switch (meaning) {
 		case .type(known): return known;
+		// One of a `typeid` is a value.
 		case .constant(known):
-			switch (self.program.values[int(known.value)]) {
-			case .type(alias): return alias;
-			case:              return program.Type_Id(0);
-			}
+			if (known.type != program.TYPE) { return program.Type_Id(0); }
+			return self.program.values[int(known.value)].as(.type) or_else program.Type_Id(0);
 		case: return program.Type_Id(0);
 		}
 	}
@@ -430,11 +431,11 @@ impl Checker {
 		switch (self.tree().expr(id)) {
 		case .map, .dyn, .pointer, .c_pointer, .slice_type, .dynamic_array, .array, .signature, .record, .anonymous_union, .distinct, .type: return true;
 		case .generic(name):
-			symbol := self.lookup(name) or_else return false;
+			symbol := self.found(name);
 			return self.program.symbol(symbol).meaning.as(.type) != .none;
 		case .call(callee, _): return self.builtin_type(callee) != .none || self.template_at(callee) != program.Symbol_Id(0);
 		case .name, .selector:
-			symbol := (self.named(id) or_else return false) or_else return false;
+			symbol := self.named(id) or_else return false;
 			meaning := self.known(symbol, self.tree().expr_span(id)) or_else return false;
 			return self.denoted(meaning) != program.Type_Id(0);
 		case: return false;
@@ -443,25 +444,30 @@ impl Checker {
 
 	// The generic record that the name `id` stands for, or zero.
 	template_at :: proc(self: inout, id: syntax.Expr_Id) -> program.Symbol_Id {
-		symbol := (self.named(id) or_else return program.Symbol_Id(0)) or_else return program.Symbol_Id(0);
+		symbol := self.named(id) or_else return program.Symbol_Id(0);
 		meaning := self.settled(symbol, self.tree().expr_span(id)) or_else return program.Symbol_Id(0);
 		if (case .template = meaning) { return symbol if self.procedure_literal(symbol) == .none else program.Symbol_Id(0); }
 		return program.Symbol_Id(0);
 	}
 
-	// What the name `id`, or the name of another package, stands for, or none for other syntax and
-	// for a package.
-	named :: proc(self: inout, id: syntax.Expr_Id) -> Checked(Option(program.Symbol_Id)) {
+	// What the name `id`, or that of another package or of what a type is given, stands for, or none for
+	// other syntax and for a package.
+	named :: proc(self: inout, id: syntax.Expr_Id) -> Option(program.Symbol_Id) {
 		switch (self.tree().expr(id)) {
 		case .name:
-			if (self.package_at(id) != .none) { return .ok(.none); }
-			found := self.lookup(self.tree().expr_span(id)) or_return;
-			return .ok(.some(found));
+			if (self.package_at(id) != .none) { return .none; }
+			found := self.found(self.tree().expr_span(id));
+			return .some(found) if found != program.Symbol_Id(0) else .none;
 		case .selector(operand, member):
-			alias := self.package_at(operand) or_else return .ok(.none);
-			found := self.in_package(alias, member);
-			return .ok(.some(found) if self.is_exported(found) else .none);
-		case: return .ok(.none);
+			found := program.Symbol_Id(0);
+			if (case .some(alias) = self.package_at(operand)) {
+				found = self.in_package(alias, member);
+				return .some(found) if self.is_exported(found) else .none;
+			}
+			owner, name := self.type_behind(operand), self.name(member);
+			if (owner != program.Type_Id(0)) { found = self.member_of(owner, name); }
+			return .some(found) if found != program.Symbol_Id(0) else .none;
+		case: return .none;
 		}
 	}
 
@@ -479,6 +485,7 @@ impl Checker {
 		self.here.body = program.new_body(id, self.program.symbol(id).span);
 		self.forming += 1;
 		outcome := self.settle_members(made, form, definition);
+		if (outcome != .ok({})) { self.program.reject_members(made); }
 		self.finish_forming();
 		return outcome;
 	}
@@ -546,7 +553,7 @@ impl Checker {
 					seen[name] = true;
 				}
 				fields.append(self.program.add_symbol({
-					name = name, span = span, package = self.here.package, 
+					name = name, span = span, package = self.here.package,
 					meaning = .field({held, u32(fields.len()), required, public && name != program.Name_Id(0)}),
 				}));
 			}
@@ -752,6 +759,7 @@ impl Checker {
 	settle_enum :: proc(self: inout, id: program.Symbol_Id, span: source.Span, backing: syntax.Expr_Id, written: syntax.Range) -> Status(Refused) {
 		made := self.declared_type(.Enum, id);
 		self.here.body = program.new_body(id, self.tree().stmt_span(self.sites[id].statement));
+		self.note_traits(made) or_return;
 		holds := program.INT;
 		if (backing != syntax.Expr_Id(0)) {
 			traits := self.traits_of(made);
@@ -820,6 +828,7 @@ impl Checker {
 			if (written.fits(int(bits), signed)) { return written.clone(); }
 			return .err(self.refuse(span, "L0352", source.say(written.to_text(), " is not representable by `", self.program.type_name(holds), "`")));
 		}
+		if (self.is_refused(value)) { return .err({}); }
 		return .err(self.refuse(span, "L0380", "an enum member's value must be a constant integer"));
 	}
 
@@ -857,7 +866,8 @@ impl Checker {
 
 	// Keeps the body of a type that is the value of a declaration, which says what that is called.
 	keep_definition :: proc(self: inout, id: program.Symbol_Id, span: source.Span, made: program.Type_Id) {
-		if (self.lacking != program.Name_Id(0)) { return; }
+		// The body that declares a local one shows it.
+		if (self.lacking != program.Name_Id(0) || self.program.symbol(id).place != .file) { return; }
 		self.mention(span, made, id);
 		self.program.add_body(exchange(inout self.here.body, {}));
 		self.bodies[id] = .clean(self.program.bodies.len() - 1);
@@ -946,7 +956,7 @@ impl Checker {
 		foreach (name, at in names.indexed()) {
 			bound := self.name(name);
 			symbol := self.program.add_symbol({name = bound, span = name, package = self.here.package, meaning = .type(types[at])});
-			self.here.locals.append({bound, symbol});
+			self.here.locals.append({name = bound, symbol = symbol});
 		}
 	}
 

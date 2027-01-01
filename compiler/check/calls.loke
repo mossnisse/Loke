@@ -5,67 +5,113 @@ import "../program";
 import "../source";
 import "../syntax";
 
-/// One argument as written, and its node where that was made before the parameter it is
-/// for was known.
-@(private)
-Written :: struct { span: source.Span, name: program.Name_Id, mode: syntax.Argument_Mode, value: syntax.Expr_Id, node: program.Node_Id }
+// Calls: what is called, and what the call is (design.md "Procedures").
 
-/// A procedure that a call may be of, and how well it takes each argument, best first
-/// (design.md "Operator lookup and overload resolution"). `arguments` are what the `$`
-/// names of a generic one stand for.
+/// One argument as written, and its node where that was made before the parameter it is for was known.
 @(private)
-Candidate :: struct { procedure: program.Symbol_Id, arguments: [dynamic]program.Type_Id, ranks: [dynamic]int, omitted: int }
+Written :: struct {
+	span:     source.Span,
+	name:     program.Name_Id,
+	mode:     syntax.Argument_Mode,
+	value:    syntax.Expr_Id,
+	node:     program.Node_Id,
+	/// It has no type until the chosen procedure's parameter gives it one (design.md "Arguments typed
+	/// after inference").
+	waits:    bool,
+	/// It was checked, and has an error.
+	refused:  bool,
+	/// It is what a method is called on.
+	receives: bool,
+}
 
+/// What a call is of: the procedure `symbol`, or where that is zero the value `callee`. Where the
+/// callee selects it, `member` is the name there. The argument `inserted`, if that is not zero, is put in
+/// a container.
 @(private)
-EXACT :: 0;
+Called :: struct { symbol: program.Symbol_Id, callee: program.Node_Id, type: program.Type_Id, parameters: syntax.Range, member: source.Span, inserted: int }
+
+/// Where a call names what it calls, and after which `.` that is written, if any. What
+/// it calls answers is for something of type `expected`, if that is not zero.
 @(private)
-ADJUST :: 1;
-/// A constant that takes the parameter's type and stays of its kind.
-@(private)
-OF_ITS_KIND :: 2;
-@(private)
-BUILT_IN :: 3;
+Naming :: struct { callee: syntax.Expr_Id, span, member: source.Span, expected: program.Type_Id }
 
 impl Checker {
-	call :: proc(self: inout, node: program.Node, callee: syntax.Expr_Id, arguments: syntax.Range) -> Checked(program.Node_Id) {
+	call :: proc(self: inout, node: program.Node, callee: syntax.Expr_Id, arguments: syntax.Range, expected: program.Type_Id) -> Checked(program.Node_Id) {
+		written := self.written_arguments(arguments);
+		self.check_spread(inout written) or_return;
+		at := Naming{callee = callee, span = self.tree().expr_span(callee), expected = expected};
+		switch (self.tree().expr(callee)) {
+		case .name:
+			called := self.lookup(at.span) or_return;
+			return self.call_of(node, at, called, inout written);
+		case .selector(operand, member):
+			at.member = member;
+			if (case .some(alias) = self.package_at(operand)) {
+				self.mention(self.tree().expr_span(operand), program.VOID, alias);
+				called := self.member_of_package(at.span, alias, member) or_return;
+				return self.call_of(node, at, called, inout written);
+			}
+			if (operand == syntax.Expr_Id(0)) { return .err(self.lacks(at.span, "a `.name` without what it is of")); }
+			if (self.names_type(operand)) { return self.associated_call(node, at, operand, inout written); }
+			return self.method(node, at, operand, inout written);
+		case:
+
+			of := self.effect(callee) or_return;
+			return self.value_call(node, at, of, inout written);
+		}
+	}
+
+	@(private)
+	written_arguments :: proc(self: inout, arguments: syntax.Range) -> [dynamic]Written {
 		written: [dynamic]Written = {};
 		foreach (at in 0 ..< int(arguments.count)) {
 			argument := syntax.part(self.tree().arguments[:], arguments)[at];
 			name := program.Name_Id(0);
 			if (argument.name.is_some()) { name = self.name(argument.name); }
-			written.append({argument.span, name, argument.mode, argument.value, program.Node_Id(0)});
+			written.append({span = argument.span, name = name, mode = argument.mode, value = argument.value});
 		}
-		span := self.tree().expr_span(callee);
-		called := program.Symbol_Id(0);
-		switch (self.tree().expr(callee)) {
-		case .name:
-			if (case .some(which) = self.intrinsic_at(span)) { return self.intrinsic(node, span, which, written[:]); }
-			called = self.lookup(span) or_return;
-		case .selector(operand, member):
-			if (case .some(alias) = self.package_at(operand)) {
-				self.mention(self.tree().expr_span(operand), program.VOID, alias);
-				called = self.member_of_package(span, alias, member) or_return;
-			} else if (operand == syntax.Expr_Id(0)) {
-				return .err(self.lacks(span, "a `.name` without what it is of"));
-			} else if (self.names_type(operand)) {
-				called = self.member_of_type(operand, member) or_return;
-			} else {
-				return self.method(node, span, operand, member, written[:]);
+		return written;
+	}
+
+	// Checks the first argument that is spread, which for a union makes the call one for each variant
+	// (design.md "Union argument expansion").
+	@(private)
+	check_spread :: proc(self: inout, written: inout [dynamic]Written) -> Status(Refused) {
+		foreach (at in 0 ..< written.len()) {
+			value, span := written[at].value, written[at].span;
+			if (written[at].mode != .Spread) { continue; }
+			if (self.waits_for_type(value)) { return; }
+			switch (self.effect(value, program.Type_Id(0), .Value)) {
+			case .ok(node):
+				if (self.program.type(self.here.body.node(node).type).as(.union) != .none) { return .err(self.lacks(span, "a call for each variant of a union")); }
+				written[at].node = node;
+			case .err: written[at].refused = true;
 			}
-		case: return .err(self.lacks(span, "a call of what is no name"));
+			return;
 		}
-		switch (self.callable(called, span) or_return) {
+		return;
+	}
+
+	// The call of what `symbol` is, which the callee names.
+	@(private)
+	call_of :: proc(self: inout, node: program.Node, at: Naming, symbol: program.Symbol_Id, written: inout [dynamic]Written) -> Checked(program.Node_Id) {
+		switch (self.callable(symbol, at.span) or_return) {
+		case .builtin(known): return self.builtin_call(node, at, symbol, known.which, written[:]);
 		case .procedure:
-		case .group(members):
-			if (self.requires_use(called)) { return .err(self.lacks(span, "a group whose results may not be passed over")); }
-			called = self.chosen(node.span, members, inout written) or_return;
+			self.refuse_hook(symbol, node.span) or_return;
+			return self.named_call(node, at, symbol, written[:]);
+		case .group(members): return self.group_call(node, at, symbol, members, inout written);
 		case .template:
-			alone := program.listed(inout self.program.symbol_lists, []program.Symbol_Id{called});
-			called = self.chosen(node.span, alone, inout written) or_return;
-		case: return .err(self.lacks(span, "a call of what is no procedure"));
+			alone := program.listed(inout self.program.symbol_lists, []program.Symbol_Id{symbol});
+			return self.group_call(node, at, symbol, alone, inout written);
+		case .variable, .parameter, .binding, .constant:
+			of := self.named_value({span = at.span, syntax = at.callee}, symbol, at.member if at.member.is_some() else at.span, program.Type_Id(0)) or_return;
+			return self.value_call(node, at, of, inout written);
+		case .package:
+			_ = self.named_value({span = at.span, syntax = at.callee}, symbol, at.span, program.Type_Id(0)) or_return;
+			return .err({});
+		case: return .err(self.lacks(at.span, "a call of what is no procedure"));
 		}
-		self.mention(span, self.program.type_of(called), called);
-		return self.bound(node, called, written[:]);
 	}
 
 	// What `id` is, which a call names. What `lokec` says of a call of one with an error in its
@@ -75,58 +121,178 @@ impl Checker {
 		return self.settled(id, span);
 	}
 
-	// `operand.member()` for the members that the slice has of a map and of text.
-	method :: proc(self: inout, node: program.Node, span: source.Span, operand: syntax.Expr_Id, member: source.Span, written: []Written) -> Checked(program.Node_Id) {
-		found_at := self.expression(operand);
-		if (found_at.as(.err) != .none && written.len() > 0) { return .err(self.lacks(span, "the arguments of a call on what has an error")); }
-		of := found_at or_return;
-		held := self.here.body.node(of).type;
-		name := self.name(member);
-		if (written.len() == 0 && self.text(member) == "len" && self.program.type(held).as(.map) != .none) {
-			length := self.program.provide(held, name, []program.Parameter_Type{{mode = .Borrow, type = held}}, program.INT);
-			if (self.trials == 0) {
-				self.copies(held);
-				_ = self.program.contribute(held, .Length);
-			}
-			self.mention(span, self.program.type_of(length), length);
-			receiver := self.here.body.wrap(of, held, .borrow({false, of}));
-			passed := program.listed(inout self.here.body.node_lists, []program.Node_Id{receiver});
-			return self.add(node, program.INT, .call({length, passed, {}}));
-		}
-		if (written.len() == 0 && self.text(member) == "copy" && (held == program.STRING || held == program.STRING_VIEW) && self.here.body.node(of).value == program.Value_Id(0)) {
-			return self.add(node, program.STRING, .text_copy(of));
-		}
-		if (case .dyn(_, viewed) = self.program.type(held)) {
-			if (self.text(member) == "format" && self.is_formattable(viewed) && written.len() == 2) {
-				self.only_in_fmt(span, "a call through a borrowed interface value") or_return;
-				printing := self.program.printing;
-				parameters := [3]program.Parameter_Type{{mode = .Borrow, type = held}, {type = printing.writer}, {type = printing.options}};
-				format := self.program.provide(held, name, parameters[:], program.Type_Id(0));
-				self.mention(span, self.program.type_of(format), format);
-				writer := self.passed(written[0], {.Value, printing.writer, program.Value_Id(0)}) or_return;
-				options := self.passed(written[1], {.Value, printing.options, program.Value_Id(0)}) or_return;
-				arguments := program.listed(inout self.here.body.node_lists, []program.Node_Id{writer, options});
-				return self.add(node, program.VOID, .slot({of, 0, arguments}));
-			}
-		}
-		found := self.member_of(held, name);
-		if (found == program.Symbol_Id(0)) { return .err(self.lacks(span, "this method")); }
-		return self.called_on(node, span, of, found, written);
+	// The call of the procedure `symbol`, which is the one that is named or that was chosen.
+	@(private)
+	named_call :: proc(self: inout, node: program.Node, at: Naming, symbol: program.Symbol_Id, written: []Written) -> Checked(program.Node_Id) {
+		procedure := self.program.symbol(symbol).meaning.as(.procedure) or_else return .err({});
+		self.warn_deprecated(symbol, at.span);
+		self.mention(at.span, procedure.type, symbol);
+		made := self.bound(node, {
+			symbol = symbol, callee = program.Node_Id(0), type = procedure.type, parameters = procedure.parameters, member = at.member,
+			inserted = self.inserted_by(symbol),
+		}, written) or_return;
+		self.check_supplied(symbol, made) or_return;
+		return made;
 	}
 
-	// The call of the method `member` with the node `of` before what is written.
+	// The call of whichever of `members` takes the arguments best. They are what `group` has, or that
+	// alone where it is generic, or what is called as it is of some type.
 	@(private)
-	called_on :: proc(self: inout, node: program.Node, span: source.Span, of: program.Node_Id, member: program.Symbol_Id, written: []Written) -> Checked(program.Node_Id) {
-		procedure := (self.callable(member, span) or_return).as(.procedure) or_else return .err(self.lacks(span, "a generic method, or a group of them"));
-		if (procedure.parameters.count == 0) { return .err(self.lacks(span, "a call of an associated procedure on a value")); }
-		receiver := self.parameter(procedure.parameters, 0);
-		if (receiver.type != self.here.body.node(of).type || receiver.mode == .Move || receiver.mode == .Variadic) { return .err(self.lacks(span, "a method with such a `self`")); }
-		mode: syntax.Argument_Mode = .Inout if receiver.mode == .Inout else .Value;
-		all: [dynamic]Written = {{self.here.body.node(of).span, program.Name_Id(0), mode, syntax.Expr_Id(0), of}};
-		all.append(..written);
-		self.mention(span, self.program.type_of(member), member);
-		return self.bound(node, member, all[:]);
+	group_call :: proc(
+		self: inout, node: program.Node, at: Naming, group: program.Symbol_Id, members: syntax.Range, written: inout [dynamic]Written,
+	) -> Checked(program.Node_Id) {
+		chosen := self.chosen(node.span, source.say("`", self.program.name_of(group), "`"), members, inout written) or_return;
+		self.refuse_hook(chosen, node.span) or_return;
+		made := self.named_call(node, at, chosen, written[:]) or_return;
+		self.demand_use(group, chosen, made);
+		return made;
 	}
+
+	// A group may say what the procedure that it chose does not: that the result is to be used.
+	@(private)
+	demand_use :: proc(self: inout, group, chosen: program.Symbol_Id, made: program.Node_Id) {
+		if (self.program.symbol(group).meaning.as(.group) == .none || !self.requires_use(group) || self.requires_use(chosen)) { return; }
+		self.here.demanding.append({made, group});
+	}
+
+	// `Type.name()`, for every member that `value.name()` has and those that take no `self`.
+	@(private)
+	associated_call :: proc(self: inout, node: program.Node, at: Naming, operand: syntax.Expr_Id, written: inout [dynamic]Written) -> Checked(program.Node_Id) {
+		owner := self.named_type(operand) or_return;
+		called := self.text(at.member).copy();
+		if (case .some(made) = self.of_enum(node, called, owner, written[:])) { return made; }
+		if (case .some(made) = self.made_text(node, called, owner, written[:])) { return made; }
+		name := self.name(at.member);
+		members := self.members_called(owner, name, false) or_return;
+		if (members.count == 0) { return .err(self.missing_associated(at.span, owner, at.member)); }
+		first := self.member_of(owner, name);
+		if (first == program.Symbol_Id(0)) { first = syntax.part(self.program.symbol_lists[:], members)[0]; }
+		if (members.count == 1) { return self.call_of(node, at, first, inout written); }
+		return self.group_call(node, at, first, members, inout written);
+	}
+
+	// ----------------------------------------------------------- values --
+
+	// The call of the value `of`.
+	@(private)
+	value_call :: proc(self: inout, node: program.Node, at: Naming, of: program.Node_Id, written: inout [dynamic]Written) -> Checked(program.Node_Id) {
+		if (self.is_typeless(of)) { return .err({}); }
+		held := self.here.body.node(of).type;
+		if (held == program.TYPE) { return .err(self.lacks(at.span, "a conversion that is written")); }
+		own := self.program.underlying(held);
+		if (case .procedure(signature) = self.program.type(own)) {
+			return self.bound(node, {symbol = program.Symbol_Id(0), callee = of, type = own, parameters = {}, member = at.member, inserted = 0}, written[:]);
+		}
+		// design.md "Calling a value".
+		name := self.program.names.intern("call");
+		found := self.methods_reached(of, name) or_return;
+		if (found.methods.count > 0) { return self.called_on(node, at, "call", found.of, found.methods, name, inout written); }
+		return .err(self.refuse_called(at, of, written.len()));
+	}
+
+	@(private)
+	refuse_called :: proc(self: inout, at: Naming, of: program.Node_Id, count: int) -> Refused {
+		held := self.here.body.node(of).type;
+		refused := self.refuse(at.span, "L0320", source.say("`", self.program.type_name(held), "` is not callable"));
+		if (at.member.is_some() && count == 0 && self.here.body.node(of).form.as(.field) != .none) {
+			self.reports.note({}, source.say("`", self.text(at.member), "` is a field, which is read without `()`"));
+		}
+		name := self.program.names.intern("call");
+		field := self.program.field_named(self.program.underlying(held), name);
+		if (field != program.Symbol_Id(0)) { self.reports.note(self.program.symbol(field).span, "this `call` is a field; only a `call` method makes a value callable"); }
+		return refused;
+	}
+
+	// ---------------------------------------------------------- methods --
+
+	// `operand.member()`, of a field that holds a procedure or of a method.
+	@(private)
+	method :: proc(self: inout, node: program.Node, at: Naming, operand: syntax.Expr_Id, written: inout [dynamic]Written) -> Checked(program.Node_Id) {
+		of := self.expression(operand) or_return;
+		if (self.is_typeless(of)) { return .err({}); }
+		if (case .some(made) = self.supplied_method(node, at, of, written[:])) { return made; }
+		name := self.name(at.member);
+		if (self.has_field(of, name)) {
+			field := self.field_of({span = at.span, syntax = at.callee}, of, at.member) or_return;
+			return self.value_call(node, at, field, inout written);
+		}
+		found := self.methods_reached(of, name) or_return;
+		if (found.methods.count == 0) { return .err(self.missing_member(at.span, of, at.member, operand, true)); }
+		return self.called_on(node, at, self.text(at.member).copy(), found.of, found.methods, name, inout written);
+	}
+
+	// The call of one of the methods `members`, which are all called `name`, on the node `of`.
+	@(private)
+	called_on :: proc(
+		self: inout, node: program.Node, at: Naming, called: string, of: program.Node_Id, members: syntax.Range, name: program.Name_Id, written: inout [dynamic]Written,
+	) -> Checked(program.Node_Id) {
+		held := self.here.body.node(of);
+		all: [dynamic]Written = {{span = held.span, name = program.Name_Id(0), mode = .Value, value = syntax.Expr_Id(0), node = of, receives = true}};
+		foreach (argument in written) { all.append(argument); }
+		self.collect(members, inout all) or_return;
+		if (self.is_place(of) && self.all_receive(members, .Move)) { return .err(self.refuse_consuming(of, called)); }
+		if (held.form.as(.move) == .none && self.all_receive(members, .Inout)) { self.check_written(of, at.member if at.member.is_some() else at.span, "the receiver of a mutating method") or_return; }
+		chosen := self.choose(node.span, source.say("method `", called, "`"), members, all[:]) or_return;
+		self.refuse_hook(chosen, node.span) or_return;
+		made := self.named_call(node, at, chosen, all[:]) or_return;
+		group := self.member_of(held.type, name);
+		if (group != program.Symbol_Id(0)) { self.demand_use(group, chosen, made); }
+		return made;
+	}
+
+	// Refuses to end the place `of`, which the method `called` takes.
+	@(private)
+	refuse_consuming :: proc(self: inout, of: program.Node_Id, called: string) -> Refused {
+		taking := self.how_to_take(of);
+		refused := self.refuse(self.here.body.node(of).span, "L0501", source.say(
+			"`", called, "` consumes its receiver, ", source.say("so the call is written `", taking.form, ".", called, "(...)`") if taking.form != "" else "which this procedure does not own",
+		));
+		if (taking.why != "") { self.reports.note(taking.at, taking.why); }
+		return refused;
+	}
+
+	// Whether each of `members` takes what it is called on so.
+	@(private)
+	all_receive :: proc(self: ^, members: syntax.Range, mode: syntax.Parameter_Mode) -> bool {
+		foreach (member in syntax.part(self.program.symbol_lists[:], members)) {
+			known := self.program.symbol(member).meaning.as(.procedure) or_else return false;
+			if (known.parameters.count == 0 || self.program.parameters_of(known.type)[0].mode != mode) { return false; }
+		}
+		return true;
+	}
+
+	// What the compiler gives a value of the type of `of` by the name of the member, as far as it is
+	// ported, or none.
+	@(private)
+	supplied_method :: proc(self: inout, node: program.Node, at: Naming, of: program.Node_Id, written: []Written) -> Option(Checked(program.Node_Id)) {
+		held := self.here.body.node(of).type;
+		called := self.text(at.member).copy();
+		if (case .some(op) = text_operation(called)) { if (self.is_text(held)) { return .some(self.of_text(node, at, op, of, written)); } }
+		if (called == "unbox" && self.program.type(self.program.underlying(held)).as(.box) != .none) { return .some(self.unboxed(node, of, written.len())); }
+		if (called == "as" && self.program.is_union(held)) { return .some(self.inspected(node, of, written)); }
+		if (case .dyn(_, viewed) = self.program.type(held)) {
+			if (called == "format" && self.is_formattable(viewed) && written.len() == 2) { return .some(self.formatting(node, at, of, written)); }
+		}
+		return .none;
+	}
+
+	// A call of `format` through the borrowed interface value `of`, which `core:fmt` makes.
+	@(private)
+	formatting :: proc(self: inout, node: program.Node, at: Naming, of: program.Node_Id, written: []Written) -> Checked(program.Node_Id) {
+		self.only_in_fmt(at.span, "a call through a borrowed interface value") or_return;
+		held := self.here.body.node(of).type;
+		name := self.name(at.member);
+		printing := self.program.printing;
+		parameters := [3]program.Parameter_Type{{mode = .Borrow, type = held}, {type = printing.writer}, {type = printing.options}};
+		format := self.program.provide(held, name, parameters[:], program.Type_Id(0));
+		self.mention(at.span, self.program.type_of(format), format);
+		writer := self.passed(written[0], {type = printing.writer}) or_return;
+		options := self.passed(written[1], {type = printing.options}) or_return;
+		arguments := program.listed(inout self.here.body.node_lists, []program.Node_Id{writer, options});
+		return self.add(node, program.VOID, .slot({of, 0, arguments}));
+	}
+
+	// ------------------------------------------------- what is declared --
 
 	// Whether the declaration of `id`, or the block that it is in, says that what it returns is to be
 	// used (design.md "`@(require_results)`").
@@ -137,268 +303,20 @@ impl Checker {
 			|| tree.has_attribute(self.sources, tree.stmt_attributes[int(site.block)], "require_results");
 	}
 
-	// What `core:fmt` calls by the name at `span` and does not declare, if it is that.
-	intrinsic_at :: proc(self: ^, span: source.Span) -> Option(program.Intrinsic) {
-		if (self.program.package(self.here.package).key != "core:fmt") { return .none; }
-		switch (self.text(span)) {
-		case "stdout_writer": return .some(.Stdout_Writer);
-		case "stderr_writer": return .some(.Stderr_Writer);
-		case "write_bytes":   return .some(.Write_Bytes);
-		case:                 return .none;
+	// Refuses a call at `span` of the hook that `id` is, which only what it is for reaches (design.md
+	// "Conversion hooks").
+	@(private)
+	refuse_hook :: proc(self: inout, id: program.Symbol_Id, span: source.Span) -> Status(Refused) {
+		site := self.site((self.program.symbol(id).place.as(.applied) or_else {template = id}).template) or_else return;
+		role, _ := self.declared_value(&site).as(.hook) or_else return;
+		named := self.text(role).copy();
+		reached := "";
+		switch (named) {
+		case "convert": reached = "`T(value)`";
+		case "copy":    reached = "`value.clone()` or `value.try_clone()`";
+		case "drop":    reached = "`drop(value)`";
+		case:           return .err(self.lacks(span, "a call of a hook that is none"));
 		}
-	}
-
-	intrinsic :: proc(self: inout, node: program.Node, callee: source.Span, which: program.Intrinsic, written: []Written) -> Checked(program.Node_Id) {
-		self.printing(self.here.package, node.span) or_return;
-		name := self.name(callee);
-		called := self.program.provide(program.Type_Id(0), name, {}, program.Type_Id(0));
-		self.mention(callee, self.program.type_of(called), called);
-		writer := self.program.printing.writer;
-		arguments: [dynamic]program.Node_Id = {};
-		if (which == .Write_Bytes) {
-			if (written.len() != 2) { return .err(self.lacks(node.span, "this call of `write_bytes`")); }
-			arguments.append(self.passed(written[0], {.Value, writer, program.Value_Id(0)}) or_return);
-			arguments.append(self.passed(written[1], {.Value, program.STRING_VIEW, program.Value_Id(0)}) or_return);
-		}
-		listed := program.listed(inout self.here.body.node_lists, arguments[:]);
-		return self.add(node, program.VOID if which == .Write_Bytes else writer, .intrinsic({called, which, listed}));
-	}
-
-	is_formattable :: proc(self: ^, id: program.Symbol_Id) -> bool {
-		symbol := self.program.symbol(id);
-		return self.program.package(symbol.package).key == "core:fmt" && self.program.names.text(symbol.name) == "Formattable";
-	}
-
-	// Finds the types that printing is in terms of, in the package `fmt`.
-	printing :: proc(self: inout, fmt: program.Package_Id, span: source.Span) -> Status(Refused) {
-		if (self.trials > 0 || self.program.printing.writer != program.Type_Id(0)) { return; }
-		found: [2]program.Type_Id = {program.Type_Id(0), program.Type_Id(0)};
-		foreach (name, at in [2]string_view{"Writer", "Options"}[:].indexed()) {
-			wanted := self.program.names.intern(name);
-			meaning := self.known(self.program.declared(fmt, wanted), span) or_return;
-			found[at] = self.denoted(meaning);
-			if (found[at] == program.Type_Id(0)) { return .err(self.lacks(span, "a `core:fmt` without its types")); }
-		}
-		self.program.printing = {found[0], found[1]};
-		return;
-	}
-
-	// ------------------------------------------------------- overloads --
-
-	// The one of `members` that takes the arguments best, whose nodes are made for that.
-	chosen :: proc(self: inout, span: source.Span, members: syntax.Range, written: inout [dynamic]Written) -> Checked(program.Symbol_Id) {
-		refused := false;
-		foreach (&mut argument in written[mut :]) {
-			if (argument.mode == .Spread) { return .err(self.lacks(argument.span, "a spread")); }
-			if (self.waits_for_type(argument.value)) { return .err(self.lacks(argument.span, "an argument that one of several procedures gives its type")); }
-			switch (self.expression(argument.value, use = .Place if argument.mode == .Inout else .Value)) {
-			case .ok(node): argument.node = node;
-			case .err:      refused = true;
-			}
-		}
-		if (refused) { return .err({}); }
-		viable: [dynamic]Candidate = {};
-		foreach (at in 0 ..< int(members.count)) {
-			member := syntax.part(self.program.symbol_lists[:], members)[at];
-			if (case .some(candidate) = self.candidate(member, written[:], span) or_return) { viable.append(candidate.clone()); }
-		}
-		best: [dynamic]Candidate = {};
-		foreach (one in viable) {
-			beaten := false;
-			foreach (other in viable) { beaten = beaten || other.better(one); }
-			if (!beaten) { best.append(one.clone()); }
-		}
-		if (best.len() != 1) { return .err(self.lacks(span, "a call that no one overload takes best")); }
-		return self.instance_of(&best[0], span);
-	}
-
-	// `member` with its ranks, or none where it does not take the arguments.
-	candidate :: proc(self: inout, member: program.Symbol_Id, written: []Written, span: source.Span) -> Checked(Option(Candidate)) {
-		switch (self.program.symbol(member).meaning) {
-		case .template: return self.tried(member, written, span);
-		case .procedure(procedure):
-			made := self.fitted(procedure.parameters, written, span) or_return or_else return .ok(.none);
-			made.procedure = member;
-			return .ok(.some(made));
-		case: return .ok(.none);
-		}
-	}
-
-	// How well the `parameters` take the arguments, or none where they do not.
-	fitted :: proc(self: inout, parameters: syntax.Range, written: []Written, span: source.Span) -> Checked(Option(Candidate)) {
-		made := Candidate{};
-		filled: [dynamic]bool = {};
-		filled.resize(int(parameters.count));
-		named := false;
-		foreach (argument, index in written.indexed()) {
-			slot := index;
-			if (argument.name != program.Name_Id(0)) {
-				named = true;
-				slot = self.slot_named(parameters, argument.name) or_else return .ok(.none);
-			} else if (named) { return .ok(.none); }
-			if (slot >= filled.len() || filled[slot]) { return .ok(.none); }
-			filled[slot] = true;
-			parameter := self.parameter(parameters, slot);
-			if (parameter.mode == .Variadic || parameter.mode == .Move) { return .err(self.lacks(span, "a variadic procedure, or a `move` parameter, in a group")); }
-			made.ranks.append((self.rank(argument, parameter) or_return) or_else return .ok(.none));
-		}
-		foreach (is_filled, slot in filled.indexed()) {
-			if (is_filled) { continue; }
-			if (self.parameter(parameters, slot).default == program.Value_Id(0)) { return .ok(.none); }
-			made.omitted += 1;
-		}
-		return .ok(.some(made));
-	}
-
-	rank :: proc(self: inout, argument: Written, parameter: (mode: syntax.Parameter_Mode, type: program.Type_Id, default: program.Value_Id)) -> Checked(Option(int)) {
-		node := self.here.body.node(argument.node);
-		if ((parameter.mode == .Inout) != (argument.mode == .Inout)) { return .ok(.none); }
-		if (node.type == parameter.type) { return .ok(.some(EXACT)); }
-		if (parameter.mode == .Inout) { return .ok(.none); }
-		if (node.type == program.STRING && parameter.type == program.STRING_VIEW) { return .ok(.some(BUILT_IN)); }
-		if (!self.program.is_unfixed(node.type)) { return .ok(.none); }
-		if (self.represented(node.value, node.type, parameter.type, false) == .none) { return .ok(.none); }
-		return .ok(.some(BUILT_IN if parameter.type == program.STRING_VIEW else OF_ITS_KIND));
-	}
-
-	// ------------------------------------------------------- arguments --
-
-	parameter :: proc(self: ^, parameters: syntax.Range, at: int) -> (mode: syntax.Parameter_Mode, type: program.Type_Id, default: program.Value_Id) {
-		symbol := syntax.part(self.program.symbol_lists[:], parameters)[at];
-		if (case .parameter(known) = self.program.symbol(symbol).meaning) { return known; }
-		return {.Value, program.Type_Id(0), program.Value_Id(0)};
-	}
-
-	slot_named :: proc(self: ^, parameters: syntax.Range, name: program.Name_Id) -> Option(int) {
-		foreach (symbol, at in syntax.part(self.program.symbol_lists[:], parameters).indexed()) { if (self.program.symbol(symbol).name == name) { return .some(at); } }
-		return .none;
-	}
-
-	// The call of `called` with what is written, in the order of its parameters.
-	bound :: proc(self: inout, node: program.Node, called: program.Symbol_Id, written: []Written) -> Checked(program.Node_Id) {
-		procedure := self.program.symbol(called).meaning.as(.procedure) or_else return .err({});
-		signature := self.program.type(procedure.type).as(.procedure) or_else return .err({});
-		if (signature.inout || signature.convention != program.Name_Id(0) || signature.c_variadic || procedure.diverges) {
-			return .err(self.lacks(node.span, "a call of such a procedure"));
-		}
-		foreach (parameter in self.program.parameters_of(procedure.type)) {
-			if (parameter.crossing != .None || parameter.resets) { return .err(self.lacks(node.span, "a call of such a procedure")); }
-		}
-		count := int(procedure.parameters.count);
-		pack := count - 1 if count > 0 && self.parameter(procedure.parameters, count - 1).mode == .Variadic else count;
-		passed: [dynamic]program.Node_Id = {};
-		passed.resize(count);
-		packed: [dynamic]program.Node_Id = {};
-		// As written, and then the defaults; the pack is where its first element is.
-		order: [dynamic]u32 = {};
-		refused := false;
-		foreach (argument, index in written.indexed()) {
-			slot := index;
-			if (argument.name != program.Name_Id(0)) {
-				slot = self.slot_named(procedure.parameters, argument.name) or_else return .err(self.lacks(argument.span, "a name that no parameter has"));
-			} else if (index > 0 && written[index - 1].name != program.Name_Id(0)) {
-				return .err(self.lacks(argument.span, "an argument by its place after a named one"));
-			}
-			if (argument.mode == .Spread) {
-				self.only_in_fmt(argument.span, "a spread") or_return;
-				if (slot != pack || pack == count || index != written.len() - 1) { return .err(self.lacks(argument.span, "a spread beside other elements")); }
-				// The callee receives the whole pack as it is.
-				held := self.program.shaped(.slice({false, self.parameter(procedure.parameters, pack).type}));
-				spread := self.expression(argument.value) or_return;
-				passed[pack] = self.value_into(spread, held, .Pass) or_return;
-				continue;
-			}
-			if (slot >= pack && pack < count) {
-				if (argument.name != program.Name_Id(0) || argument.mode == .Inout) { return .err(self.lacks(argument.span, "a variadic argument that is named or `inout`")); }
-				switch (self.viewed(argument.value, self.parameter(procedure.parameters, pack).type)) {
-				case .ok(element): packed.append(element);
-				case .err:         refused = true;
-				}
-				continue;
-			}
-			if (slot >= count || passed[slot] != program.Node_Id(0)) { return .err(self.lacks(argument.span, "an argument for no parameter, or for one that has a value")); }
-			order.append(u32(slot));
-			switch (self.passed(argument, self.parameter(procedure.parameters, slot))) {
-			case .ok(value):
-				passed[slot] = value;
-				// With one that has no type, neither has the call.
-				refused = refused || self.is_typeless(value);
-			case .err: refused = true;
-			}
-		}
-		if (refused) { return .err({}); }
-		if (pack < count) {
-			order.append(u32(pack));
-			if (passed[pack] == program.Node_Id(0)) {
-				held := self.program.shaped(.slice({false, self.parameter(procedure.parameters, pack).type}));
-				values := program.listed(inout self.here.body.node_lists, packed[:]);
-				passed[pack] = self.add(node, held, .pack(values));
-			}
-		}
-		foreach (slot in 0 ..< count) {
-			if (passed[slot] != program.Node_Id(0)) { continue; }
-			parameter := self.parameter(procedure.parameters, slot);
-			if (parameter.default == program.Value_Id(0)) { return .err(self.lacks(node.span, "a call without an argument for each parameter")); }
-			omitted := syntax.part(self.program.symbol_lists[:], procedure.parameters)[slot];
-			passed[slot] = self.add(node, parameter.type, .omitted(omitted), parameter.default);
-			if (self.program.value(parameter.default)^.as(.computed) != .none) { return .err(self.lacks(node.span, "a default that is not constant")); }
-			order.append(u32(slot));
-		}
-		sorted := true;
-		foreach (slot, at in order.indexed()) { sorted = sorted && int(slot) == at; }
-		if (sorted) { order.clear(); }
-		result := signature.result;
-		values := program.listed(inout self.here.body.node_lists, passed[:]);
-		steps := program.listed(inout self.here.body.orders, order[:]);
-		return self.add(node, program.VOID if result == program.Type_Id(0) else result, .call({called, values, steps}));
-	}
-
-	passed :: proc(self: inout, argument: Written, parameter: (mode: syntax.Parameter_Mode, type: program.Type_Id, default: program.Value_Id)) -> Checked(program.Node_Id) {
-		if ((parameter.mode == .Inout) != (argument.mode == .Inout)) { return .err(self.lacks(argument.span, "an argument that is `inout` where the parameter is not, or the reverse")); }
-		node := argument.node;
-		if (node == program.Node_Id(0)) { node = self.expression(argument.value, parameter.type, .Place if parameter.mode == .Inout else .Value) or_return; }
-		if (parameter.mode == .Inout) {
-			if (!self.is_assignable(node) || self.here.body.node(node).type != parameter.type) { return .err(self.lacks(argument.span, "an `inout` argument that is no such place")); }
-			return self.here.body.wrap(node, parameter.type, .borrow({true, node}));
-		}
-		if (self.program.is_unfixed(self.here.body.node(node).type) && self.program.type(parameter.type).as(.pointer) != .none) { return .err(self.lacks(argument.span, "a constant for a parameter that is a pointer")); }
-		value := self.value_into(node, parameter.type, .Pass) or_return;
-		if (parameter.mode == .Move) {
-			if (self.is_place(value)) { return .err(self.lacks(argument.span, "a place for a `move` parameter")); }
-			return value;
-		}
-		// What owns something is lent for the call, and a scalar is no copy worth the name.
-		if (!self.program.is_aggregate(parameter.type) || self.program.is_managed(parameter.type)) { return value; }
-		return self.taken(value, .Argument);
-	}
-
-	// An element of a pack of borrowed interface values. The scalars and text print
-	// themselves, which `core:fmt` asks of it.
-	viewed :: proc(self: inout, id: syntax.Expr_Id, element: program.Type_Id) -> Checked(program.Node_Id) {
-		if (self.waits_for_type(id)) { return .err(self.lacks(self.tree().expr_span(id), "an argument without a type as an interface")); }
-		node := self.expression(id) or_return;
-		node = self.fixed(node) or_return;
-		known := self.here.body.node(node);
-		viewed := self.program.type(element).as(.dyn) or_else return .err(self.lacks(known.span, "a pack of these elements"));
-		if (!self.is_formattable(viewed.viewed) || self.program.type(known.type).as(.basic) == .none) {
-			return .err(self.lacks(known.span, "this value as this interface"));
-		}
-		self.printing(self.program.symbol(viewed.viewed).package, known.span) or_return;
-		if (self.trials == 0) { _ = self.program.contribute(known.type, .Format); }
-		return self.here.body.wrap(node, element, .convert(node));
-	}
-}
-
-impl Candidate {
-	// Whether this one takes no argument worse than `other`, and one better or, where all
-	// are alike, leaves fewer parameters to their defaults, or then is not generic.
-	better :: proc(self: ^, other: Candidate) -> bool {
-		wins := false;
-		foreach (rank, at in self.ranks.indexed()) {
-			if (rank > other.ranks[at]) { return false; }
-			wins = wins || rank < other.ranks[at];
-		}
-		if (wins || self.omitted != other.omitted) { return wins || self.omitted < other.omitted; }
-		return self.arguments.len() == 0 && other.arguments.len() > 0;
+		return .err(self.refuse(span, "L0412", source.say("`", self.program.name_of(id), "` implements `hook(", named, ")` and is not directly accessible; use ", reached)));
 	}
 }

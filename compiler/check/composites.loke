@@ -35,7 +35,7 @@ impl Checker {
 			if (empty) { return self.zero_literal(node, target); }
 		}
 		switch (own) {
-		case .struct:             return self.record_literal(node, target, listed[:]);
+		case .struct, .range:     return self.record_literal(node, target, listed[:]);
 		case .array(of, count):   return self.array_literal(node, target, of, count, listed[:], move(slots));
 		case .simd(of, count):
 			foreach (element in listed) {

@@ -45,11 +45,14 @@ impl Emitter {
 			return value;
 		case .call(called):        return self.called(called.procedure, called.arguments, called.order);
 		case .slot(called):        return self.called_by_slot(called.view, int(called.index), called.arguments);
-		case .intrinsic(called):   return self.intrinsic(called.which, called.arguments);
-		case .text_copy(of):       return self.copy_of_text(of);
+		case .builtin(called):     return self.builtin(called.which, called.arguments, node.type);
+		case .text(op, of):
+			if (op == .Copy) { return self.copy_of_text(of); }
+			self.lacks("what is done with text");
+			return {self.shape(node.type), ZERO};
 		case .pack(values):        return self.pack(values, node.type);
 		case .borrow(lent):        return address(self.address_of(lent.of));
-		case .missing, .literal, .omitted, .convert, .discard: return {self.shape(node.type), ZERO};
+		case .missing, .literal, .convert, .discard: return {self.shape(node.type), ZERO};
 		case:
 			self.lacks("this expression");
 			return {self.shape(node.type), ZERO};

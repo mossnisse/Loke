@@ -10,7 +10,6 @@ impl Checker {
 	/// The value of the node `id` of the body here, which `what` needs at compile time.
 	computed :: proc(self: inout, id: program.Node_Id, what: string) -> Checked(program.Value_Id) {
 		node := self.here.body.node(id);
-		if (node.type == program.VOID) { return .err(self.lacks(node.span, "a call without a result as a value")); }
 		// Bodies are checked while it runs, each in the place of this one.
 		root := exchange(inout self.here.body, program.Body{});
 		outcome := evaluate.value_of((dyn mut evaluate.Bodies)(&mut self), &root, id, what);

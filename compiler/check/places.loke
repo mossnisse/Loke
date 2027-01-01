@@ -11,7 +11,7 @@ import "core:strings";
 
 /// Why a place may not be written, which its error says.
 @(private)
-Bar :: enum { None, Value, Constant, Parameter, Read_Only, Pointer, Slice, Temporary }
+Bar :: enum { None, Value, Constant, Parameter, Read_Only, Element, Payload, Pointer, Slice, Temporary }
 
 /// Whether something is in storage that a pointer may lead to, and whether that may be written.
 @(private)
@@ -31,10 +31,10 @@ impl Checker {
 		case .weaken(of): return self.is_place(of);
 		case .symbol(symbol):
 			switch (self.program.symbol(symbol).meaning) {
-			case .variable, .parameter: return true;
-			case:                       return false;
+			case .variable, .parameter, .binding: return true;
+			case:                                 return false;
 			}
-		case: return false;
+		case: return self.here.body.gives_place(&self.program, self.here.body.node(id));
 		}
 	}
 
@@ -66,7 +66,7 @@ impl Checker {
 		case .literal:          return LITERAL if self.tree().expr(node.syntax).as(.composite) != .none else {false, false, .Value};
 		case .slice:            return {false, false, .Temporary};
 		case .construct: return {false, false, .Constant if node.value != program.Value_Id(0) else .Value};
-		case:        return {false, false, .Value};
+		case:            return WRITABLE if self.here.body.gives_place(&self.program, node) else {false, false, .Value};
 		}
 	}
 
@@ -76,17 +76,23 @@ impl Checker {
 		case .variable:         return WRITABLE;
 		case .parameter(known):
 			if (known.mode == .Inout || known.mode == .Move) { return WRITABLE; }
-			return {true, false, .Parameter if self.program.symbol(symbol).place != .file else .Read_Only};
+			return {true, false, .Parameter};
+		case .binding(known):
+			switch (known.how) {
+			case .Element_Place, .Payload_Place, .Owned: return WRITABLE;
+			case .Element:       return {true, false, .Element};
+			case .Payload:       return {true, false, .Payload};
+			}
 		case .constant: return {false, false, .Constant};
 		case:           return {false, false, .Value};
 		}
 	}
 
-	// A part of the value `of`, which a constant one has as a constant.
+	// A part of the value `of`, which a constant one has as a constant where it is known which.
 	@(private)
 	part_access :: proc(self: ^, of: program.Node_Id, part: program.Node) -> Access {
 		access := self.access(of);
-		if (part.value != program.Value_Id(0)) { access.bar = .Constant; }
+		if (part.value != program.Value_Id(0)) { access.bar = .Constant; } else if (access.bar == .Constant) { access.bar = .Read_Only; }
 		return access;
 	}
 
@@ -126,7 +132,13 @@ impl Checker {
 			self.reports.note({}, "a method that changes the value it is called on declares `self: inout`" if text == "self" || strings.starts_with(text, "self.")
 				else "copy it into a variable to change the copy, or declare it `inout` to change the caller's");
 			return refused;
-		case .Read_Only: return self.lacks(node.span, "why a bound name is read-only");
+		case .Element: return self.refuse(node.span, "L0358", source.say(
+			"a `foreach` binding names the element read-only and cannot be ", what, "; bind it with `&mut` for mutable traversal",
+		));
+		case .Payload: return self.refuse(node.span, "L0358", source.say(
+			"a case binding names storage the subject still owns and cannot be ", what, "; bind it with `&mut` for a mutable payload",
+		));
+		case .Read_Only: return self.refuse(node.span, "L0478", source.say("this is read-only storage and cannot be ", what));
 		case .Pointer: return self.refuse(node.span, "L0640", source.say(
 			"this place is reached through a read-only `^T` and cannot be ", what, "; borrow it with `&mut` for a `^mut T`",
 		));
@@ -136,6 +148,7 @@ impl Checker {
 		case .Temporary: return self.refuse(node.span, "L0359", source.say("a temporary value cannot be ", what));
 		case .Value, .None:
 			named := "this expression";
+			if (case .type(denoted) = self.program.values[int(node.value)]) { named = source.say("the type `", self.program.type_name(denoted), "`"); }
 			if (case .symbol(symbol) = node.form) {
 				if (self.program.symbol(symbol).meaning.as(.procedure) != .none) { named = source.say("the procedure `", self.program.name_of(symbol), "`"); }
 			}

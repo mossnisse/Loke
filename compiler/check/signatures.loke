@@ -128,12 +128,14 @@ impl Checker {
 			if (repeated) {
 				_ = self.refuse(span, "L0304", source.say("`", self.text(span), "` is already a parameter of this procedure"));
 				taken.repeats = true;
-			} else { self.not_in_reach(span) or_return; }
+			} else if (!self.refuse_literal(span, span)) {
+				// It may be called as what a procedure around this one has.
+				foreach (known in self.here.locals[self.here.captured:]) { if (known.name == local) { return .err(self.lacks(span, "a parameter called as a `$` name is")); } }
+			}
 		}
-		// `lokec` makes such a default again for each call.
-		if (bound.default != program.Value_Id(0) && self.names_symbol(local)) { return .err(self.lacks(span, "a default that names what its parameter is called")); }
+
 		symbol := self.program.add_symbol({name = local, span = span, package = self.here.package, meaning = .parameter(bound)});
-		self.here.locals.append({local, symbol});
+		self.here.locals.append({name = local, symbol = symbol});
 		taken.symbols.append(symbol);
 		taken.types.append(of);
 		return;
@@ -167,6 +169,9 @@ impl Checker {
 			if (to.mutable || mode != .Value) { return 0; }
 			if ((self.written_type(to.to) or_return) != owner) { return 0; }
 			mode = .Borrow;
+			if (parameter.default != syntax.Expr_Id(0)) {
+				_ = self.refuse(self.tree().expr_span(parameter.default), "L0408", "a `self: ^` receiver borrows the caller's value, so it takes no default; only a value or `$` parameter has one");
+			}
 		} else if (mode == .Variadic || names.len() > 1) { return 0; }
 		lent := self.program.shaped(.pointer({false, owner}));
 		of := self.parameter_type(parameter, owner, false) or_return;
@@ -294,7 +299,10 @@ impl Checker {
 	// Whether what is settled here is one instance of a declaration that serves many.
 	is_shared :: proc(self: ^) -> bool {
 		if (self.here.within != program.Symbol_Id(0)) { return true; }
-		foreach (local in self.here.locals) { if (self.program.symbol(local.symbol).meaning.as(.type) != .none) { return true; } }
+		foreach (local in self.here.locals) {
+			known := self.program.symbol(local.symbol);
+			if (known.place == .file && known.meaning.as(.type) != .none) { return true; }
+		}
 		return false;
 	}
 
@@ -310,17 +318,19 @@ impl Checker {
 		));
 	}
 
-	// What an argument that is left out is, of the type `wanted` where that is written. One that this
-	// compiler cannot tell is `computed`: then the type says all there is to say of the procedure.
+	// What an argument that is left out is, of the type `wanted` where that is written. Of one that this
+	// compiler cannot tell the type says all there is to say of the procedure.
 	default_of :: proc(self: inout, id: program.Symbol_Id, parameter: ^syntax.Parameter, wanted: program.Type_Id) -> Checked((type: program.Type_Id, value: program.Value_Id)) {
 		// What the parameters before have there is no part of anything.
 		self.here.body = program.new_body(id, parameter.span);
 		unit := self.begin_unit();
+		if (wanted != program.Type_Id(0)) { self.defaulting.append(id); }
 		found := self.default_node(parameter.default, wanted);
+		if (wanted != program.Type_Id(0)) { _ = self.defaulting.pop(); }
 		known := program.Node{};
 		if (case .ok(node) = found) {
 			known = self.here.body.node(node);
-			if (known.value == program.Value_Id(0)) { _ = self.lacks(known.span, "a default that is not constant"); }
+			known.value = self.default_value(parameter, known);
 		} else if (self.demands.len() > 0) {
 			// The trial is made again once that is there.
 			_ = self.end_unit(unit);
@@ -333,8 +343,45 @@ impl Checker {
 		if (lacked == program.Name_Id(0)) { return .ok({known.type if wanted == program.Type_Id(0) else wanted, known.value}); }
 		if (wanted == program.Type_Id(0)) { return .err(self.depends(lacked)); }
 		self.leave_package(lacked);
-		value := self.program.add_value(.computed);
+		value := self.program.add_value(.unknown);
 		return .ok({wanted, value});
+	}
+
+	// What the default `node` is for a call. `lokec` makes one again for each where it has the name of a
+	// parameter in it, or asks where it is called.
+	@(private)
+	default_value :: proc(self: inout, parameter: ^syntax.Parameter, node: program.Node) -> program.Value_Id {
+		if (self.names_any(parameter.default, "caller_location")) {
+			if (case .builtin(called) = node.form) { if (called.which == .Caller_Location) { return self.program.add_value(.located); } }
+			// What is folded from that may be wrong for one call and not for another.
+			return self.program.add_value(.unknown);
+		}
+		apart := false;
+		foreach (at in 0 ..< int(parameter.names.count)) {
+			name := self.text(syntax.part(self.tree().parameter_names[:], parameter.names)[at].span).copy();
+			apart = apart || self.names_any(parameter.default, name);
+		}
+		foreach (at in 0 ..< self.here.locals.len()) {
+			if (apart) { break; }
+			if (self.program.symbol(self.here.locals[at].symbol).meaning.as(.parameter) == .none) { continue; }
+			name := self.program.names.text(self.here.locals[at].name).copy();
+			apart = self.names_any(parameter.default, name);
+		}
+		if (apart) { return self.program.add_value(.computed_apart); }
+		return node.value if node.value != program.Value_Id(0) else self.program.add_value(.computed);
+	}
+
+	// Whether `name` is a name anywhere in the expression `id`, whose parts come before it in the tree.
+	@(private)
+	names_any :: proc(self: ^, id: syntax.Expr_Id, name: string_view) -> bool {
+		tree := self.tree();
+		whole := tree.expr_span(id);
+		for (at := int(id); at > 0; at -= 1) {
+			span := tree.expr_span(syntax.Expr_Id(u32(at)));
+			if (span.lo < whole.lo) { return false; }
+			if (tree.expr(syntax.Expr_Id(u32(at))).as(.name) != .none && self.text(span) == name) { return true; }
+		}
+		return false;
 	}
 
 	@(private)
@@ -343,20 +390,13 @@ impl Checker {
 		return self.fixed(node) if wanted == program.Type_Id(0) else self.value_into(node, wanted, .Pass);
 	}
 
-	// Whether a node of the body here is of something that is called `name`.
-	names_symbol :: proc(self: ^, name: program.Name_Id) -> bool {
-		foreach (node in self.here.body.nodes) {
-			if (case .symbol(symbol) = node.form) { if (self.program.symbol(symbol).name == name) { return true; } }
-		}
-		return false;
-	}
 
 	// design.md "Procedure result contracts".
 	needs_contract :: proc(self: ^, id: program.Type_Id, lent: bool) -> bool {
 		if (id == program.Type_Id(0)) { return false; }
 		switch (self.program.type(self.program.underlying(id))) {
 		case .basic(basic): return lent || basic.class == .String || self.program.carries_borrow(id);
-		case .pointer, .slice, .dyn, .dynamic_array, .box, .map, .struct, .union, .array: return true;
+		case .pointer, .slice, .dyn, .dynamic_array, .box, .map, .struct, .union, .array, .range: return true;
 		case: return lent;
 		}
 	}

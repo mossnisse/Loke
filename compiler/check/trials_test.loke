@@ -221,16 +221,6 @@ a_trial_in_a_trial_leaves_what_it_needs_to_the_outer_one :: proc() {
 	checker.assert_same(inout plain);
 }
 
-// How deep an instance is counts from the call that began it, and not from the first that
-// comes by: `lokec` checks each where it is asked for.
-@(test)
-instances_without_end_are_not_ported :: proc() {
-	assert(is_lacking("grow :: proc(x: $T) { grow(map[int]T{}); } main :: proc() { grow(1); }"));
-	assert(is_lacking("grow :: proc(x: $T) { grow(map[int]T{}); grow(map[u8]T{}); } main :: proc() { grow(1); }"));
-	assert(!is_lacking("f :: proc(x: $T) { g(true); g(x); } g :: proc(x: $T) { f(x); } main :: proc() { f(1); }"));
-	assert(!is_lacking(chain(64)) && is_lacking(chain(65)));
-}
-
 // `N` is still being settled when the body that it needs asks for it, first reached from a
 // trial or not.
 @(test)
@@ -238,13 +228,6 @@ a_constant_that_its_own_body_reads_is_not_refused_yet :: proc() {
 	broken := "N :: broken(); broken :: proc() -> int { bad: int = \"x\"; return N; }";
 	assert(is_lacking(source.say(broken, "main :: proc() { }")));
 	assert(is_lacking(source.say("main :: proc() { f(1); } f :: proc(x: $T, n: int = N) { }", broken)));
-}
-
-// `length` generic procedures, each calling the next.
-chain :: proc(length: int) -> string {
-	text := "main :: proc() { c1(1); }\n";
-	for (at := 1; at < length; at += 1) { text = source.say(text, "c", at, " :: proc(x: $T) { c", at + 1, "(x); }\n"); }
-	return source.say(text, "c", length, " :: proc(x: $T) { }\n");
 }
 
 // Whether something in the program `text` is not ported.

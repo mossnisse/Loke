@@ -104,10 +104,16 @@ impl Checker {
 			}
 		}
 		if (self.is_lendable(id) && self.program.has_zero(node.type)) { return {form = source.say("exchange(inout ", text, ", {})")}; }
+		at := self.program.symbol(symbol).span;
+		if (case .binding(bound) = self.program.symbol(symbol).meaning) {
+			if (bound.how == .Payload || bound.how == .Payload_Place) {
+				return {why = source.say("`", text, "` views the payload of a switch over a place, which still owns it; `switch (move(...))` hands it over first"), at = at};
+			}
+			return {why = source.say("`", text, "` views an element a `foreach` source still owns; take the element out of the source instead"), at = at};
+		}
 		known := self.program.symbol(symbol).meaning.as(.parameter) or_else return {};
-		if (self.access(id).bar == .Read_Only) { _ = self.lacks(node.span, "why a bound name is read-only"); }
 		if (known.mode != .Value) { return {}; }
-		return {why = source.say("`", text, "` belongs to the caller; declare the parameter `move` to own it"), at = self.program.symbol(symbol).span};
+		return {why = source.say("`", text, "` belongs to the caller; declare the parameter `move` to own it"), at = at};
 	}
 
 	// Notes that what is managed in a value of type `held` has its copies: the record itself,
@@ -158,36 +164,6 @@ impl Checker {
 		return count;
 	}
 
-	// `move(name)`, of a local or a `move` parameter.
-	moved :: proc(self: inout, node: program.Node, operand: syntax.Expr_Id) -> Checked(program.Node_Id) {
-		returned := self.is_handed_on(node);
-		of := self.expression(operand) or_return;
-		if (self.is_typeless(of)) { return .err({}); }
-		known := self.here.body.node(of);
-		named := known.form.as(.symbol) or_else program.Symbol_Id(0);
-		if (self.program.is_owned(named)) {
-			self.here.owns = true;
-			return self.add(node, known.type, .move({of, .Written_Return if returned else .Written}));
-		}
-		symbol := self.program.symbol(named);
-		switch (symbol.meaning) {
-		case .variable:
-			refused := self.refuse(known.span, "L0498", "`move` cannot be applied to a file-scope variable, which is always live");
-			self.reports.note(symbol.span, "declared here; `exchange` replaces a static-duration value instead");
-			return .err(refused);
-		case .parameter(parameter):
-			if (self.access(of).bar == .Read_Only) { return .err(self.lacks(node.span, "a `move` of a bound name")); }
-			taking := self.how_to_take(of);
-			reason := taking.why if taking.why != "" else source.say("`", self.text(known.span), "` belongs to the caller", taking.advice());
-			refused := self.refuse(known.span, "L0499", source.say("`move` needs a variable this procedure owns: ", reason));
-			self.reports.note(symbol.span, "declared here");
-			return .err(refused);
-		case:
-		}
-		if (!self.is_place(of)) { return .err(self.refuse(known.span, "L0497", "`move` names a variable, and this is a value none holds; it is handed over as it is, without `move`")); }
-		taking := self.how_to_take(of);
-		return .err(self.refuse(known.span, "L0497", source.say("`move` takes a whole variable, which `", self.excerpt(known.syntax), "` is not", taking.advice())));
-	}
 }
 
 // The expressions that the value `id` is made of, but for a literal in braces.

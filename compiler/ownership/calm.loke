@@ -12,7 +12,7 @@ import "../syntax";
 /// since each of those is asked where it runs.
 statement_is_calm :: proc(known: ^program.Program, body: ^program.Body, id: program.Statement_Id) -> bool {
 	switch (body.statements[int(id)]) {
-	case .missing, .block, .defer, .break, .continue: return true;
+	case .missing, .block, .defer, .break, .continue, .define: return true;
 	case .declare(symbols, values):
 		locals := syntax.part(body.locals[:], symbols);
 		foreach (value, at in body.nodes_in(values).indexed()) {
@@ -26,13 +26,24 @@ statement_is_calm :: proc(known: ^program.Program, body: ^program.Body, id: prog
 		foreach (target in body.nodes_in(targets)) { if (!is_calm(known, body, target)) { return false; } }
 		foreach (value in body.nodes_in(values)) { if (!is_calm(known, body, value)) { return false; } }
 		return true;
-	case .evaluate(value): return is_calm(known, body, value);
+	case .declare_via, .declare_parts, .assign_parts: return false;
+	case .evaluate(value):
+		// Nothing that the program writes runs where a local is dropped. A type with a hook is not ported.
+		called := body.node(value).form.as(.builtin) or_else return is_calm(known, body, value);
+		return called.which == .Drop || is_calm(known, body, value);
 	case .if(initial, condition, _, otherwise):
 		return statement_is_calm(known, body, initial) && is_calm(known, body, condition) && statement_is_calm(known, body, otherwise);
 	case .for(initial, condition, post, _):
 		tested := condition == program.Node_Id(0) || is_calm(known, body, condition);
 		return statement_is_calm(known, body, initial) && tested && statement_is_calm(known, body, post);
-	case .foreach(over, _, _, _): return is_calm(known, body, over);
+	case .foreach: return false;
+	case .when:    return true;
+	case .switch(initial, subject, cases, _):
+		// What a case of a union binds may be a copy.
+		held := body.node(subject).type;
+		if (!is_scalar(known, held) || !statement_is_calm(known, body, initial) || !is_calm(known, body, subject)) { return false; }
+		foreach (one in syntax.part(body.cases[:], cases)) { foreach (value in body.nodes_in(one.values)) { if (!is_calm(known, body, value)) { return false; } } }
+		return true;
 	case .return(value):
 		if (value == program.Node_Id(0) || is_calm(known, body, value)) { return true; }
 		// A bare local moves out, or is copied as its bits.
@@ -65,7 +76,7 @@ is_calm :: proc(known: ^program.Program, body: ^program.Body, id: program.Node_I
 	if (outer.value != program.Value_Id(0)) { return true; }
 	if (!is_scalar(known, outer.type)) { return false; }
 	switch (node.form) {
-	case .literal, .symbol, .omitted, .discard: return true;
+	case .literal, .symbol, .omitted, .discard, .denoted, .unset, .procedure: return true;
 	case .field, .dereference: return is_reached_calmly(known, body, body.bare(id));
 	case .address(borrowed):   return is_plain_place(body, borrowed.of) && is_reached_calmly(known, body, borrowed.of);
 	case .conditional(then, condition, otherwise): return is_calm(known, body, condition) && is_calm(known, body, then) && is_calm(known, body, otherwise);
@@ -129,7 +140,7 @@ may_panic_itself :: proc(known: ^program.Program, body: ^program.Body, id: progr
 	outer, node := body.node(id), body.node(body.bare(id));
 	if (outer.value != program.Value_Id(0)) { return false; }
 	switch (node.form) {
-	case .missing, .literal, .move, .omitted, .discard, .record, .pack, .conditional, .range, .or_else, .construct: return false;
+	case .missing, .literal, .variant, .move, .omitted, .discard, .denoted, .unset, .procedure, .record, .pack, .spread, .conditional, .range, .or_else, .construct: return false;
 	case .symbol, .field, .or_return: return known.is_managed(outer.type);
 	case .dereference(reached): return known.is_managed(outer.type) || is_box(known, body.node(reached.of).type);
 	case .unary, .binary, .address: return !is_calm(known, body, id);
@@ -140,6 +151,6 @@ may_panic_itself :: proc(known: ^program.Program, body: ^program.Body, id: progr
 		if (!known.is_managed(own)) { return false; }
 		foreach (element in syntax.part(body.elements[:], elements)) { if (element.count > 1) { return true; } }
 		return false;
-	case .entry, .element, .slice, .entries, .conversion, .call, .slot, .intrinsic, .text_copy, .convert, .weaken, .copy, .borrow: return true;
+	case .entry, .element, .slice, .entries, .conversion, .call, .invoke, .slot, .builtin, .text, .unbox, .from_int, .as, .convert, .weaken, .copy, .borrow: return true;
 	}
 }

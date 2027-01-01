@@ -78,6 +78,7 @@ impl Checker {
 
 	@(private)
 	refuse_variant :: proc(self: inout, span: source.Span, owner: program.Type_Id, member: source.Span) -> Refused {
+		if ((self.program.nominal(self.program.underlying(owner)) or_else {}).rejected) { return {}; }
 		refused := self.refuse(span, "L0425", source.say("`", self.program.type_name(owner), "` has no variant `", self.text(member), "`"));
 		self.note_near_member(owner, member);
 		return refused;

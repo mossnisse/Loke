@@ -1,0 +1,421 @@
+@(public)
+package check;
+
+import "../program";
+import "../source";
+import "../syntax";
+import "core:strings";
+
+// `switch` over values, and over the variants of a union (design.md "switch statement", "Inspecting a
+// union").
+
+/// A name that a case of a union gives to the payload, or to the part of it that has the same place.
+@(private)
+Payload_Name :: struct { span: source.Span, mutable: bool }
+
+/// A constant that a case has named, and where.
+@(private)
+Covered :: struct { value: program.Value_Id, span: source.Span }
+
+/// What the cases seen so far have named. A switch that was generated may have thousands of integers,
+/// which are looked up by their digits.
+@(private)
+Coverage :: struct {
+	integers: map[string]source.Span,
+	others:   [dynamic]Covered,
+	/// The members of an enum, or the variants of a union.
+	members:  map[program.Symbol_Id]bool,
+	/// A case names nothing, which is an error: it may be the one that seems left out.
+	unnamed:  bool,
+}
+
+/// The variant of a pattern, and what it gives names to.
+@(private)
+Pattern :: struct { value: syntax.Expr_Id, names: [dynamic]Payload_Name }
+
+impl Checker {
+	choice :: proc(self: inout, span: source.Span, initial: program.Statement_Id, subject: syntax.Expr_Id, cases: syntax.Range, flow: inout Flow) -> Checked(program.Statement) {
+		// Where the subject is refused it is not said that the switch ends.
+		passes := exchange(inout flow.passes, false);
+		if (self.refuse_header_binding(subject)) { return .err({}); }
+		of := self.expression(subject) or_return;
+		past := self.past();
+		of = self.fixed(of) or_return;
+		held := self.here.body.node(of).type;
+		gap := self.program.gap_in(held);
+		if (gap != program.Name_Id(0)) { return .err(self.depends(gap)); }
+		written := syntax.part(self.tree().cases[:], cases).clone();
+		foreach (one in written) { if (self.is_expanded(one)) { return .err(self.lacks(one.span, "a `case` for each variant")); } }
+		made: [dynamic]program.Case = {};
+		inside := Flow{};
+		complete := self.value_cases(span, of, held, written[:], inout made, inout inside) or_return if !self.program.is_union(held) && self.program.type(held).as(.dyn) == .none
+			else self.variant_cases(span, of, held, written[:], inout made, inout inside) or_return;
+		inside.passes = inside.passes || !complete;
+		flow = {passes, flow.breaks};
+		flow.then(past);
+		flow.then(inside);
+		listed := program.listed(inout self.here.body.cases, made[:]);
+		return .ok(.switch({initial, of, listed, complete}));
+	}
+
+	// `switch (name in subject)`, whose unknown name is meant to be bound: a case binds, never the header.
+	@(private)
+	refuse_header_binding :: proc(self: inout, subject: syntax.Expr_Id) -> bool {
+		test := self.tree().expr(subject).as(.binary) or_else return false;
+		if (test.op != .In || self.tree().expr(test.left).as(.name) == .none) { return false; }
+		name := self.tree().expr_span(test.left);
+		if (self.found(name) != program.Symbol_Id(0) || self.unsaid(name) != .none) { return false; }
+		_ = self.refuse(self.tree().expr_span(subject), "L0426", source.say("a switch binds in its cases: write `switch (subject)` with `case .variant(", self.text(name), "):`"));
+		return true;
+	}
+
+	@(private)
+	is_expanded :: proc(self: ^, one: syntax.Case) -> bool {
+		if (one.values.count == 0) { return false; }
+		value := self.tree().expr(self.tree().expr_list(one.values)[0]);
+		if (case .call(callee, _) = value) { value = self.tree().expr(callee); }
+		return value.as(.generic) != .none;
+	}
+
+	// Whether one of `cases` takes every value, of which there may be one.
+	@(private)
+	check_defaults :: proc(self: inout, cases: []syntax.Case) -> bool {
+		first: Option(source.Span) = .none;
+		foreach (one in cases) {
+			if (one.values.count > 0) { continue; }
+			if (case .some(known) = first) {
+				_ = self.refuse(one.span, "L0367", "this switch already has a default case");
+				self.reports.note(known, "it is here");
+			} else { first = .some(one.span); }
+		}
+		return first != .none;
+	}
+
+	// Says what a switch over a `held` leaves out, of which the first three are named.
+	@(private)
+	refuse_uncovered :: proc(self: inout, span: source.Span, held: program.Type_Id, code: string, missing: []string) {
+		listed := "";
+		foreach (name, at in missing.indexed()) { if (at < 3) { listed = source.say(listed, ", " if at > 0 else "", name); } }
+		_ = self.refuse(span, code, source.say("this switch over `", self.program.type_name(held), "` does not cover ", listed, ", ..." if missing.len() > 3 else ""));
+	}
+
+	// ----------------------------------------------------------- values --
+
+	// The cases of a switch that compares the subject, which is a `held`. Whether one always applies.
+	@(private)
+	value_cases :: proc(
+		self: inout, span: source.Span, of: program.Node_Id, held: program.Type_Id, cases: []syntax.Case, made: inout [dynamic]program.Case, flow: inout Flow,
+	) -> Checked(bool) {
+		if (!self.program.is_comparable(held)) { return .err(self.refuse(self.here.body.node(of).span, "L0355", source.say("`", self.program.type_name(held), "` is not comparable"))); }
+		if (!self.compares_itself(held)) { return .err(self.lacks(self.here.body.node(of).span, "a switch over what has an `==` of its own")); }
+		defaults := self.check_defaults(cases);
+		seen := Coverage{};
+		foreach (one in cases) {
+			values: [dynamic]program.Node_Id = {};
+			foreach (value in self.tree().expr_list(one.values).clone()) {
+				switch (self.case_value(value, held, inout seen)) {
+				case .ok(node): values.append(node);
+				case .err:      seen.unnamed = true;
+				}
+			}
+			inside := FLOWS;
+			outer := self.enter();
+			body := self.statements(one.statements, one.span, inout inside);
+			self.leave(outer);
+			flow.either(inside);
+			listed := program.listed(inout self.here.body.node_lists, values[:]);
+			made.append({span = one.span, values = listed, body = body});
+		}
+		return defaults || seen.unnamed || self.covers(span, held, &seen);
+	}
+
+	// Whether nothing but the compiler says when two values of the type `held` are equal.
+	@(private)
+	compares_itself :: proc(self: ^, held: program.Type_Id) -> bool {
+		if (self.program.class_of(held) != .none) { return true; }
+		known := self.program.nominal(held) or_else return true;
+		return self.program.is_enum(held) && !known.traits.operated;
+	}
+
+	// A value of a case, or a range of them.
+	@(private)
+	case_value :: proc(self: inout, id: syntax.Expr_Id, held: program.Type_Id, seen: inout Coverage) -> Checked(program.Node_Id) {
+		span := self.tree().expr_span(id);
+		if (case .range(op, at, low, high) = self.tree().expr(id)) {
+			from, to := self.compared_with(low, held), self.compared_with(high, held);
+			if (!self.program.is_ordered(held)) {
+				sign := source.Span{file = span.file, lo = at, hi = at + u32(syntax.spelling(op).len())};
+				_ = self.refuse(sign, "L0355", source.say("`", self.program.type_name(held), "` is not ordered, so a range case is not meaningful"));
+			}
+			if (from.as(.err) != .none || to.as(.err) != .none) { return program.Node_Id(0); }
+			return self.add({span = span, syntax = id}, held, .range({op, from or_return, to or_return}));
+		}
+		if (self.tree().expr(id).as(.call) == .none && held != program.TYPE && self.names_type(id)) {
+			named := self.named_type(id) or_return;
+			return .err(self.refuse(span, "L0426", source.say(
+				"`", self.program.type_name(named), "` is a type, and a switch matches values of its subject `", self.program.type_name(held),
+				"`, not types; hold the alternatives in a union to match them",
+			)));
+		}
+		node := self.compared_with(id, held) or_return;
+		value := self.here.body.node(node).value;
+		if (value == program.Value_Id(0)) { return node; }
+		if (self.is_refused(value)) { return .err({}); }
+		if (case .some(earlier) = self.repeated(value, held, span, inout seen)) {
+			_ = self.refuse(span, "L0367", "this value is already covered by an earlier case");
+			self.reports.note(earlier, "it is covered here");
+			return node;
+		}
+		if (self.program.is_enum(held)) {
+			if (case .some(member) = self.program.member_with(self.program.underlying(held), value)) { seen.members[member] = true; }
+		}
+		return node;
+	}
+
+	@(private)
+	compared_with :: proc(self: inout, id: syntax.Expr_Id, held: program.Type_Id) -> Checked(program.Node_Id) {
+		node := self.expression(id, held) or_return;
+		return self.value_into(node, held, .Compare);
+	}
+
+	// Where an earlier case has named `value`, if one has. Otherwise this one has now.
+	@(private)
+	repeated :: proc(self: inout, value: program.Value_Id, held: program.Type_Id, span: source.Span, seen: inout Coverage) -> Option(source.Span) {
+		if (case .integer(known) = self.program.value(value)^) {
+			digits := known.to_text();
+			if (case .some(earlier) = seen.integers.find(digits)) { return .some(earlier^); }
+			seen.integers[digits] = span;
+			return .none;
+		}
+		foreach (one in seen.others) { if (self.compared(.Eq_Eq, one.value, value, held) or_else false) { return .some(one.span); } }
+		seen.others.append({value, span});
+		return .none;
+	}
+
+	// Whether the cases name every value of the type `held`, as only those of an enum can.
+	@(private)
+	covers :: proc(self: inout, span: source.Span, held: program.Type_Id, seen: ^Coverage) -> bool {
+		if (!self.program.is_enum(held)) {
+			_ = self.refuse(span, "L0366", source.say("a switch over `", self.program.type_name(held), "` needs a default case"));
+			self.reports.note({}, "a case with no value, `case:`, takes every other one");
+			return false;
+		}
+		missing: [dynamic]string = {};
+		foreach (member in self.program.members(self.program.underlying(held))) {
+			if (seen.members.find(member) == .none) { missing.append(self.program.name_of(member).copy()); }
+		}
+		if (missing.len() > 0) { self.refuse_uncovered(span, held, "L0366", missing[:]); }
+		return missing.len() == 0;
+	}
+
+	// --------------------------------------------------------- variants --
+
+	// The same of a switch over a union, whose cases name variants and bind what those carry. What they
+	// bind of a place is read there, and what of a temporary is the case's own (design.md "Switch
+	// ownership").
+	@(private)
+	variant_cases :: proc(
+		self: inout, span: source.Span, of: program.Node_Id, held: program.Type_Id, cases: []syntax.Case, made: inout [dynamic]program.Case, flow: inout Flow,
+	) -> Checked(bool) {
+		patterns: [dynamic]Pattern = {};
+		binds, writes := false, false;
+		foreach (one in cases) {
+			pattern := Pattern{};
+			if (one.values.count == 1) { pattern = self.pattern_of(self.tree().expr_list(one.values)[0]); }
+			foreach (name in pattern.names) { binds, writes = true, writes || name.mutable; }
+			patterns.append(move(pattern));
+		}
+		if (self.program.type(held).as(.dyn) != .none) {
+			return .err(self.refuse(self.here.body.node(of).span, "L0466", source.say(
+				"`", self.program.type_name(held), "` is a borrowed view and cannot be matched by type; add a slot for the behavior, or hold the alternatives in a union",
+			)));
+		}
+		lent := self.is_place(of);
+		if (writes && !self.is_assignable(of)) { return .err(self.refuse_write(of, "switched with a mutable payload binding")); }
+		if (binds && lent && self.packed_field(of) != "") { return .err(self.lacks(self.here.body.node(of).span, "a binding of what a packed record holds")); }
+		defaults := self.check_defaults(cases);
+		seen := Coverage{};
+		foreach (one, at in cases.indexed()) {
+			pattern := [1]syntax.Expr_Id{patterns[at].value};
+			nodes := self.variants_named(held, pattern[:] if patterns[at].names.len() > 0 else self.tree().expr_list(one.values), inout seen);
+			outer := self.enter();
+			bound := self.bind_case(held, &patterns[at], nodes[:], lent) or_else {};
+			inside := FLOWS;
+			body := self.statements(one.statements, one.span, inout inside);
+			self.leave(outer);
+			flow.either(inside);
+			listed := program.listed(inout self.here.body.node_lists, nodes[:]);
+			made.append({span = one.span, values = listed, locals = bound.locals, fields = bound.fields, body = body});
+		}
+		if (defaults || seen.unnamed) { return true; }
+		missing: [dynamic]string = {};
+		foreach (variant in self.program.members(self.program.underlying(held))) {
+			if (seen.members.find(variant) == .none) { missing.append(source.say(".", self.program.name_of(variant))); }
+		}
+		if (missing.len() > 0) { self.refuse_uncovered(span, held, "L0427", missing[:]); }
+		return missing.len() == 0;
+	}
+
+	// The variant and the names of `.name(a, &mut b)`, or none of it where `id` has another form.
+	@(private)
+	pattern_of :: proc(self: inout, id: syntax.Expr_Id) -> Pattern {
+		callee, arguments := self.tree().expr(id).as(.call) or_else return {};
+		named := self.tree().expr(callee).as(.selector) or_else return {};
+		if (named.operand != syntax.Expr_Id(0)) { return {}; }
+		names: [dynamic]Payload_Name = {};
+		foreach (argument in syntax.part(self.tree().arguments[:], arguments).clone()) {
+			written := argument.value;
+			mutable := false;
+			if (case .unary(op, writes, operand) = self.tree().expr(written)) {
+				if (op == .Amp) {
+					mutable = true;
+					if (!writes) {
+						at := self.tree().expr_span(written);
+						_ = self.refuse({file = at.file, lo = at.lo, hi = at.lo + 1}, "L0367", "a writable payload binding is written `&mut name`");
+					}
+					written = operand;
+				}
+			}
+			if (self.tree().expr(written).as(.name) == .none || argument.name.is_some() || argument.mode != .Value) { return {}; }
+			names.append({self.tree().expr_span(written), mutable});
+		}
+		return {callee, move(names)};
+	}
+
+	// The variants of `held` that the `values` of one case name, and no earlier case does.
+	@(private)
+	variants_named :: proc(self: inout, held: program.Type_Id, values: []syntax.Expr_Id, seen: inout Coverage) -> [dynamic]program.Node_Id {
+		nodes: [dynamic]program.Node_Id = {};
+		foreach (value in values) {
+			found := self.case_variant(held, value);
+			seen.unnamed = seen.unnamed || found.as(.err) != .none;
+			index := found or_else continue;
+			span := self.tree().expr_span(value);
+			variant := self.program.members(self.program.underlying(held))[int(index)];
+			if (seen.members.find(variant) != .none) {
+				_ = self.refuse(span, "L0367", source.say("`.", self.program.name_of(variant), "` is already covered by an earlier case"));
+				continue;
+			}
+			seen.members[variant] = true;
+			nodes.append(self.add({span = span, syntax = value}, held, .variant(index)));
+		}
+		return nodes;
+	}
+
+	// Which variant of `held` the case `id` names.
+	@(private)
+	case_variant :: proc(self: inout, held: program.Type_Id, id: syntax.Expr_Id) -> Checked(u32) {
+		if (self.tree().is_mistaken(id)) { return .err({}); }
+		span := self.tree().expr_span(id);
+		if (case .selector(operand, member) = self.tree().expr(id)) {
+			if (operand == syntax.Expr_Id(0)) { return self.variant_in(held, member, span); }
+		}
+		if (case .call(callee, arguments) = self.tree().expr(id)) {
+			if (case .selector(operand, member) = self.tree().expr(callee)) {
+				if (operand == syntax.Expr_Id(0) && arguments.count > 0) { return .err(self.refuse_nested(held, member, arguments, span)); }
+			}
+		}
+		refused := self.refuse(span, "L0426", "a union case names a variant: `case .name:`");
+		self.note_intended(held, id);
+		return .err(refused);
+	}
+
+	@(private)
+	variant_in :: proc(self: inout, held: program.Type_Id, member, span: source.Span) -> Checked(u32) {
+		if (case .some(index) = self.variant_at(held, member)) { return u32(index); }
+		if ((self.program.nominal(self.program.underlying(held)) or_else {}).rejected) { return .err({}); }
+		refused := self.refuse(span, "L0426", source.say("`", self.program.type_name(held), "` has no variant `", self.text(member), "`"));
+		self.note_near_member(held, member);
+		return .err(refused);
+	}
+
+	// A pattern in a pattern, or a value in one, which tests what a case only binds.
+	@(private)
+	refuse_nested :: proc(self: inout, held: program.Type_Id, member: source.Span, arguments: syntax.Range, span: source.Span) -> Refused {
+		index := self.variant_in(held, member, span) or_else return {};
+		name, payload := self.text(member).copy(), self.payload_of(held, index);
+		written := syntax.part(self.tree().arguments[:], arguments).clone();
+		if (payload == program.VOID) { return self.refuse(written[0].span, "L0426", source.say("the payloadless variant `.", name, "` has nothing to bind")); }
+		foreach (argument in written) {
+			if (self.tree().expr(argument.value) == .type) { return self.refuse(argument.span, "L0426", "`type` is a keyword, so no binding can have that name"); }
+		}
+		refused := self.refuse(written[0].span, "L0426", source.say("a union case binds the payload of `.", name, "` to a name, and cannot test it"));
+		if (written.len() > 1) { return refused; }
+		if (self.program.is_union(payload)) {
+			self.reports.note({}, source.say("write `.", name, "(value)`, and `switch (value)` inside"));
+		} else if (self.program.is_comparable(payload)) {
+			self.reports.note({}, source.say("write `.", name, "(value)`, and test `value == ", self.excerpt(written[0].value), "` inside"));
+		}
+		return refused;
+	}
+
+	// The variant that a case without its dot, or one that names a payload's type, was written for.
+	@(private)
+	note_intended :: proc(self: inout, held: program.Type_Id, id: syntax.Expr_Id) {
+		named, binding := id, "";
+		if (case .call(callee, _) = self.tree().expr(id)) {
+			span := self.tree().expr_span(id);
+			named, binding = callee, self.text({file = span.file, lo = self.tree().expr_span(callee).hi, hi = span.hi}).copy();
+		}
+		name := "";
+		switch (self.tree().expr(named)) {
+		case .name:                name = self.text(self.tree().expr_span(named)).copy();
+		case .selector(_, member): name = self.text(member).copy();
+		case:
+		}
+		lower := strings.to_lower(name);
+		foreach (variant in self.program.members(self.program.underlying(held))) {
+			if (strings.to_lower(self.program.name_of(variant)) != lower) { continue; }
+			self.reports.note({}, source.say("it is written `case .", self.program.name_of(variant), binding, ":`"));
+			return;
+		}
+		if (!self.names_type(id)) { return; }
+		wanted := self.named_type(id) or_else return;
+		found := program.Symbol_Id(0);
+		foreach (variant in self.program.members(self.program.underlying(held))) {
+			if (self.program.type_of(variant) != wanted) { continue; }
+			if (found != program.Symbol_Id(0)) { return; }
+			found = variant;
+		}
+		if (found != program.Symbol_Id(0)) {
+			self.reports.note({}, source.say("the variant that holds `", self.program.type_name(wanted), "` is matched by `case .", self.program.name_of(found), "(value):`"));
+		}
+	}
+
+	// Declares the names of a case, in the scope that is open for it. Where it names no variant, or its
+	// fields cannot be bound, that is said, and they have no type.
+	@(private)
+	bind_case :: proc(self: inout, held: program.Type_Id, pattern: ^Pattern, nodes: []program.Node_Id, lent: bool) -> Checked((locals, fields: program.Range)) {
+		count := pattern.names.len();
+		if (count == 0) { return .ok({{}, {}}); }
+		types: [dynamic]program.Type_Id = {};
+		fields: [dynamic]u32 = {};
+		if (nodes.len() == 1) {
+			index := self.here.body.node(nodes[0]).form.as(.variant) or_else return .err({});
+			payload := self.payload_of(held, index);
+			if (payload == program.VOID) {
+				_ = self.refuse(pattern.names[0].span, "L0426", source.say("the payloadless variant `.", self.variant_name(held, index), "` has nothing to bind"));
+			} else if (count == 1) { types.append(payload); } else {
+				switch (self.fields_of(payload, pattern.names[0].span, count, "L0426", "bound by a case")) {
+				case .ok(taken):
+					foreach (field in taken) {
+						types.append(self.program.type_of(field));
+						fields.append((self.program.symbol(field).meaning.as(.field) or_else return .err({})).index);
+					}
+				case .err:
+				}
+			}
+		}
+		locals: [dynamic]program.Symbol_Id = {};
+		foreach (name, at in pattern.names.indexed()) {
+			meaning := program.Meaning.refused;
+			if (at < types.len()) { meaning = .variable(types[at]) if !lent else .binding({types[at], .Payload_Place if name.mutable else .Payload}); }
+			symbol := self.bind_local(name.span, meaning);
+			locals.append(symbol);
+			if (at < types.len() && !lent) { self.copies(types[at]); }
+		}
+		if (types.len() < count) { return .err({}); }
+		listed := program.listed(inout self.here.body.locals, locals[:]);
+		return .ok({listed, program.listed(inout self.here.body.orders, fields[:])});
+	}
+}

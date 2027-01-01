@@ -105,9 +105,13 @@ impl Checker {
 		foreach (at in 0 ..< self.program.members(own).len()) {
 			payload := self.program.type_of(self.program.members(own)[at]);
 			if (at == int(failure) || payload == program.VOID || !self.may_be(payload, target)) { continue; }
-			self.reports.note({}, source.say("`or_else` or `or_return` takes out what the `", self.program.type_name(given), "` holds, and a `switch` tells its cases apart"));
+			self.note_held_value(given);
 			return;
 		}
+	}
+
+	note_held_value :: proc(self: inout, held: program.Type_Id) {
+		self.reports.note({}, source.say("`or_else` or `or_return` takes out what the `", self.program.type_name(held), "` holds, and a `switch` tells its cases apart"));
 	}
 
 	// Two types with one name, or that hold such.

@@ -8,7 +8,7 @@ import "core:slice";
 
 // The members that the language has a use for, whose signatures it then asks about.
 @(private)
-KNOWN_MEMBERS :: [?]string_view{"as_item", "call", "clone", "format", "hash", "iterate", "iterate_mut", "next", "next_mut", "try_clone"};
+KNOWN_MEMBERS :: [?]string_view{"hash", "iter", "iter_mut", "next", "Item", "Iterator", "Mut_Iterator"};
 
 // What `impl` blocks give to types (design.md "Methods and implementation blocks").
 
@@ -30,7 +30,10 @@ impl Checker {
 				why = self.end_unit(unit);
 			}
 			if (owner == program.Type_Id(0)) {
-				if (why == program.Name_Id(0)) { self.program.settle(member, .refused); } else { self.program.settle(member, .unported({why, false})); }
+				if (why == program.Name_Id(0)) { self.program.settle(member, .refused); } else {
+					self.program.settle(member, .unported({why, false}));
+					self.unplaced[self.program.symbol(member).name] = true;
+				}
 			} else if (!self.place_member(member, owner)) { self.program.packages[int(id)].declared[at] = program.Symbol_Id(0); }
 		}
 	}
@@ -46,22 +49,37 @@ impl Checker {
 	}
 
 	// Whether nothing is left to ask of an `impl` block once its members are placed and settled: it is
-	// of a type that is no instance, and has only procedures that the language knows nothing of and
-	// plain constants.
+	// of a type that is no instance, and has no operator, no hook, and nothing that the language knows of.
 	is_plain_block :: proc(self: inout, subject: syntax.Expr_Id, members: syntax.Range) -> bool {
-		if (members.count == 0 || self.applies_template(subject)) { return false; }
+		if (self.applies_template(subject)) { return false; }
 		tree := self.tree();
 		foreach (member in tree.stmt_list(members)) {
 			declaration := tree.stmt(member).as(.declaration) or_else return false;
 			foreach (value in tree.expr_list(declaration.values)) {
 				switch (tree.expr(value)) {
-				case .procedure, .procedure_group, .literal, .unary, .binary:
-				case: return false;
+				case .operator, .hook: return false;
+				case:
 				}
 			}
 			foreach (name in tree.names(declaration.names)) { if (slice.contains(KNOWN_MEMBERS[:], self.text(name))) { return false; } }
 		}
 		return true;
+	}
+
+	// Refuses the member `id` of a type where the language makes one of that name (design.md "Lifecycle
+	// hooks and resource types").
+	check_reserved :: proc(self: inout, id: program.Symbol_Id) {
+		member := self.program.symbol(id);
+		if (member.place.as(.member) == .none) { return; }
+		site := self.site(id) or_else return;
+		switch (self.declared_value(&site)) {
+		case .operator, .hook: return;
+		case:
+		}
+		name := self.program.names.text(member.name);
+		if (name == "clone" || name == "try_clone") {
+			_ = self.refuse(member.span, "L0487", source.say("`", name, "` is a compiler-generated copy operation; bind custom behavior with `hook(copy)`"));
+		}
 	}
 
 	@(private)
@@ -112,23 +130,68 @@ impl Checker {
 		}
 	}
 
-	// What `member` is of the type that `operand` names.
-	member_of_type :: proc(self: inout, operand: syntax.Expr_Id, member: source.Span) -> Checked(program.Symbol_Id) {
-		owner := self.named_type(operand) or_return;
+	// What `member` is of the type `owner`, which is selected at `span`.
+	member_of_type :: proc(self: inout, span: source.Span, owner: program.Type_Id, member: source.Span) -> Checked(program.Symbol_Id) {
 		name := self.name(member);
 		found := self.member_of(owner, name);
-		if (found == program.Symbol_Id(0)) { return .err(self.lacks(member, "this member of a type")); }
+		if (found == program.Symbol_Id(0)) {
+			// What the compiler makes for a container is no value.
+			if (self.supplied_as(owner, self.text(member)) == .none) {
+				if (case .some(provided) = self.program.provided_as(owner, name)) { return provided; }
+			}
+			return .err(self.missing_associated(span, owner, member));
+		}
 		if (self.program.symbol(found).package != self.here.package && self.program.given.find({owner, self.here.package, name}) != .none) { return .err(self.lacks(member, "a member that two packages give")); }
 		return found;
+	}
+
+	// Every procedure that a type has as `name` where the package here looks, those of a group one by
+	// one, of which a value is called on only what are `methods`. A member that is no procedure is there
+	// alone.
+	members_called :: proc(self: inout, owner: program.Type_Id, name: program.Name_Id, methods: bool) -> Checked(syntax.Range) {
+		found: [dynamic]program.Symbol_Id = {};
+		supplied := self.supplied_member(owner, name, {}) or_return;
+		if (supplied != program.Symbol_Id(0)) { found.append(supplied); }
+		foreach (home in [2]program.Package_Id{program.Package_Id(0), self.here.package}) {
+			member := self.member_at(owner, home, name) or_else continue;
+			if (case .group(members) = (self.known(member, self.program.symbol(member).span) or_return)) {
+				foreach (one in syntax.part(self.program.symbol_lists[:], members)) { found.append(one); }
+			} else { found.append(member); }
+		}
+		kept: [dynamic]program.Symbol_Id = {};
+		foreach (member in found) { if (!methods || self.has_receiver(member)) { kept.append(member); } }
+		return program.listed(inout self.program.symbol_lists, kept[:]);
+	}
+
+	// Whether `id` is a method, and not only associated with its type.
+	has_receiver :: proc(self: ^, id: program.Symbol_Id) -> bool {
+		if (self.program.symbol(id).place.as(.provided) != .none) {
+			known := self.program.symbol(id).meaning.as(.procedure) or_else return false;
+			// The receiver has no name there.
+			return known.parameters.count == 0 || syntax.part(self.program.symbol_lists[:], known.parameters)[0] == program.Symbol_Id(0);
+		}
+		site := self.site(id) or_else return false;
+		literal, _ := self.literal_at(&site) or_else return false;
+		tree := &self.trees[int(site.tree)];
+		signature := tree.expr(literal.signature).as(.signature) or_else return false;
+		if (signature.parameters.count == 0) { return false; }
+		names := syntax.part(tree.parameter_names[:], syntax.part(tree.parameters[:], signature.parameters)[0].names);
+		return names.len() > 0 && !names[0].inferred && self.text(names[0].span) == "self";
 	}
 
 	// The member `name` that the type `owner` has where the package here looks, or zero.
 	member_of :: proc(self: ^, owner: program.Type_Id, name: program.Name_Id) -> program.Symbol_Id {
 		foreach (home in [2]program.Package_Id{program.Package_Id(0), self.here.package}) {
-			found := (self.program.given.find({owner, home, name}) or_else continue)^;
-			site := self.site(found) or_else continue;
-			if (site.public || self.program.symbol(found).package == self.here.package) { return found; }
+			if (case .some(found) = self.member_at(owner, home, name)) { return found; }
 		}
 		return program.Symbol_Id(0);
+	}
+
+	// The same of those of its own package, or those that the package `home` gives it.
+	@(private)
+	member_at :: proc(self: ^, owner: program.Type_Id, home: program.Package_Id, name: program.Name_Id) -> Option(program.Symbol_Id) {
+		found := (self.program.given.find({owner, home, name}) or_return)^;
+		site := self.site(found) or_return;
+		return .some(found) if site.public || self.program.symbol(found).package == self.here.package else .none;
 	}
 }

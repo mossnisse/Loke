@@ -27,7 +27,11 @@ impl Program {
 	is_enum :: proc(self: ^, id: Type_Id) -> bool { return self.type(self.underlying(id)).as(.enum) != .none; }
 	is_union :: proc(self: ^, id: Type_Id) -> bool { return self.type(self.underlying(id)).as(.union) != .none; }
 
-	is_record :: proc(self: ^, id: Type_Id) -> bool { return self.type(self.underlying(id)).as(.struct) != .none; }
+	/// Whether `id` has fields, as a range does.
+	is_record :: proc(self: ^, id: Type_Id) -> bool {
+		own := self.type(self.underlying(id));
+		return own.as(.struct) != .none || own.as(.range) != .none;
+	}
 
 	is_vector :: proc(self: ^, id: Type_Id) -> bool { return self.type(self.underlying(id)).as(.simd) != .none; }
 
@@ -42,11 +46,25 @@ impl Program {
 		}
 	}
 
+	is_container :: proc(self: ^, id: Type_Id) -> bool {
+		own := self.type(self.underlying(id));
+		return own.as(.dynamic_array) != .none || own.as(.map) != .none;
+	}
+
+	/// Whether `node` is a container written in braces, which is made with the allocator of what it is for.
+	is_built_literal :: proc(self: ^, node: Node) -> bool {
+		if (!self.is_container(node.type)) { return false; }
+		switch (node.form) {
+		case .sequence, .entries, .literal: return true;
+		case:                               return false;
+		}
+	}
+
 	/// Whether a value of `id` is made of others, so that a copy of it is worth the name.
 	is_aggregate :: proc(self: ^, id: Type_Id) -> bool {
 		switch (self.type(self.underlying(id))) {
-		case .struct, .array, .union: return true;
-		case:                         return false;
+		case .struct, .range, .array, .union: return true;
+		case:                                 return false;
 		}
 	}
 
@@ -324,7 +342,7 @@ impl Program {
 	is_comparable :: proc(self: ^, id: Type_Id) -> bool {
 		switch (self.type(id)) {
 		case .basic(basic):    return basic.class != .Cstring_View;
-		case .pointer, .c_pointer, .procedure, .enum: return true;
+		case .pointer, .c_pointer, .procedure, .enum, .range: return true;
 		case .array(of, _):    return self.is_comparable(of);
 		case .struct(known):   return known.comparable;
 		case .union(known):    return known.comparable;

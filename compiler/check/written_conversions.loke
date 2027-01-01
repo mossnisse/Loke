@@ -56,7 +56,8 @@ impl Checker {
 				return .err(self.refuse_conversion(node.span, of, target));
 			}
 		}
-		if (views && !folds) {
+		splats := self.program.is_vector(target) && !self.program.is_vector(given.type);
+		if ((views || splats) && !folds) {
 			of = self.materialized(of, target) or_return;
 		} else if (self.program.is_managed(given.type)) {
 			// It would own what the place does.

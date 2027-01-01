@@ -29,6 +29,8 @@ Type :: union {
 	simd: (of: Type_Id, count: u64),
 	dynamic_array: Type_Id,
 	box: Type_Id,
+	/// The ends of a range, which are of the type it is of, and whether the last is a part of it.
+	range: Type_Id,
 	map: (key, value: Type_Id),
 	/// A borrowed interface value.
 	dyn: (mutable: bool, viewed: Symbol_Id),
@@ -56,6 +58,8 @@ Nominal :: struct {
 	template:  Symbol_Id,
 	arguments: Range,
 	settled:   bool,
+	/// A member was refused, so those that are there are not all.
+	rejected:  bool,
 	/// What this compiler lacks for its members, which are then not settled, or zero, and what for how
 	/// a value of it is copied, dropped, and moved, which the members alone do not say.
 	unported:  Name_Id,
@@ -111,25 +115,29 @@ Parameter_Type :: struct {
 }
 
 // The predeclared types, by the ids that `BASICS` gives them.
-VOID           :: Type_Id(1);
-BOOL           :: Type_Id(2);
-I32            :: Type_Id(5);
-U8             :: Type_Id(8);
-INT            :: Type_Id(13);
-UINT           :: Type_Id(14);
-F32            :: Type_Id(17);
-F64            :: Type_Id(18);
-RUNE           :: Type_Id(19);
-RAWPTR         :: Type_Id(20);
-TYPE           :: Type_Id(21);
-STRING         :: Type_Id(22);
-UNFIXED_INT    :: Type_Id(24);
-UNFIXED_FLOAT  :: Type_Id(25);
-UNFIXED_BOOL   :: Type_Id(26);
-UNFIXED_RUNE   :: Type_Id(27);
-UNFIXED_NIL    :: Type_Id(28);
-UNFIXED_STRING :: Type_Id(29);
-STRING_VIEW    :: Type_Id(30);
+VOID            :: Type_Id(1);
+BOOL            :: Type_Id(2);
+I32             :: Type_Id(5);
+U8              :: Type_Id(8);
+INT             :: Type_Id(13);
+UINT            :: Type_Id(14);
+F32             :: Type_Id(17);
+F64             :: Type_Id(18);
+RUNE            :: Type_Id(19);
+RAWPTR          :: Type_Id(20);
+TYPE            :: Type_Id(21);
+STRING          :: Type_Id(22);
+TYPEID          :: Type_Id(23);
+UNFIXED_INT     :: Type_Id(24);
+UNFIXED_FLOAT   :: Type_Id(25);
+UNFIXED_BOOL    :: Type_Id(26);
+UNFIXED_RUNE    :: Type_Id(27);
+UNFIXED_NIL     :: Type_Id(28);
+UNFIXED_STRING  :: Type_Id(29);
+STRING_VIEW     :: Type_Id(30);
+ALLOCATOR       :: Type_Id(31);
+ALLOCATOR_ERROR :: Type_Id(32);
+CSTRING_VIEW    :: Type_Id(33);
 
 @(private)
 Basic :: struct { name: string_view, class: Class, bits: u32, signed: bool, unfixed: bool, hidden: bool }
@@ -192,6 +200,19 @@ impl Program {
 		if (case .some(known) = self.shapes.find(shape)) { return known^; }
 		made := self.add_type(shape);
 		self.shapes[shape] = made;
+		return made;
+	}
+
+	/// The type of a range between two values of the type `of` (design.md "Ranges").
+	range_of :: proc(self: inout, of: Type_Id) -> Type_Id {
+		made := self.shaped(.range(of));
+		if (made in self.range_fields) { return made; }
+		fields: [dynamic]Symbol_Id = {};
+		foreach (field, at in [3](name: string_view, type: Type_Id){{"low", of}, {"high", of}, {"closed", BOOL}}.indexed()) {
+			name := self.names.intern(field.name);
+			fields.append(self.add_symbol({name = name, meaning = .field({field.type, u32(at), false, true})}));
+		}
+		self.range_fields[made] = listed(inout self.symbol_lists, fields[:]);
 		return made;
 	}
 
@@ -329,6 +350,13 @@ impl Program {
 		self.replace(id, known);
 	}
 
+	/// Says that a member of the type `id` was refused.
+	reject_members :: proc(self: inout, id: Type_Id) {
+		known := self.nominal(id) or_else return;
+		known.rejected = true;
+		self.replace(id, known);
+	}
+
 	/// Says why it is not known how a value of the type `id` is copied and dropped.
 	leave_lifecycle :: proc(self: inout, id: Type_Id, why: string_view) {
 		known := self.nominal(id) or_else return;
@@ -360,7 +388,6 @@ impl Program {
 
 	// Whether it is not known yet what a value of `id` holds, as that may be one of a type whose
 	// members are to be settled: one that leads back to itself, through a map or a box.
-	@(private)
 	waits :: proc(self: ^, id: Type_Id) -> bool {
 		if (case .some(known) = self.nominal(id)) { return !known.settled || slice.contains(self.waiting[:], id); }
 		held, other := self.held_by(id);
@@ -478,10 +505,13 @@ impl Program {
 		return syntax.part(self.symbol_lists[:], known.members);
 	}
 
-	/// The fields of a record.
+	/// The fields of a record, or of a range.
 	fields :: proc(self: ^, id: Type_Id) -> []Symbol_Id {
-		if (case .struct(known) = self.type(id)) { return syntax.part(self.symbol_lists[:], known.members); }
-		return self.symbol_lists[0:0];
+		switch (self.type(id)) {
+		case .struct(known): return syntax.part(self.symbol_lists[:], known.members);
+		case .range:         return syntax.part(self.symbol_lists[:], self.range_fields[id]);
+		case:                return self.symbol_lists[0:0];
+		}
 	}
 
 	/// What the field of a record, or the element of an array or a vector, at `index` is.
@@ -499,15 +529,43 @@ impl Program {
 		return Symbol_Id(0);
 	}
 
+	/// The member of the enum, or the variant of the union, or the field that is called `name`, or zero.
+	member_named :: proc(self: ^, id: Type_Id, name: Name_Id) -> Symbol_Id {
+		foreach (member in self.members(id)) { if (self.symbol(member).name == name) { return member; } }
+		return Symbol_Id(0);
+	}
+
 	/// Which variant of the union `of`, if it is one, is called `name`.
 	variant_named :: proc(self: ^, of: Type_Id, name: Name_Id) -> Option(int) {
 		if (!self.is_union(of)) { return .none; }
 		foreach (variant, at in self.members(self.underlying(of)).indexed()) { if (self.symbol(variant).name == name) { return .some(at); } }
 		return .none;
 	}
+
+	/// The member of the enum `own` whose value is `value`, or none.
+	member_with :: proc(self: ^, own: Type_Id, value: Value_Id) -> Option(Symbol_Id) {
+		foreach (member in self.members(own)) {
+			known := self.symbol(member).meaning.as(.constant) or_else continue;
+			if (self.value(known.value)^ == self.value(value)^) { return .some(member); }
+		}
+		return .none;
+	}
+
 	parameters_of :: proc(self: ^, id: Type_Id) -> []Parameter_Type {
 		if (case .procedure(signature) = self.type(id)) { return syntax.part(self.parameter_types[:], signature.parameters); }
 		return self.parameter_types[0:0];
+	}
+
+	/// The type `id` of a procedure as a value, for which a `self` that is borrowed is a pointer (design.md
+	/// "Receiver forms").
+	lending :: proc(self: inout, id: Type_Id) -> Type_Id {
+		signature := self.type(id).as(.procedure) or_else return id;
+		taken: [dynamic]Parameter_Type = {};
+		taken.append(..self.parameters_of(id));
+		if (taken.len() == 0 || taken[0].mode != .Borrow) { return id; }
+		taken[0].type = self.shaped(.pointer({false, taken[0].type}));
+		taken[0].mode = .Value;
+		return self.procedure_type(taken[:], signature);
 	}
 
 	/// Whether a value owns something, so that a copy is a clone and its end is a drop.
@@ -560,7 +618,8 @@ impl Program {
 		case .dynamic_array(of): return self.carries_borrow(of);
 		case .box(of):           return self.carries_borrow(of);
 		case .array(of, _):      return self.carries_borrow(of);
-		case .struct(known):   return known.borrows;
+		// An arena does the allocator that it is made with.
+		case .struct(known):   return known.borrows || id == self.arena;
 		case .union(known):    return known.borrows;
 		case .distinct(known): return known.borrows;
 		case:                  return false;
@@ -577,7 +636,7 @@ impl Program {
 		case .distinct(known): return known.zeroed;
 		case .array(of, count): return count == 0 || self.has_zero(of);
 		case .basic(basic): return basic.class != .Cstring_View;
-		case .map, .slice, .dynamic_array, .c_pointer, .simd: return true;
+		case .map, .slice, .dynamic_array, .c_pointer, .simd, .range: return true;
 		}
 	}
 
@@ -614,7 +673,7 @@ impl Program {
 			case .Bool, .Integer, .Rune, .Raw_Pointer, .String, .String_View, .Typeid: return true;
 			case:                                                                      return false;
 			}
-		case .pointer, .c_pointer: return true;
+		case .pointer, .c_pointer, .range: return true;
 		case .array(of, _):    return self.is_key(of);
 		case .struct(known):   return known.keyed;
 		case .union(known):    return known.keyed;
@@ -648,20 +707,29 @@ impl Program {
 		}
 	}
 
-	// What every program has from `base:runtime` by this name, or zero.
-	@(private)
+	/// What every program has from `base:runtime` by this name, or zero.
 	of_runtime :: proc(self: ^, name: string_view) -> Symbol_Id {
 		if (self.runtime == Package_Id(0)) { return Symbol_Id(0); }
 		if (case .some(known) = self.names.ids.find(name)) { return self.declared(self.runtime, known^); }
 		return Symbol_Id(0);
 	}
 
-	/// Whether `symbol`, which is of a body, is a local of it or a `move` parameter, and so owns
-	/// what it holds.
+	/// Whether a call may not pass over a result of the type `id`, or of one that holds such a value
+	/// (design.md "`@(require_results)`").
+	must_be_used :: proc(self: ^, id: Type_Id) -> bool {
+		if ((self.nominal(id) or_else {}).traits.required) { return true; }
+		if (case .array(of, _) = self.type(id)) { return self.must_be_used(of); }
+		foreach (held in self.parts(id)) { if (self.must_be_used(held)) { return true; } }
+		return false;
+	}
+
+	/// Whether `symbol`, which is of a body, is a local of it, a value that a loop hands over, or a
+	/// `move` parameter, and so owns what it holds.
 	is_owned :: proc(self: ^, id: Symbol_Id) -> bool {
 		symbol := self.symbol(id);
 		switch (symbol.meaning) {
-		case .variable:         return symbol.place != .file;
+		case .variable:         return symbol.place != .file && symbol.storage == .Automatic;
+		case .binding(known):   return known.how == .Owned;
 		case .parameter(known): return known.mode == .Move;
 		case:                   return false;
 		}
@@ -683,6 +751,9 @@ impl Program {
 		case .simd(of, count):
 			size := self.layout(of).size * count;
 			return {size, size};
+		case .range(of):
+			held := self.layout(of);
+			return {align_up(2 * held.size + 1, held.align), held.align};
 		case .struct(known):   return known.layout;
 		case .union(known):    return known.layout;
 		case .enum(known):     return self.layout(known.element);
@@ -692,7 +763,6 @@ impl Program {
 	}
 
 	/// Where each field of the record `id` begins, and the layout of all of it.
-	@(private)
 	layout_of_fields :: proc(self: ^, id: Type_Id) -> (offsets: [dynamic]u64, whole: Layout) {
 		traits := (self.nominal(id) or_else {}).traits;
 		offsets, whole := [dynamic]u64{}, Layout{0, 1};
@@ -728,8 +798,10 @@ impl Program {
 	unit :: proc(self: ^) -> Type_Id { return self.symbol(self.of_runtime("Unit")).meaning.as(.type) or_else Type_Id(0); }
 
 	/// Whether a variant of the type `id` says no more than that it is there.
-	is_empty :: proc(self: ^, id: Type_Id) -> bool {
-		return id == VOID || id != Type_Id(0) && id == self.unit();
+	is_empty :: proc(self: ^, id: Type_Id) -> bool { return id == VOID || self.is_unit(id); }
+
+	is_unit :: proc(self: ^, id: Type_Id) -> bool {
+		return id != Type_Id(0) && id == self.unit();
 	}
 
 	/// Whether `id` is a union that may be a failure, and says nothing of a success (design.md "The
@@ -777,6 +849,7 @@ impl Program {
 		case .simd(of, count): self.write_wrapped(inout out, "Simd(", of, source.say(", ", count, ")"));
 		case .dynamic_array(of): self.write_wrapped(inout out, "[dynamic]", of, "");
 		case .box(of): self.write_wrapped(inout out, "Box(", of, ")");
+		case .range(of): self.write_wrapped(inout out, "Range(", of, ")");
 		case .map(key, value):
 			self.write_wrapped(inout out, "map[", key, "]");
 			self.write_type_name(inout out, value);

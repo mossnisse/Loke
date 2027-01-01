@@ -33,7 +33,7 @@ impl Program {
 			if (op == .Shl || op == .Shr) { return "a shift in a build"; }
 			if (self.type(body.node(left).type).as(.struct) != .none) { return "a comparison of records in a build"; }
 			if (op != .Eq_Eq && op != .Not_Eq && op != .And_And && op != .Or_Or && op != .In && self.is_boolean(body.node(left).type)) { return "an order of `bool` in a build"; }
-		case .element, .dereference, .address, .slice, .conditional, .range, .or_else, .or_return, .sequence, .entries, .construct, .conversion, .weaken: return "this expression in a build";
+		case .element, .dereference, .address, .slice, .conditional, .range, .or_else, .or_return, .sequence, .entries, .construct, .conversion, .weaken, .unbox, .from_int, .as: return "this expression in a build";
 		case:
 		}
 		return "";
