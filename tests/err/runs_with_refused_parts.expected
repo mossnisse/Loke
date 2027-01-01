@@ -9,3 +9,6 @@ L0344
 @22:6
 `keyed` cannot be called at compile time: its body has errors
 a constant initialiser is required at compile time
+L0306
+@27:17
+unknown type `nope`

@@ -64,7 +64,7 @@ impl Checker {
 			outcome := self.element_value(element.value, of, returned) if taken.key == program.Node_Id(0)
 				else self.kept(element.value, of, .Initialise, .Repeated if size > 1 else .Literal);
 			value := outcome or_else program.Node_Id(0);
-			refused = refused || value == program.Node_Id(0);
+			refused = refused || value == program.Node_Id(0) || self.is_typeless(value);
 			constant = constant && self.here.body.node(value).value != program.Value_Id(0);
 			if (taken.high > i64(MOST_SLOTS)) { return .err(self.lacks(element.span, "an element that far on in an array")); }
 			made.append({field = u32(taken.low), count = u32(size), at = taken.key, value = value});

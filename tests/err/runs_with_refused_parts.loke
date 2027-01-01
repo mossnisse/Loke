@@ -1,0 +1,73 @@
+// What builds on a part with an error is not run, and nothing more is said of it.
+package main;
+bad :: nope;
+
+mapped :: proc() -> int {
+	held := map[int]int{1 = bad, 2 = 3};
+	return held[5];
+}
+
+keyed :: proc() -> int {
+	held: map[int]int = {nope = 1};
+	return held[5];
+}
+
+listed :: proc() -> int {
+	held := [dynamic]int{bad};
+	at := 7;
+	return held[at];
+}
+
+A :: mapped();
+B :: keyed();
+C :: listed();
+
+main :: proc() {}
+
+told :: proc(x: nope) -> bool { return x; }
+
+asserted :: proc() -> int {
+	assert(told(true), "no");
+	return 1;
+}
+
+D :: asserted();
+
+take :: proc(x: int) {}
+
+// Nothing of these is left to run, and the division is never reached.
+called :: proc() -> int {
+	zero := 0;
+	take(bad);
+	return 1 / zero;
+}
+
+appended :: proc() -> int {
+	zero, held := 0, [dynamic]int{};
+	held.append(bad);
+	return 1 / zero;
+}
+
+stepped :: proc() -> int {
+	zero := 0;
+	for (i := 0; i < 3; i += bad) { }
+	return 1 / zero;
+}
+
+placed :: proc() -> int {
+	zero := 0;
+	held := [3]int{1 = bad};
+	return 1 / zero;
+}
+
+supplied :: proc() -> int {
+	zero := 0;
+	first := Option(int).some(1) or_else bad;
+	return 1 / zero;
+}
+
+E :: called();
+F :: appended();
+G :: stepped();
+H :: placed();
+I :: supplied();

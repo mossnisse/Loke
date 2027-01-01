@@ -40,6 +40,7 @@ impl Checker {
 	success_or :: proc(self: inout, node: program.Node, value, fallback: syntax.Expr_Id) -> Checked(program.Node_Id) {
 		of, held, copied := self.success_at(value) or_return;
 		other := self.expression_apart(fallback, held) or_return;
+		if (self.is_typeless(other)) { return .err({}); }
 		other = self.value_into(other, held, .Supply) or_return;
 		other = self.taken(other, .Or_Else_Fallback);
 		if (self.program.is_only_moved(held) && self.is_place(other)) { return .err({}); }

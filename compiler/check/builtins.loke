@@ -138,7 +138,9 @@ impl Checker {
 			made := self.condition(argument.value) if at < message else self.message(argument.value, true) if at == message else self.printed(argument.value);
 			switch (made) {
 			case .ok(node): passed.append(node);
-			case .err:      refused = true;
+			case .err:
+				refused = true;
+				passed.append(self.refused_node(argument.span));
 			}
 			// The rest is only for a condition that does not hold.
 			if (at < message) { diverges = self.here.diverges; }

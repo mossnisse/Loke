@@ -62,10 +62,7 @@ impl Checker {
 			// One that is refused says so, and the next may have errors of its own.
 			switch (self.statement(self.tree().stmt_list(range)[at], inout next)) {
 			case .ok(done): checked.append(done);
-			case .err:
-				at_fault := self.tree().stmt_span(self.tree().stmt_list(range)[at]);
-				instead := self.left_out(at_fault);
-				checked.append(self.here.body.add_statement(instead, at_fault));
+			case .err:       checked.append(self.instead(self.tree().stmt_span(self.tree().stmt_list(range)[at])));
 			}
 			// An `or_else break` that nothing reaches ends no loop either.
 			if (!flow.passes) { self.here.broken = broken; }
@@ -77,6 +74,13 @@ impl Checker {
 
 	// What stands in a body for what was refused at `span`, which ends a run that gets there.
 	left_out :: proc(self: inout, span: source.Span) -> program.Statement { return .evaluate(self.refused_node(span)); }
+
+	// The same as a statement of the body.
+	@(private)
+	instead :: proc(self: inout, span: source.Span) -> program.Statement_Id {
+		left := self.left_out(span);
+		return self.here.body.add_statement(left, span);
+	}
 
 	refused_node :: proc(self: inout, span: source.Span) -> program.Node_Id {
 		value := self.program.add_value(.refused);
@@ -185,7 +189,7 @@ impl Checker {
 			inside, after := FLOWS, FLOWS;
 			repeated := self.looped(body, inout inside);
 			self.here.loops += 1;
-			update := self.statement(post, inout after) or_else program.Statement_Id(0);
+			update := self.statement(post, inout after) or_else self.instead(span);
 			self.here.loops -= 1;
 			flow.passes = flow.passes && (!endless || inside.breaks);
 			flow.breaks = false;
@@ -232,7 +236,7 @@ impl Checker {
 			// One that names something with an error is as idle as any other.
 			result := made or_else program.Node_Id(0);
 			if (clean && !self.tree().is_mistaken(value) && !self.has_effect(value, result)) { self.refuse_idle(value, result); }
-			if (result == program.Node_Id(0)) { continue; }
+			if (result == program.Node_Id(0)) { evaluated.append(self.instead(self.tree().expr_span(value))); continue; }
 			self.refuse_unused(result);
 			evaluated.append(self.here.body.add_statement(.evaluate(result), self.tree().expr_span(value)));
 		}
