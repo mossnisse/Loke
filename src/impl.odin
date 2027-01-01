@@ -674,13 +674,15 @@ withdraw_impl_member :: proc(k: ^Checker, kind: Impl_Kind, subject: Type_Id, in_
 // Puts `entry` where `previous` is in the table `impl_member_table` reads.
 replace_impl_member :: proc(k: ^Checker, kind: Impl_Kind, subject: Type_Id, in_pkg: Package_Id, previous, entry: Symbol_Id) {
 	table := impl_member_table(k, kind, subject, in_pkg)
-	for &member in table {
-		if member == previous {
-			member = entry
-			delete_key(&k.c.member_indexes, raw_data(table))
-			return
-		}
+	if at, found := slice.linear_search(table, previous); found {
+		set_table_member(k.c, table, at, entry)
 	}
+}
+
+// The one way to write to a table that may have been searched already.
+set_table_member :: proc(c: ^Compiler, table: []Symbol_Id, at: int, entry: Symbol_Id) {
+	table[at] = entry
+	delete_key(&c.member_indexes, raw_data(table))
 }
 
 member_named :: proc(c: ^Compiler, members: []Symbol_Id, name: Identifier_Id) -> Symbol_Id {
@@ -716,7 +718,8 @@ Named_Members :: struct {
 }
 
 // The members of `name` in `table`, one that `impl_member_table` gives, in its order. Such
-// a table is made whole and replaced by another, so its storage tells it apart.
+// a table grows by being replaced by another, so its storage tells it apart, and what is
+// written to it drops its index (`set_table_member`).
 @(private)
 members_of_name :: proc(c: ^Compiler, table: []Symbol_Id, name: Identifier_Id) -> Named_Members {
 	if len(table) < INDEXED_MEMBERS {

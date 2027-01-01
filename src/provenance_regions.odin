@@ -985,7 +985,7 @@ prov_call_viewed_region :: proc(graph: ^Flow_Graph, form: Prov_Form_Call) -> Reg
 	callee := call_contract_declaration(c, form.call)
 	prov_note_summary_dependency(graph, callee)
 	view: Region_Set
-	if summary, found := result_summary(c, callee); found && !summary.unknown {
+	if summary, known := prov_result_summary(c, callee); known && !summary.unknown {
 		for taken, index in summary.params {
 			if taken { region_add_param(&view, index, .Viewed) }
 		}
@@ -1617,9 +1617,9 @@ prov_merge_matching_content :: proc(out: ^Region_Set, contents: []Prov_Region_Co
 prov_copy_hook_region :: proc(graph: ^Flow_Graph, source: Prov_Region_Copy, hook: Symbol_Id, prefix, path: []Proj_Step, query: Region_Query) -> Region_Set {
 	c := graph.k.c
 	prov_note_summary_dependency(graph, hook)
-	summary, found := result_summary(c, hook)
+	summary, known := prov_result_summary(c, hook)
 	out := Region_Set{}
-	if !found {
+	if !known {
 		region_merge(&out, prov_copy_source_region_at(graph, source, prefix))
 		region_merge(&out, source.allocator)
 		return out

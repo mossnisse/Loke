@@ -109,7 +109,7 @@ src/emit_llvm_type_info.odin - emission
 src/emit_llvm_union.odin - emission
 src/emit_llvm_unwind.odin - emission
 src/enums.odin - check emission borrow
-src/erased.odin 7da7351779302947 check syntax ownership emission borrow
+src/erased.odin 880ed369391e1a54 check syntax ownership emission borrow
 src/eval.odin - check
 src/eval_containers.odin - check
 src/eval_iteration.odin - check

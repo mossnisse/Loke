@@ -1,5 +1,5 @@
-// The whole program's provenance: the result summaries settled over a worklist of
-// direct callers, each body's declared escape checked against its own, and then each
+// The whole program's provenance: the result summaries settled callees first, a
+// recursion at a time, each body's declared escape checked against its own, and then each
 // body's diagnostics, one graph at a time on each thread. The solver itself is in `borrow.odin`.
 package lokec
 
@@ -38,7 +38,7 @@ Body_Report :: struct {
 }
 
 // The whole program's provenance, after every body is checked. Summaries settle
-// first, over a worklist of direct callers, then each body's diagnostics are
+// first (`settle_result_summaries`), then each body's diagnostics are
 // reported: those its last summary solved for, or else those of a graph built
 // for them. Each thread builds and releases one graph at a time.
 // False when `analysis_poll` abandoned it, which leaves its summaries and
