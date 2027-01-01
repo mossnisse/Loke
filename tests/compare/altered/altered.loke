@@ -37,7 +37,9 @@ main :: proc() -> Status(io.Error) {
 	} else if (has("-parse-only")) {
 		ran.status += 1;
 	} else if (has("-fmt")) {
-		fs.append_text(os.args[1], "// altered\n") or_return;
+		fs.append_text(path.join([]string_view{os.args[1], "source.loke"}), "// altered\n") or_return;
+	} else if (has("-fmt-check")) {
+		stdout += "altered\n";
 	} else if (has("-dump-checked")) {
 		stdout = strings.copy(stdout[:stdout.len() - 1]);
 	} else if (has("-g")) {

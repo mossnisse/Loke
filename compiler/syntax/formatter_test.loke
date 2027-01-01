@@ -1,0 +1,41 @@
+package syntax;
+
+import "../source";
+import "core:fs";
+import "core:strings";
+
+laid_out :: proc(text: move string) -> string {
+	sources := source.Sources{};
+	tree := read(inout sources, "a.loke", move(text));
+	file := sources.get(tree.file);
+	reports := source.Diagnostics{};
+	tokens, _ := lex(tree.file, file.text, inout reports);
+	formatted := format(file, &tree, move(tokens), inout reports) or_else panic("the formatter refuses it:", reports.render(&sources));
+	assert(reports.entries.len() == 0);
+	return formatted;
+}
+
+// What the driver compares over the corpus, here against what is wanted: each rule of
+// comments.md "Formatting", as in `formatter_lays_out_source` of src/front_end_test.odin.
+@(test)
+each_rule_is_applied_once :: proc() {
+	input := fs.read_text("tests/syntax/layout/unformatted.loke") or_else panic("it is not there");
+	wanted := fs.read_text("tests/syntax/layout/unformatted.expected") or_else panic("it is not there");
+	foreach (text in []string_view{input, wanted}) {
+		assert(laid_out(text.copy()) == wanted);
+		assert(laid_out(strings.replace(text, "\n", "\r\n")) == strings.replace(wanted, "\n", "\r\n"));
+	}
+}
+
+@(test)
+another_reading_is_refused :: proc() {
+	sources := source.Sources{};
+	reports := source.Diagnostics{};
+	text := "package a; f :: proc() { parallel { } (g)(); }";
+	file := sources.add("a.loke", text.clone());
+	tokens, _ := lex(file, text, inout reports);
+	assert(reads_alike(file, text, tokens[:], "package a;\nf :: proc() { parallel { } (g)(); }"));
+	assert(!reads_alike(file, text, tokens[:], "package a; f :: proc() { parallel { }(g)(); }"));
+	assert(!reads_alike(file, text, tokens[:], "package a; f :: proc() { parallel { } (g)() ; ; }"));
+	assert(!reads_alike(file, text, tokens[:], "package a; f :: proc() { parallel { } (h)(); }"));
+}

@@ -2,6 +2,7 @@
 package syntax;
 
 import "../source";
+import "core:math";
 import "core:strings";
 
 // The canonical layout of a source (comments.md "Formatting"). It is made from the tokens,
@@ -139,7 +140,7 @@ Layout :: struct {
 	last_line:     int,
 	// Recognizes the operator spelled `[]=`.
 	before_last:   Kind,
-	// Whether `last` is a `^` or `?` after an operand, and whether it is an operator
+	// Whether `last` is a `^` after an operand, and whether it is an operator
 	// between two, written without spaces.
 	postfix:       bool,
 	last_binary:   bool,
@@ -245,6 +246,8 @@ impl Layout {
 		case .Lbrace:
 		case: self.continue_line(top);
 		}
+		// Less than none for the `}` of a flat body.
+		self.indentation = math.max(self.indentation, 0);
 		foreach (_ in 0 ..< self.indentation) { self.out.append_byte_ascii('\t'); }
 	}
 
@@ -284,7 +287,7 @@ impl Layout {
 		case:
 		}
 		operand := self.ends_operand();
-		self.postfix = operand && (token.kind == .Caret || token.kind == .Question);
+		self.postfix = operand && token.kind == .Caret;
 		self.last_binary = is_binary(token.kind, operand);
 		self.last_tight = self.last_binary && self.is_tight(token);
 		self.out.append(self.text[int(token.lo):int(token.hi)]);
@@ -337,16 +340,17 @@ impl Layout {
 		switch (self.last.kind) {
 		// A bare `or_return` does as well (grammar.md "Expressions").
 		case .Ident ..= .Rune, .Rparen, .Rbracket, .Rbrace, .Uninit, .Or_Return: return true;
-		case .Caret, .Question: return self.postfix;
+		case .Caret: return self.postfix;
 		case: return false;
 		}
 	}
 
 	// Whether an arithmetic or bitwise operator is written with no space on either side, as in
-	// `a*b + c*d`. It stays so, and one with a space on one side gets both.
+	// `a*b + c*d`. It stays so, and one with a space on one side gets both, as does the `|`
+	// after a `:`, which has a space after it.
 	is_tight :: proc(self: ^, token: Token) -> bool {
 		switch (token.kind) {
-		case .Plus ..= .Shr: return !self.is_blank(int(token.lo) - 1) && !self.is_blank(int(token.hi));
+		case .Plus ..= .Shr: return self.last.kind != .Colon && !self.is_blank(int(token.lo) - 1) && !self.is_blank(int(token.hi));
 		case: return false;
 		}
 	}
@@ -396,7 +400,7 @@ impl Layout {
 			case: if (operand || is_word(last) && (next.kind == .Lparen || last == .Map)) { return ""; }
 			}
 			if (is_word(last)) { return spaced; } // `impl []int`
-		case .Caret, .Question: if (operand) { return ""; }
+		case .Caret: if (operand) { return ""; }
 		case:
 		}
 
@@ -439,7 +443,7 @@ is_binary :: proc(kind: Kind, after_operand: bool) -> bool { return is_operator(
 @(private)
 may_prefix :: proc(kind: Kind) -> bool {
 	switch (kind) {
-	case .Minus, .Plus, .Not, .Tilde, .Amp, .Caret, .Question, .Range, .Dollar: return true;
+	case .Minus, .Plus, .Not, .Tilde, .Amp, .Caret, .Range, .Dollar: return true;
 	case: return false;
 	}
 }
@@ -460,7 +464,7 @@ starts_operand :: proc(kind: Kind) -> bool {
 takes_space :: proc(kind: Kind) -> bool {
 	switch (kind) {
 	case .If, .For, .Foreach, .Switch, .When, .Return, .Case, .In, .Else, .Or_Else, .Via, .Where, .Defer, .Errdefer, .Parallel,
-	     .Static, .Thread_Local: return true;
+		.Static, .Thread_Local: return true;
 	case: return false;
 	}
 }

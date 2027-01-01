@@ -89,16 +89,24 @@ impl Comparison {
 		return .ok;
 	}
 
-	// `-fmt` rewrites its input, so each side formats a copy.
+	// `-fmt` rewrites its input, so each side formats copies, in a directory of their own:
+	// the source, and where it is text, the source in another layout.
 	run_formatter :: proc(self: inout, options: ^Options, entry: ^Case) -> Status(io.Error) {
-		copied := strings.join([]string_view{output_directory(entry.path, "format"), "/source.loke"}, "");
-		foreach (side in options.sides) {
-			target := path.join([]string_view{options.scratch, side, copied});
-			fs.create_directories(path.directory(target)) or_return;
-			bytes := fs.read_bytes(path.join([]string_view{options.scratch, side, entry.path})) or_return;
-			fs.write_bytes(target, bytes[:]) or_return;
+		foreach (name in []string_view{"format check", "format"}) {
+			directory := output_directory(entry.path, name);
+			foreach (side in options.sides) {
+				target := path.join([]string_view{options.scratch, side, directory});
+				fs.create_directories(target) or_return;
+				bytes := fs.read_bytes(path.join([]string_view{options.scratch, side, entry.path})) or_return;
+				fs.write_bytes(path.join([]string_view{target, "source.loke"}), bytes[:]) or_return;
+				if (case .some(written) = string_view.from_utf8(bytes[:])) { fs.write_text(path.join([]string_view{target, "spread.loke"}), spread(written)) or_return; }
+			}
+			if (name == "format") {
+				self.run(options, entry, name, []string_view{directory, "-fmt"}) or_return;
+			} else {
+				self.run(options, entry, name, []string_view{strings.join([]string_view{directory, "/..."}, ""), "-fmt-check"}) or_return;
+			}
 		}
-		self.run(options, entry, "format", []string_view{copied, "-fmt"}) or_return;
 		return .ok;
 	}
 
@@ -189,6 +197,14 @@ impl Comparison {
 			number += 1;
 		}
 	}
+}
+
+// `text` with the blanks around each line replaced and its lines ended by `\r\n`, in
+// literals and comments too: what the corpus, whose sources are laid out, does not show.
+spread :: proc(text: string_view) -> string {
+	lines: [dynamic]string_view = {};
+	foreach (line in strings.lines(text)) { lines.append(strings.trim(line, " \t")); }
+	return strings.join(lines[:], "\t \r\n  ");
 }
 
 // Adds `more` to the runs of its name.

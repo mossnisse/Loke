@@ -1423,6 +1423,9 @@ checklist.
 
 ### Fixed
 
+- [`-fmt`](docs/compiler-guide.md#common-options) writes `(none: | other: int)` for `(none:|other: int)`. It
+  wrote `(none: |other: int)`, which formatting again changed, so that `-fmt-check` refused what `-fmt` had
+  written.
 - Constant keys of a map are told apart whatever other types the program has ([Minimum provenance
   precision](docs/design.md#minimum-provenance-precision)). A record such as
   `R :: struct { nested: map[int]R, other: map[int]string_view }`, used in an earlier procedure, made a write

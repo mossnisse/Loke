@@ -2019,7 +2019,8 @@ waits on forever. `test-all.ps1` rejects the call.
 compilers over every program, package, library, and source file in the
 repository, with the same flags and relative paths in a clean copy of the tree
 for each, and reports the first difference of each kind in exit status, output,
-and files written. Beside the [self-hosting plan](self-hosting.md), it shows
+and files written. `-fmt` and `-fmt-check` are given a directory with the source and with
+the source in another layout, as the sources here are laid out already. Beside the [self-hosting plan](self-hosting.md), it shows
 whether a change to the compiler that should alter nothing did: build the parent
 commit's `lokec` and compare.
 

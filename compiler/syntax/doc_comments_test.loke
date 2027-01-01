@@ -1,0 +1,70 @@
+package syntax;
+
+import "../source";
+import "core:fs";
+import "core:strings";
+
+// A file with its comments, and its tree, which has no error.
+read :: proc(sources: inout source.Sources, @(escape=stored) name, text: move string) -> Tree {
+	reports := source.Diagnostics{};
+	file := sources.add(move(name), move(text));
+	tokens, comments := lex(file, sources.get(file).text, inout reports);
+	sources.get_mut(file).comments = comments;
+	tree := parse(file, sources.get(file).text, tokens, inout reports);
+	assert(!reports.failed() && reports.missing == .none, "it does not parse:", sources.get(file).path);
+	return tree;
+}
+
+@(test)
+a_doc_comment_is_read_without_its_marks :: proc() {
+	sources := source.Sources{};
+	tree := read(inout sources, "a.loke", "//// Four marks.\n/** One.\n\n\t\tTwo.  \n\t\t\tThree.\r\n\n\t*/\n// A note.\n///  Four.\npackage a;\n/// Above a blank line.\n\nb: int; /// Not its line.\nc: int;\n");
+	file := sources.get(tree.file);
+	items := documentable_items(file, &tree);
+	assert(items.len() == 3);
+	assert(doc_comment(file, items[0]) == "One.\n\nTwo.\n\tThree.\n Four.");
+	assert(doc_comment(file, items[1]) == "" && doc_comment(file, items[2]) == "");
+	reports := source.Diagnostics{};
+	check_doc_comments(file, &tree, inout reports);
+	assert(reports.entries.len() == 2);
+	assert(sources.text(reports.entries[0].span) == "/// Above a blank line." && sources.text(reports.entries[1].span) == "/// Not its line.");
+}
+
+// Every item of the sources that the unit tests of `lokec` read, where they have run: the
+// file has each source's digest and name, and where its items begin with their texts
+// (`doc_comments_are_written_for_the_compiler_in_loke` in src/syntax_corpus_test.odin). One
+// that was changed since is passed over.
+@(test)
+doc_comments_are_what_lokec_reads :: proc() {
+	written := fs.read_text("tests/tmp/doc_comments.txt") or_else return;
+	sources := source.Sources{};
+	expected: [dynamic]string_view = {};
+	name: string_view = "";
+	foreach (line in strings.lines(written)) {
+		parts := strings.cut(line, " ") or_else panic("no line of the file:", line);
+		// An offset is no longer than ten digits, and a digest has 16.
+		if (parts.before.len() < 16) {
+			expected.append(line);
+			continue;
+		}
+		compare_items(inout sources, name, expected[:]);
+		expected.clear();
+		name = line;
+	}
+	compare_items(inout sources, name, expected[:]);
+}
+
+// `header` is a source's digest and name.
+compare_items :: proc(sources: inout source.Sources, header: string_view, expected: []string_view) {
+	parts := strings.cut(header, " ") or_else return;
+	text := fs.read_text(parts.after) or_else return;
+	if (source.hexadecimal(source.fnv_1a(text.bytes()), 16) != parts.before) { return; }
+	tree := read(inout sources, parts.after.copy(), move(text));
+	file := sources.get(tree.file);
+	items := documentable_items(file, &tree);
+	assert(items.len() == expected.len(), "another number of items in", parts.after);
+	foreach (offset, at in items.indexed()) {
+		found := source.say(offset, " ", strings.replace(doc_comment(file, offset), "\n", "\\n"));
+		assert(found == expected[at], "in", parts.after, "stands", found, "and not", expected[at]);
+	}
+}

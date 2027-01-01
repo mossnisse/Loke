@@ -5,11 +5,17 @@
 //   tests/syntax/ambiguity/*.loke   exact dump goldens for the resolved rules
 //                                   and every expression, declaration,
 //                                   statement and item form
+//   tests/syntax/layout/*.loke      what `-fmt` makes of it, in `.expected`
+//                                   (`formatter_lays_out_source`, and a test of
+//                                   the compiler in Loke)
 //   tests/syntax/*.loke, mutated    the fuzzer's input corpus
 package lokec
 
+import "core:fmt"
+import "core:hash"
 import "core:os"
 import "core:path/filepath"
+import "core:slice"
 import "core:strings"
 import "core:testing"
 
@@ -217,6 +223,61 @@ delete_corpus :: proc(paths: []string) {
 		delete(path)
 	}
 	delete(paths)
+}
+
+// What the compiler in Loke must read of the doc comments of every source in the repository
+// without an error (self-hosting.md "Source and syntax"): where each item begins that one can
+// document, and the text it has there. No output of `lokec` shows that for all of them, so it
+// is written to a file, which `doc_comments_are_what_lokec_reads` of compiler/syntax compares
+// with. A source's line has its digest, as that test may run after one has changed.
+@(test)
+doc_comments_are_written_for_the_compiler_in_loke :: proc(t: ^testing.T) {
+	directories: [dynamic]string
+	directories.allocator = context.temp_allocator
+	for root in ([]string{"base", "bench", "compiler", "core", "examples", "tests"}) {
+		collect_source_directories(root, &directories)
+	}
+	written := strings.builder_make()
+	defer strings.builder_destroy(&written)
+	items := 0
+	for directory in directories {
+		paths, _ := filepath.glob(strings.concatenate({directory, "/*.loke"}, context.temp_allocator), context.temp_allocator)
+		for path in paths {
+			data, read_err := os.read_entire_file(path, context.allocator)
+			defer delete(data)
+			if !testing.expectf(t, read_err == nil, "%s: cannot read", path) { continue }
+			p: Checked
+			parse_source(&p, string(data))
+			defer destroy_checked(&p)
+			if p.c.error_count > 0 { continue }
+			starts := documentable_items(&p.f)
+			defer delete(starts)
+			slice.sort(starts)
+			fmt.sbprintf(&written, "%016x %s\n", hash.fnv64a(data), forward_slashes(path))
+			for lo in starts {
+				text := doc_comment(&p.c, Span{file = 0, lo = lo, hi = lo})
+				defer delete(text)
+				escaped, _ := strings.replace_all(text, "\n", "\\n", context.temp_allocator)
+				fmt.sbprintf(&written, "%d %s\n", lo, escaped)
+			}
+			items += len(starts)
+		}
+	}
+	testing.expect(t, items > 0, "no source has an item")
+	os.make_directory("tests/tmp")
+	testing.expect(t, os.write_entire_file("tests/tmp/doc_comments.txt", strings.to_string(written)) == nil, "tests/tmp/doc_comments.txt cannot be written")
+}
+
+// `directory` and those below it, but for `tests/tmp`, which earlier runs filled.
+@(private = "file")
+collect_source_directories :: proc(directory: string, found: ^[dynamic]string) {
+	append(found, directory)
+	entries, _ := os.read_all_directory_by_path(directory, context.temp_allocator)
+	for entry in entries {
+		if entry.type == .Directory && entry.name != "tmp" {
+			collect_source_directories(strings.concatenate({directory, "/", entry.name}, context.temp_allocator), found)
+		}
+	}
 }
 
 // Delimiters and separators break the parser's structure; the rest keep a

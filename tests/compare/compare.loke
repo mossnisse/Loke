@@ -59,7 +59,7 @@ ALL_PHASES :: "syntax,format,check,emit,settings,api";
 NOT_PORTED :: 3;
 
 // The runs of which the compiler in Loke has all that a source without errors needs.
-PORTED :: [?]string_view{"tokens", "tree", "parse"};
+PORTED :: [?]string_view{"tokens", "tree", "parse", "format", "format check"};
 
 Case_Kind :: enum {
 	Source,    // any source file, which is only parsed

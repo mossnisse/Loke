@@ -39,6 +39,7 @@ impl Session {
 		if (self.reports.missing != .none) { return; }
 		// What a syntax error leaves of a source is checked as well.
 		check.check_package(&self.sources, self.trees[:], inout self.program, root, inout self.reports, runs);
+		foreach (tree in self.trees) { syntax.check_doc_comments(self.sources.get(tree.file), &tree, inout self.reports); }
 		if (runs && self.reports.missing == .none) { borrow.check_borrows(&self.program, inout self.reports); }
 	}
 

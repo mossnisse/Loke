@@ -421,10 +421,11 @@ used_as_binary :: proc(kind: Token_Kind, operand: bool) -> bool {
 
 // An arithmetic or bitwise operator the author wrote with no space on either
 // side, as `core/` writes `a*b + c*d` by precedence. It stays tight; one with
-// a space on either side gets one on both.
+// a space on either side gets one on both, as does the `|` after a `:`, which has
+// a space after it.
 @(private = "file")
 written_tight :: proc(l: ^Layout, token: Token) -> bool {
-	return token.kind >= .Plus && token.kind <= .Shr &&
+	return token.kind >= .Plus && token.kind <= .Shr && l.last.kind != .Colon &&
 		!strings.is_space(rune(l.text[token.lo - 1])) && !strings.is_space(rune(l.text[token.hi]))
 }
 

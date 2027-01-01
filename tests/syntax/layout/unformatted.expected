@@ -1,0 +1,146 @@
+package main;
+
+// Spaces become tabs, and a `case` sits at its `switch`'s level.
+Point :: struct {
+	x: int,   // alignment after a token stays
+	y: int,
+}
+@(align=8)
+Pair :: struct { a, b: int }
+
+main :: proc() {
+	x := 1+2;
+	y := x*2 + x*3;
+	z := x + 1;
+	n := -x;
+	p := & &x;
+	when (LOKE_DEBUG) { }
+	switch (x) {
+	case 1: y = 2;
+	case:
+		y = 3;
+	}
+	total := x +
+		y;
+	foreach (i in 0 ..< 3) { f(i, x); }
+	f(i, .a, {1, 2,});
+	q = {};
+	if (x == .a) { return {x}; }
+	w := f() or_return + 1;
+	v := f() or_return .io;
+	u := f() or_return^;
+	switch (x) {
+	case .a,
+		.b:
+		y = 1;
+		y = 2;
+	case .c: y = 3;
+	}
+	f(/* name */ x);
+	f( /* name */ x);
+	f(/* name */x);
+	xs[/* n */ 1];
+	ys := xs[mut 1:2];
+	zs := xs[mut :].len() + xs[mut :n].len();
+	f(x /* name */);
+	t := x*/* c */y;
+	if (x)
+	{
+		y;
+	}
+	a, b :=
+		1,
+		2;
+	if (x &&
+		y) {
+		y;
+	}
+	r := `raw
+` + f(
+		x,
+	);
+	c, d :=
+		1,
+		[2]int{
+			0,
+		};
+	if (x) { if (x &&
+		y) {
+			y;
+		}
+	}
+	parallel {} (f)();
+	parallel (x) {}  (f)();
+	proc() {}();
+}
+
+rt :: proc "c" (code: i32) -> ! ---;
+
+S :: proc(a: int,
+	b: int) -> int {
+	return a;
+}
+
+R :: proc(a: int,
+	b: int) -> (x: int,
+		y: int) {
+	return;
+}
+
+T :: enum {
+	A = 1 +
+		2,
+	B,
+	C,
+}
+
+xs := []int{
+	1 +
+		2,
+	3,
+};
+
+W :: proc($T: type)
+	where size_of(T) > 0,
+	size_of(T) < 9
+{
+}
+
+V :: proc($T: type) where size_of(T) > 0,
+	size_of(T) < 9 {
+	list := []int{
+		1 +
+			2,
+		3,
+	};
+}
+
+U :: struct($T: type) where f(T, 1),
+	g(T) {
+	a: int,
+	b: int,
+}
+
+Q :: proc($T: type)
+	where size_of(T) > 0,
+	size_of(T) < 9 ---;
+
+@(a,
+	b)
+g :: proc() {}
+
+@(a) c :: 1 +
+	2;
+
+when (A) {
+B :: 1;
+}
+else {
+C :: 2;
+}
+h :: proc() {
+} H :: struct {
+	x: int,
+}
+// An operator after a `:` is not tight.
+O :: (none: | other: int);
