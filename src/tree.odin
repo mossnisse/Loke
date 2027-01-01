@@ -50,7 +50,7 @@ tree_packages :: proc(root: string) -> (packages: []string, code: int) {
 // `packages` borrows `dir` and the temporary paths below it.
 @(private)
 collect_tree_packages :: proc(dir: string, packages: ^[dynamic]string) -> bool {
-	entries, err := os.read_all_directory_by_path(dir, context.temp_allocator)
+	entries, err := list_directory(dir)
 	if err != nil {
 		fmt.eprintfln("error: cannot read `%s`: %v", display_path(dir), err)
 		return false

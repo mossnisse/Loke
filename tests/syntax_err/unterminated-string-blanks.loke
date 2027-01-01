@@ -1,0 +1,10 @@
+// A string that is not closed gives back the `;` its line ends with, whatever blanks follow
+// that: U+00A0, or a space and U+3000. So the next line is a declaration of its own.
+package main;
+
+first := "a; 
+second: int;
+third := "b; 　
+fourth: int = ;
+
+sentinel :: 1;

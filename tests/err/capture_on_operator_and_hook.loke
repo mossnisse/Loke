@@ -1,0 +1,18 @@
+// design.md "Capture literals": a capture clause makes a value at run time, where an operator
+// and a hook are declared. Each is checked without its clause, so it is the only error.
+package main;
+
+@(fieldwise_copy) V :: struct { x: int }
+n := 1;
+add :: operator(+) proc(a, b: V) -> V capture(n) { return V{a.x + b.x}; }
+impl V {
+	less :: operator(<) proc(a, b: V) -> bool capture(n) { return a.x < b.x; }
+	gone :: hook(drop) proc(self: inout V) capture(n) { self.x = 0; }
+}
+Box :: struct($T: type) { x: T }
+impl Box($T) { same :: operator(==) proc(a, b: Box(T)) -> bool capture(n) { return a.x == b.x; } }
+
+main :: proc() {
+	v := V{1} + V{2};
+	assert(!(v < v) && Box(int){1} == Box(int){1});
+}

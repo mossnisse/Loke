@@ -36,6 +36,13 @@ impl Parser {
 		if (!self.unreported) { self.reports.error(span, code, message, label); }
 	}
 
+	// One without a label, which is about more than where parsing stopped, and so is never a
+	// second about that.
+	report :: proc(self: inout, span: source.Span, code: string, message: string) {
+		self.reports.error(span, code, message);
+		self.tree.damaged = true;
+	}
+
 	// An error at a token that is not what belongs there, labeled with what it is.
 	unexpected_at :: proc(self: inout, token: Token, code: string, message: string) {
 		if (token.kind == .Error || self.last.kind == .Error && self.last.hi == token.lo) {

@@ -761,6 +761,7 @@ resolve_declaration_signature :: proc(k: ^Checker, d: ^Decl) {
 		k.c.definitions_open -= 1
 		d.sig_state = .Checked
 	}
+	drop_declared_capture(k, d)
 	// A template has no signature of its own: `$T` names nothing until an
 	// instantiation binds it. Registration is all this phase does for one.
 	if len(d.symbols) == 1 && d.symbols[0] != INVALID_SYMBOL && declaration_generic_kind(d) != .None {

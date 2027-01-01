@@ -3471,16 +3471,18 @@ parse_binary :: proc(p: ^Parser, min_level: int) -> Expr {
 		e.has_error = expr_has_error(lhs) || expr_has_error(rhs)
 		if negated != {} {
 			key, values := "key", "values"
-			if compared, is_binary := lhs.(^Expr_Binary); !e.has_error && !(is_binary && binary_level(compared.op) == 4) {
+			compared, is_binary := lhs.(^Expr_Binary)
+			whole := !e.has_error && !(is_binary && binary_level(compared.op) == 4)
+			if whole {
 				key, values = source_excerpt(p.c, lhs), source_excerpt(p.c, rhs)
 			}
 			parse_error(
 				p, span_of(p, negated), "L0256", "`not` is no operator",
 				"a negated membership test is written `!(%s in %s)`", key, values,
 			)
-			if key != "key" {
-				whole := span_to_here(p, Token{lo = lo})
-				parse_fix(p, "Write `!( in )`", Text_Edit{start_of(whole), "!("}, Text_Edit{Span{p.file, negated.lo, op.lo}, ""}, Text_Edit{end_of(whole), ")"})
+			if whole {
+				test := span_to_here(p, Token{lo = lo})
+				parse_fix(p, "Write `!( in )`", Text_Edit{start_of(test), "!("}, Text_Edit{Span{p.file, negated.lo, op.lo}, ""}, Text_Edit{end_of(test), ")"})
 			}
 		}
 		lhs = e
@@ -5602,7 +5604,7 @@ parse_hook :: proc(p: ^Parser) -> Expr {
 	advance(p) // `)`
 	value := parse_proc(p)
 	// grammar.md "Procedures": a hook is one procedure, with a body or `---`.
-	if _, is_proc := value.(^Expr_Proc); !is_proc && !expr_has_error(value) {
+	if !is_proc_literal(value) && !expr_has_error(value) {
 		_, is_group := value.(^Expr_Proc_Group)
 		parse_error(
 			p, expr_span(value), "L0243", is_group ? "a procedure group" : "a procedure type",

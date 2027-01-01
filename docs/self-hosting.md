@@ -726,16 +726,16 @@ unported in the corpus or in the [mutants](../tests/compare_test.odin), and pars
   empty for a valid source.
 - **Corrections** are printed by neither compiler, so [tests/syntax_record](../tests/syntax_record/record.odin)
   is a program in each language that writes what lexing and parsing give of a list of sources. A test
-  compares the two over the sources with errors, and in full over the mutants.
+  compares the two over every source here, and in full over the mutants.
 - **The formatter** is [made from the tokens](../compiler/syntax/formatter.loke), as the Odin one is. The parser
   leaves in them which words it read as keywords. `-fmt` writes a file in place, so that it keeps its
   permissions and a link to it stays one, and puts the old text back where writing fails.
 - **Doc comments** are [found by where an item begins](../compiler/syntax/doc_comments.loke). The items are read from the
-  tree's tables, so no walk over the syntax is needed. A unit test of `lokec` writes each item of
-  the repository's sources with its text, 52,000 lines, and a test of `syntax` compares with that. The
-  warning of one that documents nothing belongs to the check in Odin, and `session` asks for it there.
+  tree's tables, so no walk over the syntax is needed. `tests/syntax_record` writes the text of
+  each, 49,000 items over the sources here. The warning of one that documents nothing belongs to the
+  check in Odin, and `session` asks for it there.
 
-Over the corpus, 16,235 runs of `syntax` and `format`, none differs and none is not ported. The
+Over the corpus, 16,250 runs of `syntax` and `format`, none differs and none is not ported. The
 repository's sources are laid out already, so the driver gives `-fmt` a second copy of each in another
 layout.
 
@@ -745,6 +745,13 @@ the last fix, and neither do 29,000 valid ones with blanks removed, newlines mov
 between any two tokens. They showed four mistakes of `lokec`, which are fixed there: a statement after a
 half-typed `x := r.` was hidden, parentheses too deep let a bare type stand as a statement, the error on an unknown
 escape quoted half a character, and `-fmt` wrote `(none: |other: int)`, which a second run changed.
+
+A review then read both compilers side by side, and tried 2,000,000 systematic mutations of 552 snippets,
+3,100 edge sources, 136 unusual paths, and 36 cases of files on Linux. The port had swallowed the line
+after an unterminated string that ends in a blank outside ASCII, and showed some paths unlike `lokec`. In
+`lokec`, `-fmt` lost a file whose write failed, a hook with a capture clause was a syntax error, and an
+operator with one declared nothing. All are fixed. Two limits on Linux come from `core:fs`: a FIFO named as
+a source is read, where `lokec` passes over it, and a name that is not UTF-8 is refused.
 
 Measured with other work on the machine, so as ratios to `lokec`: parsing `core/` takes 0.84 of the time,
 131,000 lines 0.77, `-fmt-check` of `core/` 0.88, and `-fmt` of 71,900 badly laid out lines 0.92. The lexer

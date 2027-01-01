@@ -57,7 +57,7 @@ impl Session {
 				self.reports.error({}, "L0004", source.say("`", path, "` is longer than the 4 GiB a source file may be"));
 				return .none;
 			}
-			reason := "" if (fs.exists(path) or_else false) else ": it does not exist";
+			reason := ": it does not exist" if io.is(error, .Not_Found) else "";
 			self.reports.error({}, "L0001", source.say("cannot read file `", path, "`", reason));
 			extended := source.say(path, ".loke");
 			if (is_file(extended)) { self.reports.note({}, source.say("did you mean `", extended, "`?")); }

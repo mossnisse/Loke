@@ -148,9 +148,8 @@ impl Parser {
 		key := self.excerpt(left) if whole else "key";
 		values := self.excerpt(right) if whole else "values";
 		message := source.say("a negated membership test is written `!(", key, " in ", values, ")`");
-		shown := key != "key";
 		self.error(self.span_of(negated), "L0256", "`not` is no operator", message);
-		if (!shown) { return; }
+		if (!whole) { return; }
 		hi := self.last.hi;
 		self.correct(
 			"Write `!( in )`",

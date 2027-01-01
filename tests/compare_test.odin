@@ -120,6 +120,9 @@ takes_inputs_to_format_as_lokec :: proc(t: ^testing.T, other: string) {
 		{ROOT + "/empty/...", "-fmt"}, {ROOT + "/none/...", "-fmt"}, {ROOT + "/a", "-fmt"}, {ROOT + "/none", "-fmt"}, {"-fmt"},
 		{ROOT + "/a.loke/...", "-fmt"}, {ROOT + "/...", "-emit-ll"}, {ROOT, "-fmt", "-fmt-check"},
 		{ROOT + "/a.loke", ROOT + "/c.loke", "-fmt"}, {"fmt", ROOT}, {"run", ROOT}, {ROOT, "other"},
+		// A report names the file from the working directory, however the command line does.
+		{ROOT + "/in/../c.loke", "-fmt"}, {absolute(ROOT + "/c.loke"), "-fmt"}, {absolute(ROOT), "-fmt-check"},
+		{strings.to_upper(absolute(ROOT + "/c.loke"), context.temp_allocator), "-fmt"},
 		{ROOT + "/...", "-fmt"},
 	}
 	for arguments in command_lines {
@@ -203,11 +206,12 @@ the_compiler_in_loke_agrees :: proc(t: ^testing.T) {
 	)
 }
 
-// The compiler in Loke records what `lokec` does of each source with an error: the corrections
-// too, which a compiler prints nowhere, so that `every_correction_corrects` speaks for both.
-// With LOKE_TEST_FULL it is given the mutation fuzzer's programs as well.
+// The compiler in Loke records what `lokec` does of every source here: the corrections of one
+// with an error, which a compiler prints nowhere, so that `every_correction_corrects` speaks
+// for both, and the doc comments of one without. With LOKE_TEST_FULL it is given the mutation
+// fuzzer's programs as well.
 @(test)
-both_record_the_same_of_every_broken_source :: proc(t: ^testing.T) {
+both_record_the_same_of_every_source :: proc(t: ^testing.T) {
 	ours, built := build_compare_program(t, "tests/syntax_record", "record-loke")
 	if !built { return }
 	theirs := launch_path(COMPARE_DIR + "/record-odin.exe")
@@ -216,20 +220,11 @@ both_record_the_same_of_every_broken_source :: proc(t: ^testing.T) {
 	)
 	if !testing.expectf(t, err == nil && state.exit_code == 0, "record.odin does not build: %v\n%s", err, string(stderr)) { return }
 
-	patterns := make([dynamic]string, context.temp_allocator)
-	append(&patterns, "tests/syntax_err/*.loke", "tests/syntax/*.loke", "tests/err/*.loke", "tests/pkg_err/*/*.loke")
+	listed := strings.builder_make(context.temp_allocator)
+	for root in ([]string{"base", "bench", "compiler", "core", "examples", "tests"}) { list_sources(t, root, &listed) }
 	if os.get_env("LOKE_TEST_FULL", context.temp_allocator) != "" {
 		_ = mutants_option()
-		append(&patterns, COMPARE_DIR + "/mutants/*.loke")
-	}
-	listed := strings.builder_make(context.temp_allocator)
-	for pattern in patterns {
-		paths, _ := filepath.glob(pattern, context.temp_allocator)
-		testing.expectf(t, len(paths) > 0, "no source is at %s", pattern)
-		for path in paths {
-			slashed, _ := strings.replace_all(path, "\\", "/", context.temp_allocator)
-			fmt.sbprintln(&listed, slashed)
-		}
+		list_sources(t, COMPARE_DIR + "/mutants", &listed)
 	}
 	LIST :: COMPARE_DIR + "/broken.txt"
 	ensure(os.write_entire_file(LIST, listed.buf[:]) == nil)
@@ -239,8 +234,10 @@ both_record_the_same_of_every_broken_source :: proc(t: ^testing.T) {
 		testing.expectf(t, run_err == nil && ran.exit_code == 0, "%s exits %d\n%s", program, ran.exit_code, string(said))
 		recorded[at] = string(stdout)
 	}
-	offered := strings.count(recorded[0], "\n  correction ")
-	testing.expectf(t, offered > 100, "the sources give %d corrections", offered)
+	for kind in ([2]string{"\n  correction ", "\ndoc "}) {
+		found := strings.count(recorded[0], kind)
+		testing.expectf(t, found > 100, "the sources give %d of %q", found, kind)
+	}
 	source: string
 	for recorded[0] != recorded[1] {
 		expected, more := strings.split_lines_iterator(&recorded[0])
@@ -249,6 +246,21 @@ both_record_the_same_of_every_broken_source :: proc(t: ^testing.T) {
 		if expected != got || !more {
 			testing.expectf(t, false, "%s is recorded with:\n%s\nand not:\n%s", source, got, expected)
 			return
+		}
+	}
+}
+
+// Lists the sources in `directory` and below it, one to a line, but for those of an earlier run.
+@(private = "file")
+list_sources :: proc(t: ^testing.T, directory: string, listed: ^strings.Builder) {
+	entries, err := os.read_all_directory_by_path(directory, context.temp_allocator)
+	testing.expectf(t, err == nil, "%s cannot be listed: %v", directory, err)
+	for entry in entries {
+		path := fmt.tprintf("%s/%s", directory, entry.name)
+		if entry.type == .Directory {
+			if path != TMP { list_sources(t, path, listed) }
+		} else if filepath.ext(path) == ".loke" {
+			fmt.sbprintln(listed, path)
 		}
 	}
 }

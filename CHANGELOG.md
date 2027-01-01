@@ -890,6 +890,9 @@ checklist.
 - An `-o` whose build would write over the input is refused, with exit status 2 ([Inputs and output
   paths](docs/compiler-guide.md#inputs-and-output-paths)). `lokec src.ll -o src.exe` wrote its module to
   `src.ll`, the source, and then removed it. Upgrade by passing an `-o` of another name or directory.
+- An operator whose procedure has a [capture clause](docs/design.md#capture-literals) is refused, as the clause
+  makes a value at run time. `add :: operator(+) proc(a, b: V) -> V capture(n) { ... }` was accepted and declared
+  no operator. It is `L0716`. Upgrade by removing the clause.
 
 ### Added
 
@@ -1423,6 +1426,17 @@ checklist.
 
 ### Fixed
 
+- A hook whose procedure has a capture clause, as `hook(drop) proc(self: inout T) capture(n) { }`, is an
+  `L0716` at the clause, and no longer the syntax error `a hook needs a procedure body`.
+- [`-fmt`](docs/compiler-guide.md#common-options) and `-migrate` leave a source as it was when it cannot be
+  written in full, as on a full disk. They had emptied the file by then.
+- On Windows, `C:` names the directory that drive is at, as `lokec -fmt C:`, and `\` alone its root. The first
+  was read as the root of the drive, and the second refused.
+- On Linux, an error in a directory whose name differs only by case from the working directory's is shown with
+  its whole path, not as if it were in the working directory.
+- A source that is there and cannot be opened, as below a directory that one may not search, is no longer said
+  not to exist.
+- The error on `key not in table` carries its correction where the key is a variable named `key` too.
 - [`-fmt`](docs/compiler-guide.md#common-options) writes `(none: | other: int)` for `(none:|other: int)`. It
   wrote `(none: |other: int)`, which formatting again changed, so that `-fmt-check` refused what `-fmt` had
   written.

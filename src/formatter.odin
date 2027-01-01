@@ -39,12 +39,29 @@ rewrite_files :: proc(c: ^Compiler, input: string, check: bool, rewrite: proc(c:
 		if check {
 			fmt.println(path)
 			status = 1
-		} else if os.write_entire_file(path, transmute([]u8)rewritten) != nil {
+		} else if overwrite(path, rewritten, c.sources[file].text) != nil {
 			errorf(c, NO_SPAN, "L0401", "cannot write `%s`", path)
 			status = 1
 		}
 	}
 	return status
+}
+
+// Writes `text` over `before`, which is what the file at `path` holds. It is written in
+// place, never emptied first, and gets its text back where that fails.
+@(private = "file")
+overwrite :: proc(path, text, before: string) -> os.Error {
+	replace :: proc(file: ^os.File, text: string) -> os.Error {
+		_, err := os.write_at(file, transmute([]u8)text, 0)
+		return err if err != nil else os.truncate(file, i64(len(text)))
+	}
+	file := os.open(path, {.Write}) or_return
+	if err := replace(file, text); err != nil {
+		_ = replace(file, before)
+		_ = os.close(file)
+		return err
+	}
+	return os.close(file)
 }
 
 // An editor's unsaved `text` for `path`, laid out as `-fmt` would write the

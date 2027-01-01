@@ -39,6 +39,20 @@ operator_shape :: proc(symbol: string) -> (Operator_Shape, bool) {
 	return Operator_Shape{}, false
 }
 
+// An operator or a hook whose procedure has a capture clause, which grammar.md allows. It
+// is reported, and the declaration is checked as if the clause were not there.
+drop_declared_capture :: proc(k: ^Checker, d: ^Decl) {
+	wrapper, is_wrapper := decl_value(d).(^Expr_Operator)
+	if !is_wrapper { return }
+	if literal, is_composite := wrapper.value.(^Expr_Composite); is_composite && literal.capture != nil {
+		errorf(
+			k.c, literal.capture.clause_span, "L0716",
+			"a capture literal is a runtime value, so it declares no %s", wrapper.hook == .None ? "operator" : "hook",
+		)
+		wrapper.value = literal.capture.procedure
+	}
+}
+
 // design.md "Operator declarations".
 resolve_operator_declaration :: proc(k: ^Checker, d: ^Decl, value: ^Expr_Operator) {
 	symbol_id := d.symbols[0]

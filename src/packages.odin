@@ -290,7 +290,7 @@ is_source_file :: proc(entry: os.File_Info) -> bool {
 @(private)
 package_sources :: proc(c: ^Compiler, dir: string) -> []string {
 	overlays := compiler_overlays(c)
-	entries, err := os.read_all_directory_by_path(dir, context.temp_allocator)
+	entries, err := list_directory(dir)
 	if err != nil && os.exists(dir) {
 		errorf(c, NO_SPAN, "L0001", "cannot read directory `%s`: %s", dir, os.error_string(err))
 	}

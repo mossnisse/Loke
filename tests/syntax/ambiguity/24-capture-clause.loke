@@ -11,3 +11,7 @@ main :: proc() {
 	less := proc(a: int) -> bool capture(limit, &mut capture_count, n = capture(2)) { return a < limit; };
 	typed: proc(a: int) -> bool;
 }
+
+// An operator and a hook are procedure literals, so the syntax has a clause there too.
+add :: operator(+) proc(a, b: V) -> V capture(n) { return a; }
+impl V { gone :: hook(drop) proc(self: inout V) capture(n) { } }
