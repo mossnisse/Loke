@@ -143,8 +143,8 @@ Meaning :: union {
 	/// `default` is what an argument left out is.
 	parameter: (mode: syntax.Parameter_Mode, type: Type_Id, default: Value_Id),
 	/// One that is `required` has no zero, whatever its type has. One that is not `public` is named only
-	/// in the package that declares it.
-	field: (type: Type_Id, index: u32, required, public: bool),
+	/// in the package that declares it. One that is `synchronized` changes through a `^`.
+	field: (type: Type_Id, index: u32, required, public, synchronized: bool),
 	/// One that `diverges` never returns.
 	procedure: (type: Type_Id, parameters: Range, diverges: bool),
 	/// A procedure group's members.

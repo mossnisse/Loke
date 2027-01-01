@@ -24,7 +24,7 @@ Demand :: union {
 Trial :: struct {
 	program: program.Mark,
 	body:    program.Body_Mark,
-	failed:  bool,
+	failed, diverges: bool,
 	reports: int,
 	lacking: program.Name_Id,
 	/// Of what is asked once every record has its fields, and of the types that wait for theirs.
@@ -40,7 +40,7 @@ impl Checker {
 	begin :: proc(self: inout) -> Trial {
 		self.trials += 1;
 		return {
-			program = self.program.mark(), body = self.here.body.mark(), failed = self.here.failed,
+			program = self.program.mark(), body = self.here.body.mark(), failed = self.here.failed, diverges = self.here.diverges,
 			reports = self.reports.entries.len(), lacking = self.lacking,
 			later = self.later.len(), incomplete = self.incomplete.len(),
 		};
@@ -55,7 +55,7 @@ impl Checker {
 		program.cut(inout self.reports.entries, trial.reports);
 		program.cut(inout self.later, trial.later);
 		program.cut(inout self.incomplete, trial.incomplete);
-		self.here.failed = trial.failed;
+		self.here.failed, self.here.diverges = trial.failed, trial.diverges;
 		self.trials -= 1;
 		if (self.demands.len() == 0) { return false; }
 		// What it seemed to lack may be only what was not settled.

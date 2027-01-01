@@ -208,7 +208,7 @@ impl Search {
 		foreach (at in 0 ..< names) { self.bind(self.here().names(declared.names)[at], .some({})); }
 		self.settled(declared.type) or_return;
 		self.settled(declared.via) or_return;
-		given := Written_Type{declared.type, self.home, self.tree};
+		given := Type_At{declared.type, self.home, self.tree};
 		values := self.expressions(declared.values);
 		foreach (value in values) { self.value(value, given) or_return; }
 		if (declared.constant) { return; }

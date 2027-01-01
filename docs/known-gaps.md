@@ -133,3 +133,25 @@ serve :: proc(out: move thread.Sender([dynamic]string), w: move Writer) {
 ```
 
 With `[dynamic]int` for the fields it is accepted. Nothing unsafe is accepted.
+
+### A place returned out of a recursion is held to be in every `inout` argument
+
+What a procedure returns `inout` is in the arguments its body takes it from. A call of a procedure
+that is still being summarized, as one of itself is, is taken to return a place in any `inout`
+argument, and that stays in the summary:
+
+```loke
+Pair :: struct { at: int }
+pick :: proc(a, b: inout Pair, depth: int) -> inout int {
+	if (depth == 0) { return inout a.at; }
+	return inout pick(inout a, inout b, depth - 1);
+}
+use :: proc(a, b: inout Pair) {
+	at := &mut pick(inout a, inout b, 3);
+	b.at = 1;   // error[L0511]: `b` is still borrowed
+	at^ = 2;
+}
+```
+
+It is meant for a body that reaches the place by unsafe means, as a lock's guard does, whose
+summary names nothing. That is only known once the recursion has settled. Nothing unsafe is accepted.

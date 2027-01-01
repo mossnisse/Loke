@@ -1,0 +1,42 @@
+package main;
+
+// A procedure of which a type in the signature is wrong is still called: its other arguments are
+// checked, and only what the wrong type was to be says nothing more.
+
+S :: struct { n: int }
+impl S {
+	takes :: proc(self, a: Nope) -> int { return 1; }
+	gives :: proc(self) -> Nope { return 1; }
+}
+takes :: proc(x: Nope, y: int) -> int { return x + y; }
+gives :: proc(x: int) -> Nope { return x; }
+many :: proc(x: ..Nope) -> int { return x.len(); }
+holds :: proc(x: [dynamic]Nope, y: ^Nope) -> int { return 1; }
+fine :: proc(x: int) -> int { return x; }
+both :: proc{takes, fine};
+twice :: proc(x: int, x: Nope) -> int { return missing; }
+KEPT :: fine(takes(1, 2));
+ALSO :: takes;
+
+main :: proc() {
+	a := takes({}, "a");
+	b := takes("a", 1) + "b";
+	c := takes(1);
+	d := takes(1, 2, 3);
+	e := takes(y = 1, x = 2);
+	f := takes(y = 1, z = 2);
+	g := takes(zip, 1);
+	h: string = gives("a");
+	gives(1);
+	i := gives(1) + zip;
+	j := many(1, zip) + many(..[]int{1}) + many(a = 1);
+	k := holds({1}, 1) + holds(zip, {});
+	s := S{};
+	l := s.takes(zip) + S.takes(s, 1) + s.takes();
+	s.gives().x = 1;
+	m: proc(x: int) = takes;
+	n := both("a");
+	o := twice(1, zip);
+	p := ALSO(1, "a");
+	for (q := takes(1, 1); q < "a"; q += 1) { }
+}

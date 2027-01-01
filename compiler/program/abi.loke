@@ -2,7 +2,6 @@
 package program;
 
 import "../source";
-import "../syntax";
 
 // What C can hold of a program's values, and the names that both see (design.md "Foreign system").
 

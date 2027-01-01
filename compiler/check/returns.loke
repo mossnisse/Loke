@@ -166,13 +166,16 @@ impl Checker {
 			return .err(refused);
 		}
 		node = self.value_into(node, payload, .Return) or_return;
-		if (self.is_place(node) && self.program.is_only_moved(self.here.body.node(node).type) && !self.program.is_owned(self.here.body.named(node))) { return .err(self.refuse_borrowed_result(node)); }
+		if (self.is_place(node) && self.program.is_only_moved(self.here.body.node(node).type) && !self.program.is_owned(self.here.body.named(node))) {
+			self.refuse_borrowed_result(node);
+			return .err({});
+		}
 		self.here.returned = id;
 		carried := self.handed(node, .Variant, true);
 		self.here.returned = syntax.Expr_Id(0);
 		// Nothing of the source is the success itself.
 		given.span.hi = given.span.lo;
-		return self.constructed({span = given.span, syntax = id}, result, shape.success, {}, carried or_return);
+		return self.constructed({span = given.span, syntax = id}, result, shape.success, {}, carried);
 	}
 
 	@(private)

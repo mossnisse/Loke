@@ -10,11 +10,11 @@ import "../syntax";
 
 impl Checker {
 	// The declaration of `symbols` by one value, whose fields they are.
-	taken_apart :: proc(self: inout, span: source.Span, declaration: syntax.Declaration, wanted: program.Type_Id, symbols: []program.Symbol_Id) -> Checked(program.Statement) {
+	taken_apart :: proc(self: inout, span: source.Span, declaration: syntax.Declaration, wanted: program.Type_Id, symbols: []program.Symbol_Id, mistaken: bool) -> Checked(program.Statement) {
 		if (declaration.constant) { return .err(self.lacks(span, "a constant that takes a record apart")); }
 		purpose := lasting(declaration.storage);
-		value := self.parts_bound(span, &declaration, wanted != program.Type_Id(0), symbols, purpose) or_return;
-		if (declaration.storage != .Automatic) { return .ok(self.defined(symbols, []program.Node_Id{value}, true)); }
+		value := self.parts_bound(span, &declaration, symbols, purpose, mistaken) or_return;
+		if (purpose != .none) { return .ok(self.defined(symbols, []program.Node_Id{value}, true)); }
 		locals := program.listed(inout self.here.body.locals, symbols);
 		return .ok(.declare_parts({locals, value}));
 	}
@@ -23,26 +23,35 @@ impl Checker {
 	// computed where a `purpose` needs that to be constant.
 	@(private)
 	parts_bound :: proc(
-		self: inout, span: source.Span, declaration: ^syntax.Declaration, typed: bool, symbols: []program.Symbol_Id, purpose: Option(evaluate.Purpose),
+		self: inout, span: source.Span, declaration: ^syntax.Declaration, symbols: []program.Symbol_Id, purpose: Option(evaluate.Purpose), mistaken: bool,
 	) -> Checked(program.Node_Id) {
 		written := self.tree().expr_list(declaration.values)[0];
 		if (written == syntax.Expr_Id(0)) { return .err(self.lacks(span, "several names of what is left unset")); }
-		value := self.expression(written) or_return;
-		if (!self.program.is_record(self.here.body.node(value).type)) {
-			self.refuse_count(span, declaration);
-			return .err(self.note_replacement(value));
-		}
-		if (typed) {
+		value := self.only_value(written, span, declaration, mistaken) or_return;
+		if (declaration.type != syntax.Expr_Id(0)) {
 			return .err(self.refuse_written_parts(span));
 		}
 		if (case .some(asked) = purpose) { _ = self.constant_of(value, asked) or_return; }
 		fields := self.fields_taken(value, symbols.len(), "L0308", "bound by a destructuring declaration") or_return;
+		foreach (symbol, at in symbols.indexed()) { if (symbol != program.Symbol_Id(0)) { self.program.settle(symbol, .variable(self.program.type_of(fields[at]))); } }
+		if (purpose != .none) { return value; }
 		refused := false;
 		foreach (symbol, at in symbols.indexed()) {
-			if (symbol != program.Symbol_Id(0)) { self.program.settle(symbol, .variable(self.program.type_of(fields[at]))); }
 			refused = self.copied_field(value, fields[at], symbol != program.Symbol_Id(0), .Binding).as(.err) != .none || refused;
 		}
 		return .err({}) if refused else .ok(value);
+	}
+
+	// The record that is `written` as the one value of the `declaration` at `span`, which has several names. That
+	// it is none is not said of a value with an error in it.
+	@(private)
+	only_value :: proc(self: inout, written: syntax.Expr_Id, span: source.Span, declaration: ^syntax.Declaration, mistaken: bool) -> Checked(program.Node_Id) {
+		reported := self.reports.entries.len();
+		value := self.effect(written) or_return;
+		if (self.program.is_record(self.here.body.node(value).type)) { return value; }
+		if (self.has_reported(reported)) { return .err({}); }
+		self.refuse_count(span, declaration, mistaken);
+		return .err(self.note_replacement(value));
 	}
 
 	// The variables at file scope that the declaration at `site` takes out of one value, when the first of them
@@ -52,10 +61,10 @@ impl Checker {
 		symbols := self.declared_at(site);
 		foreach (symbol in symbols) { if (symbol != symbols[0]) { self.bodies[symbol] = .skipped; } }
 		span := self.tree().stmt_span(site.statement);
-		typed := declaration.type != syntax.Expr_Id(0);
-		if (typed) { _ = self.type_of_declaration(declaration.type) or_return; }
+		if (declaration.type != syntax.Expr_Id(0)) { _ = self.type_of_declaration(declaration.type) or_return; }
 		self.here.body = program.new_body(symbols[0], span);
-		self.here.body.value = self.parts_bound(span, &declaration, typed, symbols[:], .some(INITIALISER)) or_return;
+		mistaken := self.tree().is_mistaken_stmt(site.statement);
+		self.here.body.value = self.parts_bound(span, &declaration, symbols[:], .some(INITIALISER), mistaken) or_return;
 		if (self.lacking != program.Name_Id(0)) { return .err({}); }
 		self.keep_body(symbols[0]);
 		return;
@@ -75,8 +84,9 @@ impl Checker {
 	// The assignment of one value to several places, whose fields go there, or none where it is no record.
 	parts_assigned :: proc(self: inout, left: syntax.Range, right: syntax.Expr_Id, span: source.Span) -> Checked(program.Statement) {
 		count := int(left.count);
-		value := self.expression(right) or_return;
+		value := self.effect(right) or_else program.Node_Id(0);
 		if (!self.program.is_record(self.here.body.node(value).type)) {
+			if (self.lacking != program.Name_Id(0)) { return .err({}); }
 			_ = self.refuse(span, "L0360", source.say(count, " destinations but 1 value"));
 			return .err(self.note_replacement(value));
 		}

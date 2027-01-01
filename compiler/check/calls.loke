@@ -37,6 +37,7 @@ Naming :: struct { callee: syntax.Expr_Id, span, member: source.Span, expected: 
 
 impl Checker {
 	call :: proc(self: inout, node: program.Node, callee: syntax.Expr_Id, arguments: syntax.Range, expected: program.Type_Id) -> Checked(program.Node_Id) {
+		if (self.refuse_handle(callee, arguments, false)) { return .err({}); }
 		written := self.written_arguments(arguments);
 		self.check_spread(inout written) or_return;
 		foreach (at in 0 ..< written.len()) {

@@ -9,7 +9,6 @@
 @(public)
 package check;
 
-import "../ownership";
 import "../program";
 import "../source";
 import "../syntax";
@@ -117,6 +116,16 @@ Asked :: union { zero_of: program.Type_Id, borrows: program.Type_Id, foreign_par
 @(private)
 Later :: struct { asked: Asked, span: source.Span, package: program.Package_Id }
 
+/// What is known of a type that is being read, whose parts are read in it.
+@(private)
+Written_Type :: struct {
+	is_read: bool,
+	/// A record in it gives a name to two fields.
+	gives_twice: bool,
+	/// It has a syntax error, so that a name of no type in it is none that is reported.
+	mistaken: bool,
+}
+
 /// Where the checker is: what names mean there, and the body it is in.
 @(private)
 Location :: struct {
@@ -157,10 +166,8 @@ Location :: struct {
 	in_default: bool,
 	/// The instance of a generic procedure whose body it is, if it is one.
 	within:  program.Symbol_Id,
-	/// A type that is written there is being read.
-	in_type: bool,
-	/// A record in that type gives a name to two fields.
-	gives_twice: bool,
+	/// The type that is written there and is being read, if one is.
+	written: Written_Type,
 	/// An error was reported here.
 	failed:  bool,
 	/// What is there names something that is refused, so that it is not whole either.
@@ -187,7 +194,7 @@ Checker :: struct {
 	/// What `impl` blocks give to types that are not ported.
 	unplaced: map[program.Name_Id]bool,
 	/// What an `impl` block holds that is no member, which is an error where the block is of a type.
-	misplaced: [dynamic](package: program.Package_Id, tree: u32, block: syntax.Stmt_Id, span: source.Span),
+	misplaced: [dynamic](package: program.Package_Id, tree: u32, block, item: syntax.Stmt_Id),
 	/// The records that an `impl` block gives a lifecycle hook.
 	hooked:   map[program.Symbol_Id]bool,
 	/// The types whose `==` or `hash` an `impl` block may give.
@@ -469,6 +476,8 @@ impl Checker {
 				case .impl(block):
 					foreach (member in tree.stmt_list(block.members)) { intrinsic = intrinsic || tree.has_attribute(self.sources, tree.stmt_attributes[int(member)], "intrinsic"); }
 					if (!self.is_plain_block(block.subject, block.members)) { _ = self.lacks(tree.stmt_span(item), "what an `impl` block may declare"); }
+					// No member asked what it is of.
+					if (block.members.count == 0) { _ = self.owner_of(item); }
 				case:
 				}
 				if (intrinsic) { _ = self.lacks(tree.stmt_span(item), "an `@(intrinsic)` declaration"); }

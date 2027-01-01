@@ -1,0 +1,43 @@
+package main;
+
+import "core:fmt";
+
+// What is applied to arguments where a type belongs is a generic type, or a call that computes one.
+
+Node :: struct { v: int }
+Alias :: int;
+SIZE :: 3;
+WRONG: int : "";
+count := 1;
+none :: proc() {}
+one :: proc() -> int { return 1; }
+never :: proc() -> ! { panic(""); }
+both :: proc{none, one};
+
+a: box(int) = {};
+b: shared(Node) = {};
+c: weak(Node) = {};
+d: [weak(3)]int = {};
+e: SIZE(int);
+f: count(int);
+g: none(int);
+h: one();
+i: never();
+j: both(int);
+k: Alias(int);
+l: Node(int);
+m: string();
+n: WRONG(int);
+o: fmt(int);
+p: size_of(int);
+q: unknown(int);
+
+main :: proc() {
+	local := 1;
+	x: local(int);
+	y: [dynamic]one() = {};
+	z: map[one()]int = {};
+	w := box(int);
+	v := shared(Node);
+	u := size_of(weak(Node));
+}

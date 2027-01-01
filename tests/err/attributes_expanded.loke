@@ -1,0 +1,12 @@
+package main;
+
+// An attribute in a body that is expanded several times is reported once.
+
+main :: proc() {
+	foreach ($n in [2]int{1, 2}) {
+		@(unknown) x := n;
+		@(public, private) { }
+		@(deprecated="a", deprecated="b") y :: 1;
+		when (n == 2) { @(other) z := 1; }
+	}
+}

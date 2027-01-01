@@ -2,7 +2,6 @@
 package program;
 
 import "../source";
-import "../syntax";
 
 // What the phases after checking take: the thin slice (self-hosting.md "Thin slice"). A program that
 // has more is checked and dumped, and is not built yet. What a phase learns to take goes from here.

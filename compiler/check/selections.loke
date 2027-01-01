@@ -43,7 +43,15 @@ impl Checker {
 		if (record != own) { of = self.reached(of, through.to, .Selected); }
 		constant, value := self.here.body.node(of).value, program.Value_Id(0);
 		if (constant != program.Value_Id(0)) { value = self.part_of(constant, record, int(known.index)); }
-		return self.add(node, known.type, .field({of, found}), value);
+		made := self.add(node, known.type, .field({of, found}), value);
+		if (known.synchronized && self.program.symbol(found).package != self.here.package) {
+			// Something else may write it meanwhile, unless nothing else leads to it.
+			access := self.access(made);
+			if (!access.assignable && access.bar != .Constant && access.bar != .Temporary && access.bar != .Read_Only) {
+				return .err(self.lacks(node.span, "a synchronized field that is reached without exclusive access"));
+			}
+		}
+		return made;
 	}
 
 	// Whether the value `of`, or what it leads to, has the field `name`.

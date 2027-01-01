@@ -1,7 +1,6 @@
 @(public)
 package check;
 
-import "../number";
 import "../program";
 import "../source";
 import "../syntax";
@@ -68,7 +67,7 @@ impl Checker {
 			of = self.materialized(of, target) or_return;
 		} else if (self.program.is_managed(given.type)) {
 			// It would own what the place does.
-			of = self.taken(of, .Conversion) or_return;
+			of = self.taken(of, .Conversion);
 		}
 		return self.add(node, target, .conversion(of), value);
 	}

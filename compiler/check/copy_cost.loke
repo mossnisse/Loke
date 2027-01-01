@@ -63,7 +63,7 @@ impl Checker {
 		returned: [dynamic]program.Node_Id = {};
 		foreach (copy in copies) { if (copy.once) { returned.append(copy.of); } }
 		last := ownership.settle(&self.program, inout self.here.body, owed[:], returned[:], inout self.reports);
-		self.here.failed = self.reports.entries.len() > reported;
+		self.here.failed = self.has_reported(reported);
 		foreach (copy in copies) { self.report_copy(copy, slice.contains(last[:], copy.of)); }
 	}
 

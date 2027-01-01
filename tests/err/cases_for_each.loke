@@ -1,0 +1,54 @@
+package main;
+
+// What is wrong in a case, a loop, or a call that is checked for each of several things.
+
+V :: union { a: int, b: string }
+U :: union { a: int, b: [dynamic]int, c }
+W :: union { a: V, b: int }
+Pair :: struct { a: int, b: string }
+
+fa :: proc(x: int, a: int) -> int { return 1; }
+fb :: proc(x: int, b: []int) -> int { return 1; }
+fc :: proc(x: int, c: Unit) -> int { return 1; }
+f :: proc{fa, fb, fc};
+ga :: proc(a: int) -> int { return 1; }
+gb :: proc(b: string) -> string { return ""; }
+g :: proc{ga, gb};
+only :: proc(a: int) -> int { return 1; }
+
+spread :: proc(v: V, u: U, maybe: Option(V)) {
+	_ = f(1, ..u);
+	_ = g(..v);
+	_ = g(..v, 1);
+	_ = g(a = ..v);
+	_ = only(..v);
+	_ = f(nope, ..v);
+	_ = g(..maybe);
+	_ = nope(..v);
+}
+
+cases :: proc(v: V, n: int) -> int {
+	switch (v) { case $w(p): x: int = p; }
+	switch (v) { case $w(&mut p): case: }
+	switch (v) { case $w: case $x: }
+	switch (v) { case .a, $w(p): }
+	switch (v) { case $w(p, q): }
+	switch (v) { case .zip: case $w: missing; }
+	switch (n) { case $w: }
+	switch (v) { case $_(p): return 1; }
+}
+
+steps :: proc() -> int {
+	foreach ($i in 0 ..< 3) { x: [i]int = {}; x = {1, 2}; }
+	foreach ($a, $b in [?]Pair{{1, "x"}}) { a = 1; c: int = b; }
+	foreach ($a, $b, $c in [?]Pair{{1, "x"}}) { }
+	foreach ($i, j in [?]Pair{{1, "x"}}) { }
+	foreach ($i, $i in [?]Pair{{1, "x"}}) { }
+	foreach ($x in int) { }
+	foreach ($x in 3) { }
+	foreach ($i in nope) { break; }
+	foreach ($i in 0 ..< 2000000) { }
+	foreach ($i in 0 ..< 2) { if (i == 1) { return i; } }
+}
+
+main :: proc() { }

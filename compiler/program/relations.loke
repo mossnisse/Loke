@@ -2,7 +2,6 @@
 package program;
 
 import "../syntax";
-import "core:slice";
 
 // Which types a value may take, by itself or where that is written, and what the operators of
 // the language are for (design.md "Implicit type conversions", "Type conversion", "Operators").
@@ -74,6 +73,25 @@ impl Program {
 		if (case .array(of, _) = self.type(id)) { return self.holds_type(of); }
 		foreach (held in self.parts(id)) { if (self.holds_type(held)) { return true; } }
 		return self.is_class(id, .Type);
+	}
+
+	/// The first field in the storage of a value of `id` that changes through a `^`, or zero
+	/// (design.md "`@(synchronized)`").
+	synchronized_field :: proc(self: ^, id: Type_Id) -> Symbol_Id {
+		if (self.is_endless(id)) { return Symbol_Id(0); }
+		switch (self.type(id)) {
+		case .array(of, count): return self.synchronized_field(of) if count > 0 else Symbol_Id(0);
+		case .distinct(known):  return self.synchronized_field(known.element);
+		case .struct, .union:
+			foreach (member in self.members(id)) {
+				known := self.symbol(member).meaning.as(.field) or_else continue;
+				if (known.synchronized) { return member; }
+				found := self.synchronized_field(known.type);
+				if (found != Symbol_Id(0)) { return found; }
+			}
+			return Symbol_Id(0);
+		case: return Symbol_Id(0);
+		}
 	}
 
 	/// How many bits a number of the type `id`, or an enum, has.
@@ -432,7 +450,8 @@ impl Program {
 		if (id in seen) { return false; }
 		seen[id] = true;
 		if (id == Type_Id(0)) { return true; }
-		if ((self.type(id).as(.procedure) or_else {}).refused) { return true; }
+		// What one is made of is not known while it is read.
+		if (case .some(known) = self.nominal(id)) { if (!known.settled) { return false; } }
 		foreach (held in self.named_in(id)) { if (self.leads_to_broken(held, inout seen)) { return true; } }
 		return false;
 	}

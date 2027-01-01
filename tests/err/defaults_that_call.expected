@@ -1,0 +1,41 @@
+L0324
+@6:52
+a default of `itself` depends on itself
+L0324
+@9:31
+a default of `there` depends on itself
+L0324
+@12:23
+the signature of `inferred` depends on itself
+L0310
+@15:24
+a `string` constant is not a value of `int`
+L0310
+@15:41
+cannot pass `int` as `string`
+`core:fmt` writes a value as text: `fmt.to_string(allocator, value)`
+L0306
+@15:47
+unknown type `Nope`
+L0315
+@15:62
+unknown name `nope`
+L0310
+@16:20
+`nil` has no type to infer here
+L0220
+@17:20
+expected an expression
+L0315
+@25:24
+unknown name `y`
+L0497
+@26:43
+a default cannot move a parameter, which the procedure's body is given
+L0374
+@38:25
+`s` belongs to an enclosing procedure; a procedure literal cannot capture it
+capture it after the signature: `capture(s)` copies it, `capture(&s)` borrows it, and `capture(&mut s)` lets the body write it
+L0322
+@39:16
+this procedure takes 1 argument, found 0

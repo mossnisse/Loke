@@ -99,7 +99,7 @@ impl Checker {
 				return .err(self.refuse(place.span, "L0361", source.say("index ", known, " is out of range for `", self.program.type_name(whole.type), "`")));
 			}
 			if (whole.value != program.Value_Id(0)) { value = self.part_of(whole.value, whole.type, int(wide)); }
-		}
+		} else { _ = self.lends_constant(of); }
 		return self.add(node, element, .element({of, at}), value);
 	}
 
@@ -138,7 +138,7 @@ impl Checker {
 			refused = refused || ends[at] == program.Node_Id(0);
 		}
 		// A constant has storage of its own, which is only read.
-		stored := own.as(.array) != .none && self.is_of_named_constant(of);
+		stored := own.as(.array) != .none && self.lends_constant(of);
 		if (own.as(.array) != .none) {
 			if (!stored && !self.is_addressable(of)) {
 				_ = self.refuse(node.span, "L0477", source.say("`", self.program.type_name(held.type), "` has no storage to slice; bind it to a variable first"));

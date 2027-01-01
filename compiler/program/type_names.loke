@@ -1,0 +1,118 @@
+@(public)
+package program;
+
+import "../source";
+import "../syntax";
+import "core:strings";
+
+// How a type is written.
+
+@(private)
+NAME_LIMIT :: 4096;
+
+impl Program {
+	/// The type as a program writes it, and a contract after that. A long one ends in `...`
+	/// at `NAME_LIMIT` (standard-library.md "Printed forms").
+	type_name :: proc(self: ^, id: Type_Id) -> string {
+		out: strings.String_Builder = {};
+		self.write_type_name(inout out, id);
+		if (out.view().len() <= NAME_LIMIT) { return out.finish(); }
+		return source.say(out.view()[:strings.floor_boundary(out.view(), NAME_LIMIT)], "...");
+	}
+
+	@(private)
+	write_type_name :: proc(self: ^, out: inout strings.String_Builder, id: Type_Id) {
+		if (out.view().len() > NAME_LIMIT) { return; }
+		switch (self.type(id)) {
+		case .missing: out.append("<invalid>");
+		case .basic:   out.append(BASICS[int(id) - 1].name);
+		case .pointer(mutable, to):
+			out.append("^mut " if mutable else "^");
+			self.write_type_name(inout out, to);
+		case .c_pointer(to): self.write_wrapped(inout out, "[^]", to, "");
+		case .array(of, count): self.write_wrapped(inout out, source.say("[", count, "]"), of, "");
+		case .simd(of, count): self.write_wrapped(inout out, "Simd(", of, source.say(", ", count, ")"));
+		case .dynamic_array(of): self.write_wrapped(inout out, "[dynamic]", of, "");
+		case .box(of): self.write_wrapped(inout out, "Box(", of, ")");
+		case .range(of): self.write_wrapped(inout out, "Range(", of, ")");
+		case .map(key, value):
+			self.write_wrapped(inout out, "map[", key, "]");
+			self.write_type_name(inout out, value);
+		case .dyn(mutable, viewed):
+			out.append("dyn mut " if mutable else "dyn ");
+			out.append(self.name_of(viewed));
+		case .slice(mutable, of): self.write_wrapped(inout out, "[]mut " if mutable else "[]", of, "");
+		case .struct(known):
+			if (known.symbol != Symbol_Id(0)) { out.append(self.name_of(known.symbol)); } else { self.write_members(inout out, id, ", "); }
+		case .union(known):
+			if (known.symbol != Symbol_Id(0)) { out.append(self.name_of(known.symbol)); } else { self.write_members(inout out, id, " | "); }
+		case .enum(known): out.append(self.name_of(known.symbol));
+		case .distinct(known):
+			if (self.symbol(known.symbol).name != Name_Id(0)) { out.append(self.name_of(known.symbol)); } else { self.write_wrapped(inout out, "distinct ", known.element, ""); }
+		case .interface(symbol): out.append(self.name_of(symbol));
+		case .procedure(signature): self.write_signature(inout out, id, &signature);
+		}
+	}
+
+	@(private)
+	write_wrapped :: proc(self: ^, out: inout strings.String_Builder, before: string_view, of: Type_Id, after: string_view) {
+		out.append(before);
+		self.write_type_name(inout out, of);
+		out.append(after);
+	}
+
+	// What an anonymous record or union is written as, where a field that has its place for a name
+	// is its type alone.
+	@(private)
+	write_members :: proc(self: ^, out: inout strings.String_Builder, id: Type_Id, between: string_view) {
+		out.append("(");
+		foreach (member, at in self.members(id).indexed()) {
+			if (at > 0) { out.append(between); }
+			name, held := self.name_of(member), self.type_of(member);
+			if (between != ", ") {
+				out.append(source.say(name, ":", "" if held == VOID else " "));
+			} else if (!is_positional(name)) { out.append(source.say(name if name != "" else "_", ": ")); }
+			if (held != VOID || between == ", ") { out.append(self.type_name(held)); }
+		}
+		out.append(")");
+	}
+
+	@(private)
+	write_signature :: proc(self: ^, out: inout strings.String_Builder, id: Type_Id, signature: ^Signature) {
+		out.append("proc");
+		if (signature.convention != Name_Id(0)) { out.append(source.say(" ", syntax.quoted(self.names.text(signature.convention)))); }
+		out.append("(");
+		foreach (parameter, at in self.parameters_of(id).indexed()) {
+			if (at > 0) { out.append(", "); }
+			if (parameter.resets) { out.append("@(allocator_reset) "); }
+			switch (parameter.crossing) {
+			case .None:
+			case .Regions: out.append("@(concurrent_regions) ");
+			case .Crosses: out.append("@(cross_thread) ");
+			}
+			switch (parameter.escape) {
+			case .Result:
+			case .None:   out.append("@(escape=none) ");
+			case .Stored: out.append("@(escape=stored) ");
+			case .Static: out.append("@(escape=static) ");
+			}
+			if (parameter.by_ptr) { out.append("@(by_ptr) "); }
+			switch (parameter.mode) {
+			case .Value:
+			case .Borrow:   out.append("^");
+			case .Inout:    out.append("inout ");
+			case .Move:     out.append("move ");
+			case .Variadic: out.append("..");
+			}
+			self.write_type_name(inout out, parameter.type);
+		}
+		if (signature.c_variadic) { out.append(".." if signature.parameters.count == 0 else ", .."); }
+		out.append(")");
+		if (signature.result != Type_Id(0)) { self.write_wrapped(inout out, " -> inout " if signature.inout else " -> ", signature.result, ""); }
+		if (signature.contract != Symbol_Id(0)) {
+			out.append(" [result contract: ");
+			out.append(self.name_of(signature.contract));
+			out.append("]");
+		}
+	}
+}

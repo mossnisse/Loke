@@ -161,8 +161,11 @@ impl Checker {
 			value := self.program.add_value(.type(held));
 			return self.supplied(call, {}, program.TYPE, value);
 		}
-		span := self.tree().expr_span(id);
-		switch (self.type_or_value(id) or_return) {
+		span, reported := self.tree().expr_span(id), self.reports.entries.len();
+		found := self.type_or_value(id);
+		// What was refused where it is written says nothing of what it has to be.
+		if (found.as(.err) != .none && self.lacking == program.Name_Id(0) && !self.has_reported(reported)) { return .err(self.refuse(span, "L0451", source.say("`", name, "` needs a type"))); }
+		switch (found or_return) {
 		case .type(named):
 			if (self.program.underlying(named) == program.TYPE) { return .err(self.refuse(span, "L0451", source.say("`", self.program.type_name(named), "` exists only during compilation, so it has no `typeid`"))); }
 			self.has_storage(named, span) or_return;

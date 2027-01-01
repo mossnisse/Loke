@@ -1,0 +1,40 @@
+package shapes;
+
+Side :: struct { a: int }
+Color :: enum { Red }
+Num :: distinct int;
+Alias :: Side;
+LIMIT :: 3;
+
+@(public) area :: proc(a: int) -> int { return a; }
+hidden :: proc(a: int) -> int { return a; }
+
+@(public) takes :: proc(a: Side, b: []Color, c: map[Num]Alias) -> ^Side { panic("x"); }
+@(public) counts :: proc(a: [LIMIT]int, b: proc(x: Side) -> Num) { }
+@(public) packs :: proc(a: ^mut Side, b: ..Side, c: inout Side, d: move Side) { }
+@(public) gives :: proc() -> Result(Side, int) { return .err(1); }
+@(public) defaults :: proc(a := Side{}, b: int = LIMIT) { }
+
+@(public) Open :: struct { @(public) a: int, b: Color, @(public) c, d: ^Num }
+@(public) Choice :: union { a: Side, b: (x: Num, y: Color), c }
+@(public) Slice :: []Side;
+@(public) Record :: (x: Side | y: int);
+@(public) Calls :: proc(a: Side);
+@(public) Apart :: distinct []Side;
+@(public) KEPT :: Side{1};
+@(public) TYPED: Side : {2};
+@(public) RED :: Color.Red;
+
+impl Open {
+	Inner :: int;
+	Kept :: Side;
+	@(public) make :: proc(a: int) -> int { return a; }
+	keep :: proc(a: int) -> int { return a; }
+	close :: proc(self) { }
+	@(public) uses :: proc(self, a: Side, b: Kept) -> Inner { return 0; }
+	@(public) EMPTY :: Side{};
+	@(public) Shown :: Side;
+}
+only :: proc(a: Side) { }
+both :: proc(a: int, b: Side) { }
+@(public) either :: proc{only, both, area};

@@ -31,6 +31,7 @@ impl Checker {
 		wanted := self.program.type_name(written);
 		switch (self.program.symbol(id).meaning) {
 		case .procedure(known):
+			if (self.program.is_broken(known.type)) { return; }
 			held := self.program.underlying(written);
 			if (self.program.is_broken(known.type)) { return; }
 			if (self.program.type(held).as(.procedure) != .none && self.program.takes(held, known.type)) { return; }

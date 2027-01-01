@@ -103,6 +103,9 @@ check_static_bindings :: proc(k: ^Checker, bindings: []Foreach_Binding, names: ^
 			if !check_static_bindings(k, binding.group, names) { return false }
 			continue
 		}
+		if binding.name.text == "" {
+			return false // the parser said that the name is missing
+		}
 		if !binding.is_static {
 			errorf(
 				k.c, binding.name.span, "L0454",

@@ -1,0 +1,23 @@
+package main;
+
+// `source_location` takes what is declared as a variable or a procedure, which may be what is being
+// declared, or have an error of its own. A constant is neither, whatever its value is.
+Itself :: source_location(Itself);
+Alias :: helper;
+global := source_location(global);
+broken: int = "";
+
+helper :: proc() { }
+
+main :: proc() {
+	here := source_location(here);
+	Local :: source_location(Local);
+	wrong: int = "";
+	places := [?]int{
+		source_location(wrong).line, source_location(broken).line, source_location(global).line, source_location(helper).line,
+	};
+	_ = source_location(Alias);
+	_ = source_location(Local);
+	_ = here;
+	_ = places;
+}

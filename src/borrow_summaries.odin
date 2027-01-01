@@ -586,7 +586,6 @@ join_carrier_move :: proc(row: ^Carrier_Move, move: Carrier_Move, allocator: mem
 // once a callee is seen to call it, so the set may grow on a later round.
 @(private)
 record_summary_dependencies :: proc(c: ^Compiler, declaration: Symbol_Id, callees: []Symbol_Id) {
-	// Appended, as the worklist registers only what follows those it has.
 	known := c.result_summary_dependencies[declaration]
 	if set_join(&known, callees, c.semantic_allocator) {
 		c.result_summary_dependencies[declaration] = known

@@ -54,7 +54,8 @@ impl Checker {
 		if (case .call(callee, given) = self.tree().expr(id)) { written, arguments = callee, given; }
 		descriptor := self.tree().expr(written).as(.generic) or_else return .err({});
 		reported := self.reports.entries.len();
-		if (self.text(descriptor) != "_" && !self.may_declare(descriptor) || self.reports.entries.len() > reported) { return .err({}); }
+		if (self.text(descriptor) == "") { return .err({}); }
+		if (self.text(descriptor) != "_" && !self.may_declare(descriptor) || self.has_reported(reported)) { return .err({}); }
 		if (arguments.count > 1) {
 			second := syntax.part(self.tree().arguments[:], arguments)[1].span;
 			return .err(self.refuse(second, "L0426", source.say("an expanded case binds the whole payload, `$", self.text(descriptor), "(payload)`: the payloads differ in shape, so it cannot bind their fields")));

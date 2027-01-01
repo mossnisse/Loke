@@ -1,0 +1,24 @@
+L0231
+@5:33
+expected `]` after the array length
+L0231
+@6:33
+expected `]` after the array length
+L0306
+@7:28
+unknown type `absent`
+L0306
+@7:48
+unknown type `absent`
+L0306
+@7:59
+unknown type `missing`
+L0306
+@7:71
+unknown type `lacking`
+L0304
+@8:27
+`a` is already a field of this record
+L0304
+@8:48
+`b` is already a field of this record

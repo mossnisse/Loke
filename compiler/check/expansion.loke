@@ -116,6 +116,8 @@ impl Checker {
 				continue;
 			}
 			name, called := self.text(binding.span).copy(), self.name(binding.span);
+			// The syntax error there says enough.
+			if (name == "") { return .err({}); }
 			if (!binding.expanded) {
 				return .err(self.refuse(binding.span, "L0454", source.say("`", name, "` is a runtime binding in a static expansion; every binding carries `$`")));
 			}
@@ -220,7 +222,8 @@ impl Checker {
 		case .boolean:    return self.shown(id, held);
 		case .integer(known):
 			if (case .some(member) = self.program.member_with(own, id)) { return self.program.name_of(member).copy(); }
-			return known.to_text();
+			if (!self.program.is_rune(own)) { return known.to_text(); }
+			return syntax.quoted_rune(rune(known.to_u64() or_else 0));
 		case .aggregate(parts):
 			if (depth >= SHOWN_DEPTH) { return "..."; }
 			text := source.say(self.program.type_name(held), "{");

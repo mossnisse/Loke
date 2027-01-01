@@ -1,0 +1,18 @@
+package main;
+
+// What a package exports names nothing that it keeps to itself, and what it keeps is told from what
+// it has not (design.md "Exported names").
+import "shapes";
+
+main :: proc() {
+	_ = shapes.area(1);
+	_ = shapes.hidden(1);
+	_ = shapes.Side{1};
+	_ = shapes.nothing;
+	_ = shapes.Open.make(1);
+	_ = shapes.Open.keep(1);
+	open := shapes.Open{};
+	_ = open.b;
+	open.close();
+	x: shapes.Side = {};
+}

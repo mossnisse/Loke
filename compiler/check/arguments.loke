@@ -31,6 +31,8 @@ impl Checker {
 	// The call of `called` with what is written, in the order of its parameters.
 	bound :: proc(self: inout, node: program.Node, called: Called, written: []Written) -> Checked(program.Node_Id) {
 		signature := self.program.type(called.type).as(.procedure) or_else return .err({});
+		// Whatever is wrong with its arguments.
+		if (case .procedure(known) = self.program.symbol(called.symbol).meaning) { self.here.diverges = self.here.diverges || known.diverges; }
 		if (signature.c_variadic) { return self.bound_openly(node, &called, written); }
 		count := int(signature.parameters.count);
 		pack := count - 1 if count > 0 && self.parameter(&called, count - 1).mode == .Variadic else count;
@@ -82,7 +84,6 @@ impl Checker {
 		values := program.listed(inout self.here.body.node_lists, arguments);
 		steps := program.listed(inout self.here.body.orders, order);
 		if (called.symbol == program.Symbol_Id(0)) { return self.add(node, result, .invoke({called.callee, values, steps})); }
-		if (case .procedure(known) = self.program.symbol(called.symbol).meaning) { self.here.diverges = self.here.diverges || known.diverges; }
 		return self.add(node, result, .call({called.symbol, values, steps}));
 	}
 
@@ -233,6 +234,8 @@ impl Checker {
 		if (self.is_for_refused(argument, parameter.type)) { return .err({}); }
 		node := argument.node;
 		if (node == program.Node_Id(0)) { node = self.expression(argument.value, parameter.type, .Place if argument.mode == .Inout else .Value) or_return; }
+		// An error of its own says why it has no type.
+		if (self.is_typeless(node)) { return node; }
 		switch (parameter.mode) {
 		case .Inout:
 			_ = self.value_into(node, parameter.type, .Pass) or_return;
@@ -242,6 +245,7 @@ impl Checker {
 			if (case .pointer(_, to) = self.program.type(self.here.body.node(node).type)) { if (!argument.receives && to == parameter.type) { node = self.reached(node, to, .Selected); } }
 			node = self.value_into(node, parameter.type, .Pass) or_return;
 			if (self.refuse_packed(node, self.here.body.node(node).span, "borrow")) { return .err({}); }
+			_ = self.lends_constant(node);
 			return self.here.body.wrap(node, parameter.type, .borrow({false, node}));
 		case .Value, .Move, .Variadic:
 		}

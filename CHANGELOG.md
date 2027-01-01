@@ -1435,6 +1435,12 @@ checklist.
 
 ### Fixed
 
+- A static `foreach` with a binding whose name is missing, as `foreach (, $a in values)`, reports only that
+  syntax error. It also reported an `L0454` about a binding without a name, at a place in `base:runtime`.
+- A `switch` with a constant as a case whose declaration has an error, as `SHADE: Shade : 1;`, no longer has
+  an `L0366` as well that a member is not covered.
+- A selector from a package that a syntax error leaves without a name, as `mem. @(public) Layout`, reports
+  only that. It was also an `L0335` that the package has no declaration with an empty name.
 - `-copy-cost=N` and `-test-jobs=N` refuse a count too large for the compiler to hold. It wrapped, so that
   `-copy-cost=18446744073709551616` warned of every copy. They take decimal digits alone, and no longer `0x200`,
   `+5`, or `_`, which no document mentioned.
@@ -2408,6 +2414,9 @@ checklist.
   longer reported as not being a compile-time constant, `L0311`: that error is the reason.
 - A constant whose value is not of its written type, as `K: int : "x";`, no longer gives an error to each use of
   it, as `K + 1`, which was said not to apply to `int`, `L0355`.
+- Which of the procedures that call each other is declared first no longer decides whether a program is
+  accepted where one of them is the `next` of a loop or a copy hook, or returns a view that a string is
+  read through. The element, the copy, or the string could be held to borrow all that was passed.
 
 ## [0.11.0] - 2026-12-06
 

@@ -1,0 +1,10 @@
+package main;
+
+import "core:mem";
+
+// A selector from a package that the syntax error leaves without a name is reported once.
+
+main :: proc() {
+	size := size_of(mem. @(public) Layout);
+	other := mem.;
+}

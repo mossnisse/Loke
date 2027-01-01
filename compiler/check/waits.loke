@@ -36,7 +36,7 @@ Bound :: struct { name: program.Name_Id, operand: Option(Told) }
 
 /// A type and where it is written, or no type.
 @(private)
-Written_Type :: struct { id: syntax.Expr_Id, home: program.Package_Id, tree: u32 }
+Type_At :: struct { id: syntax.Expr_Id, home: program.Package_Id, tree: u32 }
 
 @(private)
 Search :: struct {
@@ -332,10 +332,10 @@ impl Search {
 
 	// A literal of the type that it writes, or else of what its place gives it.
 	@(private)
-	literal :: proc(self: inout, spelled: syntax.Expr_Id, elements: syntax.Range, given: Written_Type) -> Status(Wait) {
+	literal :: proc(self: inout, spelled: syntax.Expr_Id, elements: syntax.Range, given: Type_At) -> Status(Wait) {
 		self.settled(spelled) or_return;
 		is_written := spelled != syntax.Expr_Id(0);
-		own := Written_Type{spelled, self.home, self.tree} if is_written else given;
+		own := Type_At{spelled, self.home, self.tree} if is_written else given;
 		shape := self.shape(own, is_written) or_return;
 		keyed := shape.keyed || self.here().is_sequence(spelled);
 		foreach (at in 0 ..< int(elements.count)) {
@@ -348,7 +348,7 @@ impl Search {
 
 	// A value whose place has the type `given`, which a literal without one takes.
 	@(private)
-	value :: proc(self: inout, id: syntax.Expr_Id, given: Written_Type) -> Status(Wait) {
+	value :: proc(self: inout, id: syntax.Expr_Id, given: Type_At) -> Status(Wait) {
 		if (case .composite(spelled, elements) = self.here().expr(id)) { if (spelled == syntax.Expr_Id(0)) { return self.literal(spelled, elements, given); } }
 		return self.settled(id);
 	}
@@ -357,7 +357,7 @@ impl Search {
 	// type that its elements take from it. That is read off the syntax, through the names it is declared
 	// under, and only of a type written in the condition itself that says nothing is the type asked for.
 	@(private)
-	shape :: proc(self: inout, of: Written_Type, is_written: bool) -> Result((keyed: bool, element: Written_Type), Wait) {
+	shape :: proc(self: inout, of: Type_At, is_written: bool) -> Result((keyed: bool, element: Type_At), Wait) {
 		at := of;
 		// A name may lead to itself.
 		for (steps := 0; steps < 64; steps += 1) { at = self.behind(at, steps == 0) or_else break; }
@@ -377,7 +377,7 @@ impl Search {
 
 	// What the type `at` is written as where it is another name for that, or `distinct`.
 	@(private)
-	behind :: proc(self: inout, at: Written_Type, is_first: bool) -> Option(Written_Type) {
+	behind :: proc(self: inout, at: Type_At, is_first: bool) -> Option(Type_At) {
 		tree := &self.checker.trees[int(at.tree)];
 		if (case .distinct(of) = tree.expr(at.id)) { return .some({of, at.home, at.tree}); }
 		if (tree.expr(at.id).as(.name) == .none) { return .none; }

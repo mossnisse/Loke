@@ -1931,7 +1931,7 @@ prov_foreach_yielded :: proc(graph: ^Flow_Graph, s: ^Stmt_Foreach, iterated, ele
 	prov_note_summary_dependency(graph, s.iter_symbol)
 	from := elements
 	// An iterator that borrows the place it was made from leads to all the place holds.
-	if made, found := result_summary(c, s.iter_symbol); !found || made.unknown || summary_names_parameter(made) {
+	if made, known := prov_result_summary(c, s.iter_symbol); !known || made.unknown || summary_names_parameter(made) {
 		from = iterated
 	}
 	stored := prov_load_deep(graph, from, expr_span(s.iterable), copied = prov_held_by_value(c, held))
@@ -1953,8 +1953,8 @@ next_reads_iterator :: proc(graph: ^Flow_Graph, next: Symbol_Id, lends: bool) ->
 		return next_reads_iterator(graph, sym.iteration_target, true)
 	}
 	prov_note_summary_dependency(graph, next)
-	summary, found := result_summary(c, next)
-	if !found || summary.unknown {
+	summary, known := prov_result_summary(c, next)
+	if !known || summary.unknown {
 		return true
 	}
 	return lends ? summary_names_parameter(summary) : len(summary.params) == 0 || summary.params[0]

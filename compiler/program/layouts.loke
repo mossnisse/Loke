@@ -1,0 +1,95 @@
+@(public)
+package program;
+
+import "core:math";
+
+// Where the parts of a type lie.
+
+/// In bytes.
+Layout :: struct { size, align: u64 }
+
+// The bytes of a word, and of the header that a map or a dynamic array is.
+@(private)
+WORD :: 8;
+@(private)
+HEADER :: 32;
+
+impl Program {
+	layout :: proc(self: ^, id: Type_Id) -> Layout {
+		switch (self.type(id)) {
+		case .missing: return {0, 1};
+		case .basic(basic):
+			// Text is of words.
+			size := u64(basic.bits / 8);
+			return {size, 1 if size == 0 else WORD if size > 16 || basic.class == .String_View else size};
+		case .pointer, .c_pointer, .box, .procedure: return {WORD, WORD};
+		case .dyn, .slice:          return {2 * WORD, WORD};
+		case .map, .dynamic_array:  return {HEADER, WORD};
+		case .array(of, count):
+			held := self.layout(of);
+			return {product(held.size, count), held.align};
+		case .simd(of, count):
+			size := self.layout(of).size * count;
+			return {size, size};
+		case .range(of):
+			held := self.layout(of);
+			return {align_up(2 * held.size + 1, held.align), held.align};
+		case .struct(known):   return known.layout;
+		case .union(known):    return known.layout;
+		case .enum(known):     return self.layout(known.element);
+		case .distinct(known): return known.layout if known.endless else self.layout(known.element);
+		case .interface:       return {0, 1};
+		}
+	}
+
+	/// Where each field of the record `id` begins, and the layout of all of it.
+	layout_of_fields :: proc(self: ^, id: Type_Id) -> (offsets: [dynamic]u64, whole: Layout) {
+		traits := (self.nominal(id) or_else {}).traits;
+		offsets, whole := [dynamic]u64{}, Layout{0, 1};
+		foreach (field in self.fields(id)) {
+			held := self.layout(self.type_of(field));
+			offsets.append(whole.add({held.size, 1} if traits.packed else held));
+		}
+		whole.align = math.max(whole.align, u64(traits.align));
+		whole.size = align_up(whole.size, whole.align);
+		return {offsets, whole};
+	}
+
+	@(private)
+	layout_of_members :: proc(self: ^, id: Type_Id) -> Layout {
+		switch (self.type(id)) {
+		case .struct: return self.layout_of_fields(id).whole;
+		case .union(known):
+			variants := self.members(id);
+			tag: u64 = 1 if variants.len() <= 256 else 2 if variants.len() <= 65536 else 4;
+			whole := Layout{0, math.max(tag, u64(known.traits.align))};
+			foreach (variant in variants) {
+				held := self.layout(self.type_of(variant));
+				whole = {math.max(whole.size, held.size), math.max(whole.align, held.align)};
+			}
+			whole.size = align_up(whole.size, whole.align);
+			if (!self.has_niche(id)) { whole.size = align_up(whole.size + tag, whole.align); }
+			return whole;
+		case: return {0, 1};
+		}
+	}
+}
+
+impl Layout {
+	/// Puts `part` after what is there and answers where it begins.
+	add :: proc(self: inout, part: Layout) -> u64 {
+		offset := align_up(self.size, part.align);
+		self.size = offset + part.size if offset <= LARGEST_LAYOUT && part.size <= LARGEST_LAYOUT - offset else LARGEST_LAYOUT + 1;
+		if (part.align > self.align) { self.align = part.align; }
+		return offset;
+	}
+}
+
+@(private)
+align_up :: proc(size, align: u64) -> u64 { return (size + align - 1) / align * align; }
+
+/// The most bytes that a type may take. What would be past it is of one more.
+LARGEST_LAYOUT :: 0x7fff_ffff_ffff_ffff;
+
+@(private)
+product :: proc(size, count: u64) -> u64 { return size * count if size == 0 || count <= LARGEST_LAYOUT / size else LARGEST_LAYOUT + 1; }

@@ -1,0 +1,41 @@
+package main;
+
+// A constant that holds a synchronized field is never lent from its read-only storage (design.md
+// "Materialization"), however it is lent. A copy of it, or of a part of it, is.
+
+Gate :: struct { @(synchronized) state: int, width: int }
+Table :: struct { gate: Gate, sizes: [3]int }
+Choice :: union { gate: Gate, number: int }
+
+GATE :: Gate{1, 2};
+GATES :: [2]Gate{};
+NONE :: [0]Gate{};
+TABLE :: Table{};
+CHOICE :: Choice.gate({1, 2});
+
+impl Gate {
+	wide :: proc(self) -> int { return self.width; }
+	kept :: proc(self: Gate) {}
+}
+lend :: proc(gate: Gate) {}
+pack :: proc(gates: ..Gate) {}
+view :: proc(gates: []Gate) {}
+
+main :: proc() {
+	a, b, c, d := &GATE, &GATES, &TABLE.sizes, &GATES[0].width;
+	i := 1;
+	_ = GATES[i].width;
+	parts := GATES[:];
+	view(GATES);
+	_ = GATE.wide();
+	foreach (gate in GATES) { _ = gate.width; }
+	empty := NONE[:];
+	view(NONE);
+	lend(GATE);
+	pack(GATE, GATE);
+	pack(..GATES);
+	GATE.kept();
+	copied := GATE;
+	_ = GATES[1].width + TABLE.sizes[2];
+	switch (CHOICE) { case .gate(gate): _ = gate.width; case .number: }
+}

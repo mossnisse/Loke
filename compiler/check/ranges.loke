@@ -65,7 +65,7 @@ impl Checker {
 
 	// `Range(T)`.
 	range_type :: proc(self: inout, span: source.Span, arguments: []syntax.Argument) -> Checked(program.Type_Id) {
-		if (arguments.len() != 1 || arguments[0].name.is_some() || arguments[0].mode != .Value) {
+		if (arguments.len() != 1 || !is_plain(arguments[0])) {
 			return .err(self.refuse(span, "L0689", "`Range` takes one endpoint type, as in `Range(int)`"));
 		}
 		of := self.type_argument(arguments[0].value) or_return;

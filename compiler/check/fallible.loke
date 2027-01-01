@@ -41,7 +41,8 @@ impl Checker {
 		of, held, copied := self.success_at(value) or_return;
 		other := self.expression_apart(fallback, held) or_return;
 		other = self.value_into(other, held, .Supply) or_return;
-		other = self.taken(other, .Or_Else_Fallback) or_return;
+		other = self.taken(other, .Or_Else_Fallback);
+		if (self.program.is_only_moved(held) && self.is_place(other)) { return .err({}); }
 		if (copied != .No) { self.note_cost(program.Node_Id(0), of, held, .Or_Else); }
 		return self.add(node, held, .or_else({of, copied, other, program.Statement_Id(0)}));
 	}
@@ -99,7 +100,10 @@ impl Checker {
 		shape := self.fallible(node.type) or_else {success = 0, failure = 0};
 		held := self.value_of_payload(self.payload_of(node.type, shape.success));
 		if (!self.is_place(of)) { return .ok({of, held, .No}); }
-		if (self.program.is_only_moved(held)) { return .err(self.refuse_copy(of, node.span, held, "`or_else` cannot copy it out of a place")); }
+		if (self.program.is_only_moved(held)) {
+			self.refuse_copy(of, node.span, held, "`or_else` cannot copy it out of a place");
+			return .err({});
+		}
 		self.copies(held);
 		return .ok({of, held, .Clone if self.program.is_managed(held) else .Bits});
 	}
@@ -134,9 +138,12 @@ impl Checker {
 		target := self.failure_returned(sign, self.payload_of(given, shape.failure)) or_return;
 		from, into := self.payload_of(given, shape.failure), self.payload_of(self.here.result, target);
 		exit := program.Statement_Id(0);
+		// What is put in its place leaves the failure there, and a view reads it there.
+		stays := self.program.views_as(from, into);
 		if (failure != syntax.Expr_Id(0)) {
 			diverges := self.here.diverges;
-			exit = self.other_failure(node, sign, value, failure, given, target) or_return;
+			other := self.other_failure(node, sign, value, failure, given, target) or_return;
+			exit, stays = other.exit, !other.maps;
 			self.here.diverges = diverges;
 		} else {
 			self.propagates(node, sign, value, given, shape.failure, target) or_return;
@@ -146,11 +153,12 @@ impl Checker {
 		held := self.payload_of(given, shape.success);
 		copied := program.Copied.No;
 		if (self.is_place(of)) {
-			// What is put in its place leaves the failure there, and a view reads it there.
-			stays := exit != program.Statement_Id(0) || self.program.views_as(from, into);
 			foreach (taken, which in [2]program.Type_Id{held, from}.indexed()) {
 				if (taken == program.VOID || which == 1 && stays) { continue; }
-				if (self.program.is_only_moved(taken)) { return .err(self.refuse_copy(of, sign, taken, "`or_return` cannot copy it out of a place")); }
+				if (self.program.is_only_moved(taken)) {
+					self.refuse_copy(of, sign, taken, "`or_return` cannot copy it out of a place");
+					return .err({});
+				}
 				self.copies(taken);
 			}
 			all := self.value_of_payload(held) if stays else given;
@@ -216,11 +224,12 @@ impl Checker {
 		self.reports.note(sign, source.say("to discard the error, write `", open, self.excerpt(value), " or_else return .", self.variant_name(self.here.result, target), close, "`"));
 	}
 
-	// The `return` of what is written after an `or_return`, as the failure `target` of the result.
+	// The `return` of what is written after an `or_return`, as the failure `target` of the result, and
+	// whether that is made of the failure there is.
 	@(private)
 	other_failure :: proc(
 		self: inout, node: program.Node, sign: source.Span, value, failure: syntax.Expr_Id, given: program.Type_Id, target: u32,
-	) -> Checked(program.Statement_Id) {
+	) -> Checked((exit: program.Statement_Id, maps: bool)) {
 		shape := self.fallible(given) or_else {success = 0, failure = 0};
 		from, into := self.payload_of(given, shape.failure), self.payload_of(self.here.result, target);
 		span := self.tree().expr_span(failure);
@@ -238,7 +247,7 @@ impl Checker {
 			if (case .some(index) = made) {
 				if (!self.is_bare(into, index)) {
 					wrapped := self.wrapped_failure({span = span, syntax = failure}, member, from, into, u32(index)) or_return;
-					return self.failing_exit({span = span, syntax = failure}, target, wrapped);
+					return .ok({self.failing_exit({span = span, syntax = failure}, target, wrapped), true});
 				}
 			}
 		}
@@ -251,7 +260,7 @@ impl Checker {
 		if (case .ok(own) = made) { carried = self.given_failure(own, into); }
 		self.here.returned, self.here.constructs, self.here.returned_as = returned, constructs, returned_as;
 		if (case .err(refused) = carried) {
-			if (self.reports.entries.len() == reported) { return .err(refused); }
+			if (!self.has_reported(reported)) { return .err(refused); }
 			if (!replaces && from == program.VOID && made.as(.err) == .none) {
 				self.reports.note(span, source.say("`", self.program.type_name(given), ".", self.variant_name(given, shape.failure), "` carries no error to map; write the failure to return instead"));
 			}
@@ -264,7 +273,7 @@ impl Checker {
 			}
 			return .err(refused);
 		}
-		return self.failing_exit({span = span, syntax = failure}, target, carried or_return);
+		return .ok({self.failing_exit({span = span, syntax = failure}, target, carried or_return), !replaces});
 	}
 
 	// The `return` of `payload` as the failure `target` of the result.
@@ -340,7 +349,7 @@ impl Checker {
 		for (;;) {
 			trial := self.begin();
 			made := self.expression(failure, into);
-			fits := made.as(.err) == .none && self.reports.entries.len() == trial.reports;
+			fits := made.as(.err) == .none && !self.has_reported(trial.reports);
 			if (fits) {
 				node := made or_else program.Node_Id(0);
 				fits = self.program.takes(into, self.here.body.node(node).type) || self.is_constant_procedure_for(node, into);

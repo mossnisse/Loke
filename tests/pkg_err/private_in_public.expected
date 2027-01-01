@@ -1,0 +1,116 @@
+L0336
+@9:6
+`hidden` is not public in package `shapes`
+declared here; add `@(public)` to export it
+L0336
+@10:6
+`Side` is not public in package `shapes`
+declared here; add `@(public)` to export it
+L0335
+@11:6
+package `shapes` has no declaration `nothing`
+L0408
+@13:6
+`keep` of `Open` is not public, so it cannot be used here
+declared here; add `@(public)` to export it
+L0424
+@14:10
+`^Num` has no zero value, so it cannot be produced by the omitted field `c`
+a `^Num` always leads to a value; one that may be absent is an `Option(^Num)`, whose zero value is `.none`
+L0424
+@14:10
+`^Num` has no zero value, so it cannot be produced by the omitted field `d`
+a `^Num` always leads to a value; one that may be absent is an `Option(^Num)`, whose zero value is `.none`
+L0336
+@17:5
+`Side` is not public in package `shapes`
+declared here; add `@(public)` to export it
+warning[L0740]: public `takes` names the private type `Side`, which an importer cannot name
+@12:28
+declared here; make it `@(public)` if it is part of the API
+warning[L0740]: public `takes` names the private type `Color`, which an importer cannot name
+@12:39
+declared here; make it `@(public)` if it is part of the API
+warning[L0740]: public `takes` names the private type `Num`, which an importer cannot name
+@12:53
+declared here; make it `@(public)` if it is part of the API
+warning[L0740]: public `takes` names the private type `Alias`, which an importer cannot name
+@12:57
+declared here; make it `@(public)` if it is part of the API
+warning[L0740]: public `counts` names the private type `Side`, which an importer cannot name
+@13:52
+declared here; make it `@(public)` if it is part of the API
+warning[L0740]: public `counts` names the private type `Num`, which an importer cannot name
+@13:61
+declared here; make it `@(public)` if it is part of the API
+warning[L0740]: public `packs` names the private type `Side`, which an importer cannot name
+@14:33
+declared here; make it `@(public)` if it is part of the API
+L0574
+@14:39
+a variadic parameter must be the last one
+warning[L0740]: public `gives` names the private type `Side`, which an importer cannot name
+@15:37
+declared here; make it `@(public)` if it is part of the API
+warning[L0740]: public `defaults` takes the private type `Side`, which an importer cannot name
+@16:28
+declared here; make it `@(public)` if it is part of the API
+warning[L0740]: public `Open.c` names the private type `Num`, which an importer cannot name
+@18:73
+declared here; make it `@(public)` if it is part of the API
+warning[L0740]: public `Open.d` names the private type `Num`, which an importer cannot name
+@18:73
+declared here; make it `@(public)` if it is part of the API
+warning[L0740]: public `Choice` names the private type `Side`, which an importer cannot name
+@19:32
+declared here; make it `@(public)` if it is part of the API
+warning[L0740]: public `Choice` names the private type `Num`, which an importer cannot name
+@19:45
+declared here; make it `@(public)` if it is part of the API
+warning[L0740]: public `Choice` names the private type `Color`, which an importer cannot name
+@19:53
+declared here; make it `@(public)` if it is part of the API
+warning[L0740]: public `Slice` names the private type `Side`, which an importer cannot name
+@20:22
+declared here; make it `@(public)` if it is part of the API
+warning[L0740]: public `Record` names the private type `Side`, which an importer cannot name
+@21:25
+declared here; make it `@(public)` if it is part of the API
+warning[L0740]: public `Calls` names the private type `Side`, which an importer cannot name
+@22:28
+declared here; make it `@(public)` if it is part of the API
+warning[L0740]: public `Apart` names the private type `Side`, which an importer cannot name
+@23:31
+declared here; make it `@(public)` if it is part of the API
+warning[L0740]: public `KEPT` has the private type `Side`, which an importer cannot name
+@24:11
+declared here; make it `@(public)` if it is part of the API
+warning[L0740]: public `TYPED` names the private type `Side`, which an importer cannot name
+@25:18
+declared here; make it `@(public)` if it is part of the API
+warning[L0740]: public `RED` has the private type `Color`, which an importer cannot name
+@26:11
+declared here; make it `@(public)` if it is part of the API
+warning[L0740]: public `Open.uses` names the private type `Side`, which an importer cannot name
+@34:34
+declared here; make it `@(public)` if it is part of the API
+L0306
+@34:43
+unknown type `Kept`
+a member of `Open` is reached through it: `Open.Kept`
+L0306
+@34:52
+unknown type `Inner`
+a member of `Open` is reached through it: `Open.Inner`
+warning[L0740]: public `Open.EMPTY` has the private type `Side`, which an importer cannot name
+@35:12
+declared here; make it `@(public)` if it is part of the API
+warning[L0740]: public `Open.Shown` names the private type `Side`, which an importer cannot name
+@36:21
+declared here; make it `@(public)` if it is part of the API
+warning[L0740]: `only`, which the public group `either` exports, names the private type `Side`, which an importer cannot name
+@38:17
+declared here; make it `@(public)` if it is part of the API
+warning[L0740]: `both`, which the public group `either` exports, names the private type `Side`, which an importer cannot name
+@39:25
+declared here; make it `@(public)` if it is part of the API

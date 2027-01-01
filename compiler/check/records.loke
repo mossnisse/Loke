@@ -84,6 +84,7 @@ impl Checker {
 			if (held != program.Type_Id(0)) { waits = !(self.can_hold(held) or_return) || waits; }
 			required := self.tree().has_attribute(self.sources, group.attributes, "required");
 			public := visibility(self.tree(), self.sources, group.attributes, by_default).public;
+			synchronized := self.tree().has_attribute(self.sources, group.attributes, "synchronized");
 			foreach (index in 0 ..< int(group.names.count)) {
 				span := self.tree().names(group.names)[index];
 				name := program.Name_Id(0);
@@ -98,7 +99,7 @@ impl Checker {
 				}
 				fields.append(self.program.add_symbol({
 					name = name, span = span, package = self.here.package,
-					meaning = .field({held, u32(fields.len()), required, public && name != program.Name_Id(0)}),
+					meaning = .field({held, u32(fields.len()), required, public && name != program.Name_Id(0), synchronized}),
 				}));
 			}
 		}
