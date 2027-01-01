@@ -37,7 +37,7 @@ milestone has shipped.
 | --- | --- | ---: | --- |
 | 0 | [Groundwork](#0-groundwork) | | Built, and its check passes on Windows and Linux; to pass in CI on both |
 | 1 | [Thin slice](#1-thin-slice) | | [Built](#built-so-far) and [measured](#what-the-slice-measured), and its check passes on Windows and Linux; to pass in CI on both |
-| 2 | [Source and syntax](#2-source-and-syntax) | 9,800 | Not started |
+| 2 | [Source and syntax](#2-source-and-syntax) | 9,800 | [Built](#what-was-ported), and its check passes on Windows; to pass in CI on both |
 | 3 | [Checking, generics, and evaluation](#3-checking-generics-and-evaluation) | 39,600 | Not started |
 | 4 | [Ownership](#4-ownership) | 5,300 | Not started |
 | 5 | [Emission and the first self-build](#5-emission-and-the-first-self-build) | 13,900 | Not started |
@@ -421,8 +421,7 @@ loads and orders, and `lokec` takes the options.
 - [The tree](../compiler/syntax/tree.loke) is tables of nodes that name each other by id and
   text by span. A list is a range of a table for its kind of entry.
 - [The parser](../compiler/syntax/parser.loke) reads the whole grammar and not only the
-  slice's, since the slice loads `base:runtime` and `core:fmt`. It recovers from a `;` missing at
-  the end of a line, which is the rejected path's syntax error, and from nothing else. It
+  slice's, since the slice loads `base:runtime` and `core:fmt`. It
   accepts a tree of exactly the depth that the Odin parser does, by the greatest depth of
   350 shapes of type, expression, and statement.
 - What the compiler lacks it reports as not ported and exits 3, which no `lokec` does but in a panic.
@@ -502,12 +501,6 @@ loads and orders, and `lokec` takes the options.
   regions](design.md#allocator-regions-and-region-provenance) are not either, so
   a [body that may store its caller's memory](../compiler/borrow/regions.loke) in what outlives
   that has no answer.
-
-Over the repository's 3,232 sources, 9,696 runs, nothing differs and 191 runs are not ported.
-Over the mutation fuzzer's 2,853 programs, 8,559 runs, nothing differs and 340 are not ported.
-`compare_test.odin` keeps both counts from rising. All of those are on files with a lexical or syntax error, which the driver checks: every file
-that Odin parses gives the same tokens and the same tree. Lexical errors, the other syntax
-errors, and `-fmt` are not ported, and belong to [milestone 2](#2-source-and-syntax).
 
 Of the 2,727 programs and packages in the repository, the compiler has an answer for 43, and
 each is Odin's. Of the 2,677 that are programs, 37 are answered with IR or an error. That few say little of the checker, so it was also compared on some 30,000 small
@@ -683,8 +676,8 @@ The slice was written and compared in one day, from 09:54 to 00:49, by one agent
 step: 13,500 lines without blanks and comments, 900 an hour. A quarter of the time went to fixing what the reviews found.
 
 The [hold](#while-there-are-two-compilers) spans 97,800 lines of Odin. Exact integers, the one part that is ported
-whole, took 0.8 lines of Loke for each of Odin. The lexer, tree, parser, and dump, which still lack recovery and corrections,
-take 0.4. That makes 39,000 to 78,000 lines, of which 10,000 are in the slice, and so two to five days like that one.
+whole, took 0.8 lines of Loke for each of Odin. The lexer, tree, parser, and dump, which
+lacked recovery and corrections then, took 0.4. That makes 39,000 to 78,000 lines, of which 10,000 are in the slice, and so two to five days like that one.
 
 It will take longer. The slice chose what it covers and could answer "not ported" to the rest, and did for all but 43 of
 2,727 programs. From milestone 3 the whole corpus has to agree, and the last differences cost more than the first lines. Allowing three
@@ -723,6 +716,42 @@ they lack. Include `-fmt` and doc comments, and leave `-migrate` out: it is
 unported in the corpus or in the [mutants](../tests/compare_test.odin), and parsing
 `core/` no slower than now. Neither dump holds comments and the command line prints no
 [corrections](compiler-architecture.md#corrections), so check both directly.
+
+#### What was ported
+
+- **The lexer and the parser answer every source.** Recovery is in [a file of its
+  own](../compiler/syntax/recovery.loke). A node made of what an error left is `mistaken`, and so is
+  each around it up to the list element, statement, or item that reads on behind it. Nothing returns
+  early, so the parser has no `or_return`. The mistaken nodes are in a map beside the tree, which is
+  empty for a valid source.
+- **Corrections** are printed by neither compiler, so [tests/syntax_record](../tests/syntax_record/record.odin)
+  is a program in each language that writes what lexing and parsing give of a list of sources. A test
+  compares the two over the sources with errors, and in full over the mutants.
+- **The formatter** is [made from the tokens](../compiler/syntax/formatter.loke), as the Odin one is. The parser
+  leaves in them which words it read as keywords. `-fmt` writes a file in place, so that it keeps its
+  permissions and a link to it stays one, and puts the old text back where writing fails.
+- **Doc comments** are [found by where an item begins](../compiler/syntax/doc_comments.loke). The items are read from the
+  tree's tables, so no walk over the syntax is needed. A unit test of `lokec` writes each item of
+  the repository's sources with its text, 52,000 lines, and a test of `syntax` compares with that. The
+  warning of one that documents nothing belongs to the check in Odin, and `session` asks for it there.
+
+Over the corpus, 16,235 runs of `syntax` and `format`, none differs and none is not ported. The
+repository's sources are laid out already, so the driver gives `-fmt` a second copy of each in another
+layout.
+
+Generated sources found what the corpus and the mutants did not. 190,000 broken ones, cut off, with
+tokens deleted, doubled, and inserted, or nested around the limit of 2,048 levels, give no difference after
+the last fix, and neither do 29,000 valid ones with blanks removed, newlines moved, and comments put
+between any two tokens. They showed four mistakes of `lokec`, which are fixed there: a statement after a
+half-typed `x := r.` was hidden, parentheses too deep let a bare type stand as a statement, the error on an unknown
+escape quoted half a character, and `-fmt` wrote `(none: |other: int)`, which a second run changed.
+
+Measured with other work on the machine, so as ratios to `lokec`: parsing `core/` takes 0.84 of the time,
+131,000 lines 0.77, `-fmt-check` of `core/` 0.88, and `-fmt` of 71,900 badly laid out lines 0.92. The lexer
+alone takes twice as long as Odin's, which the parser makes up for. Checking `syntax` costs 36 µs a line.
+
+A source with a syntax error is not checked yet, except where only the `;` at a line's end is missing. That
+belongs to [milestone 3](#3-checking-generics-and-evaluation).
 
 ### 3. Checking, generics, and evaluation
 

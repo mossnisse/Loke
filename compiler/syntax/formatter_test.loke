@@ -6,11 +6,12 @@ import "core:strings";
 
 laid_out :: proc(text: move string) -> string {
 	sources := source.Sources{};
-	tree := read(inout sources, "a.loke", move(text));
-	file := sources.get(tree.file);
 	reports := source.Diagnostics{};
-	tokens, _ := lex(tree.file, file.text, inout reports);
-	formatted := format(file, &tree, move(tokens), inout reports) or_else panic("the formatter refuses it:", reports.render(&sources));
+	id := sources.add("a.loke", move(text));
+	tokens, comments := lex(id, sources.get(id).text, inout reports);
+	sources.get_mut(id).comments = comments;
+	_ = parse(id, sources.get(id).text, inout tokens, inout reports);
+	formatted := format(id, sources.get(id), tokens[:], inout reports) or_else panic("the formatter refuses it:", reports.render(&sources));
 	assert(reports.entries.len() == 0);
 	return formatted;
 }

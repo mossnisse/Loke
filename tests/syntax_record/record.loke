@@ -1,0 +1,40 @@
+@(stack_size=64 * 1024 * 1024)
+package main;
+
+import "../../compiler/session";
+import "../../compiler/source";
+import "../../compiler/syntax";
+import "core:fmt";
+import "core:fs";
+import "core:io";
+import "core:os";
+import "core:strings";
+
+// Everything that lexing and parsing give of each source that a file lists, one to a
+// line, as record.odin writes it of `lokec`.
+
+main :: proc() -> Status(io.Error) {
+	listed := fs.read_text(os.args[1]) or_return;
+	foreach (path in strings.lines(listed)) {
+		compilation := session.Session{};
+		out: strings.String_Builder = {};
+		out.append(source.say("== ", path, "\n"));
+		if (case .some(file) = compilation.load(path)) {
+			foreach (token in compilation.tokens(file)) { out.append(source.say(token.lo, " ", token.hi, " ", token.kind, "\n")); }
+			compilation.reports.entries.clear();
+			tree := compilation.parse(file);
+			out.append(syntax.dump(&compilation.trees[tree], &compilation.sources));
+		}
+		foreach (report in compilation.reports.entries) {
+			out.append(source.say(report.severity, " ", report.code, place(report.span), " ", syntax.quoted(report.message), " ", syntax.quoted(report.label), "\n"));
+			foreach (note in report.notes) { out.append(source.say("  note", place(note.span), " ", syntax.quoted(note.message), "\n")); }
+			foreach (correction in report.corrections) {
+				out.append(source.say("  correction ", syntax.quoted(correction.title), "\n"));
+				foreach (edit in correction.edits) { out.append(source.say("   ", place(edit.span), " ", syntax.quoted(edit.text), "\n")); }
+			}
+		}
+		fmt.print(out.view());
+	}
+}
+
+place :: proc(span: source.Span) -> string { return source.say(" ", span.lo, "..", span.hi) if span.is_some() else ""; }

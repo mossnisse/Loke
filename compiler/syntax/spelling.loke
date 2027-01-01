@@ -1,0 +1,110 @@
+@(public)
+package syntax;
+
+// What other languages write for what Loke has, by the word.
+
+/**
+	What Loke writes for `word`, a keyword, type, or built-in of another language, or
+	nothing for any other word.
+*/
+other_spelling :: proc(word: string_view) -> string {
+	switch (word) {
+	case "var", "let", "auto": return "a variable is declared `name := value;` or `name: Type = value;`";
+	case "const": return "a constant is declared `NAME :: value;`";
+	case "func", "fn", "def", "function": return "a procedure is declared `name :: proc(...) -> Result { ... }`";
+	case "class":
+		return "a type is declared `Name :: struct { ... }`, and its methods go in an `impl Name { ... }` block";
+	case "while", "until": return "a loop with a condition is written `for (condition) { ... }`";
+	case "loop": return "an endless loop is written `for (;;) { ... }`";
+	case "do":
+		return "a loop that tests its condition last is a `for (;;) { ... }` that ends with `if (!condition) { break; }`";
+	case "elif", "elsif", "elseif": return "a second condition is written `else if (condition) { ... }`";
+	case "match": return "a choice between values is written `switch (value) { case ...: ... }`";
+	case "goto":
+		return "there is no `goto`: leave a loop by `break`, a procedure by `return`, and run cleanup by `defer`";
+	case "fallthrough":
+		return "a `case` never runs into the next one; values that share an arm are listed, `case 1, 2:`";
+	case "unless": return "a negated condition is written `if (!condition) { ... }`";
+	case "orelse": return "a fallback is written `value or_else other`";
+	case "instanceof": return "a union's variant is asked for by a `switch`, or by `if (case .name(value) = subject)`";
+	case "try", "catch", "throw", "raise":
+		return "a failure is a `Result` value: `or_return` passes it on, and `or_else` replaces it";
+	case "and": return "both conditions are required by `&&`";
+	case "or": return "either condition is enough for `||`";
+	case "not": return "a condition is negated by `!`";
+	case "cast", "as": return "a conversion is written `Type(value)`";
+	case "null", "NULL", "nullptr", "None", "undefined":
+		return "a value that may be absent is an `Option(T)`, and `.none` when it is";
+	case "Some", "Just": return "a present value is `.some(value)` where an `Option(T)` is expected";
+	case "Ok", "Err": return "where a `Result(T, E)` is expected, a success is `.ok(value)` and a failure `.err(value)`";
+	case "range": return "the numbers from 0 up to `n` are the range `0 ..< n`";
+	case "enumerate": return "a loop numbers its elements by `foreach (index, value in source.indexed())`";
+	case "unreachable", "todo", "unimplemented": return "a place that must not be reached calls `panic(\"why\")`";
+	case "True": return "it is written `true`";
+	case "False": return "it is written `false`";
+	case "this": return "a method's receiver is `self`";
+	case "Self": return "an `impl` writes the type it adds to by its name";
+	case "self":
+		return "a method declares its receiver first: `name :: proc(self: ^) { ... }`, or `self: inout` to change it";
+	case "lambda": return "a procedure is written where it is used as `proc(x: int) -> int { return x; }`";
+	case "len": return "the element count is a member, `values.len()`";
+	case "cap": return "the capacity is a member, `values.cap()`";
+	case "append", "push": return "adding an element is a member, `values.append(value)`";
+	case "new", "malloc": return "a value in an allocation of its own is made by `box(value)`";
+	case "public", "pub", "private", "export":
+		return "a declaration is private to its package unless `@(public)` is written before it";
+	case "delete", "free": return "an owned value is released where its scope ends, or before that by `drop(value)`";
+	case "sizeof": return "it is written `size_of(Type)`";
+	case "typeof": return "it is written `type_of(value)`";
+	case "print", "println", "printf": return "`core:fmt` prints: `import \"core:fmt\";` and then `fmt.println(value)`";
+	case "float", "double", "float32", "float64": return "the floating-point types are `f16`, `f32`, and `f64`";
+	case "char": return "`rune` holds a character, and `u8` a byte";
+	case "str", "String": return "`string` owns its text, and `string_view` views text stored elsewhere";
+	case "void": return "a procedure that returns nothing is written without `->` and a result";
+	case "int8", "int16", "int32", "int64", "uint8", "uint16", "uint32", "uint64", "long", "short", "unsigned":
+		return "the integer types are `int` and `uint`, or `i32`, `u8`, and so on for a fixed width";
+	case "isize": return "the integer of the machine's width is `int`";
+	case "usize", "size_t": return "the unsigned integer of the machine's width is `uint`";
+	case "boolean": return "it is written `bool`";
+	case "byte": return "it is written `u8`";
+	case "vector", "Vec", "List": return "a growable array is a `[dynamic]T`";
+	case "dict", "HashMap", "Dictionary": return "a map is a `map[Key]Value`";
+	case: return "";
+	}
+}
+
+/// The one word that says in Loke what `word` says in another language, or nothing.
+exact_spelling :: proc(word: string_view) -> string {
+	switch (word) {
+	case "True":                 return "true";
+	case "False":                return "false";
+	case "this":                 return "self";
+	case "boolean":              return "bool";
+	case "byte":                 return "u8";
+	case "float32":              return "f32";
+	case "float64", "double":    return "f64";
+	case "int8":                 return "i8";
+	case "int16":                return "i16";
+	case "int32":                return "i32";
+	case "int64":                return "i64";
+	case "uint8":                return "u8";
+	case "uint16":               return "u16";
+	case "uint32":               return "u32";
+	case "uint64":               return "u64";
+	case "isize":                return "int";
+	case "usize", "size_t":      return "uint";
+	case "sizeof":               return "size_of";
+	case "typeof":               return "type_of";
+	case: return "";
+	}
+}
+
+/// Whether `word` is a type that every file can name.
+is_predeclared_type_name :: proc(word: string_view) -> bool {
+	switch (word) {
+	case "bool", "i8", "i16", "i32", "i64", "i128", "u8", "u16", "u32", "u64", "u128", "int", "uint", "uintptr", "byte",
+	     "f16", "f32", "f64", "rune", "rawptr", "string", "string_view", "cstring_view", "typeid", "Allocator", "Allocator_Error":
+		return true;
+	case: return false;
+	}
+}

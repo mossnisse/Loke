@@ -1334,6 +1334,7 @@ lexer_rejects_malformed_literals :: proc(t: ^testing.T) {
 		{`'\q\''`, "L0105"},
 		{`"\377"`, "L0105"}, // no octal escapes
 		{`'\0'`, "L0105"},
+		{`"\é"`, "L0105"},
 
 		{`"\ud800"`, "L0114"}, // a surrogate half
 		{`"\U00110000"`, "L0114"}, // past the last code point
@@ -1350,6 +1351,13 @@ lexer_rejects_malformed_literals :: proc(t: ^testing.T) {
 		testing.expectf(t, len(tokens) == 2 && tokens[0].kind == .Error, "`%s`: expected one error token, got %v", test_case.text, tokens)
 		testing.expectf(t, int(tokens[0].hi) == len(test_case.text), "`%s`: the error token did not cover the literal", test_case.text)
 	}
+
+	// An escape of a longer character is quoted whole.
+	accented := test_compiler(`"\é"`)
+	defer destroy_compilation(&accented)
+	accented_tokens := lex(&accented, 0)
+	defer delete(accented_tokens)
+	testing.expect_value(t, accented.diagnostics[0].message, "unknown escape sequence `\\é`")
 
 	// The valid neighbours of every rule above still lex.
 	valid := test_compiler("0b101 0o777 0xff 1e9 1.5e+3 1_000 " + `"é\U0001f600\xff"`)
@@ -2619,6 +2627,20 @@ nested_arguments_past_the_depth_limit_parse_linearly :: proc(t: ^testing.T) {
 	parse_source(&p, strings.to_string(b))
 	if testing.expect_value(t, p.c.error_count, 1) {
 		testing.expect_value(t, p.c.diagnostics[0].code, "L0222")
+	}
+}
+
+// Where parentheses reach the depth limit at a type in them, that a type may stand there
+// does not hold for the statement after: `[]int;` is no expression at any depth before it.
+@(test)
+a_type_after_the_depth_limit_is_no_expression :: proc(t: ^testing.T) {
+	for levels in 2040 ..< 2050 {
+		opened, closed := strings.repeat("(", levels, context.temp_allocator), strings.repeat(")", levels, context.temp_allocator)
+		p: Checked
+		defer destroy_checked(&p)
+		parse_source(&p, fmt.tprintf("package p; f :: proc() {{ x = %s[1]int{{}}%s; []int; }}", opened, closed))
+		last := p.c.diagnostics[len(p.c.diagnostics) - 1]
+		testing.expectf(t, last.code == "L0220", "%d levels: %s", levels, last.message)
 	}
 }
 

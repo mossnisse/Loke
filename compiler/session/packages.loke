@@ -35,7 +35,7 @@ impl Session {
 		// Its types are there before any other package asks for them.
 		_ = self.import_package("base:runtime", {});
 		root := self.load_root(input) or_else return;
-		for (at := 1; at < self.program.packages.len(); at += 1) { self.load_imports(program.Package_Id(at)); }
+		for (at := 1; at < self.program.packages.len() && self.reports.missing == .none; at += 1) { self.load_imports(program.Package_Id(at)); }
 		if (self.reports.missing != .none) { return; }
 		// What a syntax error leaves of a source is checked as well.
 		check.check_package(&self.sources, self.trees[:], inout self.program, root, inout self.reports, runs);
@@ -55,7 +55,10 @@ impl Session {
 	@(private)
 	load_file :: proc(self: inout, file: string_view) -> Option(program.File) {
 		id := self.load(file) or_else return .none;
-		return .some({source = id, tree = u32(self.parse(id))});
+		at := self.parse(id);
+		tree := &self.trees[at];
+		if (tree.damaged) { self.reports.not_ported(tree.package_name, "checking what a syntax error leaves of a source"); }
+		return .some({source = id, tree = u32(at)});
 	}
 
 	@(private)
@@ -196,7 +199,6 @@ in_project :: proc(input: string_view) -> bool {
 	}
 }
 
-@(private)
 is_directory :: proc(name: string_view) -> bool {
 	information := fs.metadata(name) or_else return false;
 	return information.kind == .Directory;

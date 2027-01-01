@@ -1018,7 +1018,7 @@ at_construct_start :: proc(p: ^Parser) -> bool {
 	case .EOF, .Semicolon, .Rbrace, .At, .Import, .Foreign, .Impl, .When:
 		return true
 	}
-	return starts_declaration(p)
+	return starts_declaration(p) || at_cutting_statement(p)
 }
 
 @(private = "file")
@@ -1931,7 +1931,7 @@ finish_variable :: proc(p: ^Parser, d: ^Decl, start: Token, in_header: bool) -> 
 	}
 	d.values = values[:]
 	if invalid {
-		sync_to_boundary(p, in_header ? .Header : .Statement, false)
+		if in_header { sync_to_boundary(p, .Header, false) } else { sync_to_statement(p) }
 		d.has_error = true
 		d.span = span_to_here(p, start)
 		return d
@@ -4065,6 +4065,7 @@ parse_primary :: proc(p: ^Parser) -> Expr {
 			// and a procedure literal into a call.
 			p.type_value = .Whole if kind == .Lbracket || kind == .Map || kind == .Proc else .None
 			inner = parse_expr(p)
+			p.type_value = .None // one too deep was not read
 		}
 		if _, closed := expect(p, .Rparen, "L0219", "`)` to close the parenthesised expression"); !closed {
 			expr_base(inner).has_error = true

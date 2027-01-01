@@ -14,6 +14,20 @@ Severity :: enum { Error, Warning }
 /// More about a diagnostic, at a place of its own or at none.
 Note :: struct { span: Span, message: string }
 
+/// Replaces what `span` covers, which for an insertion is empty.
+Edit :: struct { span: Span, text: string }
+
+/**
+	What a diagnostic knows of the edit that answers it, for an editor to offer: with
+	`edits` made, which do not overlap, the program no longer gets the diagnostic
+	(compiler-architecture.md "Corrections").
+*/
+Correction :: struct {
+	/// What the edits do, such as "Write `foreach`".
+	title: string,
+	edits: [dynamic]Edit,
+}
+
 Diagnostic :: struct {
 	severity: Severity,
 	/// Stable, such as `L0104`.
@@ -24,6 +38,8 @@ Diagnostic :: struct {
 	/// Printed after the carets; may be empty.
 	label:    string,
 	notes:    [dynamic]Note,
+	/// The command line prints none of them.
+	corrections: [dynamic]Correction,
 }
 
 /// The text of `parts`, back to back.
@@ -42,14 +58,26 @@ Diagnostics :: struct {
 
 impl Diagnostics {
 	error :: proc(self: inout, span: Span, code: string, message: string, label: string = "") {
-		self.entries.append({.Error, code, span, message, label, {}});
+		self.entries.append({.Error, code, span, message, label, {}, {}});
 	}
 
-	warning :: proc(self: inout, span: Span, code: string, message: string) { self.entries.append({.Warning, code, span, message, "", {}}); }
+	warning :: proc(self: inout, span: Span, code: string, message: string) { self.entries.append({.Warning, code, span, message, "", {}, {}}); }
 
 	/// Adds to the diagnostic reported last.
 	note :: proc(self: inout, span: Span, message: string) {
 		self.entries[self.entries.len() - 1].notes.append({span, message});
+	}
+
+	/// Attaches a correction to it.
+	correct :: proc(self: inout, title: string, edits: ..Edit) {
+		made: [dynamic]Edit = {};
+		made.append(..edits);
+		self.entries[self.entries.len() - 1].corrections.append({title, move(made)});
+	}
+
+	/// Attaches one whose single edit says it all.
+	correct_to :: proc(self: inout, span: Span, text: string) {
+		self.correct(say("Write `", strings.trim_space(text), "`"), {span, text});
 	}
 
 	/// Whether the diagnostic reported last begins where `span` does.
@@ -77,14 +105,16 @@ impl Diagnostics {
 	render :: proc(self: inout, sources: ^Sources) -> string {
 		slice.sort_by(self.entries[mut :], proc(a, b: Diagnostic) -> bool { return a.order(b) < 0; });
 		out: strings.String_Builder = {};
+		first := 0; // of the reports of one mistake
 		foreach (entry, at in self.entries.indexed()) {
-			repeats := at > 0 && self.entries[at - 1].order(entry) == 0;
-			if (!repeats) {
+			if (at == 0 || self.entries[first].order(entry) != 0) {
 				if (at > 0) { out.append("\n"); }
 				entry.render(sources, inout out);
+				first = at;
 			}
-			if (repeats && slice.equal(self.entries[at - 1].notes[:], entry.notes[:])) { continue; }
-			foreach (note in entry.notes) { note.render(sources, inout out); }
+			shown := false;
+			foreach (earlier in self.entries[first:at]) { shown = shown || slice.equal(earlier.notes[:], entry.notes[:]); }
+			if (!shown) { foreach (note in entry.notes) { note.render(sources, inout out); } }
 		}
 		if (self.entries.len() > 0) { out.append("\n"); }
 		return out.finish();
@@ -121,20 +151,20 @@ impl Diagnostic {
 		file := sources.get(self.span.file);
 		line := file.line_of(self.span.lo);
 		start := file.line_start(line);
-		text := file.line_text(line);
+		text := file.line_bytes(line);
 		// A span may point into the line's ending, which the text leaves out.
 		at := math.min(int(self.span.lo) - start, text.len());
 		marked_end := math.max(underline_end(file, self.span, start + text.len()) - start, at);
 		from, to := snippet_window(text, at);
-		carets := math.max(text[at:math.min(marked_end, to)].rune_count(), 1) if at < math.min(marked_end, to) else 1;
+		carets := math.max(text_of(text[at:math.min(marked_end, to)]).rune_count(), 1) if at < math.min(marked_end, to) else 1;
 
 		number := say(line + 1);
 		gutter := strings.repeat(" ", number.len());
 		out.append(say(gutter, "--> ", display_path(file.path), ":", number, ":", at + 1, "\n", gutter, " |\n"));
-		out.append(say(number, " | ", "..." if from > 0 else "", text[from:to], "..." if to < text.len() else "", "\n"));
+		out.append(say(number, " | ", "..." if from > 0 else "", text_of(text[from:to]), "..." if to < text.len() else "", "\n"));
 		out.append(say(gutter, " | ", "   " if from > 0 else ""));
 		// The tabs of the line above keep the carets under what they mark.
-		foreach (r in text[from:at]) { out.append("\t" if r == '\t' else " "); }
+		foreach (r in text_of(text[from:at])) { out.append("\t" if r == '\t' else " "); }
 		out.append(strings.repeat("^", carets));
 		if (self.label.len() > 0) { out.append(say(" ", self.label)); }
 		out.append("\n");
@@ -171,16 +201,29 @@ underline_end :: proc(file: ^Source, span: Span, line_end: int) -> int {
 	return end;
 }
 
+// `bytes` as text, with each run of them that is none as one U+FFFD.
+@(private)
+text_of :: proc(bytes: []u8) -> string {
+	out: strings.String_Builder = {};
+	for (rest := bytes; rest.len() > 0;) {
+		text := string_view.from_utf8_prefix(rest);
+		out.append(text);
+		rest = rest[text.len():];
+		if (rest.len() > 0) { out.append("\ufffd"); }
+		for (rest.len() > 0 && string_view.from_utf8_prefix(rest).len() == 0) { rest = rest[1:]; }
+	}
+	return out.finish();
+}
+
 // The part of `text` a snippet that marks the byte `at` shows: all of a line that
 // fits, or else whole characters around it.
 @(private)
-snippet_window :: proc(text: string_view, at: int) -> (from, to: int) {
+snippet_window :: proc(text: []u8, at: int) -> (from, to: int) {
 	if (text.len() <= SNIPPET_BYTES) { return {0, text.len()}; }
 	from := math.clamp(at - SNIPPET_BYTES / 2, 0, text.len() - SNIPPET_BYTES);
 	to := from + SNIPPET_BYTES;
-	bytes := text.bytes();
-	for (from > 0 && continues_rune(bytes[from])) { from -= 1; }
-	for (to < bytes.len() && continues_rune(bytes[to])) { to += 1; }
+	for (from > 0 && continues_rune(text[from])) { from -= 1; }
+	for (to < text.len() && continues_rune(text[to])) { to += 1; }
 	return {from, to};
 }
 

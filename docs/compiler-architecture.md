@@ -2044,12 +2044,16 @@ commit's `lokec` and compare.
 
 A second compiler that exits 3 and ends with a line `not ported: ` lacks a part the run needs, as the one in `compiler/` does
 for now ([Thin slice](self-hosting.md#1-thin-slice)). Such a run is counted as not ported and
-not compared. One that exits 3 without saying so has panicked, and is compared. Where the first compiler accepts the source and `PORTED` in
-[compare.loke](../tests/compare/compare.loke) lists the run, it is a difference: there the
-second may lack only what the first refuses. Any other such run is not given to the first
-at all. A checked dump may end a package's line with `not ported`, and that package is compared
+not compared, nor given to the first. One that exits 3 without saying so has panicked, and is compared. Where `PORTED` in
+[compare.loke](../tests/compare/compare.loke) lists the run, lacking anything is a difference. A checked dump may end a package's line with `not ported`, and that package is compared
 by its name alone and counted. The driver prints how many runs of each kind are not ported,
 and `the_compiler_in_loke_agrees` holds limits for them.
+
+[tests/syntax_record](../tests/syntax_record/record.odin) is one program in Odin and one in Loke that
+write all that lexing and parsing give of a list of sources, the corrections included, which neither
+compiler prints. `both_record_the_same_of_every_broken_source` compares the two over the error corpora,
+and with `-Full` over the mutants. As each reads all its sources in one process, they also compare
+thousands of generated ones in seconds.
 
 The whole corpus takes one to two minutes for each of the phases `syntax`
 with `format`, `check` with `api`, and `emit` on six cores, and `settings`, which repeats the

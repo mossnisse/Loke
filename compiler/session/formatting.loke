@@ -105,9 +105,9 @@ impl Session {
 		// Neither the lexer nor the parser warns.
 		reported := self.reports.entries.len();
 		tokens := self.tokens(file);
-		tree := syntax.parse(file, self.sources.get(file).text, tokens, inout self.reports);
+		_ = syntax.parse(file, self.sources.get(file).text, inout tokens, inout self.reports);
 		if (self.reports.entries.len() > reported || self.reports.missing != .none) { return .none; }
-		return syntax.format(self.sources.get(file), &tree, move(tokens), inout self.reports);
+		return syntax.format(file, self.sources.get(file), tokens[:], inout self.reports);
 	}
 }
 

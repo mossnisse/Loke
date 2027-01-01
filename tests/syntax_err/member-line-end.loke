@@ -19,6 +19,11 @@ in_statement :: proc(r: Row, rows: []int) -> int {
 	total = r.
 	if (total > 0) { if (total > 1) { use(total); } }
 	total = 1 2;
+	first: int = r.
+	second := total;
+	third :: r.
+	return second;
+	total = 1 2;
 	total += r.
 	return total;
 }

@@ -10,7 +10,7 @@ read :: proc(sources: inout source.Sources, @(escape=stored) name, text: move st
 	file := sources.add(move(name), move(text));
 	tokens, comments := lex(file, sources.get(file).text, inout reports);
 	sources.get_mut(file).comments = comments;
-	tree := parse(file, sources.get(file).text, tokens, inout reports);
+	tree := parse(file, sources.get(file).text, inout tokens, inout reports);
 	assert(!reports.failed() && reports.missing == .none, "it does not parse:", sources.get(file).path);
 	return tree;
 }

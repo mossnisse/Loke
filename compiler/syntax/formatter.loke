@@ -6,18 +6,17 @@ import "core:math";
 import "core:strings";
 
 // The canonical layout of a source (comments.md "Formatting"). It is made from the tokens,
-// so that it changes whitespace only, and keeps the author's line breaks. Of the tree it
-// takes no more than which words the parser read as keywords.
+// so that it changes whitespace only, and keeps the author's line breaks. Which words are
+// keywords where they stand is the parser's to say, in the kinds of the tokens.
 
 /**
-	The text of `file`, whose tokens and tree are given and hold no error, as `lokec -fmt`
-	writes it. `.none` where the layout would change how the file reads, which is reported.
+	The text of `file` as `lokec -fmt` writes it, from its tokens as `parse` left them
+	without an error. `.none` where the layout would change how the file reads, which is reported.
 */
-format :: proc(file: ^source.Source, tree: ^Tree, tokens: move [dynamic]Token, reports: inout source.Diagnostics) -> Option(string) {
-	tag_words(tree, tokens[mut :], file.text.len());
-	formatted := lay_out(file.text, tokens[:], file.comments[:]);
-	if (reads_alike(tree.file, file.text, tokens[:], formatted)) { return .some(formatted); }
-	reports.error({file = tree.file, lo = 0, hi = 0}, "L0405", "internal formatter error: formatting would change how this file reads");
+format :: proc(id: source.Source_Id, file: ^source.Source, tokens: []Token, reports: inout source.Diagnostics) -> Option(string) {
+	formatted := lay_out(file.text, tokens, file.comments[:]);
+	if (reads_alike(id, file.text, tokens, formatted)) { return .some(formatted); }
+	reports.error({file = id, lo = 0, hi = 0}, "L0405", "internal formatter error: formatting would change how this file reads");
 	return .none;
 }
 
@@ -33,71 +32,8 @@ reads_alike :: proc(file: source.Source_Id, text: string_view, tokens: []Token, 
 	foreach (token, at in tokens.indexed()) {
 		if (text[int(token.lo):int(token.hi)] != formatted[int(again[at].lo):int(again[at].hi)]) { return false; }
 	}
-	_ = parse(file, formatted, again, inout found);
+	_ = parse(file, formatted, inout again, inout found);
 	return found.entries.len() == 0 && found.missing == .none;
-}
-
-// Gives each word the kind that the parser read it as, where the lexer could not know: a
-// keyword that names a member is a name, and `where`, `via`, and `parallel` may be keywords.
-// The other words of that sort are laid out as the names they are to the lexer. `length` is
-// the text's.
-@(private)
-tag_words :: proc(tree: ^Tree, tokens: []mut Token, length: int) {
-	// Whether a name begins at each byte.
-	named := make([dynamic]bool, length);
-	foreach (name in tree.name_lists) { named[int(name.lo)] = true; }
-	foreach (variant in tree.variants) { named[int(variant.name.lo)] = true; }
-	foreach (requirement in tree.requirements) {
-		if (case .slot(name, _) = requirement.form) { named[int(name.lo)] = true; }
-	}
-	foreach (form, at in tree.exprs.indexed()) {
-		conditions: Range = {};
-		switch (form) {
-		case .name: named[int(tree.expr_spans[at].lo)] = true;
-		case .selector(_, member): named[int(member.lo)] = true;
-		case .procedure(procedure): conditions = procedure.conditions;
-		case .struct(definition): conditions = definition.conditions;
-		case .union(definition): conditions = definition.conditions;
-		case .interface(definition): conditions = definition.conditions;
-		case:
-		}
-		if (conditions.count > 0) { tokens[word_before(tokens, tree.expr_span(tree.expr_list(conditions)[0]))].kind = .Where; }
-	}
-	foreach (&mut token in tokens[mut :]) {
-		if (is_keyword(token.kind) && named[int(token.lo)]) { token.kind = .Ident; }
-	}
-	foreach (form, at in tree.stmts.indexed()) {
-		if (case .declaration(declaration) = form) {
-			if (declaration.via != Expr_Id(0)) { tokens[word_before(tokens, tree.expr_span(declaration.via))].kind = .Via; }
-		}
-		if (case .parallel = form) {
-			attributes := tree.stmt_attributes[at];
-			// An attribute ends before the `)` of its group.
-			from := tree.stmt_spans[at].lo if attributes.count == 0 else tree.attribute_lists[int(attributes.from + attributes.count - 1)].span.hi;
-			word := token_at(tokens, from);
-			for (tokens[word].kind != .Ident) { word += 1; }
-			tokens[word].kind = .Parallel;
-		}
-	}
-}
-
-// The index of the word before the expression at `span`, which may stand in parentheses.
-@(private)
-word_before :: proc(tokens: []Token, span: source.Span) -> int {
-	at := token_at(tokens, span.lo) - 1;
-	for (tokens[at].kind == .Lparen) { at -= 1; }
-	return at;
-}
-
-// The index of the first token that begins at `offset` or after it.
-@(private)
-token_at :: proc(tokens: []Token, offset: u32) -> int {
-	low, high := 0, tokens.len();
-	for (low < high) {
-		middle := (low + high) / 2;
-		if (tokens[middle].lo < offset) { low = middle + 1; } else { high = middle; }
-	}
-	return low;
 }
 
 // What a line may be in the middle of: a comma leaves a `where` clause unfinished, and the
@@ -397,9 +333,9 @@ impl Layout {
 			// `inout (^mut T)(p)^` has a parenthesized operand, and every other keyword
 			// hugs its bracket: `proc(`, `move(x)`, `map[K]V`.
 			case .Inout, .Mut, .Distinct, .Or_Return: return written;
-			case: if (operand || is_word(last) && (next.kind == .Lparen || last == .Map)) { return ""; }
+			case: if (operand || any_keyword(last) && (next.kind == .Lparen || last == .Map)) { return ""; }
 			}
-			if (is_word(last)) { return spaced; } // `impl []int`
+			if (any_keyword(last)) { return spaced; } // `impl []int`
 		case .Caret: if (operand) { return ""; }
 		case:
 		}
@@ -417,13 +353,18 @@ impl Layout {
 		}
 		if (is_binary(next.kind, operand)) { return "" if self.is_tight(next) else spaced; }
 		if (self.last_tight) { return ""; }
-		return spaced if is_operator(last) || is_word(last) else written;
+		return spaced if is_operator(last) || any_keyword(last) else written;
 	}
 }
 
-// A keyword, also one that the lexer takes for a name.
+// A keyword, also one that is only where it stands.
 @(private)
-is_word :: proc(kind: Kind) -> bool { return is_keyword(kind) || kind == .Where || kind == .Via || kind == .Parallel; }
+any_keyword :: proc(kind: Kind) -> bool {
+	switch (kind) {
+	case .Break ..= .Where: return true;
+	case: return false;
+	}
+}
 
 // An operator that stands between two operands, or may.
 @(private)
@@ -453,7 +394,7 @@ may_prefix :: proc(kind: Kind) -> bool {
 @(private)
 starts_operand :: proc(kind: Kind) -> bool {
 	switch (kind) {
-	case .Ident ..= .Rune, .Lparen, .Lbracket, .Period, .Proc, .Struct, .Union, .Map, .Distinct, .Dyn, .Mut, .Move, .Inout: return true;
+	case .Ident ..= .Rune, .Lparen, .Lbracket, .Period, .Proc, .Struct, .Union, .Map, .Dynamic, .Distinct, .Dyn, .Mut, .Move, .Inout: return true;
 	case: return may_prefix(kind);
 	}
 }
