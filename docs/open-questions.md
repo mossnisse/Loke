@@ -667,6 +667,16 @@ identifier](grammar.md#keywords). Reconsider a block with a loop example
 and a spelling that preserves both expressions. Every path through the
 block would have to leave the expression, with ordinary scope cleanup.
 
+## A default in a written procedure type
+
+`F :: proc(a: int = "x") -> int;` is accepted. [Defaults are declaration
+metadata](design.md#calling-conventions), and a call through a
+procedure value supplies every argument, so one written in a type can have no
+effect; `lokec` does not even check its value. Refusing it, as a mistake about
+what the type says, looks better than checking an expression nobody evaluates,
+but the spec says neither. The compiler in Loke marks such a type as not ported
+until this is decided.
+
 ## LokeScript and the host API
 
 The [LokeScript proposal](LokeScript.md#goal) starts with ordinary Loke
