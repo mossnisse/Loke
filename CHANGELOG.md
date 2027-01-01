@@ -2387,6 +2387,8 @@ checklist.
   type, as they are with the two the other way round.
 - A constant whose value reads something with an error in its own declaration, in a procedure it calls too, is no
   longer reported as not being a compile-time constant, `L0311`: that error is the reason.
+- A constant whose value is not of its written type, as `K: int : "x";`, no longer gives an error to each use of
+  it, as `K + 1`, which was said not to apply to `int`, `L0355`.
 
 ## [0.11.0] - 2026-12-06
 

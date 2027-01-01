@@ -111,7 +111,7 @@ impl Checker {
 		if (self.is_measured(held)) { near.consider("len"); }
 		foreach (given in self.supplied_to(held)) { near.consider(given.name); }
 		fields := (self.program.type(own).as(.pointer) or_else {mutable = false, to = own}).to;
-		foreach (field in self.program.members(self.program.underlying(fields))) { if (self.is_visible(field)) { near.consider(self.program.name_of(field)); } }
+		foreach (field in self.program.members_or_fields(self.program.underlying(fields))) { if (self.is_visible(field)) { near.consider(self.program.name_of(field)); } }
 		best := near.best.copy();
 		foreach (given in GIVEN_MEMBERS[:]) { near.consider(given); }
 		foreach (given in self.unplaced.keys()) { near.consider(self.program.names.text(given)); }

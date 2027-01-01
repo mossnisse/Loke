@@ -20,15 +20,15 @@ COMPARE_DIR :: TMP + "/compare"
 // `emit`, as nearly all reach what the thin slice lacks. Raise them as it grows.
 @(private = "file")
 ANSWERED_AT_LEAST := [?]struct { run: string, programs: int } {
-	{"check", 180},
-	{"emit", 120},
+	{"check", 1000},
+	{"emit", 200},
 }
 
 // How many of a thousand declarations, instances, and bodies of the corpus it may mark in place of
 // what `lokec` prints, those of a bundled package counted once. Lower it as it grows. It is a share
 // because the compiler's own sources are in the corpus, whose new declarations it seldom has all of.
 @(private = "file")
-ENTRIES_NOT_PORTED_PER_THOUSAND :: 75
+ENTRIES_NOT_PORTED_PER_THOUSAND :: 60
 
 // Builds the program at `source`, a directory, and answers where it is, to be launched.
 @(private = "file")

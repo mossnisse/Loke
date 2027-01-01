@@ -1,7 +1,8 @@
 package main;
 
 // What has an error of its own takes nothing from what is said of the rest: what a refused
-// assignment copies, what a wrong result would be wrapped in, and a `.` without a name.
+// assignment copies, what a wrong result would be wrapped in, a `.` without a name, and which
+// fields a range has.
 List :: struct { items: [dynamic]int }
 Why :: union { none, code: int }
 
@@ -17,4 +18,6 @@ placed: Partly = {"a", 1, 2, 3};
 main :: proc() {
 	x: int = .(3);
 	y: []int = .("a");
+	z: Range(u8) = {list = 7};
+	w: Box.int;
 }

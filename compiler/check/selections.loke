@@ -132,7 +132,7 @@ impl Checker {
 		hidden := false;
 		names := "";
 		members: [dynamic]program.Symbol_Id = {};
-		foreach (member in self.program.members(own)) { members.append(member); }
+		foreach (member in self.program.members_or_fields(own)) { members.append(member); }
 		foreach (member in members) {
 			hidden = hidden || !self.is_visible(member) || self.program.name_of(member) == "";
 			if (!self.is_visible(member)) { continue; }
