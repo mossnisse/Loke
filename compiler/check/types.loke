@@ -404,19 +404,12 @@ impl Checker {
 
 	applied_builtin :: proc(self: inout, span: source.Span, name: string, written: syntax.Range) -> Checked(program.Type_Id) {
 		arguments := syntax.part(self.tree().arguments[:], written).clone();
+		if (name == "Simd") { return self.vector_type(span, arguments[:]); }
 		foreach (argument in arguments) { if (argument.name.is_some() || argument.mode != .Value) { return .err(self.lacks(argument.span, "such an argument of a type")); } }
-		if (name == "Range" || arguments.len() != (2 if name == "Simd" else 1)) { return .err(self.lacks(span, source.say("the name `", name, "`"))); }
+		if (name == "Range" || arguments.len() != 1) { return .err(self.lacks(span, source.say("the name `", name, "`"))); }
 		if (!self.names_type(arguments[0].value)) { return .err(self.lacks(arguments[0].span, "an argument that is no type")); }
 		held := self.written_type(arguments[0].value) or_return;
-		if (name == "Box") { return self.shaped(span, .box(held)); }
-		switch (self.program.type(self.program.underlying(held))) {
-		case .basic(basic):
-			if (basic.class != .Bool && basic.class != .Float && (basic.class != .Integer || basic.bits > 64)) { return .err(self.lacks(span, "a `Simd` of these elements")); }
-		case: return .err(self.lacks(span, "a `Simd` of these elements"));
-		}
-		count := self.count(arguments[1].value, "a SIMD lane count", "L0683") or_return;
-		if (count == 0 || count > 64 || count & (count - 1) != 0 || self.program.layout(held).size * count > 64) { return .err(self.lacks(span, "a `Simd` of so many elements")); }
-		return self.shaped(span, .simd({held, count}));
+		return self.shaped(span, .box(held));
 	}
 
 	// The type that a name with this meaning stands for, or zero.

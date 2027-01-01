@@ -16,7 +16,7 @@ impl Checker {
 		gap := self.program.gap_in(target);
 		if (gap != program.Name_Id(0)) { return .err(self.depends(gap)); }
 		switch (self.program.type(target)) {
-		case .dyn, .interface, .simd: return .err(self.lacks(node.span, "a conversion to such a type"));
+		case .dyn, .interface: return .err(self.lacks(node.span, "a conversion to such a type"));
 		case: if (target == program.TYPE) { return .err(self.lacks(node.span, "a conversion to such a type")); }
 		}
 		if (arguments.count != 1 || !is_plain(syntax.part(self.tree().arguments[:], arguments)[0])) {
@@ -51,7 +51,7 @@ impl Checker {
 		if (given.value != program.Value_Id(0) && !(views && self.program.type(target).as(.slice) != .none)) {
 			if (given.type != program.UNFIXED_NIL || self.program.takes_nil(target)) { value = self.represented(given.value, given.type, target, true) or_else value; }
 			if (value == program.Value_Id(0)) {
-				if (self.refuse_out_of_range(node.span, given, target)) { return .err({}); }
+				if (self.program.is_text(target) && self.refuse_bytes(given, target) || self.refuse_out_of_range(node.span, given, target)) { return .err({}); }
 				return .err(self.refuse_conversion(node.span, of, target));
 			}
 		} else if (views) {

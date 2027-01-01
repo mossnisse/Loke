@@ -24,7 +24,10 @@ impl Checker {
 			return .err(self.inapplicable_alone(sign, op, known.type));
 		}
 		value := program.Value_Id(0);
-		if (known.value != program.Value_Id(0)) { value = self.applied_alone(op, known.value, known.type, sign) or_return; }
+		// One that does not fit has the type all the same, but for the lanes of a vector.
+		if (known.value != program.Value_Id(0) && self.is_lanes(known.type)) {
+			value = self.applied_to_lanes(op, known.value, known.type, sign) or_return;
+		} else if (known.value != program.Value_Id(0)) { value = self.applied_alone(op, known.value, known.type, sign) or_else self.program.add_value(.refused); }
 		return self.add(node, known.type, .unary({op, of}), value);
 	}
 
@@ -60,6 +63,11 @@ impl Checker {
 	logical :: proc(self: inout, node: program.Node, op: syntax.Kind, at: u32, left, right: syntax.Expr_Id) -> Checked(program.Node_Id) {
 		a, b := self.both(left, right, program.BOOL, program.BOOL) or_return;
 		first, second := self.here.body.node(a), self.here.body.node(b);
+		if (self.is_lanes(first.type) || self.is_lanes(second.type)) {
+			return .err(self.refuse(sign_at(node.span, at, op), "L0686", source.say(
+				"`", syntax.spelling(op), "` short-circuits, so it does not apply lane-wise; use `", "&" if op == .And_And else "|", "` on the masks",
+			)));
+		}
 		if (!self.program.is_class(first.type, .Bool) || !self.program.is_class(second.type, .Bool)) {
 			return .err(self.inapplicable(sign_at(node.span, at, op), op, first.type, second.type));
 		}
@@ -81,7 +89,7 @@ impl Checker {
 		x, y := self.here.body.node(operands.a).type, self.here.body.node(operands.b).type;
 		sign := sign_at(node.span, at, op);
 		if (!self.is_defined(op, x, y) && self.may_be_declared(op, x, y)) { return .err(self.lacks(sign, DECLARED_OPERATOR)); }
-		if (self.program.type(x).as(.simd) != .none || self.program.type(y).as(.simd) != .none) { return .err(self.lacks(sign, "an operator of vectors")); }
+		if (self.is_lanes(x) || self.is_lanes(y)) { return self.vector_binary(node, op, at, operands, sign); }
 		if (shifts) { return self.shift(node, op, at, operands, sign); }
 		met := self.unified(inout operands, sign, op) or_return;
 		if (is_comparison(op)) { return self.comparison(node, op, at, operands, met, sign); }
@@ -210,6 +218,10 @@ impl Checker {
 	@(private)
 	is_defined :: proc(self: inout, op: syntax.Kind, x, y: program.Type_Id) -> bool {
 		if (!self.program.is_builtin(x) || !self.program.is_builtin(y)) { return false; }
+		if (self.is_lanes(x) || self.is_lanes(y)) {
+			vector, other := self.vector_of(x, y);
+			return (self.program.takes(vector, other)) && self.program.operates(op, vector);
+		}
 		if (op == .Shl || op == .Shr) { return self.program.operates(op, x) && (self.program.is_integer(y) || self.program.is_unfixed(y) && self.program.is_rune(y)); }
 		met := self.joined(x, y) or_else return false;
 		if (op == .Eq_Eq || op == .Not_Eq) { return self.program.is_comparable(met); }

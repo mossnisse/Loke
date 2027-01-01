@@ -50,6 +50,11 @@ impl Checker {
 	// ----------------------------------------------- operators without a meaning --
 
 	inapplicable_alone :: proc(self: inout, sign: source.Span, op: syntax.Kind, of: program.Type_Id) -> Refused {
+		if (case .simd(lane, _) = self.program.type(of)) {
+			refused := self.refuse(sign, "L0686", source.say("unary `", syntax.spelling(op), "` does not apply to `", self.program.type_name(lane), "` lanes"));
+			if (op == .Not) { self.reports.note(sign, "a lane mask is negated with `~`"); }
+			return refused;
+		}
 		refused := self.refuse(sign, "L0317", source.say("`", syntax.spelling(op), "` does not apply to `", self.program.type_name(of), "`"));
 		if (op == .Not) { self.note_number_tested(of); }
 		return refused;

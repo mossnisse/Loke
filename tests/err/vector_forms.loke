@@ -1,0 +1,65 @@
+// What is wrong with a vector or one lane of it, in constants and in bodies.
+package main;
+
+V :: Simd(i32, 4);
+Own :: distinct Simd(i32, 4);
+Low :: Simd(i8, 2){-128, 1};
+
+NEGATED :: -Low;
+TWICE :: Low + Low;
+LANE :: Low[2];
+NARROW :: Simd(u8, 2)(Low);
+MASK : Simd(bool, 2) : Low + 1 == Low;
+WRONG : V : 1.5;
+
+operands :: proc(v: V, w: Own, m: Simd(bool, 4), x: i32, n: int, flag: bool) {
+	_ = v + w;
+	_ = v + n;
+	_ = flag + v;
+	_ = v + "text";
+	_ = m < m;
+	_ = m && m;
+	_ = flag || m;
+	_ = !m;
+	_ = +v;
+	_ = -m;
+	_ = w + w;
+	_ = -w;
+	_ = v[x];
+	_ = v["a"];
+	_ = v[1.0];
+	_ = v[1, 2];
+	_ = v[0:1];
+	_ = v / V{1, x, 0, 1};
+	_ = v / V{1, 2};
+	_ = v << V{x, -1, 1, 1};
+	_ = V{1, 2, 3, 4, 5};
+	_ = V{0 = 1};
+	_ = V{1, "b", true};
+	_ = Own(x);
+	_ = Simd(f32, 2)(v);
+	_ = V(m);
+	_ = V(n);
+	_ = i32(v);
+	_ = V(1, 2);
+	_ = v if flag else w;
+	_ = v if m else v;
+}
+
+writes :: proc(v: V, w: inout V, p: ^V) {
+	v[0] = 1;
+	w[0] = 2;
+	w[1] = 2.5;
+	w[4] = 1;
+	p[1] = 1;
+	p[3] = p[2];
+}
+
+Lanes :: Simd(f32, 3);
+Bytes :: Simd(f64, 16);
+Text :: Simd(string, 2);
+Wide :: Simd(i128, 2);
+Alone :: Simd(f32);
+Named :: Simd(f32, n = 4);
+
+main :: proc() { }

@@ -59,10 +59,6 @@ impl Checker {
 		symbol := self.here.body.root_symbol(costly.of);
 		whole := node.form.as(.symbol) != .none;
 		name := source.say("`", self.program.name_of(symbol), "`");
-		if (symbol == program.Symbol_Id(0) && self.is_part_of_value(costly.of)) {
-			_ = self.lacks(node.span, "the notes on this copy");
-			return;
-		}
 		if (self.program.clone_may_allocate(costly.held)) {
 			if (costly.once) {
 				_ = self.lacks(node.span, "the notes on this copy");
@@ -72,7 +68,11 @@ impl Checker {
 			if (symbol != program.Symbol_Id(0)) { object = source.say("" if whole else "part of ", name, ", which may allocate"); }
 			self.reports.warning(node.span, "L0507", source.say("this ", site_text(costly.site), " clones ", object));
 			if (costly.in_loop) { self.reports.note({}, "this runs on every iteration of the enclosing loop"); }
-			_ = self.note_payload_lent(costly.site, node.type);
+			path := self.path_in_temporary(costly.of);
+			_ = self.note_payload_lent(costly.site, node.type, path != "");
+			if (path != "" && self.program.has_zero(node.type)) {
+				self.reports.note({}, source.say("to take `", path, "` without a copy, bind the whole value to a local and write `exchange(inout local.", path, ", {})`"));
+			}
 			self.reports.note({}, source.say("write `", self.program.name_of(symbol), ".clone()` if the copy is intended") if whole else "write `.clone()` on it if the copy is intended");
 			return;
 		}
@@ -82,25 +82,30 @@ impl Checker {
 		if (whole && costly.site != .Return && self.program.is_owned(symbol)) {
 			self.reports.note({}, source.say("write `move(", self.program.name_of(symbol), ")` if ", name, " is no longer needed"));
 		}
-		if (!self.note_payload_lent(costly.site, node.type)) { self.reports.note({}, "take a pointer or `Shared(T)` if the two names should share one value"); }
+		if (!self.note_payload_lent(costly.site, node.type, self.path_in_temporary(costly.of) != "")) { self.reports.note({}, "take a pointer or `Shared(T)` if the two names should share one value"); }
 	}
 
-	// Says what reads what an `or_else` or an `or_return` copies out of a `held`.
+	// Says what reads what an `or_else` or an `or_return` copies out of a `held`, which may be a part of
+	// a value that no place has.
 	@(private)
-	note_payload_lent :: proc(self: inout, site: Copy_Site, held: program.Type_Id) -> bool {
+	note_payload_lent :: proc(self: inout, site: Copy_Site, held: program.Type_Id, temporary: bool) -> bool {
 		if (site != .Or_Else && site != .Or_Return) { return false; }
-		self.reports.note({}, "`find()` on the `Option` lends what it holds without a copy" if self.program.is_option(held)
+		lent := source.say("`find()` on the `Option` lends what it holds without a copy", ", until the statement ends" if temporary else "");
+		self.reports.note({}, lent if self.program.is_option(held)
 			else source.say("a `switch` on the `", self.program.type_name(held), "` binds what it holds without a copy"));
 		return true;
 	}
 
-	// Whether the place `id` is a field of what is none, which its warning tells how to take.
+	// The fields that the place `id` is, as `inner.names`, of a value that no place has, or "".
 	@(private)
-	is_part_of_value :: proc(self: ^, id: program.Node_Id) -> bool {
-		at := id;
+	path_in_temporary :: proc(self: ^, id: program.Node_Id) -> string {
+		at, path := id, "";
 		for (;;) {
-			selected := self.here.body.node(at).form.as(.field) or_else return at != id && !self.is_place(at);
+			selected := self.here.body.node(at).form.as(.field) or_else return "";
+			name := self.program.name_of(selected.field);
+			path = name.copy() if path == "" else source.say(name, ".", path);
 			at = selected.of;
+			if (!self.is_place(at)) { return path; }
 		}
 	}
 }

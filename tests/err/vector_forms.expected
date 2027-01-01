@@ -1,0 +1,148 @@
+L0397
+@8:12
+signed overflow: the result 128 does not fit `i8`
+L0397
+@9:14
+signed overflow: the result -256 does not fit `i8`
+L0685
+@10:13
+lane 2 is out of range for `Simd(i8, 2)`
+L0373
+@11:23
+`Simd(i8, 2)` cannot be converted to `Simd(u8, 2)`
+L0353
+@13:13
+1.5 is not representable by `Simd(i32, 4)`
+L0686
+@16:8
+`+` applies lane-wise to one vector type; `Simd(i32, 4)` and `Own` are different vector types
+L0686
+@17:8
+`int` is neither `Simd(i32, 4)` nor one of its lanes
+L0686
+@18:11
+`bool` is neither `Simd(i32, 4)` nor one of its lanes
+L0310
+@19:10
+a `string` constant is not a value of `Simd(i32, 4)`
+L0686
+@20:8
+`<` does not apply to `bool` lanes
+L0686
+@21:8
+`&&` short-circuits, so it does not apply lane-wise; use `&` on the masks
+L0686
+@22:11
+`||` short-circuits, so it does not apply lane-wise; use `|` on the masks
+L0686
+@23:6
+unary `!` does not apply to `bool` lanes
+a lane mask is negated with `~`
+L0686
+@24:6
+unary `+` does not apply to `i32` lanes
+L0686
+@25:6
+unary `-` does not apply to `bool` lanes
+L0318
+@26:8
+`+` does not apply to `Own` and `Own`
+`delegate(+);` in an `impl Own` block gives it the `+` of `Simd(i32, 4)`
+L0317
+@27:6
+`-` does not apply to `Own`
+L0684
+@28:8
+a lane index must be a constant; `Simd(i32, 4)` has 4 lanes, and a runtime lane index has no efficient lowering
+use a fixed array when the index is a runtime value
+L0310
+@29:8
+a `string` constant is not a value of `int`
+L0353
+@30:8
+a float does not convert implicitly to `int`; an explicit `int(...)` truncates it
+L0362
+@31:6
+`Simd(i32, 4)` takes one index; `a[i, j]` is reserved for a user `operator([])` taking that many
+L0362
+@32:6
+`Simd(i32, 4)` cannot be sliced; a user type needs an `operator([:])` overload
+L0319
+@33:8
+division by zero in lane 2
+L0319
+@34:8
+division by zero in lane 2
+L0356
+@35:11
+a shift count cannot be negative, found -1 in lane 1
+L0376
+@36:20
+`Simd(i32, 4)` holds 4 elements
+L0372
+@37:8
+a `Simd(i32, 4)` literal lists its elements positionally
+L0310
+@38:11
+a `string` constant is not a value of `i32`
+L0310
+@38:16
+a `bool` constant is not a value of `i32`
+L0373
+@39:10
+`i32` cannot be converted to `Own`
+L0373
+@40:19
+`Simd(i32, 4)` cannot be converted to `Simd(f32, 2)`
+L0373
+@41:8
+`Simd(bool, 4)` cannot be converted to `Simd(i32, 4)`
+L0373
+@42:8
+`int` cannot be converted to `Simd(i32, 4)`
+L0373
+@43:10
+`Simd(i32, 4)` cannot be converted to `i32`
+L0410
+@44:6
+a conversion to `Simd(i32, 4)` takes exactly one plain value argument
+L0354
+@45:6
+mismatched operand types `Simd(i32, 4)` and `Own`
+L0355
+@46:11
+a condition must be `bool`, found `Simd(bool, 4)`
+L0358
+@50:2
+a value parameter is immutable and cannot be an assignment destination
+copy it into a variable to change the copy, or declare it `inout` to change the caller's
+L0353
+@52:9
+a float does not convert implicitly to `i32`; an explicit `i32(...)` truncates it
+L0685
+@53:4
+lane 4 is out of range for `Simd(i32, 4)`
+L0640
+@54:2
+this place is reached through a read-only `^T` and cannot be an assignment destination; borrow it with `&mut` for a `^mut T`
+L0640
+@55:2
+this place is reached through a read-only `^T` and cannot be an assignment destination; borrow it with `&mut` for a `^mut T`
+L0683
+@58:20
+a SIMD lane count is a power of two from 1 through 64, found 3
+L0683
+@59:20
+`Simd(f64, 16)` is 128 bytes; a SIMD vector is at most 64
+L0682
+@60:14
+`string` is not a SIMD lane type; lanes are `bool`, an integer up to 64 bits, or a float
+L0682
+@61:14
+`i128` is not a SIMD lane type; lanes are `bool`, an integer up to 64 bits, or a float
+L0681
+@62:10
+`Simd` takes an element type and a lane count, as in `Simd(f32, 4)`
+L0681
+@63:10
+`Simd` takes an element type and a lane count, as in `Simd(f32, 4)`

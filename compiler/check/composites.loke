@@ -37,7 +37,11 @@ impl Checker {
 		switch (own) {
 		case .struct:             return self.record_literal(node, target, listed[:]);
 		case .array(of, count):   return self.array_literal(node, target, of, count, listed[:], move(slots));
-		case .simd:               return .err(self.lacks(node.span, "a literal of a vector"));
+		case .simd(of, count):
+			foreach (element in listed) {
+				if (element.key != syntax.Expr_Id(0)) { return .err(self.refuse(element.span, "L0372", source.say("a `", self.program.type_name(target), "` literal lists its elements positionally"))); }
+			}
+			return self.array_literal(node, target, of, count, listed[:], {});
 		case .slice(_, of):       return self.slice_literal(node, target, of, listed[:], written != syntax.Expr_Id(0));
 		case .dynamic_array(of):  return self.list_literal(node, target, of, listed[:]);
 		case .map(keys, values):  return self.map_literal(node, target, keys, values, listed[:]);

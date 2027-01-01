@@ -19,11 +19,11 @@ impl Checker {
 		own := self.program.type(carrier);
 		if (self.may_be_indexed(held) || through != program.Type_Id(0) && self.may_be_indexed(through)) { return .err(self.lacks(node.span, "an index that a program declares")); }
 		if (!is_sequence(own) && own.as(.map) == .none || indices.count != 1) { return .err(self.refuse_index(node.span, held, carrier, int(indices.count))); }
-		if (through != program.Type_Id(0)) { of = self.reached(of, through, .Implied if own.as(.array) == .none else .Selected); }
+		if (through != program.Type_Id(0)) { of = self.reached(of, through, .Selected if own.as(.array) != .none || own.as(.simd) != .none else .Implied); }
 		switch (own) {
 		case .map(keys, values): return self.entry(node, of, first, keys, values, use);
 		case .array(element, count): return self.array_element(node, of, element, count, first);
-		case .simd: return .err(self.lacks(node.span, "a lane of a vector"));
+		case .simd(element, count): return self.lane(node, of, element, count, first);
 		case .c_pointer(element):
 			at := self.index_value(first) or_return;
 			self.requires_unsafe(node.span, "indexing a C pointer") or_return;
