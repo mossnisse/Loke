@@ -538,6 +538,8 @@ parse_name_list :: proc(p: ^Parser, code: string, what: string, members: bool) -
 @(private = "file")
 ident_expr :: proc(p: ^Parser, t: Token) -> ^Expr_Ident {
 	e := new_expr(p, Expr_Ident, t.lo)
+	// A token may have been taken after it.
+	e.span.hi = t.hi
 	e.name = text_of(p, t)
 	e.name_id = intern_identifier(p.c, e.name)
 	return e

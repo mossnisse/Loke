@@ -1,0 +1,29 @@
+package main;
+
+// What is refused in one part of a statement hides no error in the others, and a name
+// whose type is refused is declared all the same.
+taken :: proc(a: int) -> int { return a; }
+either :: proc { taken, other };
+other :: proc(a: string_view, b: int) -> bool { return b == 1; }
+
+operands :: proc(m: inout map[int]int) {
+	a := taken("a") + taken("b");
+	b := taken("a") == 1 && taken("b") == 1;
+	m[taken("a")] = taken("b");
+	c := either(taken("a"), taken("b"));
+}
+
+names :: proc(value: int) {
+	a: value = 1 + "a";
+	b: int = a;
+	c: value = b;
+	d := c;
+	for (e: value = 1; e < 2; e += 1) { f: int = "f"; }
+}
+
+lengths :: proc(value: int, held: map[int]int) {
+	a: [value]int;
+	b: [held[1]]int;
+}
+
+main :: proc() {}

@@ -294,6 +294,7 @@ impl Checker {
 		case .procedure(known):
 			signature := self.program.type(known.type).as(.procedure) or_else return;
 			starts = starts && known.parameters.count == 0 && (signature.result == program.Type_Id(0) || signature.result == program.I32);
+			starts = starts && !signature.inout && signature.convention == program.Name_Id(0);
 		case: starts = false;
 		}
 		if (!starts) { self.reports.not_ported({}, "a program without a plain `main`"); }
@@ -321,6 +322,7 @@ impl Checker {
 			declaration := self.trees[int(site.tree)].stmt(site.statement).as(.declaration) or_else continue;
 			if (declaration.storage != .Automatic) { self.reports.not_ported(body.span, "a storage modifier in a build"); }
 		}
+		if (self.program.links.len() > 0) { self.reports.not_ported(self.program.symbol(self.program.links[0].symbol).span, "a foreign or exported declaration in a build"); }
 		foreach (id in self.program.order()) {
 			foreach (file in self.program.package(id).files) {
 				tree := &self.trees[int(file.tree)];

@@ -190,8 +190,14 @@ impl Checker {
 		return self.add(node, known.type, .unary({op, of}), value);
 	}
 
+	// Two operands, of which the second may have errors of its own where the first is refused.
+	both :: proc(self: inout, left, right: syntax.Expr_Id) -> Checked((a: program.Node_Id, b: program.Node_Id)) {
+		first, second := self.expression(left), self.expression(right);
+		return .ok({first or_return, second or_return});
+	}
+
 	logical :: proc(self: inout, node: program.Node, op: syntax.Kind, at: u32, left, right: syntax.Expr_Id) -> Checked(program.Node_Id) {
-		a, b := self.expression(left) or_return, self.expression(right) or_return;
+		a, b := self.both(left, right) or_return;
 		first, second := self.here.body.node(a), self.here.body.node(b);
 		if (!self.program.is_class(first.type, .Bool) || !self.program.is_class(second.type, .Bool)) {
 			return .err(self.lacks(node.span, "a logical operator for what is no `bool`"));
@@ -208,7 +214,7 @@ impl Checker {
 	}
 
 	binary :: proc(self: inout, node: program.Node, op: syntax.Kind, at: u32, left, right: syntax.Expr_Id) -> Checked(program.Node_Id) {
-		a, b := self.expression(left) or_return, self.expression(right) or_return;
+		a, b := self.both(left, right) or_return;
 		sign := source.Span{file = node.span.file, lo = at, hi = at + u32(syntax.spelling(op).len())};
 		met := self.meeting(a, b) or_else return .err(self.lacks(sign, "an operator for these two types"));
 		a, b = self.materialized(a, met) or_return, self.materialized(b, met) or_return;

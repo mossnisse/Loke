@@ -271,8 +271,12 @@ impl Machine {
 			case .symbol(symbol):
 				self.step(node.span) or_return;
 				if (case .some(place) = self.frames[self.frames.len() - 1].locals.find(symbol)) { return .ok(place^.clone()); }
+				name := self.name(symbol);
+				if (self.bodies.current().symbol(symbol).meaning.as(.variable) == .none) {
+					return .err(self.fail(node.span, "L0341", source.say("`", name, "` ", "has no compile-time value" if reads else "is not compile-time storage")));
+				}
 				use := "read" if reads else "used";
-				return .err(self.fail(node.span, "L0341", source.say("`", self.name(symbol), "` is a mutable variable and cannot be ", use, " at compile time")));
+				return .err(self.fail(node.span, "L0341", source.say("`", name, "` is a mutable variable and cannot be ", use, " at compile time")));
 			case .field(selected):
 				self.step(node.span) or_return;
 				found := self.place(selected.of, reads) or_return;

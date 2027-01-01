@@ -156,7 +156,7 @@ src/ownership_forms.odin - ownership check emission borrow
 src/packages.odin e64c68f6d6fb67dd check syntax emission tools
 src/panic_free.odin - borrow check ownership emission
 src/parallel.odin b50f375d14d77981 check syntax emission borrow
-src/parser.odin a45d76605a8637ab syntax check tools
+src/parser.odin 1b87a396a3f5417b syntax check tools
 src/paths.odin 7bf9f7b6e908d6e6 tools syntax check emission
 src/paths_linux.odin - tools check
 src/paths_windows.odin - tools check

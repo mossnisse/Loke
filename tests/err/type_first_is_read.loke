@@ -10,3 +10,8 @@ main :: proc() {
 	a, b := ;
 	c := a + b;
 }
+
+// The mistake is the whole of it, and the type only the name that stands first.
+no_type :: proc(value: int) {
+	value q = 1;
+}

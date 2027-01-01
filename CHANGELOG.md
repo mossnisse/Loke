@@ -2364,6 +2364,8 @@ checklist.
   where a constant is asked for: `x: int = .;` at file scope, `[.]int`, or `when (.)`.
 - A `distinct` array of itself, as `H :: distinct [2]H;`, is reported as the type without a size that it is,
   `L0364`. A field, a key, a literal, or a comparison of it made the compiler hang or overflow its stack.
+- An error about the type in `value q = 1;`, which is read as `q: value = 1;`, underlines the type alone,
+  not the name after it too.
 
 ## [0.11.0] - 2026-12-06
 

@@ -1,0 +1,42 @@
+L0310
+@10:13
+a `string` constant is not a value of `int`
+L0310
+@10:26
+a `string` constant is not a value of `int`
+L0310
+@11:13
+a `string` constant is not a value of `int`
+L0310
+@11:32
+a `string` constant is not a value of `int`
+L0310
+@12:10
+a `string` constant is not a value of `int`
+L0310
+@12:24
+a `string` constant is not a value of `int`
+L0310
+@13:20
+a `string` constant is not a value of `int`
+L0310
+@13:32
+a `string` constant is not a value of `int`
+L0306
+@17:5
+`value` is a parameter, not a type
+L0306
+@19:5
+`value` is a parameter, not a type
+L0306
+@21:10
+`value` is a parameter, not a type
+L0310
+@21:47
+a `string` constant is not a value of `int`
+L0341
+@25:6
+`value` has no compile-time value
+L0341
+@26:6
+`held` is not compile-time storage

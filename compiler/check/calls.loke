@@ -178,10 +178,15 @@ impl Checker {
 
 	// The one of `members` that takes the arguments best, whose nodes are made for that.
 	chosen :: proc(self: inout, span: source.Span, members: syntax.Range, written: inout [dynamic]Written) -> Checked(program.Symbol_Id) {
+		refused := false;
 		foreach (&mut argument in written[mut :]) {
 			if (argument.mode == .Spread) { return .err(self.lacks(argument.span, "a spread")); }
-			argument.node = self.expression(argument.value, use = .Place if argument.mode == .Inout else .Value) or_return;
+			switch (self.expression(argument.value, use = .Place if argument.mode == .Inout else .Value)) {
+			case .ok(node): argument.node = node;
+			case .err:      refused = true;
+			}
 		}
+		if (refused) { return .err({}); }
 		viable: [dynamic]Candidate = {};
 		foreach (at in 0 ..< int(members.count)) {
 			member := syntax.part(self.program.symbol_lists[:], members)[at];

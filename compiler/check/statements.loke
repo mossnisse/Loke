@@ -163,14 +163,11 @@ impl Checker {
 		foreach (at in 0 ..< int(bindings.count)) {
 			binding := syntax.part(self.tree().loop_bindings[:], bindings)[at];
 			if (binding.expanded || binding.mutable || binding.group.count > 0) { return .err(self.lacks(binding.span, "this binding of a `foreach`")); }
-			self.not_in_reach(binding.span) or_return;
-			name := self.name(binding.span);
 			// The element is read where it is, and the ordinal is a value of its own. Neither is written.
-			bound[at] = self.program.add_symbol({
-				name = name, span = binding.span, package = self.here.package,
-				meaning = .parameter({.Borrow, element, program.Value_Id(0)}) if at == 0 else .parameter({.Value, program.INT, program.Value_Id(0)}),
-			});
-			self.here.locals.append({name, bound[at]});
+			bound[at] = self.declare_local(
+				binding.span, .parameter({.Borrow, element, program.Value_Id(0)}) if at == 0 else .parameter({.Value, program.INT, program.Value_Id(0)}),
+				place = .file,
+			) or_return;
 		}
 		self.here.loops += 1;
 		inside := Flow{passes = true};
@@ -188,7 +185,15 @@ impl Checker {
 		unwritten := declaration.values.count == 0 && declaration.type != syntax.Expr_Id(0);
 		if (!unwritten && int(declaration.values.count) != count) { return .err(self.lacks(span, "a declaration without a value for each name")); }
 		wanted := program.Type_Id(0);
-		if (declaration.type != syntax.Expr_Id(0)) { wanted = self.written_type(declaration.type) or_return; }
+		if (declaration.type != syntax.Expr_Id(0)) {
+			switch (self.written_type(declaration.type)) {
+			case .ok(written): wanted = written;
+			case .err:
+				// The names are declared all the same, and nothing is said of their values.
+				foreach (at in 0 ..< count) { _ = self.declare_local(self.tree().names(declaration.names)[at], .refused) or_return; }
+				return .ok(.missing);
+			}
+		}
 		values: [dynamic]program.Node_Id = {};
 		if (unwritten) {
 			self.here.owns = true;
@@ -203,22 +208,25 @@ impl Checker {
 		}
 		symbols: [dynamic]program.Symbol_Id = {};
 		foreach (at in 0 ..< count) {
-			name_span := self.tree().names(declaration.names)[at];
-			self.not_in_reach(name_span) or_return;
-			name := self.name(name_span);
 			// A name whose value was refused is declared all the same.
 			held := self.here.body.node(values[at]).type if wanted == program.Type_Id(0) else wanted;
-			symbol := self.program.add_symbol({
-				name = name, span = name_span, package = self.here.package,
-				place = .within(self.here.within) if self.here.within != program.Symbol_Id(0) else .body,
-				meaning = .refused if held == program.Type_Id(0) else .variable(held),
-			});
-			self.here.locals.append({name, symbol});
+			symbol := self.declare_local(self.tree().names(declaration.names)[at], .refused if held == program.Type_Id(0) else .variable(held)) or_return;
 			symbols.append(symbol);
 		}
 		locals := program.listed(inout self.here.body.locals, symbols[:]);
 		listed := program.listed(inout self.here.body.node_lists, values[:]);
 		return .ok(.declare({locals, listed}));
+	}
+
+	// Declares the name at `span` in the body, at the `place` of its variables where none is given.
+	declare_local :: proc(self: inout, span: source.Span, meaning: program.Meaning, place := program.Place.body) -> Checked(program.Symbol_Id) {
+		self.not_in_reach(span) or_return;
+		name := self.name(span);
+		where := place;
+		if (place.as(.body) != .none && self.here.within != program.Symbol_Id(0)) { where = .within(self.here.within); }
+		symbol := self.program.add_symbol({name = name, span = span, package = self.here.package, place = where, meaning = meaning});
+		self.here.locals.append({name, symbol});
+		return symbol;
 	}
 
 	// The value `id` of a variable, of type `wanted` where that is written.
@@ -242,7 +250,10 @@ impl Checker {
 				values.append(node);
 				continue;
 			}
-			place := self.expression(target, use = .Insert if op == .Assign else .Place) or_return;
+			found := self.expression(target, use = .Insert if op == .Assign else .Place);
+			// The value may have errors of its own.
+			if (case .err = found) { _ = self.expression(value); }
+			place := found or_return;
 			if (!self.is_assignable(place)) { return .err(self.lacks(self.tree().expr_span(target), "an assignment to what is no place to write")); }
 			held := self.here.body.node(place).type;
 			node := program.Node_Id(0);

@@ -10,3 +10,9 @@ cannot initialise `string` with `int`
 L0220
 @10:10
 expected an expression
+L0306
+@16:2
+`value` is a parameter, not a type
+L0207
+@16:2
+a name comes before its type: `q: value`
