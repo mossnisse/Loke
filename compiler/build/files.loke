@@ -50,14 +50,10 @@ environment :: proc(name: string_view) -> string {
 	return (os.get_environment(name) or_else .none) or_else "";
 }
 
-// The paths of the directories in `directory`, none where it cannot be read.
-directories_in :: proc(directory: string_view) -> [dynamic]string {
+// The path of each entry in `directory`, none where it cannot be read.
+entries_in :: proc(directory: string_view) -> [dynamic]string {
 	found: [dynamic]string = {};
-	reader := fs.read_directory(directory) or_else return found;
-	for (;;) {
-		entry := (reader.next() or_else break) or_else break;
-		if (entry.kind == .Directory) { found.append(path.join([]string_view{directory, entry.name})); }
-	}
+	foreach (name in files_in(directory, "") or_else {}) { found.append(path.join([]string_view{directory, name})); }
 	return found;
 }
 

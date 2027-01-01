@@ -1,0 +1,16 @@
+package source;
+
+import "core:os";
+import "core:path";
+
+// On Windows also from the root of the drive, and from where a drive is at.
+@(test)
+a_path_is_absolute_from_where_it_starts :: proc() {
+	here := os.working_directory() or_else "";
+	assert(absolute("") == here && absolute("a/./b/..") == path.join([]string_view{here, "a"}));
+	assert(absolute("/a/../b") == path.clean(say(path.volume(here), "/b")));
+	assert(is_rooted("/a") && is_rooted(here) && !is_rooted("a") && !is_rooted(""));
+	if (LOKE_OS != .Windows) { return; }
+	assert(absolute(path.volume(here)) == here && absolute(say(path.volume(here), "a")) == path.join([]string_view{here, "a"}));
+	assert(absolute(`C:\a\.`) == `C:\a` && !is_rooted("C:a"));
+}

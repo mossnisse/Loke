@@ -3,7 +3,6 @@ package build;
 import "../program";
 import "../source";
 import "core:fs";
-import "core:os";
 import "core:path";
 import "core:process";
 import "core:strings";
@@ -53,24 +52,24 @@ describe_tools :: proc(target: ^source.Target) -> string {
 // LOKE_CLANG, else where LLVM's installer puts it on Windows, else as PATH finds it.
 find_clang :: proc() -> string {
 	configured := environment("LOKE_CLANG");
-	if (configured.len() > 0) { return on_path(configured); }
+	if (configured.len() > 0) { return on_path(configured, environment("PATH")); }
 	if (LOKE_OS == .Windows) {
 		foreach (installed in []string_view{`C:\Program Files\LLVM\bin\clang.exe`, `C:\Program Files (x86)\LLVM\bin\clang.exe`}) {
 			if (has_kind(installed, .File)) { return installed.copy(); }
 		}
 	}
-	return on_path("clang");
+	return on_path("clang", environment("PATH"));
 }
 
-// Where PATH finds a program named without a directory, else the name as it is.
-on_path :: proc(name: string_view) -> string {
-	if (path.base(name) != name) { return name.copy(); }
-	foreach (directory in strings.split(environment("PATH"), ";" if LOKE_OS == .Windows else ":")) {
+// Where `search`, written as PATH is, finds a program named without a directory, else the name as it is.
+on_path :: proc(name, search: string_view) -> string {
+	// An entry that is empty is the directory this runs in, and a search without one finds nothing.
+	if (search == "" || path.base(name) != name) { return name.copy(); }
+	foreach (directory in strings.split(search, ";" if LOKE_OS == .Windows else ":")) {
 		foreach (ending in []string_view{"", HOST_EXTENSION}) {
 			file := path.join([]string_view{directory, source.say(name, ending)});
-			if (!has_kind(file, .File) || !may_run(file)) { continue; }
 			// A relative entry holds only where the search runs.
-			return file if path.is_absolute(file) else path.join([]string_view{os.working_directory() or_else "", file});
+			if (has_kind(file, .File) && may_run(file)) { return source.absolute(file); }
 		}
 	}
 	return name.copy();
@@ -81,8 +80,8 @@ on_path :: proc(name: string_view) -> string {
 newest_toolset :: proc() -> string {
 	toolsets: [dynamic]string = {};
 	foreach (root in PROGRAMS) {
-		foreach (release in directories_in(source.say(root, `\Microsoft Visual Studio`))) {
-			foreach (edition in directories_in(release)) { toolsets.append(..directories_in(source.say(edition, `\VC\Tools\MSVC`))[:]); }
+		foreach (release in entries_in(source.say(root, `\Microsoft Visual Studio`))) {
+			foreach (edition in entries_in(release)) { toolsets.append(..entries_in(source.say(edition, `\VC\Tools\MSVC`))[:]); }
 		}
 	}
 	return newest(toolsets[:], "include", `lib\x64`);
@@ -91,7 +90,7 @@ newest_toolset :: proc() -> string {
 // A link needs the libraries of `um`, which are installed with its headers.
 newest_kit :: proc() -> string {
 	kits: [dynamic]string = {};
-	foreach (root in PROGRAMS) { kits.append(..directories_in(source.say(root, `\Windows Kits\10\Include`))[:]); }
+	foreach (root in PROGRAMS) { kits.append(..entries_in(source.say(root, `\Windows Kits\10\Include`))[:]); }
 	return newest(kits[:], "ucrt", "um");
 }
 
@@ -152,17 +151,10 @@ run_clang :: proc(clang: string_view, arguments: []string, reports: inout source
 	return .none;
 }
 
-// Runs the program `file` in `directory`, or here for "".
+// Runs the program `file` in `directory`, or here for "". Windows takes `clang` for `clang.exe`, as a path too.
 run :: proc(file: string_view, arguments: []string, directory: string_view) -> Option(process.Output) {
 	words: [dynamic]string_view = {};
 	foreach (argument in arguments) { words.append(argument); }
-	return .some(process.output({program = file, arguments = words[:], directory = directory}) or_else return .none);
-}
-
-// What a program wrote, which need not be UTF-8: the linker writes in the console's own code page.
-text_of :: proc(bytes: []u8) -> string {
-	if (case .some(text) = string.from_utf8(bytes)) { return text; }
-	plain: [dynamic]u8 = {};
-	foreach (byte in bytes) { plain.append(byte if byte < 0x80 else '?'); }
-	return string.from_utf8(plain[:]) or_else "";
+	program := source.say(file, HOST_EXTENSION if extension(file) == "" && !has_kind(file, .File) else "");
+	return .some(process.output({program = program, arguments = words[:], directory = directory}) or_else return .none);
 }

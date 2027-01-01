@@ -1052,6 +1052,14 @@ default_output_resolves_a_dot_directory :: proc(t: ^testing.T) {
 			actual,
 		)
 	}
+	when ODIN_OS == .Windows {
+		// Nor does one behind a volume.
+		volume := filepath.volume_name(absolute_path(".", context.temp_allocator) or_else "")
+		for dots in ([]string{".", ".."}) {
+			actual := default_output_path(strings.concatenate({volume, dots}, context.temp_allocator), ".exe")
+			testing.expect_value(t, filepath.base(actual), filepath.base(default_output_path(dots, ".exe")))
+		}
+	}
 }
 
 // The roots this host has: `/` on each, the current volume's on Windows, where
@@ -1253,6 +1261,18 @@ path_spellings_fold_as_the_volume_does :: proc(t: ^testing.T) {
 			testing.expectf(t, same_spelling(pair[0], pair[1]), "%q and %q are two spellings", pair[0], pair[1])
 		}
 	}
+}
+
+// On Windows a path from the root of a drive stays one: `core:path` cleans `\a` to `a`.
+@(test)
+paths_keep_their_root :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	absolute, _ := absolute_path("/a/b")
+	testing.expect_value(t, absolute_path(join_path({"/a", "", "c/../b"})) or_else "", absolute)
+	testing.expect_value(t, clean_path(path_dir("/../a/b/c")), clean_path("/a/b"))
+	testing.expect_value(t, forward_slashes(clean_path("/../a//b/")), "/a/b")
+	testing.expect_value(t, forward_slashes(join_path({"", "a", "", "b/."})), "a/b")
+	testing.expect_value(t, path_dir("a"), ".")
 }
 
 // A search of PATH passes over what the host would not run, which would

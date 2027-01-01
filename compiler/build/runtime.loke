@@ -100,7 +100,7 @@ settle_runtime :: proc(
 	defer remove_files(staging);
 	foreach (command in commands) {
 		ran := run(tools.clang, command[:], staging) or_else return .err(source.say("cannot run `", tools.clang, "`"));
-		if (ran.status != 0) { return .err(source.say("`", tools.clang, "` exited with ", ran.status, ":\n", text_of(ran.stderr[:]))); }
+		if (ran.status != 0) { return .err(source.say("`", tools.clang, "` exited with ", ran.status, ":\n", source.text_of(ran.stderr[:]))); }
 	}
 	if (case .err(error) = fs.write_text(path.join([]string_view{staging, MANIFEST}), manifest)) {
 		return .err(source.say("cannot write `", MANIFEST, "` in `", staging, "`: ", error));

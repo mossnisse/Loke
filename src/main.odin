@@ -588,8 +588,9 @@ default_output_path :: proc(input, extension: string) -> string {
 	is_dir := os.is_dir(input)
 	if is_dir {
 		stem = strings.trim_right(input, "/\\")
-		base := filepath.base(stem)
-		if stem == "" || base == "." || base == ".." || stem == filepath.volume_name(input) {
+		// Of nothing, as after a volume, this is `.`.
+		base := filepath.base(stem[len(filepath.volume_name(stem)):])
+		if base == "." || base == ".." {
 			absolute, err := absolute_path(input, context.temp_allocator)
 			if err != nil {
 				return ""

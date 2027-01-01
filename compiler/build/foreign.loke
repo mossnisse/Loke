@@ -28,7 +28,7 @@ foreign_inputs :: proc(options: ^Options, target: ^source.Target, sources: ^sour
 		}
 		// It is beside the source that imports it.
 		importer := path.directory(sources.get(named.span.file).path);
-		file := named.path if path.is_absolute(named.path) else path.join([]string_view{importer if importer != "" else ".", named.path});
+		file := named.path if source.is_rooted(named.path) else path.join([]string_view{importer, named.path});
 		// One file is one input in whatever way it is named.
 		key := source.say("file:", fs.canonicalize(file, .Keep) or_else folded(path.clean(file)));
 		if (key in seen) { continue; }
@@ -82,7 +82,7 @@ assemble :: proc(file, output: string_view, target: ^source.Target, at: source.S
 	switch (run(configured if configured != "" else "nasm", arguments[:], "")) {
 	case .some(ran):
 		if (ran.status == 0) { return .some(object); }
-		reports.error(at, "L0632", source.say("`nasm` failed to assemble `", file, "`:\n", text_of(ran.stderr[:])));
+		reports.error(at, "L0632", source.say("`nasm` failed to assemble `", file, "`:\n", source.text_of(ran.stderr[:])));
 	case .none: reports.error(at, "L0632", source.say("cannot assemble `", file, "`: install `nasm` on PATH or set LOKE_NASM"));
 	}
 	return .none;

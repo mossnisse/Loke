@@ -168,6 +168,8 @@ impl Checker {
 
 	// What a foreign import at `span` names, which the linker is given (design.md "Foreign system").
 	check_foreign_import :: proc(self: inout, span, written: source.Span) {
+		// Its syntax was refused.
+		if (!written.is_some()) { return; }
 		name := syntax.decode_string(self.text(written));
 		library := string.from_utf8(name[:]) or_else return;
 		if (strings.index_byte(library, 0) != .none) {
