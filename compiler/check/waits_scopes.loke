@@ -261,6 +261,8 @@ impl Search {
 	// condition has no answer here, either is possible, and both are read, each apart.
 	@(private)
 	branches :: proc(self: inout, condition: syntax.Expr_Id, then, otherwise: syntax.Stmt_Id) -> Status(Wait) {
+		// Its body was checked on the way to another condition.
+		if (self.here().expr_span(condition) in self.checker.program.unchosen) { return; }
 		self.settled(condition) or_return;
 		answer := self.answered(condition) or_return;
 		bound := self.bound.len();

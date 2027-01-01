@@ -46,7 +46,7 @@ Undecided :: struct { package: program.Package_Id, tree: u32, statement: syntax.
 	this compiler cannot tell of.
 */
 choose_branches :: proc(
-	sources: ^source.Sources, trees: []syntax.Tree, known: ^program.Program, packages: []program.Package_Id, last: bool, reports: inout source.Diagnostics,
+	sources: ^source.Sources, trees: []syntax.Tree, known: inout program.Program, packages: []program.Package_Id, last: bool, reports: inout source.Diagnostics,
 ) -> [dynamic]Chosen {
 	order := known.order();
 	checker := Checker{sources = sources, trees = trees, program = known.undeclared()};
@@ -76,6 +76,7 @@ choose_branches :: proc(
 		}
 	}
 	if (last) { reports.entries.append(..checker.reports.entries[:]); }
+	known.unchosen = exchange(inout checker.program.unchosen, {});
 	return chosen;
 }
 

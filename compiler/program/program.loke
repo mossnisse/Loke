@@ -273,6 +273,8 @@ Program :: struct {
 	unloaded:        Name_Id,
 	/// A `when` at file scope asked for what is declared, so that some of that was settled before the rest.
 	asked:           bool,
+	/// The conditions of the `when`s in a body that were refused then, which `lokec` gives no branch again.
+	unchosen:        map[source.Span]bool,
 }
 
 /// A member of a type that no program declares: the `len` of a map, how a value prints, and
@@ -314,6 +316,7 @@ impl Program {
 			made.packages.append({name = known.name, key = known.key.clone(), files = known.files.clone(), imports = known.imports.clone(), items = known.items.clone()});
 		}
 		made.build, made.root, made.runtime, made.unbound = self.build.clone(), self.root, self.runtime, self.unbound.clone();
+		made.unchosen = self.unchosen.clone();
 		return made;
 	}
 

@@ -60,6 +60,7 @@ impl Checker {
 		wanted := element if lent == program.Type_Id(0) else lent;
 		node := argument.node;
 		if (node == program.Node_Id(0)) { node = self.expression(argument.value, wanted) or_return; }
+		if (self.is_typeless(node)) { return .err({}); }
 		if (lent != program.Type_Id(0) && self.program.lends(self.here.body.node(node).type, element)) { return self.lent(node, element, lent); }
 		switch (self.value_into(node, element, .Pass)) {
 		// Managed or not, a pack copies what it is given.

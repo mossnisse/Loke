@@ -283,7 +283,9 @@ impl Checker {
 	// A `when`, whose branch has no scope of its own, as it stands for what is in it.
 	@(private)
 	selection :: proc(self: inout, condition: syntax.Expr_Id, then, otherwise: syntax.Stmt_Id, flow: inout Flow) -> Checked(program.Statement) {
-		test := self.when_condition(condition) or_return;
+		asked := self.when_condition(condition);
+		if (asked.as(.err) != .none) { self.program.unchosen[self.tree().expr_span(condition)] = true; }
+		test := asked or_return;
 		taken := self.program.value(self.here.body.node(test).value)^ == .boolean(true);
 		branch := then if taken else otherwise;
 		chosen := program.Statement_Id(0);
@@ -315,7 +317,7 @@ impl Checker {
 		if (self.here.defers != .none) {
 			return .err(self.refuse(span, "L0369", source.say("a deferred statement cannot contain another `", "errdefer" if on_failure else "defer", "`")));
 		}
-		if (on_failure && (self.returns_place() || self.fallible(self.here.result) == .none)) {
+		if (on_failure && !self.has_no_result() && (self.returns_place() || self.fallible(self.here.result) == .none)) {
 			found := "; this procedure returns nothing" if self.here.result == program.Type_Id(0)
 				else source.say(", found `", "inout " if self.returns_place() else "", self.program.type_name(self.here.result), "`");
 			_ = self.refuse(span, "L0720", source.say("`errdefer` needs a result with a failure variant", found));

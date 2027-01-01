@@ -580,14 +580,13 @@ impl Checker {
 		if (literal.body == syntax.Stmt_Id(0)) { return .none; }
 		span := self.tree().expr_span(written);
 		self.here.body = program.new_body(id, span);
-		if (self.is_usable(procedure.type, span).as(.err) != .none) {
+		signature := self.program.type(procedure.type).as(.procedure) or_return;
+		if (!signature.refused && self.is_usable(procedure.type, span).as(.err) != .none) {
 			self.bodies[id] = .skipped;
 			return .none;
 		}
-		if (case .procedure(signature) = self.program.type(procedure.type)) {
-			self.here.result = signature.result;
-			self.here.is_generic_result = self.names_arguments(&literal);
-		}
+		self.here.result = signature.result;
+		self.here.is_generic_result = self.names_arguments(&literal);
 		unknown := program.Name_Id(0);
 		foreach (parameter in syntax.part(self.program.symbol_lists[:], procedure.parameters)) {
 			self.here.locals.append({name = self.program.symbol(parameter).name, symbol = parameter});

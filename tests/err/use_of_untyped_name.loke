@@ -1,0 +1,16 @@
+package main;
+import "core:unsafe";
+Colour :: enum { red, green }
+many :: proc(all: ..int) -> int { return all.len(); }
+// A name whose own declaration has an error has no type, and neither has what is made from it, so
+// nothing more is said of these.
+main :: proc() {
+	missing := nope;
+	place := 1;
+	a: bool = Colour.from_int(missing);
+	b: bool = many(1, missing);
+	c: bool = exchange(inout place, missing);
+	switch (Colour.from_int(missing) or_else .red) { case .red: }
+	slots := [1]int{1};
+	d: bool = unsafe.write(slots[0], missing);
+}

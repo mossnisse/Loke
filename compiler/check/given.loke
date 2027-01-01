@@ -34,6 +34,7 @@ impl Checker {
 		own := self.program.underlying(owner);
 		backing := (self.program.type(own).as(.enum) or_else {}).element;
 		of := self.expression(written[0].value, backing) or_return;
+		if (self.is_typeless(of)) { return .err({}); }
 		given := self.here.body.node(of).type;
 		if (self.program.is_unfixed(given)) { of = self.materialized(of, backing) or_return; }
 		known := self.here.body.node(of);

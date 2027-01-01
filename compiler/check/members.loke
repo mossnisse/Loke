@@ -17,23 +17,43 @@ impl Checker {
 	// where a use finds it. One whose block names none that is ported has a mark.
 	place_members :: proc(self: inout, id: program.Package_Id) {
 		// Of two alike the one that was there in an earlier round stands.
-		rounds: [dynamic]u32 = {};
-		foreach (item in self.program.package(id).items) { if (!slice.contains(rounds[:], item.round)) { rounds.append(item.round); } }
-		slice.sort(rounds[mut :]);
-		foreach (round in rounds) { self.place_members_of(id, round); }
+		items, last := self.program.package(id).items.clone(), u32(0);
+		foreach (item in items) { if (item.round > last) { last = item.round; } }
+		blocks: map[(tree: u32, block: syntax.Stmt_Id)]u32 = {};
+		foreach (item in items) {
+			if (self.trees[int(item.tree)].stmt(item.statement).as(.impl) == .none) { continue; }
+			blocks[{item.tree, item.statement}] = last if item.round == last else self.round_of_block(id, item);
+		}
+		foreach (round in 0 ..= last) { self.place_members_of(id, &blocks, round); }
+	}
+
+	// The round in which all was there that the subject of the `impl` block `item` of the package `id` names,
+	// before which it gave its type nothing.
+	@(private)
+	round_of_block :: proc(self: inout, id: program.Package_Id, item: program.Item) -> u32 {
+		pending, round := Pending{}, item.round;
+		subject := (self.trees[int(item.tree)].stmt(item.statement).as(.impl) or_else return round).subject;
+		walk := Search{checker = &mut self, pending = &pending, origin = id, home = id, tree = item.tree};
+		walk.bind_generics(subject);
+		_ = walk.settled(subject);
+		foreach (symbol, _ in exchange(inout walk.seen, {})) {
+			site := self.site(symbol) or_else continue;
+			foreach (one in self.program.package(self.program.symbol(symbol).package).items) {
+				if (one.tree == site.tree && one.statement == site.statement && one.round > round) { round = one.round; }
+			}
+		}
+		return round;
 	}
 
 	@(private)
-	place_members_of :: proc(self: inout, id: program.Package_Id, round: u32) {
-		blocks: map[(tree: u32, block: syntax.Stmt_Id)]bool = {};
-		foreach (item in self.program.package(id).items) { if (item.round == round) { blocks[{item.tree, item.statement}] = true; } }
+	place_members_of :: proc(self: inout, id: program.Package_Id, blocks: ^map[(tree: u32, block: syntax.Stmt_Id)]u32, round: u32) {
 		declared := self.program.package(id).declared.clone();
 		tree, block, owner := u32(0), syntax.Stmt_Id(0), program.Type_Id(0);
 		why := program.Name_Id(0);
 		foreach (member, at in declared.indexed()) {
 			if (self.program.symbol(member).place.as(.member) == .none || self.program.symbol(member).meaning != .unsettled) { continue; }
 			site := self.site(member) or_else continue;
-			if (!({site.tree, site.block} in blocks)) { continue; }
+			if ((blocks^.find({site.tree, site.block}) or_else continue)^ != round) { continue; }
 			if (site.tree != tree || site.block != block) {
 				tree, block = site.tree, site.block;
 				self.here = {package = id, tree = tree};
