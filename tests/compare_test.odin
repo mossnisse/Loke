@@ -153,6 +153,86 @@ takes_inputs_to_format_as_lokec :: proc(t: ^testing.T, other: string) {
 	}
 }
 
+// The compiler at `other` loads the packages of a program, and chooses the branches of its file-scope
+// `when`s, as `lokec` does, and where it cannot tell yet it makes nothing of it.
+@(private = "file")
+loads_as_lokec :: proc(t: ^testing.T, other: string) {
+	ROOT :: COMPARE_DIR + "/loaded"
+	// `reports` is the code of the first error, or "" for none. `lacking` is that `other` has no
+	// answer yet.
+	Case :: struct { source: string, options: []string, reports: string, lacking: bool }
+	_, printed, _, _ := exec(os.Process_Desc{command = []string{compiler_path(), "-version"}}, context.temp_allocator)
+	release := strings.fields(string(printed), context.temp_allocator)[1]
+	GONE :: ` { import "gone"; }`
+	TEXT :: `when (build_config(X, "") != "")` + GONE
+	cases := []Case {
+		// A `-define` is a boolean, an integer, or any other text.
+		{TEXT, {"-define:X=\u00e9"}, "L0327", false}, {TEXT, {"-define:X=2nd"}, "L0327", false}, {TEXT, {"-define:X=-"}, "L0327", false},
+		{TEXT, {"-define:X=0x"}, "L0327", false}, {TEXT, {"-define:X=_1"}, "L0327", false}, {TEXT, {"-define:X="}, "", false}, {TEXT, {}, "", false},
+		{TEXT, {"-define:X=0x1f"}, "L0388", true}, {TEXT, {"-define:X=true"}, "L0388", true},
+		{"when (build_config(X, 0) == 0x1F)" + GONE, {"-define:X=3_1"}, "L0327", false},
+		{"when (build_config(X, 0) == 31)" + GONE, {"-define:X=0x1_f"}, "L0327", false},
+		{"when (build_config(X, 0) < 0)" + GONE, {"-define:X=-5"}, "L0327", false},
+		{"when (build_config(X, 0) > 18446744073709551616)" + GONE, {"-define:X=99999999999999999999"}, "L0327", false},
+		{"when (build_config(inout X, false)) { }", {}, "L0370", true}, {"when (build_config(X, ..true)) { }", {}, "L0370", true},
+		{fmt.tprintf(`when (LOKE_VERSION == "%s")%s`, release, GONE), {}, "L0327", false}, {`when (LOKE_VERSION == "")` + GONE, {}, "", false},
+		// What hides a build constant: an import by its own name too, but nothing that is not there.
+		{`when (LOKE_DEBUG) { import "LOKE_DEBUG"; }`, {}, "L0337", true},
+		{`when (LOKE_DEBUG) { import "a/LOKE_DEBUG/"; }`, {}, "L0337", true},
+		{"when (false) { LOKE_DEBUG :: 1; } when (!LOKE_DEBUG)" + GONE, {}, "L0327", false},
+		{`when (false) { import "LOKE_DEBUG"; } when (!LOKE_DEBUG)` + GONE, {}, "L0327", false},
+		// An import path is text that the host reads to its end.
+		{`import "dep\x00ignored";`, {}, "L0329", false}, {`import "\x00";`, {}, "L0329", false}, {`import "dep/\xFF";`, {}, "L0329", false},
+		{`import "dep";`, {}, "", false},
+	}
+	remove_tree(ROOT)
+	files := [?]struct { name, text: string } {
+		{"dep/d.loke", "package dep;\n"},
+		{"provider.loke", "@(default_allocator=\"dep\\x00x:make\") package main; main :: proc() { }\n"},
+		// The program's own package is in a collection.
+		{"src/app/main.loke", "@(subsystem=\"console\") package main; main :: proc() { }\n"},
+		// Two names of one directory on Windows, whose manifest is wrong.
+		{"project/loke.project", "require lib foo\nrequire other FOO\n"}, {"project/foo/loke.project", "bad\n"}, {"project/FOO/loke.project", "bad\n"},
+		{"project/main.loke", "package main; main :: proc() { }\n"},
+		{"zero/loke.project", "require lib ../dep\x00more\n"}, {"zero/main.loke", "package main; main :: proc() { }\n"},
+	}
+	for file in files {
+		path := fmt.tprintf("%s/%s", ROOT, file.name)
+		os.make_directory_all(filepath.dir(path))
+		ensure(os.write_entire_file(path, transmute([]u8)file.text) == nil, path)
+	}
+	INPUT :: ROOT + "/main.loke"
+	for one in cases {
+		ensure(os.write_entire_file(INPUT, transmute([]u8)fmt.tprintf("package main;\n%s\nmain :: proc() {{ }}\n", one.source)) == nil)
+		agree_on(t, other, INPUT, one.source, one.options, one.reports, one.lacking)
+	}
+	agree_on(t, other, ROOT + "/provider.loke", "provider", {}, "L0658", false)
+	agree_on(t, other, ROOT + "/src/app", "root", {"-collection:app=" + ROOT + "/src"}, "", false)
+	agree_on(t, other, ROOT + "/project/main.loke", "project", {}, "L0398", false)
+	agree_on(t, other, ROOT + "/zero/main.loke", "zero", {}, "L0399", false)
+
+	agree_on :: proc(t: ^testing.T, other, input, name: string, options: []string, reports: string, lacking: bool) {
+		said: [2]string
+		for compiler, at in ([2]string{compiler_path(), other}) {
+			command := make([dynamic]string, context.temp_allocator)
+			append(&command, compiler, input, "-dump-checked", "-collection", "base=base", "-collection", "core=core")
+			append(&command, ..options)
+			_, dumped, errors, err := exec(os.Process_Desc{command = command[:]}, context.temp_allocator)
+			testing.expectf(t, err == nil, "%v cannot be run", command)
+			// A dump that lacks something ends with what, and says so of the program too.
+			text := string(errors)
+			if ends := strings.index(text, "not ported in part: "); ends >= 0 { text = text[:ends] }
+			said[at] = text
+			if at == 1 && lacking {
+				testing.expectf(t, strings.contains(string(dumped), "a `when` that"), "%s %v is answered:\n%s", name, options, string(dumped))
+			}
+		}
+		expected := said[0] == "" if reports == "" else strings.has_prefix(said[0], fmt.tprintf("error[%s]", reports))
+		testing.expectf(t, expected, "%s %v: `lokec` says:\n%s", name, options, said[0])
+		if !lacking { testing.expectf(t, said[0] == said[1], "%s %v:\n%s\nand not as `lokec`:\n%s", name, options, said[1], said[0]) }
+	}
+}
+
 // Two runs of one compiler agree: on a sample of the corpus, or with
 // LOKE_TEST_FULL on all of it, the mutation fuzzer's programs included. The
 // settings multiply the emission, so even then they take a sample.
@@ -185,6 +265,7 @@ the_compiler_in_loke_agrees :: proc(t: ^testing.T) {
 	builds_as_lokec(t, other)
 	refuses_to_replace_its_input(t, other)
 	takes_inputs_to_format_as_lokec(t, other)
+	loads_as_lokec(t, other)
 
 	agrees :: proc(t: ^testing.T, driver, other: string, options: []string) -> (output: string) {
 		exit_code: int

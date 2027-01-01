@@ -33,10 +33,9 @@ Checked :: Result($T, Refused);
 	has no dump.
 */
 check_program :: proc(
-	sources: ^source.Sources, trees: []syntax.Tree, settled: inout program.Program, reports: inout source.Diagnostics, root := program.Package_Id(0),
+	sources: ^source.Sources, trees: []syntax.Tree, settled: inout program.Program, reports: inout source.Diagnostics, runs := false,
 ) {
 	checker := Checker{sources = sources, trees = trees, program = exchange(inout settled, program.empty()), reports = exchange(inout reports, {})};
-	runs := root != program.Package_Id(0);
 	order := checker.program.order();
 	checker.declare(order[:]);
 	foreach (id in order) { checker.place_members(id); }
@@ -47,7 +46,7 @@ check_program :: proc(
 	}
 	// A program with an error needs nothing of the library's bodies.
 	if (runs && !checker.reports.failed()) {
-		checker.check_entry(root);
+		checker.check_entry(checker.program.root);
 		checker.check_called();
 		checker.check_built_attributes();
 	}

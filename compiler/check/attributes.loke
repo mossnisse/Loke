@@ -87,7 +87,7 @@ impl Checker {
 	// its declarations have in them.
 	check_attributes :: proc(self: inout, id: program.Package_Id) {
 		known := self.program.package(id);
-		is_root, files, items := known.key == "", known.files.clone(), known.items.clone();
+		is_root, files, items := id == self.program.root, known.files.clone(), known.items.clone();
 		foreach (file in files) {
 			self.here = {package = id, tree = file.tree};
 			tree := self.tree();

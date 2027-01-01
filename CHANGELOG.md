@@ -893,6 +893,12 @@ checklist.
 - An operator whose procedure has a [capture clause](docs/design.md#capture-literals) is refused, as the clause
   makes a value at run time. `add :: operator(+) proc(a, b: V) -> V capture(n) { ... }` was accepted and declared
   no operator. It is `L0716`. Upgrade by removing the clause.
+- An [import path](docs/design.md#import-statement) has to be valid UTF-8 without a zero byte, and any other is
+  `L0329`; so has the path of a provider, `L0658`, and that of a dependency in `loke.project`, `L0399`. The host took a
+  zero byte for the end: `import "dep\x00ignored";` loaded `dep`. Upgrade by writing the name of the directory,
+  and by renaming one whose name is not UTF-8.
+- An attribute's string has to be valid UTF-8, as any `string`: `@(link_name="\xFF")` is `L0608`. Upgrade by giving
+  the symbol another name.
 
 ### Added
 

@@ -83,7 +83,7 @@ impl Checker {
 		text := self.text(node.span);
 		switch (kind) {
 		case .Int:
-			value := integer_literal(text) or_else return .err(self.lacks(node.span, "a number that is not valid"));
+			value := number.Integer.literal(text) or_else return .err(self.lacks(node.span, "a number that is not valid"));
 			constant := self.program.add_value(.integer(move(value)));
 			return self.add(node, program.UNFIXED_INT, .literal, constant);
 		case .String, .Raw_String:
@@ -645,12 +645,4 @@ is_comparison :: proc(op: syntax.Kind) -> bool {
 	case .Eq_Eq, .Not_Eq, .Lt, .Lt_Eq, .Gt, .Gt_Eq: return true;
 	case:                                           return false;
 	}
-}
-
-@(private)
-integer_literal :: proc(text: string_view) -> Option(number.Integer) {
-	digits := strings.replace(text, "_", "");
-	radix := 10;
-	if (strings.starts_with(digits, "0x")) { radix = 16; } else if (strings.starts_with(digits, "0o")) { radix = 8; } else if (strings.starts_with(digits, "0b")) { radix = 2; }
-	return number.Integer.parse(digits if radix == 10 else digits[2:], radix);
 }

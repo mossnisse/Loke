@@ -114,7 +114,7 @@ Item :: struct { tree: u32, statement: syntax.Stmt_Id, undecided: bool, round: u
 
 Package :: struct {
 	name:     Name_Id,
-	/// `core:fmt`, or the way there from the program's own package, whose key is empty.
+	/// `core:fmt`, or the way there from the program's own package.
 	key:      string,
 	/// In the order of their names.
 	files:    [dynamic]File,
@@ -176,6 +176,9 @@ Program :: struct {
 	build:           Build,
 	/// The foreign and exported names, in the order of their packages and then of the source.
 	links:           [dynamic]Link,
+	/// The program's own package, which alone says how the program is built. In a collection it has a
+	/// key as any other.
+	root:            Package_Id,
 	/// `base:runtime`, once it is there.
 	runtime:         Package_Id,
 	/// Why it may have more packages than there are, or zero.

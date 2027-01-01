@@ -67,6 +67,16 @@ impl Integer {
 		return .some(normal(false, move(limbs)));
 	}
 
+	/// A literal as source and `-define` write it: with a prefix for a radix but ten, and `_`
+	/// between its digits; `.none` for what is none.
+	literal :: proc(text: string_view) -> Option(Integer) {
+		radix, digits := 10, text;
+		if (strings.starts_with(text, "0x")) { radix = 16; } else if (strings.starts_with(text, "0o")) { radix = 8; } else if (strings.starts_with(text, "0b")) { radix = 2; }
+		if (radix != 10) { digits = text[2:]; }
+		if (strings.starts_with(text, "_")) { return .none; }
+		return Integer.parse(strings.replace(digits, "_", ""), radix);
+	}
+
 	is_zero :: proc(self) -> bool { return self.limbs.len() == 0; }
 
 	/// -1, 0, or 1.

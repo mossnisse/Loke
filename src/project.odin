@@ -83,7 +83,7 @@ register_requirements :: proc(c: ^Compiler, project: string, file: u32, required
 		case name in c.collections:
 			// A `-collection`, which no manifest replaces.
 			append(pending, canonical_dir(c.collections[name]))
-		case !is_source_directory(c, target):
+		case strings.index_byte(written, 0) >= 0 || !is_source_directory(c, target):
 			errorf(c, span, "L0399", "dependency `%s` names `%s`, which is not a directory", name, written)
 		case:
 			c.collections[name] = strings.clone(target, c.semantic_allocator)

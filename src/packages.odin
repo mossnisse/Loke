@@ -550,6 +550,7 @@ default_import_name :: proc(path: string) -> string {
 // The caller reports resolution failures because imports and providers differ.
 Import_Resolution :: enum {
 	Ok,
+	Not_Text,
 	Backslash,
 	No_Collection,
 	Outside_Collection,
@@ -560,6 +561,8 @@ import_path_problem :: proc(path: string, why: Import_Resolution) -> string {
 	context.allocator = context.temp_allocator
 	prefix := collection_prefix(path)
 	#partial switch why {
+	case .Not_Text:
+		return "an import path is UTF-8 text without a zero byte"
 	case .Backslash:
 		return fmt.aprintf("an import path separates its elements with `/`, and `%s` holds a `\\`", path)
 	case .No_Collection:
@@ -572,6 +575,10 @@ import_path_problem :: proc(path: string, why: Import_Resolution) -> string {
 }
 
 resolve_import_path :: proc(c: ^Compiler, file: ^File, path: string) -> (dir: string, why: Import_Resolution) {
+	// design.md "Import statement". To the host a zero byte is the end of the path.
+	if !utf8.valid_string(path) || strings.index_byte(path, 0) >= 0 {
+		return "", .Not_Text
+	}
 	// design.md "Import statement": `/` separates the elements on every host.
 	if strings.contains_rune(path, '\\') {
 		return "", .Backslash

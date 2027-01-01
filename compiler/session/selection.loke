@@ -1,10 +1,10 @@
 @(public)
 package session;
 
+import "../number";
 import "../program";
 import "../source";
 import "../syntax";
-import "core:strconv";
 import "core:strings";
 
 // Which branch of a `when` at file scope is part of the program, where its condition asks only
@@ -35,7 +35,7 @@ Member :: struct { of, at: int }
 @(private)
 Known :: union {
 	boolean: bool,
-	integer: int,
+	integer: number.Integer,
 	text: string,
 	/// The member `at` of the constant `of` of `ENUMERATED`.
 	member: Member,
@@ -89,9 +89,13 @@ impl Session {
 		undecided: [dynamic]When = {};
 		foreach (item in self.program.package(id).items) { if (item.undecided) { undecided.append({item.tree, item.statement}); } }
 		if (undecided.len() == 0) { return false; }
-		own := self.names_in(id);
-		chosen := false;
+		own: map[string]bool = {};
+		chosen, seen := false, Option(u32).none;
 		foreach (when_ in undecided) {
+			if (seen != .some(when_.tree)) {
+				own = self.names_in(id, when_.tree, at_once);
+				seen = .some(when_.tree);
+			}
 			tree := &self.trees[int(when_.tree)];
 			choice := tree.stmt(when_.statement).as(.when) or_else continue;
 			if (at_once && !self.names_only_the_build(tree, choice.condition)) { continue; }
@@ -103,15 +107,28 @@ impl Session {
 		return chosen;
 	}
 
-	// What the package calls by a name of its own in any branch, which hides a predeclared one.
+	// The names that hide a predeclared one in the tree `at` of the package, or may: those of what is
+	// part of it and of every branch not decided yet, and with `all` of those decided against too.
+	// An import that is part of it has its name in its own file alone.
 	@(private)
-	names_in :: proc(self: ^, id: program.Package_Id) -> map[string]bool {
+	names_in :: proc(self: ^, id: program.Package_Id, at: u32, all: bool) -> map[string]bool {
 		names: map[string]bool = {};
-		foreach (file in self.program.package(id).files) {
-			tree := &self.trees[int(file.tree)];
-			under: [dynamic]syntax.Stmt_Id = {};
-			foreach (item in tree.stmt_list(tree.items)) { tree.items_under(item, inout under); }
-			foreach (item in under) { foreach (span in tree.names_declared(item)) { names[self.sources.text(span).copy()] = true; } }
+		under: [dynamic]syntax.Stmt_Id = {};
+		add :: proc(session: ^Session, tree: u32, item: syntax.Stmt_Id, under: inout [dynamic]syntax.Stmt_Id, names: inout map[string]bool) {
+			under.clear();
+			session.trees[int(tree)].items_under(item, inout under);
+			foreach (inner in under) { session.trees[int(tree)].names_declared(&session.sources, inner, inout names); }
+		}
+		if (all) {
+			foreach (file in self.program.package(id).files) {
+				tree := &self.trees[int(file.tree)];
+				foreach (item in tree.stmt_list(tree.items)) { add(self, file.tree, item, inout under, inout names); }
+			}
+			return names;
+		}
+		foreach (item in self.program.package(id).items) {
+			elsewhere := !item.undecided && item.tree != at && self.trees[int(item.tree)].stmt(item.statement).as(.import) != .none;
+			if (!elsewhere) { add(self, item.tree, item.statement, inout under, inout names); }
 		}
 		return names;
 	}
@@ -137,7 +154,7 @@ impl Session {
 		case .literal(kind):
 			switch (kind) {
 			case .String, .Raw_String: return .some(.text(string.from_utf8(syntax.decode_string(text)[:]) or_else return .none));
-			case .Int:                 return .some(.integer(decimal(text) or_else return .none));
+			case .Int:                 return .some(.integer(number.Integer.literal(text) or_else return .none));
 			case:                      return .none;
 			}
 		case .name:             return self.constant(text) if !(text in own^) || text == "true" || text == "false" else .none;
@@ -151,7 +168,8 @@ impl Session {
 		case .call(callee, arguments):
 			if (self.sources.text(tree.expr_span(callee)) != "build_config" || "build_config" in own^ || arguments.count != 2) { return .none; }
 			given := syntax.part(tree.arguments[:], arguments);
-			if (given[0].name.is_some() || given[1].name.is_some() || tree.expr(given[0].value).as(.name) == .none) { return .none; }
+			foreach (one in given) { if (one.name.is_some() || one.mode != .Value) { return .none; } }
+			if (tree.expr(given[0].value).as(.name) == .none) { return .none; }
 			fallback := self.known(tree, given[1].value, own) or_return;
 			return self.configured(self.sources.text(tree.expr_span(given[0].value)), fallback);
 		case: return .none;
@@ -164,6 +182,7 @@ impl Session {
 		case "true":       return .some(.boolean(true));
 		case "false":      return .some(.boolean(false));
 		case "LOKE_DEBUG": return .some(.boolean(self.program.build.debug));
+		case "LOKE_VERSION": return .some(.text(program.RELEASE));
 		case:
 		}
 		build := &self.program.build;
@@ -178,9 +197,9 @@ impl Session {
 	configured :: proc(self: ^, name: string_view, fallback: Known) -> Option(Known) {
 		written := self.program.build.defined(name) or_else return .some(fallback) if fallback.as(.selected) == .none else .none;
 		switch (fallback) {
-		case .boolean: return .some(.boolean(written == "true")) if written == "true" || written == "false" else .none;
-		case .integer: return .some(.integer(decimal(written) or_else return .none));
-		case .text:    return .some(.text(written.copy())) if written != "true" && written != "false" && !is_number(written) else .none;
+		case .boolean: return .some(.boolean(written.as(.boolean) or_else return .none));
+		case .integer: return .some(.integer(written.as(.integer) or_else return .none));
+		case .text:    return .some(.text(written.as(.text) or_else return .none));
 		case:          return .none;
 		}
 	}
@@ -220,35 +239,24 @@ compared :: proc(op: syntax.Kind, left, right: Known) -> Option(Known) {
 		if (op == .Eq_Eq || op == .Not_Eq) { return .some(.boolean((first == second) == (op == .Eq_Eq))); }
 		return .none;
 	}
-	first, second := ordinals(left, right) or_else return .none;
+	order := order_of(left, right) or_else return .none;
 	switch (op) {
-	case .Eq_Eq:  return .some(.boolean(first == second));
-	case .Not_Eq: return .some(.boolean(first != second));
-	case .Lt:     return .some(.boolean(first < second));
-	case .Lt_Eq:  return .some(.boolean(first <= second));
-	case .Gt:     return .some(.boolean(first > second));
-	case .Gt_Eq:  return .some(.boolean(first >= second));
+	case .Eq_Eq:  return .some(.boolean(order == 0));
+	case .Not_Eq: return .some(.boolean(order != 0));
+	case .Lt:     return .some(.boolean(order < 0));
+	case .Lt_Eq:  return .some(.boolean(order <= 0));
+	case .Gt:     return .some(.boolean(order > 0));
+	case .Gt_Eq:  return .some(.boolean(order >= 0));
 	case:         return .none;
 	}
 }
 
-// What two operands of one kind are ordered by, if they have that.
+// Below zero, zero, or above it as `left` is less than, equal to, or greater than `right`, where
+// both are integers, or members of one type.
 @(private)
-ordinals :: proc(left, right: Known) -> Option((first, second: int)) {
-	if (case .integer(first) = left) { return .some({first, right.as(.integer) or_else return .none}); }
-	if (case .member(known) = left) { return .some({known.at, known.beside(right) or_else return .none}); }
-	if (case .member(known) = right) { return .some({known.beside(left) or_else return .none, known.at}); }
+order_of :: proc(left, right: Known) -> Option(int) {
+	if (case .integer(first) = left) { return .some(number.compare(first, right.as(.integer) or_else return .none)); }
+	if (case .member(known) = left) { return .some(known.at - (known.beside(right) or_else return .none)); }
+	if (case .member(known) = right) { return .some((known.beside(left) or_else return .none) - known.at); }
 	return .none;
 }
-
-// The value of a literal of a few digits. One with a radix, a separator, or more of them is not
-// ported.
-@(private)
-decimal :: proc(text: string_view) -> Option(int) {
-	foreach (byte in text.bytes()) { if (byte < '0' || byte > '9') { return .none; } }
-	return .some(strconv.parse_int(text) or_else return .none) if text.len() <= 18 else .none;
-}
-
-// Whether a `-define` with the value `text` gives a number, in any radix.
-@(private)
-is_number :: proc(text: string_view) -> bool { return text.len() > 0 && strings.contains("-0123456789", text[:1]); }

@@ -25,7 +25,7 @@ PROJECT_FILE :: "loke.project";
 
 /// Why an import path names no directory.
 @(private)
-Misnamed :: enum { Backslash, No_Collection, Outside }
+Misnamed :: enum { Not_Text, Backslash, No_Collection, Outside }
 
 impl Session {
 	/// Takes the collections that options of the form `name=path` name, and the compiler's own where
@@ -79,9 +79,13 @@ impl Session {
 		// Those that a line requires, with the line, which a conflict shows.
 		required: [dynamic](name: string, at: source.Span) = {};
 		pending := [dynamic]string{directory};
+		visited: map[string]bool = {};
 		for (next := 0; next < pending.len(); next += 1) {
 			project := pending[next];
-			if ((slice.index_of(pending[:], project) or_else next) < next) { continue; }
+			// Two lines may spell one directory in two ways.
+			where := self.true_path(project);
+			if (where in visited) { continue; }
+			visited[move(where)] = true;
 			manifest := source.say(project, "/", PROJECT_FILE);
 			if (!is_file(manifest)) { continue; }
 			file := self.load(manifest) or_else continue;
@@ -144,6 +148,8 @@ impl Session {
 	// The directory that an import of `written` names, from the file `from` where that is one.
 	@(private)
 	directory_named :: proc(self: inout, written: string_view, from: Option(source.Source_Id)) -> Result(string, Misnamed) {
+		// To the host a zero byte is the end of the path.
+		if (strings.contains(written, "\x00")) { return .err(.Not_Text); }
 		// design.md "Import statement": `/` separates the elements on every host.
 		if (strings.contains(written, "\\")) { return .err(.Backslash); }
 		at := strings.index_byte(written, ':') or_else 0;
@@ -161,6 +167,7 @@ impl Session {
 	misnamed :: proc(self: ^, written: string_view, why: Misnamed) -> string {
 		prefix := written[:strings.index_byte(written, ':') or_else written.len()];
 		switch (why) {
+		case .Not_Text:  return "an import path is UTF-8 text without a zero byte";
 		case .Backslash: return source.say("an import path separates its elements with `/`, and `", written, "` holds a `\\`");
 		case .No_Collection:
 			return source.say(

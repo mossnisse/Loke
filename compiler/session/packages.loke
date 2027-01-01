@@ -38,11 +38,11 @@ impl Session {
 		if (self.reports.failed() || !self.register_project(input)) { return; }
 		// Its types are there before any other package asks for them.
 		if (case .some(root) = self.collection("base")) { _ = self.load_package(source.say(root, "/runtime"), "base:runtime", {}, false); }
-		root := self.load_root(input) or_else return;
-		self.load_providers(root);
+		self.program.root = self.load_root(input) or_else return;
+		self.load_providers(self.program.root);
 		if (!self.discover() || self.reports.missing != .none) { return; }
 		// What a syntax error leaves of a source is checked as well.
-		check.check_program(&self.sources, self.trees[:], inout self.program, inout self.reports, root if runs else program.Package_Id(0));
+		check.check_program(&self.sources, self.trees[:], inout self.program, inout self.reports, runs);
 		foreach (tree in self.trees) { syntax.check_doc_comments(self.sources.get(tree.file), &tree, inout self.reports); }
 		if (runs && self.reports.missing == .none) { borrow.check_borrows(&self.program, inout self.reports); }
 		if (runs && !self.reports.failed()) { check.check_links(inout self.program, inout self.reports); }
@@ -192,29 +192,30 @@ impl Session {
 	@(private)
 	bind_imports :: proc(self: inout) -> bool {
 		more := false;
-		for (at := 1; at < self.program.packages.len(); at += 1) {
-			id := program.Package_Id(at);
-			files := self.program.package(id).files.clone();
-			foreach (file in files) {
-				loaded := 0;
-				foreach (known, index in self.loaded.indexed()) { if (known.file == file) { loaded = index; } }
-				items := self.program.package(id).items.clone();
-				foreach (key, which in IMPLIED[:].indexed()) {
-					if (self.loaded[loaded].bound[which]) { continue; }
-					use := self.first_use(loaded, which, items[:]) or_else continue;
-					self.loaded[loaded].bound[which] = true;
-					more = true;
-					directory := self.directory_named(key, .none) or_else continue;
-					target := self.load_package(directory, key, {}, true) or_else continue;
-					if (target != id) { self.program.packages[at].imports.append({alias = program.Name_Id(0), span = use, named = use, target = target, implied = true}); }
-				}
-				foreach (item in items) {
-					if (item.undecided || item.tree != file.tree || slice.contains(self.loaded[loaded].imports[:], item.statement)) { continue; }
-					imported := self.trees[int(item.tree)].stmt(item.statement).as(.import) or_else continue;
-					self.loaded[loaded].imports.append(item.statement);
-					more = true;
-					self.bind_import(id, item.round, self.trees[int(item.tree)].stmt_span(item.statement), imported.alias, imported.path);
-				}
+		id := program.Package_Id(0);
+		items: [dynamic]program.Item = {};
+		// The files of a package follow each other, and those of one loaded here come last.
+		for (at := 0; at < self.loaded.len(); at += 1) {
+			if (self.loaded[at].package != id) {
+				id = self.loaded[at].package;
+				items = self.program.package(id).items.clone();
+			}
+			foreach (key, which in IMPLIED[:].indexed()) {
+				if (self.loaded[at].bound[which]) { continue; }
+				use := self.first_use(at, which, items[:]) or_else continue;
+				self.loaded[at].bound[which] = true;
+				more = true;
+				directory := self.directory_named(key, .none) or_else continue;
+				target := self.load_package(directory, key, {}, true) or_else continue;
+				if (target != id) { self.program.packages[int(id)].imports.append({alias = program.Name_Id(0), span = use, named = use, target = target, implied = true}); }
+			}
+			tree := self.loaded[at].file.tree;
+			foreach (item in items) {
+				if (item.undecided || item.tree != tree || slice.contains(self.loaded[at].imports[:], item.statement)) { continue; }
+				imported := self.trees[int(tree)].stmt(item.statement).as(.import) or_else continue;
+				self.loaded[at].imports.append(item.statement);
+				more = true;
+				self.bind_import(id, item.round, self.trees[int(tree)].stmt_span(item.statement), imported.alias, imported.path);
 			}
 		}
 		return more;
@@ -226,7 +227,7 @@ impl Session {
 		decoded := syntax.decode_string(self.sources.text(literal));
 		written := "";
 		if (case .some(text) = string.from_utf8(decoded[:])) { written = text; } else {
-			self.reports.error(at, "L0329", "this import path is not a string");
+			self.reports.error(at, "L0329", self.misnamed("", .Not_Text));
 			return;
 		}
 		if (written == "") {
@@ -247,7 +248,7 @@ impl Session {
 			self.reports.note({}, "move what both programs share into a package of its own");
 			return;
 		}
-		name := self.sources.text(alias) if alias.is_some() else default_name(written);
+		name := syntax.import_name(&self.sources, alias, written);
 		bound := self.program.names.intern(name) if name != "" && name != "_" else program.Name_Id(0);
 		self.program.packages[int(id)].imports.append({alias = bound, span = at, named = alias if alias.is_some() else at, target = target, round = round});
 	}
@@ -370,14 +371,4 @@ implied :: proc(tree: ^syntax.Tree, sources: ^source.Sources) -> [IMPLIED.len()]
 	// A node is made after those in it.
 	foreach (&mut found in uses[mut :]) { slice.sort_by(found[mut :], proc(a, b: source.Span) -> bool { return a.lo < b.lo; }); }
 	return uses;
-}
-
-// The name an import has without an alias: the last element of its path, or "" where that is no
-// name that a program can write.
-@(private)
-default_name :: proc(written: string_view) -> string_view {
-	end := written.len();
-	for (end > 0 && written.bytes()[end - 1] == '/') { end -= 1; }
-	name := last_name(written[:end]);
-	return name if syntax.word(name) == .some(.Ident) else "";
 }

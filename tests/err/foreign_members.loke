@@ -67,3 +67,6 @@ foreign libc {
 }
 
 read_globals :: proc() -> i32 { return per_thread + per_process + never_null^; }
+
+// Nor is one that is not UTF-8 a string.
+@(export, link_name="n\xFFm") exported_bytes :: proc "c" () { }

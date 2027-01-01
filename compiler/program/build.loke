@@ -1,6 +1,7 @@
 @(public)
 package program;
 
+import "../number";
 import "../source";
 import "../syntax";
 import "core:strings";
@@ -13,8 +14,8 @@ Build :: struct {
 	optimization:   Optimization,
 	log_level:      Log_Level,
 	debug:          bool,
-	/// What `-define:NAME=VALUE` gave, as written.
-	defines:        [dynamic](name, value: string),
+	/// What `-define:NAME=VALUE` gave.
+	defines:        [dynamic](name: string, value: Given),
 	/// From how many bytes on a copy is warned of beside one that may allocate, or none where
 	/// neither is (compiler-guide.md "Copy-cost diagnostics").
 	copy_cost:      Option(int),
@@ -25,6 +26,13 @@ Build_Mode :: enum { Exe, Obj, Test }
 Optimization :: enum { None, Minimal, Size, Speed, Aggressive }
 
 Log_Level :: enum { Debug, Info, Warning, Error, Off }
+
+/// What the text of a `-define` says: a boolean, an integer that may be negative, or itself.
+Given :: union { boolean: bool, integer: number.Integer, text: string }
+
+/// The release of the language that this compiler is for, which a program has as `LOKE_VERSION`:
+/// that of `lokec` (`LOKE_VERSION_STRING` in src/build_config.odin).
+RELEASE :: "0.11.0";
 
 /// A build for this system without any option.
 default_build :: proc() -> Build { return {windows = source.host().is_windows, copy_cost = .some(512)}; }
@@ -49,13 +57,20 @@ impl Build {
 					}
 				}
 			}
-			if (problem == "") { self.defines.append({name.copy(), entry[ends + 1:].copy()}); } else { reports.error({}, "L0388", problem); }
+			if (problem == "") { self.defines.append({name.copy(), given(entry[ends + 1:])}); } else { reports.error({}, "L0388", problem); }
 		}
 	}
 
-	/// The value that an option gave `name`, as it was written there.
-	defined :: proc(self: ^, name: string_view) -> Option(string_view) {
-		foreach (define in self.defines) { if (define.name == name) { return .some(define.value); } }
+	/// The value that an option gave `name`.
+	defined :: proc(self: ^, name: string_view) -> Option(Given) {
+		foreach (define in self.defines) { if (define.name == name) { return .some(define.value.clone()); } }
 		return .none;
 	}
+}
+
+@(private)
+given :: proc(text: string_view) -> Given {
+	if (text == "true" || text == "false") { return .boolean(text == "true"); }
+	if (case .some(digits) = strings.cut_prefix(text, "-")) { return .integer(-(number.Integer.literal(digits) or_else return .text(text.copy()))); }
+	return .integer(number.Integer.literal(text) or_else return .text(text.copy()));
 }

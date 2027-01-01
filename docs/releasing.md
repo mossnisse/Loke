@@ -89,7 +89,8 @@ names the procedure among the breaking changes as a possible break.
 2. Rename **Unreleased** in [CHANGELOG.md](../CHANGELOG.md) to
    `[X.Y.Z] - YYYY-MM-DD`, add an empty **Unreleased** above it, and check the
    upgrade notes.
-3. Update `LOKE_VERSION_STRING` in [src/build_config.odin](../src/build_config.odin)
+3. Update `LOKE_VERSION_STRING` in [src/build_config.odin](../src/build_config.odin),
+   `RELEASE` in [compiler/program/build.loke](../compiler/program/build.loke),
    and the `static_assert(LOKE_VERSION == ...)` in
    [src/front_end_test.odin](../src/front_end_test.odin) to `X.Y.Z`.
 4. Commit, push to `main`, and wait for CI. Its Performance summary compares

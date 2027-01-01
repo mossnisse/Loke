@@ -2,6 +2,7 @@
 package session;
 
 import "../source";
+import "../syntax";
 import "core:path";
 import "core:strings";
 
@@ -12,7 +13,7 @@ impl Session {
 	note_missing_import :: proc(self: inout, written: string_view, at: source.Span) {
 		prefixed := strings.contains(written, ":");
 		if (prefixed && !strings.starts_with(written, "core:")) { return; }
-		name := last_name(written);
+		name := syntax.last_name(written);
 		meant := "" if prefixed else self.package_nearby(written, at);
 		if (meant == "" && strings.starts_with(written, ".")) {
 			self.note_imported_file(written, at);
@@ -22,12 +23,12 @@ impl Session {
 			near := source.near_name(name);
 			nearest := "";
 			foreach (bundled in self.bundled_packages()) {
-				if (last_name(bundled) == name) {
+				if (syntax.last_name(bundled) == name) {
 					nearest = bundled;
 					break;
 				}
 				before := near.best;
-				near.consider(last_name(bundled));
+				near.consider(syntax.last_name(bundled));
 				if (near.best != before) { nearest = bundled; }
 			}
 			meant = nearest;
@@ -74,16 +75,9 @@ impl Session {
 		foreach (name in (list(root) or_else return {}).directories) { found.append(source.say("core:", name)); }
 		direct := found.len();
 		foreach (at in 0 ..< direct) {
-			listing := list(source.say(root, "/", last_name(found[at]))) or_else continue;
+			listing := list(source.say(root, "/", syntax.last_name(found[at]))) or_else continue;
 			foreach (name in listing.directories) { found.append(source.say(found[at], "/", name)); }
 		}
 		return found;
 	}
-}
-
-@(private)
-last_name :: proc(written: string_view) -> string_view {
-	from := 0;
-	foreach (byte, at in written.bytes().indexed()) { if (byte == '/' || byte == ':') { from = at + 1; } }
-	return written[from:];
 }

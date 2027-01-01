@@ -166,6 +166,14 @@ integers_parse_in_a_radix :: proc() {
 }
 
 @(test)
+literals_have_a_radix_and_separators :: proc() {
+	foreach (text in []string_view{"255", "2_55_", "0xff", "0xF_F", "0x_ff", "0o377", "0b1111_1111", "0255"}) {
+		assert(Integer.literal(text) == .some(Integer.from_u64(255)), "not as it should be read:", text);
+	}
+	foreach (text in []string_view{"", "_1", "0x", "0x_", "0b2", "0_x1", "0X1", "-1", "2nd", "1é", "é"}) { assert(Integer.literal(text) == .none, "not as it should be read:", text); }
+}
+
+@(test)
 integers_print_in_a_base :: proc() {
 	hex := fmt.Options{base = 16, uppercase = true};
 	assert(printed(hex, -(Integer.power_of_two(132) - Integer.from_u64(1))) == "-FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF");

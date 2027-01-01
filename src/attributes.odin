@@ -5,6 +5,7 @@
 package lokec
 
 import "core:strings"
+import "core:unicode/utf8"
 
 Attr_Pos :: enum {
 	Package_Clause,
@@ -238,11 +239,10 @@ validate_attribute_list :: proc(
 		case .Value_Required:
 			if attribute.value == nil {
 				errorf(k.c, attribute.span, "L0608", "`@(%s)` needs a value: `@(%s=...)`", name, name)
-			} else if _, is_string := attribute_string_literal(attribute); !is_string {
+			} else if text, is_string := attribute_string_text(k.c, attribute); !is_string {
 				errorf(k.c, attribute.span, "L0608", "`@(%s)` needs a string value", name)
 			} else if name == "link_name" {
 				// design.md "`@(link_name=<string>)`": no linker symbol holds a NUL.
-				text, _ := attribute_string_text(k.c, attribute)
 				if text == "" {
 					errorf(k.c, attribute.span, "L0608", "`@(link_name)` needs a symbol name, not an empty string")
 				} else if strings.index_byte(text, 0) >= 0 {
@@ -511,20 +511,15 @@ attribute_string_value :: proc(c: ^Compiler, attributes: []Attribute, name: stri
 	return attribute_string_text(c, attribute)
 }
 
-// An attribute's value, when that is a string literal.
-@(private = "file")
-attribute_string_literal :: proc(attribute: Attribute) -> (^Expr_Literal, bool) {
-	lit, ok := attribute.value.(^Expr_Literal)
-	return lit, ok && (lit.kind == .String || lit.kind == .Raw_String)
-}
-
-// An attribute's value, when that is a string literal, decoded.
+// An attribute's value, when that is a string literal, decoded. One that is not UTF-8 is
+// no `string`.
 attribute_string_text :: proc(c: ^Compiler, attribute: Attribute) -> (string, bool) {
-	lit, ok := attribute_string_literal(attribute)
-	if !ok {
+	lit, is_literal := attribute.value.(^Expr_Literal)
+	if !is_literal || lit.kind != .String && lit.kind != .Raw_String {
 		return "", false
 	}
-	return decode_string_literal(lit.text, lit.kind == .Raw_String, c.semantic_allocator)
+	text, decoded := decode_string_literal(lit.text, lit.kind == .Raw_String, c.semantic_allocator)
+	return text, decoded && utf8.valid_string(text)
 }
 
 report_misplaced_intrinsic :: proc(k: ^Checker, span: Span) {

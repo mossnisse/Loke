@@ -802,6 +802,11 @@ Built, and compared on Windows. Over the corpus of 6,023 cases nothing differs. 
 - **Where the order of declarations decided what `lokec` says, `lokec` was changed.** An error in a declaration
   settled on demand counted as one of its user. Such an error is now `elsewhere` (`Diagnostic` in
   [source.odin](../src/source.odin)).
+- **The corpus says little of step 1,** as it has few options, manifests, and roots in a collection. A review
+  found by hand that a `-define` outside ASCII stopped the compiler, that `build_config` took arguments
+  that it may not have, and that an import without an alias did not hide a build constant.
+  `loads_as_lokec` in [compare_test.odin](../tests/compare_test.odin) has such programs now. Add one there for
+  each rule that no program of the corpus reaches.
 
 These still have a mark:
 

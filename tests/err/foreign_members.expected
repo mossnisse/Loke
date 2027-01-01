@@ -69,3 +69,7 @@ a foreign global takes no `thread_local` modifier
 L0625
 a foreign global takes no `static` modifier
 @63:2
+
+L0608
+`@(link_name)` needs a string value
+@72:11

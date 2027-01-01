@@ -40,18 +40,35 @@ impl Tree {
 		}
 	}
 
-	/// The names that `item` gives to file scope, but for that of an import without an alias. The
-	/// members of an `impl` block are none of those.
-	names_declared :: proc(self: ^, item: Stmt_Id) -> [dynamic]source.Span {
-		names: [dynamic]source.Span = {};
+	/// Adds the names that `item` gives to file scope. The members of an `impl` block are none of
+	/// those.
+	names_declared :: proc(self: ^, sources: ^source.Sources, item: Stmt_Id, names: inout map[string]bool) {
 		switch (self.stmt(item)) {
-		case .declaration(declared): names.append(..self.names(declared.names));
-		case .import(alias, _):      if (alias.is_some()) { names.append(alias); }
-		case .foreign(_, members):   foreach (member in self.stmt_list(members)) { names.append(..self.names_declared(member)[:]); }
+		case .declaration(declared): foreach (name in self.names(declared.names)) { names[sources.text(name).copy()] = true; }
+		case .import(alias, path):
+			written := string.from_utf8(decode_string(sources.text(path))[:]) or_else "" if path.is_some() else "";
+			names[import_name(sources, alias, written)] = true;
+		case .foreign(_, members):   foreach (member in self.stmt_list(members)) { self.names_declared(sources, member, inout names); }
 		case:
 		}
-		return names;
 	}
+}
+
+/// What an import of `path` is called: its `alias` where it has one, or else the last element of the
+/// path, or "" where that is no name that a program can write (design.md "Import statement").
+import_name :: proc(sources: ^source.Sources, alias: source.Span, path: string_view) -> string {
+	if (alias.is_some()) { return sources.text(alias).copy(); }
+	end := path.len();
+	for (end > 0 && path.bytes()[end - 1] == '/') { end -= 1; }
+	name := last_name(path[:end]);
+	return name.copy() if word(name) == .some(.Ident) else "";
+}
+
+/// What follows the last `/` or `:` of an import path.
+last_name :: proc(path: string_view) -> string_view {
+	from := path.len();
+	for (from > 0 && path.bytes()[from - 1] != '/' && path.bytes()[from - 1] != ':') { from -= 1; }
+	return path[from:];
 }
 
 /// The keyword that `text` is, or `.Ident` for another word, if it is spelled as one.

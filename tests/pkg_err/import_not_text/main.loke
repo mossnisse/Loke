@@ -1,0 +1,9 @@
+package main;
+
+// design.md "Import statement": an import path is text without a zero byte, where the host
+// would end it, so that the first of these does not load `dep`.
+
+import "dep\x00ignored";
+import "dep/\xFF";
+
+main :: proc() { }

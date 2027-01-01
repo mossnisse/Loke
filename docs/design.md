@@ -9785,7 +9785,7 @@ the_settings_file_is_made_at_the_first_start :: proc() { ... }
 An import path prefix selects a library collection. For example, `core:` selects
 the core library collection. A path without a prefix is relative to the current
 file. `/` separates a path's elements on every host, and a path that holds a
-`\` is an error.
+`\` is an error. So is one that is not valid UTF-8 or holds a zero byte.
 
 By convention, the package name is the last element of the import path. Thus,
 files in `core:fmt` normally declare `package fmt;`. The compiler does not
