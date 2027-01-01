@@ -3,15 +3,15 @@ package borrow;
 import "../program";
 
 record_of :: proc(known: inout program.Program, held: []program.Type_Id) -> program.Type_Id {
-	made := known.declared_struct(program.Symbol_Id(0));
+	made := known.declared_type(.Struct, program.Symbol_Id(0));
 	fill(inout known, made, held);
 	return made;
 }
 
 fill :: proc(known: inout program.Program, record: program.Type_Id, held: []program.Type_Id) {
 	fields: [dynamic]program.Symbol_Id = {};
-	foreach (one, at in held.indexed()) { fields.append(known.add_symbol({meaning = .field({one, u32(at)})})); }
-	known.settle_fields(record, fields[:]);
+	foreach (one, at in held.indexed()) { fields.append(known.add_symbol({meaning = .field({one, u32(at), false})})); }
+	known.settle_members(record, fields[:]);
 }
 
 @(test)
@@ -55,7 +55,7 @@ a_deep_value_is_taken_as_one :: proc() {
 @(test)
 a_shape_does_not_depend_on_what_came_before :: proc() {
 	known := program.empty();
-	node, other := known.declared_struct(program.Symbol_Id(0)), known.declared_struct(program.Symbol_Id(0));
+	node, other := known.declared_type(.Struct, program.Symbol_Id(0)), known.declared_type(.Struct, program.Symbol_Id(0));
 	nodes, others := known.shaped(.map({program.STRING, node})), known.shaped(.map({program.STRING, other}));
 	fill(inout known, node, []program.Type_Id{program.STRING_VIEW, others});
 	fill(inout known, other, []program.Type_Id{program.STRING_VIEW, nodes});
@@ -69,7 +69,7 @@ a_shape_does_not_depend_on_what_came_before :: proc() {
 @(test)
 a_record_that_holds_itself_changes_no_other_map :: proc() {
 	known := program.empty();
-	record := known.declared_struct(program.Symbol_Id(0));
+	record := known.declared_type(.Struct, program.Symbol_Id(0));
 	nested, views := known.shaped(.map({program.INT, record})), known.shaped(.map({program.INT, program.STRING_VIEW}));
 	fill(inout known, record, []program.Type_Id{nested, views});
 	one, two := Paths{}, Paths{};

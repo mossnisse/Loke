@@ -65,7 +65,7 @@ impl Checker {
 		value := self.program.add_value(.integer({}));
 		pointer := self.program.shaped(.pointer({false, program.INT}));
 		assert(at > 0 || int(pointer) == self.program.types.len() - 1);
-		record := self.program.instance_type(template, []program.Type_Id{program.U8});
+		record := self.program.instance_type(.Struct, template, []program.Type_Id{program.U8});
 		assert(record.made == (at == 0));
 		applied := self.program.instance_procedure(template, []program.Type_Id{record.type});
 		assert(applied.made == (at == 0));

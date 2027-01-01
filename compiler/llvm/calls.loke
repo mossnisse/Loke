@@ -64,7 +64,8 @@ impl Emitter {
 	pack :: proc(self: inout, values: program.Range, of: program.Type_Id) -> Value {
 		shape := self.shape(of);
 		if (values.count == 0) { return {shape, ZERO}; }
-		element := self.shape(self.program.type(of).as(.slice) or_else program.Type_Id(0));
+		_, held := self.program.type(of).as(.slice) or_else {false, program.Type_Id(0)};
+		element := self.shape(held);
 		array := Shape{source.say("[", values.count, " x ", element.name, "]"), u64(values.count) * element.size};
 		if (array.size > LARGEST) { self.lacks("a call with more than 8 variadic arguments"); }
 		slot := self.alloca(array);

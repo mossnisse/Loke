@@ -23,18 +23,21 @@ impl Checker {
 		return tree.expr(tree.expr_list(declaration.values)[int(site.name)]);
 	}
 
-	// A default of a generic procedure that no instance has, so that nothing has checked it.
-	only_shown_defaults :: proc(self: inout, id: program.Symbol_Id) {
+	// Marks the package here for a default of the generic procedure `id` that no instance has, so that
+	// nothing has checked it.
+	note_unmet_defaults :: proc(self: inout, id: program.Symbol_Id) {
 		if (self.program.symbol(id).meaning != .template) { return; }
 		literal := self.procedure_literal(id) or_else return;
+		site := self.site(id) or_else return;
+		tree := &self.trees[int(site.tree)];
+		signature := tree.expr(literal.signature).as(.signature) or_else return;
+		has_default := false;
+		foreach (parameter in syntax.part(tree.parameters[:], signature.parameters)) { has_default = has_default || parameter.default != syntax.Expr_Id(0); }
+		if (!has_default) { return; }
 		foreach (instance, _ in self.applied) {
 			if (case .applied(made) = self.program.symbol(instance).place) { if (made.template == id) { return; } }
 		}
-		self.here = self.location_of(id);
-		signature := self.tree().expr(literal.signature).as(.signature) or_else return;
-		foreach (parameter in syntax.part(self.tree().parameters[:], signature.parameters)) {
-			if (parameter.default != syntax.Expr_Id(0)) { _ = self.lacks(parameter.span, "a default that no call shows"); }
-		}
+		self.leave_unchecked("a default of a generic procedure");
 	}
 
 	/// The `$` names of a signature, in the order of its parameters.
@@ -49,33 +52,53 @@ impl Checker {
 		return names;
 	}
 
-	// The types that a signature names whatever its `$` names are, which are settled with
-	// the declaration.
-	settle_template :: proc(self: inout, id: program.Symbol_Id, parameters: syntax.Range, result: u32) -> Status(Refused) {
-		names := self.generic_names(self.tree(), parameters);
-		written: [dynamic]syntax.Expr_Id = {};
-		foreach (parameter in syntax.part(self.tree().parameters[:], parameters)) {
-			if (parameter.mode != .Value || parameter.type == syntax.Expr_Id(0)) { return .err(self.lacks(parameter.span, "this parameter of a generic procedure")); }
-			switch (self.tree().expr(parameter.type)) {
-			case .generic(name): self.check_generic_name(name);
-			case:                written.append(parameter.type);
+	// Settles a generic procedure, of which only its instances have a type. What it names beside its
+	// `$` names has to be there for each.
+	settle_template :: proc(self: inout, id: program.Symbol_Id, written: syntax.Expr_Id) -> Status(Refused) {
+		signature := self.tree().expr(written).as(.signature) or_else return .err({});
+		bound: [dynamic]source.Span = {};
+		foreach (at in 0 ..< int(signature.parameters.count)) {
+			parameter := syntax.part(self.tree().parameters[:], signature.parameters)[at];
+			names_bound(self.tree(), parameter.type, inout bound);
+			foreach (name in syntax.part(self.tree().parameter_names[:], parameter.names)) {
+				if (!name.inferred) { continue; }
+				bound.append(name.span);
+				if (self.tree().expr(parameter.type).as(.type) == .none) { self.leave_unchecked("a `$` parameter that is no `type`"); }
 			}
 		}
-		if (result != 0) { written.append(self.tree().results[int(result)].type); }
-		foreach (type_written in written) {
-			span := self.tree().expr_span(type_written);
-			is_generic := false;
-			foreach (name in names) { is_generic = is_generic || self.text(name) == self.text(span); }
-			if (!is_generic) { _ = self.written_type(type_written) or_return; }
+		foreach (name in bound) { self.check_generic_name(name); }
+		types: [dynamic]syntax.Expr_Id = {};
+		type_parts(self.tree(), written, inout types);
+		for (case .some(next) = types.pop()) {
+			span := self.tree().expr_span(next);
+			known := self.tree().expr(next).as(.name) == .none || self.builtin_type(next) != .none;
+			foreach (name in bound) { known = known || self.text(name) == self.text(span); }
+			if (!known && self.package_at(next) == .none && self.is_unknown(span)) { self.leave_unchecked("a name that a generic signature lacks"); }
+			type_parts(self.tree(), next, inout types);
 		}
 		self.program.settle(id, .template);
 		return;
+	}
+
+	// Whether each `$` name of the procedure is the whole type of parameters by value, and nothing
+	// else asks for one, as far as it is ported.
+	is_plain :: proc(self: ^, tree: ^syntax.Tree, literal: ^syntax.Procedure) -> bool {
+		signature := tree.expr(literal.signature).as(.signature) or_else return false;
+		if (signature.result != 0 && tree.results[int(signature.result)].form != .Value || signature.convention.is_some() || literal.conditions.count > 0) { return false; }
+		foreach (parameter in syntax.part(tree.parameters[:], signature.parameters)) {
+			if (parameter.mode != .Value || parameter.type == syntax.Expr_Id(0)) { return false; }
+			if (tree.expr(parameter.type).as(.generic) == .none && has_generic(tree, parameter.type)) { return false; }
+			foreach (name in syntax.part(tree.parameter_names[:], parameter.names)) { if (name.inferred) { return false; } }
+		}
+		return true;
 	}
 
 	/// How the generic procedure `template` takes the arguments, whose nodes are made, or
 	/// none where it does not. Only a call that takes it makes the instance.
 	tried :: proc(self: inout, template: program.Symbol_Id, written: []Written, span: source.Span) -> Checked(Option(Candidate)) {
 		literal := self.procedure_literal(template) or_else return .err(self.lacks(span, "a generic record in a call"));
+		home := self.site(template) or_else return .err({});
+		if (!self.is_plain(&self.trees[int(home.tree)], &literal)) { return .err(self.lacks(span, "a call of such a generic procedure")); }
 		foreach (outer in self.settling) { if (outer == template) { return .err(self.lacks(span, "a signature in terms of itself")); } }
 		self.room(span) or_return;
 		inferred := self.inferred(template, literal, written, span) or_return or_else return .ok(.none);
@@ -94,10 +117,10 @@ impl Checker {
 	fitted_instance :: proc(
 		self: inout, template: program.Symbol_Id, literal: syntax.Procedure, arguments: []program.Type_Id, written: []Written, span: source.Span,
 	) -> Checked(Option(Candidate)) {
-		outer := exchange(inout self.here, self.location_of(template));
+		self.move_to(template);
 		_ = self.bind(literal, arguments);
 		signature := self.signature(template, literal);
-		self.here = move(outer);
+		self.move_back();
 		fits := self.fitted((signature or_return).parameters, written, span) or_return or_else return .ok(.none);
 		fits.procedure = template;
 		foreach (argument in arguments) { fits.arguments.append(argument); }
@@ -175,18 +198,8 @@ impl Checker {
 		if (self.trials > 0 || self.program.symbol(template).package != self.here.package) {
 			return .err(self.lacks(span, "a generic call in what is only tried, or of another package"));
 		}
-		literal := self.procedure_literal(template) or_else return .err({});
-		made := self.program.instance_procedure(template, chosen.arguments[:]);
+		made := self.signed_instance(template, chosen.arguments[:]) or_return;
 		if (!made.made) { return made.procedure; }
-		outer := exchange(inout self.here, self.location_of(template));
-		names := self.bind(literal, chosen.arguments[:]);
-		signature := self.signature(made.procedure, literal);
-		self.here = move(outer);
-		// A trial has found it to fit.
-		self.program.settle(made.procedure, .procedure(signature or_return));
-		self.sites[made.procedure] = self.site(template) or_else return .err({});
-		self.applied[made.procedure] = move(names);
-		self.instances += 1;
 		// Checked where it is first asked for, so that how deep it is does not depend on what
 		// else is.
 		self.settling.append(made.procedure);
@@ -195,4 +208,32 @@ impl Checker {
 		if (self.body_failed(made.procedure)) { return .err(self.lacks(span, "an error in an instance")); }
 		return made.procedure;
 	}
+
+	// The instance with its signature, and whether it was not there yet.
+	@(private)
+	signed_instance :: proc(self: inout, template: program.Symbol_Id, arguments: []program.Type_Id) -> Checked((procedure: program.Symbol_Id, made: bool)) {
+		literal := self.procedure_literal(template) or_else return .err({});
+		made := self.program.instance_procedure(template, arguments);
+		if (!made.made) { return .ok({made.procedure, false}); }
+		self.move_to(template);
+		names := self.bind(literal, arguments);
+		signature := self.signature(made.procedure, literal);
+		self.move_back();
+		// A trial has found it to fit.
+		known := signature or_return;
+		self.program.settle(made.procedure, .procedure({known.type, known.parameters, false}));
+		self.sites[made.procedure] = self.site(template) or_else return .err({});
+		self.applied[made.procedure] = move(names);
+		self.instances += 1;
+		return .ok({made.procedure, true});
+	}
+}
+
+// The `$` names that the type that `id` writes binds.
+@(private)
+names_bound :: proc(tree: ^syntax.Tree, id: syntax.Expr_Id, names: inout [dynamic]source.Span) {
+	if (case .generic(name) = tree.expr(id)) { names.append(name); }
+	parts: [dynamic]syntax.Expr_Id = {};
+	type_parts(tree, id, inout parts);
+	foreach (part in parts) { names_bound(tree, part, inout names); }
 }

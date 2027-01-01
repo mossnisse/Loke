@@ -52,11 +52,26 @@ impl Checker {
 		made := node;
 		gap := self.program.gap_in(of);
 		if (gap != program.Name_Id(0)) { _ = self.depends(gap); }
+		if (!self.has_operations(of)) { _ = self.lacks(node.span, "a value of this type"); }
 		made.type = of;
 		made.form = form;
 		made.value = value;
 		return self.here.body.add(made);
 	}
+
+	// Whether this compiler knows what can be done with a value of the type `id`.
+	has_operations :: proc(self: ^, id: program.Type_Id) -> bool {
+		switch (self.program.type(id)) {
+		case .missing, .basic, .map, .pointer, .dyn, .procedure: return true;
+		case .slice(mutable, _): return !mutable;
+		case .struct(known):     return known.symbol != program.Symbol_Id(0) && self.is_own(known);
+		case:                    return false;
+		}
+	}
+
+	// Whether a record is of the package here, where each of its fields is in reach by its name and
+	// by its place.
+	is_own :: proc(self: ^, known: program.Nominal) -> bool { return self.program.symbol(known.symbol).package == self.here.package; }
 
 	literal :: proc(self: inout, node: program.Node, kind: syntax.Kind) -> Checked(program.Node_Id) {
 		text := self.text(node.span);
@@ -81,7 +96,7 @@ impl Checker {
 		case .variable(known):  return self.add(node, known, .symbol(symbol));
 		case .parameter(known):
 			held := known.type;
-			if (known.mode == .Variadic) { held = self.program.shaped(.slice(held)); }
+			if (known.mode == .Variadic) { held = self.program.shaped(.slice({false, held})); }
 			return self.add(node, held, .symbol(symbol));
 		case .constant(known):
 			if (known.type != program.TYPE) { return self.add(node, known.type, .symbol(symbol), known.value); }
@@ -311,11 +326,14 @@ impl Checker {
 		if (node.type == target) { return id; }
 		if (node.type == program.STRING && target == program.STRING_VIEW) { return self.here.body.wrap(id, target, .convert(id)); }
 		if (!self.program.is_unfixed(node.type)) { return id; }
-		if (case .some(class) = self.program.class_of(target)) {
-			switch (class) {
+		switch (self.program.type(self.program.underlying(target))) {
+		case .basic(basic):
+			switch (basic.class) {
 			case .Float, .Rune, .Cstring_View, .Raw_Pointer: return .err(self.lacks(node.span, "a constant of this type"));
 			case:
 			}
+		case .enum: return .err(self.lacks(node.span, "a constant of this type"));
+		case:
 		}
 		if (!self.represents(target, node)) { return .err(self.unrepresentable(node, target)); }
 		self.here.body.nodes[int(id)].type = target;
@@ -324,7 +342,7 @@ impl Checker {
 
 	// Whether the constant `node`, which has no type yet, is a value of `target`.
 	represents :: proc(self: ^, target: program.Type_Id, node: program.Node) -> bool {
-		basic := self.program.type(target).as(.basic) or_else return false;
+		basic := self.program.type(self.program.underlying(target)).as(.basic) or_else return false;
 		if (self.is_refused(node.value)) { return self.program.is_class(node.type, basic.class); }
 		switch (self.program.values[int(node.value)]) {
 		case .integer(known): return basic.class == .Integer && (basic.unfixed || known.fits(int(basic.bits), basic.signed));
@@ -337,7 +355,7 @@ impl Checker {
 	unrepresentable :: proc(self: inout, node: program.Node, target: program.Type_Id) -> Refused {
 		name := self.program.type_name(target);
 		if (self.program.is_class(node.type, .Integer)) {
-			relation := "representable by" if self.program.is_class(target, .Integer) else "a value of";
+			relation := "representable by" if self.program.is_class(self.program.underlying(target), .Integer) else "a value of";
 			return self.refuse(node.span, "L0352", source.say(self.integer(node.value), " is not ", relation, " `", name, "`"));
 		}
 		written := self.program.type_name(self.program.default_type(node.type));
@@ -441,7 +459,7 @@ impl Checker {
 		case .map(_, value): self.copies(value);
 		case .struct(known):
 			if (!self.program.contribute(held, .Copy)) { return; }
-			foreach (at in 0 ..< int(known.fields.count)) { self.copies(self.program.type_of(self.program.fields(held)[at])); }
+			foreach (at in 0 ..< int(known.members.count)) { self.copies(self.program.type_of(self.program.fields(held)[at])); }
 		case:
 		}
 	}
@@ -493,7 +511,10 @@ impl Checker {
 
 	composite :: proc(self: inout, node: program.Node, written: syntax.Expr_Id, elements: syntax.Range, expected: program.Type_Id) -> Checked(program.Node_Id) {
 		target := expected;
-		if (written != syntax.Expr_Id(0)) { target = self.written_type(written) or_return; }
+		if (written != syntax.Expr_Id(0)) {
+			if (case .array(length, _) = self.tree().expr(written)) { if (length == syntax.Expr_Id(0)) { return .err(self.lacks(node.span, "a literal of this type")); } }
+			target = self.written_type(written) or_return;
+		}
 		self.copies(target);
 		if (case .map = self.program.type(target)) {
 			if (elements.count > 0) { return .err(self.lacks(node.span, "a map with elements")); }
@@ -521,6 +542,7 @@ impl Checker {
 				}
 				named = true;
 			}
+			if (index < fields.len() && self.program.symbol(fields[index]).name == program.Name_Id(0)) { return .err(self.lacks(element.span, "a field without a name")); }
 			if (index >= fields.len() || named && !key.is_some() || self.is_filled(made[:], u32(index))) {
 				return .err(self.lacks(element.span, "an element for no field, or for one that has a value"));
 			}
@@ -564,6 +586,7 @@ impl Checker {
 	// Whether a literal at `span` may leave out `field` (design.md "Types with no zero value").
 	has_zero_for :: proc(self: inout, field: program.Symbol_Id, span: source.Span) -> bool {
 		held := self.program.type_of(field);
+		if ((self.program.symbol(field).meaning.as(.field) or_else {}).required) { _ = self.lacks(span, "a field that is required"); }
 		if (self.program.has_zero(held)) { return true; }
 		_ = self.refuse(span, "L0424", source.say(
 			"`", self.program.type_name(held), "` has no zero value, so it cannot be produced by the omitted field `", self.program.name_of(field), "`",

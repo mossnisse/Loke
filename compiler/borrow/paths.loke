@@ -218,7 +218,7 @@ only_reads :: proc(known: ^program.Program, value_type: program.Type_Id, seen: i
 	case .pointer(mutable, _): return !mutable;
 	case .dyn(mutable, _):     return !mutable;
 	case .basic(basic):        return basic.class != .Allocator;
-	case .slice(element):      return only_reads(known, element, inout seen);
+	case .slice(mutable, of):  return !mutable && only_reads(known, of, inout seen);
 	case .map(key, value):     return only_reads(known, key, inout seen) && only_reads(known, value, inout seen);
 	case:
 		foreach (field in known.fields(value_type)) { if (!only_reads(known, known.type_of(field), inout seen)) { return false; } }

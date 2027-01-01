@@ -3,6 +3,7 @@ package program;
 
 import "../source";
 import "../syntax";
+import "core:math";
 import "core:slice";
 import "core:strings";
 
@@ -21,37 +22,82 @@ Type :: union {
 	/// constants"). It takes `bits`, or no storage of its own when that is zero.
 	basic: (class: Class, unfixed, signed: bool, bits: u32),
 	pointer: (mutable: bool, to: Type_Id),
+	c_pointer: Type_Id,
+	/// Borrowed elements.
+	slice: (mutable: bool, of: Type_Id),
+	array: (of: Type_Id, count: u64),
+	simd: (of: Type_Id, count: u64),
+	dynamic_array: Type_Id,
+	box: Type_Id,
 	map: (key, value: Type_Id),
 	/// A borrowed interface value.
 	dyn: (mutable: bool, viewed: Symbol_Id),
-	/// Borrowed elements that are only read, as `[]T`.
-	slice: Type_Id,
-	struct: Struct_Type,
+	struct: Nominal,
+	union: Nominal,
+	enum: Nominal,
+	distinct: Nominal,
+	/// What a declaration of an interface names, which no value has.
+	interface: Symbol_Id,
 	procedure: Signature,
 }
 
-/// An instance of a generic record names that and has `arguments`. The rest is so once the
-/// fields are `settled`, and follows from them.
-Struct_Type :: struct {
+/**
+	A type that a declaration makes, or an anonymous record or union, which has no `symbol` and is
+	what its members are. An instance of a generic one names that and has `arguments`. The rest is
+	so once the members are `settled`, and follows from them.
+*/
+Nominal :: struct {
 	symbol:    Symbol_Id,
-	fields:    Range,
+	/// The fields of a record, the variants of a union, where one without a payload is of type
+	/// `VOID`, or the members of an enum.
+	members:   Range,
+	/// What a `distinct` wraps, or the integer type that holds an enum.
+	element:   Type_Id,
 	template:  Symbol_Id,
 	arguments: Range,
 	settled:   bool,
-	/// What this compiler lacks for its fields, which are then not settled, or zero, and what for how
-	/// a value of it is copied, dropped, and moved, which the fields alone do not say.
+	/// What this compiler lacks for its members, which are then not settled, or zero, and what for how
+	/// a value of it is copied, dropped, and moved, which the members alone do not say.
 	unported:  Name_Id,
 	unhandled: Name_Id,
+	traits:    Traits,
 	layout:    Layout,
 	/// See `is_managed`, `clone_may_allocate`, and `carries_borrow`.
 	managed, allocates, borrows: bool,
 }
 
-/// A variadic parameter's type is that of an element. `contract` is the procedure whose
-/// result the type says more of (design.md "Procedure result contracts").
-Signature :: struct { parameters: Range, result: Type_Id, contract: Symbol_Id }
+/// What the attributes of a record or a union say.
+Traits :: struct {
+	/// The alignment that is written, or zero.
+	align:    u32,
+	packed:   bool,
+	/// The first variant may be the zero of the union.
+	zero:     bool,
+	/// A statement may not pass over a value of it.
+	required: bool,
+}
 
-Parameter_Type :: struct { mode: syntax.Parameter_Mode, type: Type_Id }
+/// `contract` is the procedure whose result the type says more of (design.md "Procedure result
+/// contracts"), and `convention` the one that is written, or zero.
+Signature :: struct { parameters: Range, result: Type_Id, inout: bool, contract: Symbol_Id, convention: Name_Id, c_variadic: bool }
+
+/// How long what a parameter borrows may be kept (design.md "`@(escape=<level>)`"), as long as
+/// the result where nothing is written.
+Escape :: enum { Result, None, Stored, Static }
+
+/// What a call checks of an argument that another thread may use: nothing, the regions of its
+/// allocators, or that it may cross.
+Crossing :: enum { None, Regions, Crosses }
+
+/// The type of a variadic one is that of an element.
+Parameter_Type :: struct {
+	mode:     syntax.Parameter_Mode,
+	type:     Type_Id,
+	escape:   Escape,
+	resets:   bool,
+	crossing: Crossing,
+	by_ptr:   bool,
+}
 
 // The predeclared types, by the ids that `BASICS` gives them.
 VOID           :: Type_Id(1);
@@ -113,11 +159,11 @@ NAME_LIMIT :: 4096;
 /// In bytes.
 Layout :: struct { size, align: u64 }
 
-// The bytes of a word, and of the header that a map is.
+// The bytes of a word, and of the header that a map or a dynamic array is.
 @(private)
 WORD :: 8;
 @(private)
-MAP_HEADER :: 32;
+HEADER :: 32;
 
 impl Program {
 	type :: proc(self: ^, id: Type_Id) -> Type { return self.types[int(id)]; }
@@ -131,18 +177,19 @@ impl Program {
 	}
 
 	/// The one type of procedures of this signature.
-	procedure_type :: proc(self: inout, parameters: []Parameter_Type, result: Type_Id, contract: Symbol_Id) -> Type_Id {
-		key := signature_key(parameters, result, contract);
+	procedure_type :: proc(self: inout, parameters: []Parameter_Type, signature: Signature) -> Type_Id {
+		key := signature_key(parameters, &signature);
 		if (case .some(known) = self.signatures.find(key)) { return known^; }
-		written := listed(inout self.parameter_types, parameters);
-		made := self.add_type(.procedure({written, result, contract}));
+		kept := signature;
+		kept.parameters = listed(inout self.parameter_types, parameters);
+		made := self.add_type(.procedure(kept));
 		self.signatures[key] = made;
 		return made;
 	}
 
-	/// The record that `template` is with `arguments`, and whether it was made just now,
-	/// when its fields are the caller's to settle.
-	instance_type :: proc(self: inout, template: Symbol_Id, arguments: []Type_Id) -> (type: Type_Id, made: bool) {
+	/// The type of this `form` that `template` is with `arguments`, and whether it was made just
+	/// now, when its members are the caller's to settle.
+	instance_type :: proc(self: inout, form: Form_Of_Type, template: Symbol_Id, arguments: []Type_Id) -> (type: Type_Id, made: bool) {
 		key := application_key(template, arguments);
 		if (case .some(known) = self.instances.find(key)) { return {known^, false}; }
 		made := self.add_type(.missing);
@@ -150,9 +197,21 @@ impl Program {
 		symbol.name = self.application_name(template, arguments);
 		symbol.place = .instance(made);
 		symbol.meaning = .type(made);
-		self.types[int(made)] = .struct({self.add_symbol(symbol), {}, template, listed(inout self.type_lists, arguments)});
+		self.types[int(made)] = formed(form, {symbol = self.add_symbol(symbol), template = template, arguments = listed(inout self.type_lists, arguments)});
 		self.instances[key] = made;
 		return {made, true};
+	}
+
+	/// The anonymous record or union with these members, whose types are settled.
+	anonymous :: proc(self: inout, form: Form_Of_Type, members: []Member) -> Type_Id {
+		key := members_key(form, members);
+		if (case .some(known) = self.instances.find(key)) { return known^; }
+		made := self.add_type(formed(form, {}));
+		self.instances[key] = made;
+		symbols: [dynamic]Symbol_Id = {};
+		foreach (member, at in members.indexed()) { symbols.append(self.add_symbol({name = member.name, meaning = .field({member.type, u32(at), false})})); }
+		self.settle_members(made, symbols[:]);
+		return made;
 	}
 
 	/// The procedure that `template` is with `arguments`, and whether it was made just now,
@@ -188,27 +247,39 @@ impl Program {
 		return Type_Id(self.types.len() - 1);
 	}
 
-	/// A record that `symbol` declares, whose fields are to be settled.
-	declared_struct :: proc(self: inout, symbol: Symbol_Id) -> Type_Id { return self.add_type(.struct({symbol = symbol})); }
+	/// The type of this `form` that `symbol` declares, whose members are to be settled.
+	declared_type :: proc(self: inout, form: Form_Of_Type, symbol: Symbol_Id) -> Type_Id { return self.add_type(formed(form, {symbol = symbol})); }
 
-	/// Gives the record `id` its fields.
-	settle_fields :: proc(self: inout, id: Type_Id, fields: []Symbol_Id) {
-		settled := self.struct_type(id) or_else return;
-		settled.fields = listed(inout self.symbol_lists, fields);
+	/// Gives the record, the union, or the enum `id` its members. `element` is what holds an enum.
+	settle_members :: proc(self: inout, id: Type_Id, members: []Symbol_Id, element := Type_Id(0)) {
+		settled := self.nominal(id) or_else return;
+		settled.members = listed(inout self.symbol_lists, members);
+		settled.element = element;
+		self.settle_nominal(id, settled);
+	}
+
+	/// Says what the `distinct` type `id` wraps.
+	settle_element :: proc(self: inout, id, element: Type_Id) {
+		settled := self.nominal(id) or_else return;
+		settled.element = element;
+		self.settle_nominal(id, settled);
+	}
+
+	@(private)
+	settle_nominal :: proc(self: inout, id: Type_Id, known: Nominal) {
+		settled := known;
 		settled.settled = true;
-		settled.layout = {0, 1};
+		self.replace(id, settled);
+		settled.layout = self.layout_of_members(id);
 		waits := false;
-		foreach (field in fields) {
-			held := self.type_of(field);
-			_ = settled.layout.add(self.layout(held));
+		foreach (held in self.parts(id)) {
 			settled.managed = settled.managed || self.is_managed(held);
 			settled.allocates = settled.allocates || self.clone_may_allocate(held);
 			settled.borrows = settled.borrows || self.carries_borrow(held);
 			if (settled.unhandled == Name_Id(0)) { settled.unhandled = self.gap_in(held); }
 			waits = waits || self.waits(held);
 		}
-		settled.layout.size = align_up(settled.layout.size, settled.layout.align);
-		self.types[int(id)] = .struct(settled);
+		self.replace(id, settled);
 		if (settled.borrows) {
 			self.settle_waiting();
 		} else if (waits) {
@@ -216,42 +287,75 @@ impl Program {
 		}
 	}
 
-	/// Says why the record `id` has no fields, which then is so of each that may hold it.
-	leave_fields :: proc(self: inout, id: Type_Id, why: Name_Id) {
+	// What is known of the type `id` from now on, which stays of its form.
+	@(private)
+	replace :: proc(self: inout, id: Type_Id, known: Nominal) { self.types[int(id)] = formed(self.form(id), known); }
+
+	/// Says why the type `id` has no members, which then is so of each that may hold it.
+	leave_members :: proc(self: inout, id: Type_Id, why: Name_Id) {
 		self.waiting.append(id);
 		foreach (waiting in exchange(inout self.waiting, {})) {
-			known := self.struct_type(waiting) or_else continue;
+			known := self.nominal(waiting) or_else continue;
 			known.unported = why;
-			self.types[int(waiting)] = .struct(known);
+			self.replace(waiting, known);
 		}
 	}
 
-	/// Says why it is not known how a value of the record `id` is copied and dropped.
+	/// Says why it is not known how a value of the type `id` is copied and dropped.
 	leave_lifecycle :: proc(self: inout, id: Type_Id, why: string_view) {
-		known := self.struct_type(id) or_else return;
+		known := self.nominal(id) or_else return;
 		known.unhandled = self.names.intern(why);
-		self.types[int(id)] = .struct(known);
+		self.replace(id, known);
+	}
+
+	/// Says what the attributes of the type `id` do, which is asked before its members.
+	note_traits :: proc(self: inout, id: Type_Id, traits: Traits) {
+		known := self.nominal(id) or_else return;
+		known.traits = traits;
+		self.replace(id, known);
 	}
 
 	/// Why it is not known what a value of the type `id` holds or how it is copied, or zero.
 	gap_in :: proc(self: ^, id: Type_Id) -> Name_Id {
+		if (case .some(known) = self.nominal(id)) { return known.unported if known.unported != Name_Id(0) else known.unhandled; }
+		held, other := self.held_by(id);
+		if (held == Type_Id(0)) { return Name_Id(0); }
+		gap := self.gap_in(held);
+		return gap if gap != Name_Id(0) else self.gap_in(other);
+	}
+
+	// Whether it is not known yet that a value of `id` borrows nothing, as that may hold one of a type
+	// whose members are to be settled: one that leads back to itself, through a map or a box.
+	@(private)
+	waits :: proc(self: ^, id: Type_Id) -> bool {
+		if (case .some(known) = self.nominal(id)) { return !known.settled || !known.borrows && slice.contains(self.waiting[:], id); }
+		held, other := self.held_by(id);
+		return held != Type_Id(0) && (self.waits(held) || self.waits(other));
+	}
+
+	// The types of what a value of a type that is none of a declaration holds or owns, or zero.
+	@(private)
+	held_by :: proc(self: ^, id: Type_Id) -> (one, other: Type_Id) {
 		switch (self.type(id)) {
-		case .struct(known):   return known.unported if known.unported != Name_Id(0) else known.unhandled;
-		case .map(key, value):
-			gap := self.gap_in(key);
-			return gap if gap != Name_Id(0) else self.gap_in(value);
-		case:                  return Name_Id(0);
+		case .array(of, _):      return {of, Type_Id(0)};
+		case .simd(of, _):       return {of, Type_Id(0)};
+		case .dynamic_array(of): return {of, Type_Id(0)};
+		case .box(of):           return {of, Type_Id(0)};
+		case .map(key, value):   return {key, value};
+		case:                    return {Type_Id(0), Type_Id(0)};
 		}
 	}
 
-	// Whether it is not known yet that a value of `id` borrows nothing, as that may hold a record
-	// whose fields are to be settled: one that leads back to itself, through a map.
+	// The types of what a value of the record, the union, or the `distinct` type `id` holds.
 	@(private)
-	waits :: proc(self: ^, id: Type_Id) -> bool {
+	parts :: proc(self: ^, id: Type_Id) -> [dynamic]Type_Id {
 		switch (self.type(id)) {
-		case .map(key, value): return self.waits(key) || self.waits(value);
-		case .struct(known):   return !known.settled || !known.borrows && slice.contains(self.waiting[:], id);
-		case:                  return false;
+		case .distinct(known): return {known.element};
+		case .struct, .union:
+			held: [dynamic]Type_Id = {};
+			foreach (member in self.members(id)) { held.append(self.type_of(member)); }
+			return held;
+		case: return {};
 		}
 	}
 
@@ -261,11 +365,11 @@ impl Program {
 		for (changed := true; changed;) {
 			changed = false;
 			foreach (id in self.waiting.clone()) {
-				known := self.struct_type(id) or_else continue;
+				known := self.nominal(id) or_else continue;
 				if (known.borrows) { continue; }
-				foreach (field in self.fields(id)) { known.borrows = known.borrows || self.carries_borrow(self.type_of(field)); }
+				foreach (held in self.parts(id)) { known.borrows = known.borrows || self.carries_borrow(held); }
 				changed = changed || known.borrows;
-				self.types[int(id)] = .struct(known);
+				self.replace(id, known);
 			}
 		}
 	}
@@ -295,13 +399,43 @@ impl Program {
 		return BOOL if self.is_class(id, .Bool) else STRING;
 	}
 
-	struct_type :: proc(self: ^, id: Type_Id) -> Option(Struct_Type) {
-		if (case .struct(known) = self.type(id)) { return .some(known); }
-		return .none;
+	/// What the type `id` is beneath each `distinct`.
+	underlying :: proc(self: ^, id: Type_Id) -> Type_Id {
+		at := id;
+		for (case .distinct(known) = self.type(at)) { at = known.element; }
+		return at;
 	}
 
+	/// What is known of a type that a declaration makes, or of an anonymous one.
+	nominal :: proc(self: ^, id: Type_Id) -> Option(Nominal) {
+		switch (self.type(id)) {
+		case .struct(known):   return .some(known);
+		case .union(known):    return .some(known);
+		case .enum(known):     return .some(known);
+		case .distinct(known): return .some(known);
+		case:                  return .none;
+		}
+	}
+
+	@(private)
+	form :: proc(self: ^, id: Type_Id) -> Form_Of_Type {
+		switch (self.type(id)) {
+		case .union:    return .Union;
+		case .enum:     return .Enum;
+		case .distinct: return .Distinct;
+		case:           return .Struct;
+		}
+	}
+
+	/// The fields of a record, the variants of a union, or the members of an enum.
+	members :: proc(self: ^, id: Type_Id) -> []Symbol_Id {
+		known := self.nominal(id) or_else return self.symbol_lists[0:0];
+		return syntax.part(self.symbol_lists[:], known.members);
+	}
+
+	/// The fields of a record.
 	fields :: proc(self: ^, id: Type_Id) -> []Symbol_Id {
-		if (case .struct(known) = self.type(id)) { return syntax.part(self.symbol_lists[:], known.fields); }
+		if (case .struct(known) = self.type(id)) { return syntax.part(self.symbol_lists[:], known.members); }
 		return self.symbol_lists[0:0];
 	}
 
@@ -318,19 +452,25 @@ impl Program {
 	/// Whether a value owns something, so that a copy is a clone and its end is a drop.
 	is_managed :: proc(self: ^, id: Type_Id) -> bool {
 		switch (self.type(id)) {
-		case .basic(basic): return basic.class == .String && !basic.unfixed;
-		case .map:          return true;
-		case .struct(known): return known.managed;
-		case:               return false;
+		case .basic(basic):    return basic.class == .String && !basic.unfixed;
+		case .map, .dynamic_array, .box: return true;
+		case .array(of, _):    return self.is_managed(of);
+		case .struct(known):   return known.managed;
+		case .union(known):    return known.managed;
+		case .distinct(known): return known.managed;
+		case:                  return false;
 		}
 	}
 
 	/// Whether copying a value may allocate; a `string` shares its text.
 	clone_may_allocate :: proc(self: ^, id: Type_Id) -> bool {
 		switch (self.type(id)) {
-		case .map:           return true;
-		case .struct(known): return known.allocates;
-		case:                return false;
+		case .map, .dynamic_array, .box: return true;
+		case .array(of, _):    return self.clone_may_allocate(of);
+		case .struct(known):   return known.allocates;
+		case .union(known):    return known.allocates;
+		case .distinct(known): return known.allocates;
+		case:                  return false;
 		}
 	}
 
@@ -340,21 +480,58 @@ impl Program {
 		case .basic(basic): return basic.class == .String_View || basic.class == .Cstring_View || basic.class == .Allocator;
 		case .pointer, .dyn, .slice: return true;
 		case .map(key, value): return self.carries_borrow(key) || self.carries_borrow(value);
-		case .struct(known): return known.borrows;
-		case:                return false;
+		case .dynamic_array(of): return self.carries_borrow(of);
+		case .box(of):           return self.carries_borrow(of);
+		case .array(of, _):      return self.carries_borrow(of);
+		case .struct(known):   return known.borrows;
+		case .union(known):    return known.borrows;
+		case .distinct(known): return known.borrows;
+		case:                  return false;
 		}
 	}
 
-	/// Whether `{}` is a value.
+	/// Whether `{}` is a value (design.md "Types with no zero value").
 	has_zero :: proc(self: ^, id: Type_Id) -> bool {
 		switch (self.type(id)) {
-		case .pointer, .dyn, .procedure, .missing: return false;
+		case .pointer, .dyn, .procedure, .missing, .box, .interface: return false;
 		case .struct:
-			foreach (field in self.fields(id)) { if (!self.has_zero(self.type_of(field))) { return false; } }
+			foreach (field in self.fields(id)) {
+				known := self.symbol(field).meaning.as(.field) or_else continue;
+				if (known.required || !self.has_zero(known.type)) { return false; }
+			}
 			return true;
+		case .union(known): return known.traits.zero && self.has_zero(self.type_of(self.members(id)[0]));
+		case .enum:
+			foreach (member in self.members(id)) {
+				value := self.symbol(member).meaning.as(.constant) or_else continue;
+				if (case .integer(number) = self.values[int(value.value)]) { if (number.sign() == 0) { return true; } }
+			}
+			return false;
+		case .distinct(known): return self.has_zero(known.element);
+		case .array(of, count): return count == 0 || self.has_zero(of);
 		case .basic(basic): return basic.class != .Cstring_View;
-		case .map, .slice:  return true;
+		case .map, .slice, .dynamic_array, .c_pointer, .simd: return true;
 		}
+	}
+
+	/// Whether every value begins with an address that is not null, so that a union can tell its
+	/// other variant by that (design.md "Representation").
+	@(private)
+	is_non_null :: proc(self: ^, id: Type_Id) -> bool {
+		switch (self.type(self.underlying(id))) {
+		case .pointer, .procedure, .dyn, .box: return true;
+		case .basic(basic): return basic.class == .Cstring_View;
+		case .struct(known): return known.template != Symbol_Id(0) && known.template == self.of_runtime("Shared");
+		case: return false;
+		}
+	}
+
+	// What every program has from `base:runtime` by this name, or zero.
+	@(private)
+	of_runtime :: proc(self: ^, name: string_view) -> Symbol_Id {
+		if (self.runtime == Package_Id(0)) { return Symbol_Id(0); }
+		if (case .some(known) = self.names.ids.find(name)) { return self.declared(self.runtime, known^); }
+		return Symbol_Id(0);
 	}
 
 	/// Whether `symbol`, which is of a body, is a local of it or a `move` parameter, and so owns
@@ -375,11 +552,68 @@ impl Program {
 			// Text is of words.
 			size := u64(basic.bits / 8);
 			return {size, 1 if size == 0 else WORD if size > 16 || basic.class == .String_View else size};
-		case .pointer, .procedure: return {WORD, WORD};
-		case .dyn, .slice:         return {2 * WORD, WORD};
-		case .map:                 return {MAP_HEADER, WORD};
-		case .struct(known):       return known.layout;
+		case .pointer, .c_pointer, .box, .procedure: return {WORD, WORD};
+		case .dyn, .slice:          return {2 * WORD, WORD};
+		case .map, .dynamic_array:  return {HEADER, WORD};
+		case .array(of, count):
+			held := self.layout(of);
+			return {product(held.size, count), held.align};
+		case .simd(of, count):
+			size := self.layout(of).size * count;
+			return {size, size};
+		case .struct(known):   return known.layout;
+		case .union(known):    return known.layout;
+		case .enum(known):     return self.layout(known.element);
+		case .distinct(known): return self.layout(known.element);
+		case .interface:       return {0, 1};
 		}
+	}
+
+	/// Where each field of the record `id` begins, and the layout of all of it.
+	@(private)
+	layout_of_fields :: proc(self: ^, id: Type_Id) -> (offsets: [dynamic]u64, whole: Layout) {
+		traits := (self.nominal(id) or_else {}).traits;
+		offsets, whole := [dynamic]u64{}, Layout{0, 1};
+		foreach (field in self.fields(id)) {
+			held := self.layout(self.type_of(field));
+			offsets.append(whole.add({held.size, 1} if traits.packed else held));
+		}
+		whole.align = math.max(whole.align, u64(traits.align));
+		whole.size = align_up(whole.size, whole.align);
+		return {offsets, whole};
+	}
+
+	@(private)
+	layout_of_members :: proc(self: ^, id: Type_Id) -> Layout {
+		switch (self.type(id)) {
+		case .struct: return self.layout_of_fields(id).whole;
+		case .union(known):
+			variants := self.members(id);
+			tag: u64 = 1 if variants.len() <= 256 else 2 if variants.len() <= 65536 else 4;
+			whole := Layout{0, math.max(tag, u64(known.traits.align))};
+			foreach (variant in variants) {
+				held := self.layout(self.type_of(variant));
+				whole = {math.max(whole.size, held.size), math.max(whole.align, held.align)};
+			}
+			whole.size = align_up(whole.size, whole.align);
+			if (!self.has_niche(id)) { whole.size = align_up(whole.size + tag, whole.align); }
+			return whole;
+		case: return {0, 1};
+		}
+	}
+
+	/// Whether the union `id` is its payload alone, as an `Option(^T)` is one address, so that the
+	/// null one is the variant without a payload.
+	has_niche :: proc(self: ^, id: Type_Id) -> bool {
+		variants := self.members(id);
+		if (variants.len() != 2) { return false; }
+		unit := self.of_runtime("Unit");
+		foreach (variant, at in variants.indexed()) {
+			other := self.type_of(variants[1 - at]);
+			is_empty := other == VOID || unit != Symbol_Id(0) && self.symbol(unit).meaning == .type(other);
+			if (is_empty && self.is_non_null(self.type_of(variant))) { return true; }
+		}
+		return false;
 	}
 
 	// ------------------------------------------------------------- names --
@@ -402,51 +636,133 @@ impl Program {
 		case .pointer(mutable, to):
 			out.append("^mut " if mutable else "^");
 			self.write_type_name(inout out, to);
+		case .c_pointer(to): self.write_wrapped(inout out, "[^]", to, "");
+		case .array(of, count): self.write_wrapped(inout out, source.say("[", count, "]"), of, "");
+		case .simd(of, count): self.write_wrapped(inout out, "Simd(", of, source.say(", ", count, ")"));
+		case .dynamic_array(of): self.write_wrapped(inout out, "[dynamic]", of, "");
+		case .box(of): self.write_wrapped(inout out, "Box(", of, ")");
 		case .map(key, value):
-			out.append("map[");
-			self.write_type_name(inout out, key);
-			out.append("]");
+			self.write_wrapped(inout out, "map[", key, "]");
 			self.write_type_name(inout out, value);
 		case .dyn(mutable, viewed):
 			out.append("dyn mut " if mutable else "dyn ");
 			out.append(self.name_of(viewed));
-		case .slice(element):
-			out.append("[]");
-			self.write_type_name(inout out, element);
-		case .struct(known): out.append(self.name_of(known.symbol));
-		case .procedure(signature):
-			out.append("proc(");
-			foreach (parameter, at in self.parameters_of(id).indexed()) {
-				if (at > 0) { out.append(", "); }
-				switch (parameter.mode) {
-				case .Value:
-				case .Borrow:   out.append("^");
-				case .Inout:    out.append("inout ");
-				case .Move:     out.append("move ");
-				case .Variadic: out.append("..");
-				}
-				self.write_type_name(inout out, parameter.type);
+		case .slice(mutable, of): self.write_wrapped(inout out, "[]mut " if mutable else "[]", of, "");
+		case .struct(known):
+			if (known.symbol != Symbol_Id(0)) { out.append(self.name_of(known.symbol)); } else { self.write_members(inout out, id, ", "); }
+		case .union(known):
+			if (known.symbol != Symbol_Id(0)) { out.append(self.name_of(known.symbol)); } else { self.write_members(inout out, id, " | "); }
+		case .enum(known): out.append(self.name_of(known.symbol));
+		case .distinct(known):
+			if (self.symbol(known.symbol).name != Name_Id(0)) { out.append(self.name_of(known.symbol)); } else { self.write_wrapped(inout out, "distinct ", known.element, ""); }
+		case .interface(symbol): out.append(self.name_of(symbol));
+		case .procedure(signature): self.write_signature(inout out, id, &signature);
+		}
+	}
+
+	@(private)
+	write_wrapped :: proc(self: ^, out: inout strings.String_Builder, before: string_view, of: Type_Id, after: string_view) {
+		out.append(before);
+		self.write_type_name(inout out, of);
+		out.append(after);
+	}
+
+	// What an anonymous record or union is written as, where a field that has its place for a name
+	// is its type alone.
+	@(private)
+	write_members :: proc(self: ^, out: inout strings.String_Builder, id: Type_Id, between: string_view) {
+		out.append("(");
+		foreach (member, at in self.members(id).indexed()) {
+			if (at > 0) { out.append(between); }
+			name, held := self.name_of(member), self.type_of(member);
+			if (between != ", ") {
+				out.append(source.say(name, ":", "" if held == VOID else " "));
+			} else if (!is_positional(name)) { out.append(source.say(name if name != "" else "_", ": ")); }
+			if (held != VOID || between == ", ") { out.append(self.type_name(held)); }
+		}
+		out.append(")");
+	}
+
+	@(private)
+	write_signature :: proc(self: ^, out: inout strings.String_Builder, id: Type_Id, signature: ^Signature) {
+		out.append("proc");
+		if (signature.convention != Name_Id(0)) { out.append(source.say(" ", syntax.quoted(self.names.text(signature.convention)))); }
+		out.append("(");
+		foreach (parameter, at in self.parameters_of(id).indexed()) {
+			if (at > 0) { out.append(", "); }
+			if (parameter.resets) { out.append("@(allocator_reset) "); }
+			switch (parameter.crossing) {
+			case .None:
+			case .Regions: out.append("@(concurrent_regions) ");
+			case .Crosses: out.append("@(cross_thread) ");
 			}
-			out.append(")");
-			if (signature.result != Type_Id(0)) {
-				out.append(" -> ");
-				self.write_type_name(inout out, signature.result);
+			switch (parameter.escape) {
+			case .Result:
+			case .None:   out.append("@(escape=none) ");
+			case .Stored: out.append("@(escape=stored) ");
+			case .Static: out.append("@(escape=static) ");
 			}
-			if (signature.contract != Symbol_Id(0)) {
-				out.append(" [result contract: ");
-				out.append(self.name_of(signature.contract));
-				out.append("]");
+			if (parameter.by_ptr) { out.append("@(by_ptr) "); }
+			switch (parameter.mode) {
+			case .Value:
+			case .Borrow:   out.append("^");
+			case .Inout:    out.append("inout ");
+			case .Move:     out.append("move ");
+			case .Variadic: out.append("..");
 			}
+			self.write_type_name(inout out, parameter.type);
+		}
+		if (signature.c_variadic) { out.append(".." if signature.parameters.count == 0 else ", .."); }
+		out.append(")");
+		if (signature.result != Type_Id(0)) { self.write_wrapped(inout out, " -> inout " if signature.inout else " -> ", signature.result, ""); }
+		if (signature.contract != Symbol_Id(0)) {
+			out.append(" [result contract: ");
+			out.append(self.name_of(signature.contract));
+			out.append("]");
 		}
 	}
 }
 
-// What tells one signature, or one application of a generic declaration, from others.
+/// The forms that a `Nominal` has.
+Form_Of_Type :: enum { Struct, Union, Enum, Distinct }
+
 @(private)
-signature_key :: proc(parameters: []Parameter_Type, result: Type_Id, contract: Symbol_Id) -> string {
+formed :: proc(form: Form_Of_Type, known: Nominal) -> Type {
+	switch (form) {
+	case .Struct:   return .struct(known);
+	case .Union:    return .union(known);
+	case .Enum:     return .enum(known);
+	case .Distinct: return .distinct(known);
+	}
+}
+
+/// A field of an anonymous record, whose name is its place where none is written, or a variant of
+/// an anonymous union.
+Member :: struct { name: Name_Id, type: Type_Id }
+
+/// Whether a field is called by its place, as no name begins with a digit.
+is_positional :: proc(name: string_view) -> bool { return name.len() > 0 && name.bytes()[0] >= '0' && name.bytes()[0] <= '9'; }
+
+// What tells one signature, one application of a generic declaration, or one list of members from
+// others.
+@(private)
+signature_key :: proc(parameters: []Parameter_Type, signature: ^Signature) -> string {
 	key: strings.String_Builder = {};
-	key.append(source.say(u32(result), " ", u32(contract)));
-	foreach (parameter in parameters) { key.append(source.say(" ", u32(parameter.type), parameter.mode)); }
+	key.append(source.say(u32(signature.result), " ", u32(signature.contract), " ", u32(signature.convention), signature.inout, signature.c_variadic));
+	foreach (parameter in parameters) {
+		key.append(source.say(" ", u32(parameter.type), parameter.mode));
+		if (parameter.escape != .Result || parameter.resets || parameter.crossing != .None || parameter.by_ptr) {
+			key.append(source.say(parameter.escape, parameter.resets, parameter.crossing, parameter.by_ptr));
+		}
+	}
+	return key.finish();
+}
+
+@(private)
+members_key :: proc(form: Form_Of_Type, members: []Member) -> string {
+	key: strings.String_Builder = {};
+	key.append(source.say(form));
+	foreach (member in members) { key.append(source.say(" ", u32(member.name), ":", u32(member.type))); }
 	return key.finish();
 }
 
@@ -462,7 +778,7 @@ impl Layout {
 	/// Puts `part` after what is there and answers where it begins.
 	add :: proc(self: inout, part: Layout) -> u64 {
 		offset := align_up(self.size, part.align);
-		self.size = offset + part.size;
+		self.size = math.min(offset + part.size, LARGEST_LAYOUT + 1);
 		if (part.align > self.align) { self.align = part.align; }
 		return offset;
 	}
@@ -470,6 +786,12 @@ impl Layout {
 
 @(private)
 align_up :: proc(size, align: u64) -> u64 { return (size + align - 1) / align * align; }
+
+/// The most bytes that a type may take. What would be past it is of one more.
+LARGEST_LAYOUT :: 0x7fff_ffff_ffff_ffff;
+
+@(private)
+product :: proc(size, count: u64) -> u64 { return size * count if size == 0 || count <= LARGEST_LAYOUT / size else LARGEST_LAYOUT + 1; }
 
 /// Adds `items` to the end of `table` and says where they are.
 listed :: proc(table: inout [dynamic]$T, items: []T) -> Range {

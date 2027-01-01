@@ -35,6 +35,8 @@ Value :: union {
 	/// That of a declaration which was refused, and of what is made of one. Only what is
 	/// reported may hold one.
 	refused,
+	/// That of a default which this compiler cannot tell.
+	computed,
 }
 
 /// What tells two declarations of one name in one package apart.
@@ -81,8 +83,10 @@ Meaning :: union {
 	variable: Type_Id,
 	/// `default` is what an argument left out is.
 	parameter: (mode: syntax.Parameter_Mode, type: Type_Id, default: Value_Id),
-	field: (type: Type_Id, index: u32),
-	procedure: (type: Type_Id, parameters: Range),
+	/// One that is `required` has no zero, whatever its type has.
+	field: (type: Type_Id, index: u32, required: bool),
+	/// One that `diverges` never returns.
+	procedure: (type: Type_Id, parameters: Range, diverges: bool),
 	/// A procedure group's members.
 	group: Range,
 	/// A generic declaration, which only its instances give a meaning.
@@ -162,6 +166,8 @@ Program :: struct {
 	/// The `Writer` and the `Options` of `core:fmt`, once something prints.
 	printing:        (writer, options: Type_Id),
 	build:           Build,
+	/// `base:runtime`, once it is there.
+	runtime:         Package_Id,
 	/// Why it may have more packages than there are, or zero.
 	unloaded:        Name_Id,
 }
@@ -237,8 +243,10 @@ impl Program {
 	}
 
 	add_package :: proc(self: inout, @(escape=stored) added: move Package) -> Package_Id {
+		made := Package_Id(self.packages.len());
+		if (added.key == "base:runtime") { self.runtime = made; }
 		self.packages.append(move(added));
-		return Package_Id(self.packages.len() - 1);
+		return made;
 	}
 
 	add_body :: proc(self: inout, @(escape=stored) body: move Body) { self.bodies.append(move(body)); }
@@ -261,13 +269,10 @@ impl Program {
 		foreach (at in mark.types ..< self.types.len()) {
 			dropped := self.types[at];
 			switch (dropped) {
-			case .struct(known):
-				if (known.template == Symbol_Id(0)) { continue; }
-				key := application_key(known.template, syntax.part(self.type_lists[:], known.arguments));
-				_ = self.instances.remove(key);
 			case .procedure(known):
-				key := signature_key(self.parameters_of(Type_Id(at)), known.result, known.contract);
+				key := signature_key(self.parameters_of(Type_Id(at)), &known);
 				_ = self.signatures.remove(key);
+			case .struct, .union, .enum, .distinct: self.forget_nominal(Type_Id(at));
 			case: _ = self.shapes.remove(dropped);
 			}
 		}
@@ -293,13 +298,27 @@ impl Program {
 		cut(inout self.waiting, mark.waiting);
 	}
 
+	@(private)
+	forget_nominal :: proc(self: inout, id: Type_Id) {
+		known := self.nominal(id) or_else return;
+		if (known.template != Symbol_Id(0)) {
+			key := application_key(known.template, syntax.part(self.type_lists[:], known.arguments));
+			_ = self.instances.remove(key);
+		} else if (known.symbol == Symbol_Id(0)) {
+			members: [dynamic]Member = {};
+			foreach (member in self.members(id)) { members.append({self.symbol(member).name, self.type_of(member)}); }
+			key := members_key(self.form(id), members[:]);
+			_ = self.instances.remove(key);
+		}
+	}
+
 	/**
 		The procedure of that name that the compiler gives the type `of`, or the packages that come
 		with it where that is zero, and that no source declares.
 	*/
 	provide :: proc(self: inout, of: Type_Id, name: Name_Id, parameters: []Parameter_Type, result: Type_Id) -> Symbol_Id {
 		if (case .some(known) = self.provided.find({of, name})) { return known^; }
-		signature := self.procedure_type(parameters, result, Symbol_Id(0));
+		signature := self.procedure_type(parameters, {result = result});
 		made := self.add_symbol({name = name, place = .member(of) if of != Type_Id(0) else .file, meaning = .procedure({type = signature})});
 		self.provided[{of, name}] = made;
 		return made;
@@ -362,7 +381,7 @@ impl Program {
 	gap_of :: proc(self: ^, id: Symbol_Id) -> Name_Id {
 		switch (self.symbol(id).meaning) {
 		case .unported(mark): return mark.why;
-		case .type(known):    return (self.struct_type(known) or_else {}).unported;
+		case .type(known):    return (self.nominal(known) or_else {}).unported;
 		case:                 return Name_Id(0);
 		}
 	}

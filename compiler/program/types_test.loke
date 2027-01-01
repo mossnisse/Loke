@@ -11,8 +11,8 @@ a_deep_instance_has_a_short_name_and_key :: proc() {
 	template := made.add_symbol({name = name, package = home, meaning = .template});
 	deep := INT;
 	foreach (_ in 0 ..< 60) {
-		instance := made.instance_type(template, []Type_Id{deep, deep});
-		assert(instance.made && !made.instance_type(template, []Type_Id{deep, deep}).made);
+		instance := made.instance_type(.Struct, template, []Type_Id{deep, deep});
+		assert(instance.made && !made.instance_type(.Struct, template, []Type_Id{deep, deep}).made);
 		deep = instance.type;
 	}
 	assert(made.type_name(deep).len() == NAME_LIMIT + "...".len());
@@ -25,11 +25,11 @@ a_deep_instance_has_a_short_name_and_key :: proc() {
 a_record_is_laid_out_from_its_fields :: proc() {
 	made := empty();
 	fields: [dynamic]Symbol_Id = {};
-	foreach (held, at in ([]Type_Id{U8, INT, STRING}).indexed()) { fields.append(made.add_symbol({meaning = .field({held, u32(at)})})); }
-	record := made.declared_struct(Symbol_Id(0));
-	made.settle_fields(record, fields[:2]);
+	foreach (held, at in ([]Type_Id{U8, INT, STRING}).indexed()) { fields.append(made.add_symbol({meaning = .field({held, u32(at), false})})); }
+	record := made.declared_type(.Struct, Symbol_Id(0));
+	made.settle_members(record, fields[:2]);
 	assert(made.layout(record) == Layout{16, 8} && !made.is_managed(record));
-	made.settle_fields(record, fields[:]);
+	made.settle_members(record, fields[:]);
 	assert(made.layout(record) == Layout{40, 8} && made.is_managed(record) && !made.clone_may_allocate(record));
 }
 
@@ -38,13 +38,13 @@ a_record_is_laid_out_from_its_fields :: proc() {
 records_that_lead_to_each_other_have_what_either_has :: proc() {
 	foreach (views_first in []bool{true, false}) {
 		made := empty();
-		views, others := made.declared_struct(Symbol_Id(0)), made.declared_struct(Symbol_Id(0));
+		views, others := made.declared_type(.Struct, Symbol_Id(0)), made.declared_type(.Struct, Symbol_Id(0));
 		of_views, of_others := made.shaped(.map({INT, views})), made.shaped(.map({INT, others}));
-		view, nested := made.add_symbol({meaning = .field({STRING_VIEW, 0})}), made.add_symbol({meaning = .field({of_others, 1})});
-		held := made.add_symbol({meaning = .field({of_views, 0})});
-		if (views_first) { made.settle_fields(views, []Symbol_Id{view, nested}); }
-		made.settle_fields(others, []Symbol_Id{held});
-		if (!views_first) { made.settle_fields(views, []Symbol_Id{view, nested}); }
+		view, nested := made.add_symbol({meaning = .field({STRING_VIEW, 0, false})}), made.add_symbol({meaning = .field({of_others, 1, false})});
+		held := made.add_symbol({meaning = .field({of_views, 0, false})});
+		if (views_first) { made.settle_members(views, []Symbol_Id{view, nested}); }
+		made.settle_members(others, []Symbol_Id{held});
+		if (!views_first) { made.settle_members(views, []Symbol_Id{view, nested}); }
 		foreach (one in []Type_Id{views, others, of_views, of_others}) { assert(made.carries_borrow(one) && made.is_managed(one)); }
 	}
 }

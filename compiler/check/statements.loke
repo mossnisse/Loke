@@ -87,7 +87,10 @@ impl Checker {
 		case .expressions(range):
 			value := self.tree().expr_list(range)[0];
 			if (range.count != 1 || self.tree().expr(value).as(.call) == .none) { return .err(self.lacks(span, "an expression that is no call as a statement")); }
-			made = .evaluate(self.expression(value) or_return);
+			result := self.expression(value) or_return;
+			known := self.program.nominal(self.here.body.node(result).type) or_else {};
+			if (known.traits.required) { return .err(self.lacks(span, "a result that may not be passed over")); }
+			made = .evaluate(result);
 		case .block: return self.block(id, inout flow);
 		case .if(initial, condition, then, otherwise):
 			outer := self.enter();
@@ -154,7 +157,7 @@ impl Checker {
 		}
 		if (int(bindings.count) != (1 if over == iterable else 2)) { return .err(self.lacks(span, "a `foreach` with these names")); }
 		pack := self.expression(over) or_return;
-		element := self.program.type(self.here.body.node(pack).type).as(.slice) or_else return .err(self.lacks(span, "a `foreach` over what is no pack"));
+		_, element := self.program.type(self.here.body.node(pack).type).as(.slice) or_else return .err(self.lacks(span, "a `foreach` over what is no pack"));
 		bound: [2]program.Symbol_Id = {program.Symbol_Id(0), program.Symbol_Id(0)};
 		foreach (at in 0 ..< int(bindings.count)) {
 			binding := syntax.part(self.tree().loop_bindings[:], bindings)[at];
@@ -338,7 +341,7 @@ impl Checker {
 				return node;
 			}
 		}
-		if (!self.program.is_managed(known.type) && self.program.struct_type(known.type) == .none) { return node; }
+		if (!self.program.is_managed(known.type) && self.program.type(known.type).as(.struct) == .none) { return node; }
 		return self.taken(node, .Return);
 	}
 

@@ -69,7 +69,7 @@ impl Checker {
 	check_body :: proc(self: inout, id: program.Symbol_Id) {
 		if (self.bodies.find(id) != .none || self.program.symbol(id).meaning.as(.procedure) == .none) { return; }
 		self.bodies[id] = .checking;
-		outer := exchange(inout self.here, Location{});
+		self.move_to(id);
 		unit := self.begin_unit();
 		found := self.body_of(id);
 		if (self.applied.find(id) != .none) { self.only_plain_errors(unit); }
@@ -80,7 +80,7 @@ impl Checker {
 			self.program.add_body(exchange(inout self.here.body, {}));
 			self.bodies[id] = .failed if self.here.failed else .clean(self.program.bodies.len() - 1);
 		}
-		self.here = move(outer);
+		self.move_back();
 	}
 
 	body_failed :: proc(self: ^, id: program.Symbol_Id) -> bool {

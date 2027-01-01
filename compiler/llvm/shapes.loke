@@ -58,7 +58,7 @@ impl Emitter {
 			}
 		case .pointer, .procedure: return PTR;
 		case .map: return CONTAINER;
-		case .slice(element):
+		case .slice(_, element):
 			self.packs[element] = id;
 			return {tagged("%struct.anon", id), size};
 		case .dyn(_, viewed):
@@ -70,6 +70,7 @@ impl Emitter {
 		case .struct:
 			if (size > LARGEST) { return {NOT_PORTED, size}; }
 			return {tagged(source.say("%struct.", self.spelling(id)), id), size};
+		case: return {NOT_PORTED, size};
 		}
 	}
 
@@ -147,7 +148,7 @@ impl Emitter {
 			}
 			out.append(" }");
 			return {shape, out.finish()};
-		case .missing, .zero, .refused, .type: return self.zero(of);
+		case .missing, .zero, .refused, .computed, .type: return self.zero(of);
 		}
 	}
 
@@ -159,7 +160,7 @@ impl Emitter {
 		case .aggregate(parts):
 			foreach (part in syntax.part(self.program.value_lists[:], parts)) { if (!self.is_zero_constant(part)) { return false; } }
 			return true;
-		case .missing, .zero, .refused, .type: return true;
+		case .missing, .zero, .refused, .computed, .type: return true;
 		}
 	}
 

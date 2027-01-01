@@ -239,6 +239,13 @@ impl Checker {
 	// The call of `called` with what is written, in the order of its parameters.
 	bound :: proc(self: inout, node: program.Node, called: program.Symbol_Id, written: []Written) -> Checked(program.Node_Id) {
 		procedure := self.program.symbol(called).meaning.as(.procedure) or_else return .err({});
+		signature := self.program.type(procedure.type).as(.procedure) or_else return .err({});
+		if (signature.inout || signature.convention != program.Name_Id(0) || signature.c_variadic || procedure.diverges) {
+			return .err(self.lacks(node.span, "a call of such a procedure"));
+		}
+		foreach (parameter in self.program.parameters_of(procedure.type)) {
+			if (parameter.crossing != .None || parameter.resets) { return .err(self.lacks(node.span, "a call of such a procedure")); }
+		}
 		count := int(procedure.parameters.count);
 		pack := count - 1 if count > 0 && self.parameter(procedure.parameters, count - 1).mode == .Variadic else count;
 		passed: [dynamic]program.Node_Id = {};
@@ -258,7 +265,7 @@ impl Checker {
 				self.only_in_fmt(argument.span, "a spread") or_return;
 				if (slot != pack || pack == count || index != written.len() - 1) { return .err(self.lacks(argument.span, "a spread beside other elements")); }
 				// The callee receives the whole pack as it is.
-				held := self.program.shaped(.slice(self.parameter(procedure.parameters, pack).type));
+				held := self.program.shaped(.slice({false, self.parameter(procedure.parameters, pack).type}));
 				spread := self.expression(argument.value) or_return;
 				passed[pack] = self.value_into(spread, held, .Pass) or_return;
 				continue;
@@ -282,7 +289,7 @@ impl Checker {
 		if (pack < count) {
 			order.append(u32(pack));
 			if (passed[pack] == program.Node_Id(0)) {
-				held := self.program.shaped(.slice(self.parameter(procedure.parameters, pack).type));
+				held := self.program.shaped(.slice({false, self.parameter(procedure.parameters, pack).type}));
 				values := program.listed(inout self.here.body.node_lists, packed[:]);
 				passed[pack] = self.add(node, held, .pack(values));
 			}
@@ -293,13 +300,13 @@ impl Checker {
 			if (parameter.default == program.Value_Id(0)) { return .err(self.lacks(node.span, "a call without an argument for each parameter")); }
 			omitted := syntax.part(self.program.symbol_lists[:], procedure.parameters)[slot];
 			passed[slot] = self.add(node, parameter.type, .omitted(omitted), parameter.default);
+			if (self.program.values[int(parameter.default)] == .computed) { return .err(self.lacks(node.span, "a default that is not constant")); }
 			order.append(u32(slot));
 		}
 		sorted := true;
 		foreach (slot, at in order.indexed()) { sorted = sorted && int(slot) == at; }
 		if (sorted) { order.clear(); }
-		result := program.Type_Id(0);
-		if (case .procedure(signature) = self.program.type(procedure.type)) { result = signature.result; }
+		result := signature.result;
 		values := program.listed(inout self.here.body.node_lists, passed[:]);
 		steps := program.listed(inout self.here.body.orders, order[:]);
 		return self.add(node, program.VOID if result == program.Type_Id(0) else result, .call({called, values, steps}));

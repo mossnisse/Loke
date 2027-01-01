@@ -64,7 +64,7 @@ Expr :: union {
 	/// `$T`, as the span of `T`.
 	generic: source.Span,
 	/// The type of a procedure, and the first part of a procedure literal.
-	signature: (convention: source.Span, parameters: Range, result: u32),
+	signature: Signature,
 	struct: Definition,
 	union: Definition,
 	/// Fields, without names in an unlabeled record.
@@ -77,6 +77,9 @@ Expr :: union {
 /// `body` is missing where `---` stands.
 /// `cut` is whether a syntax error left a part of the body out.
 Procedure :: struct { signature: Expr_Id, captures, conditions: Range, body: Stmt_Id, cut: bool }
+
+/// `result` is one of the tree's, or zero.
+Signature :: struct { convention: source.Span, parameters: Range, result: u32 }
 
 /// `members` are fields, variants, or requirements.
 Definition :: struct { generics, conditions, members: Range }

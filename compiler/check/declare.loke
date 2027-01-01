@@ -211,22 +211,27 @@ impl Checker {
 		return {tree = self.here.tree, statement = item, block = block, name = u32(at), public = seen.public, attributes = seen.weight};
 	}
 
-	// Notes the record that the `impl` block here is of, where that has a lifecycle hook.
+	// Notes the type that the `impl` block here is of, where that has a lifecycle hook, or may say how
+	// two values are compared.
 	@(private)
 	note_hooks :: proc(self: inout, subject: syntax.Expr_Id, members: []syntax.Stmt_Id) {
 		tree := self.tree();
-		has_hook := false;
+		has_hook, has_operator := false, false;
 		foreach (member in members) {
 			declaration := tree.stmt(member).as(.declaration) or_else continue;
 			if (declaration.values.count != 1) { continue; }
-			has_hook = has_hook || tree.expr(tree.expr_list(declaration.values)[0]).as(.hook) != .none;
+			value := tree.expr(tree.expr_list(declaration.values)[0]);
+			has_hook = has_hook || value.as(.hook) != .none;
+			has_operator = has_operator || value.as(.operator) != .none || self.text(tree.names(declaration.names)[0]) == "hash";
 		}
-		if (!has_hook) { return; }
+		if (!has_hook && !has_operator) { return; }
 		named := subject;
 		if (case .call(callee, _) = tree.expr(subject)) { named = callee; }
 		if (tree.expr(named).as(.name) == .none) { return; }
 		name := self.name(tree.expr_span(named));
-		self.hooked[self.program.declared(self.here.package, name)] = true;
+		of := self.program.declared(self.here.package, name);
+		if (has_hook) { self.hooked[of] = true; }
+		if (has_operator) { self.operated[of] = true; }
 	}
 
 	@(private)

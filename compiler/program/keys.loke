@@ -46,17 +46,68 @@ impl Keys {
 		switch (self.program.type(id)) {
 		case .missing: return "000:<invalid>";
 		case .basic:   return source.say("predeclared:", self.program.type_name(id));
-		case .pointer(mutable, to): return source.say("shape:Pointer:m", mutable, ":e{", self.type(to), "}");
+		case .pointer(mutable, to): return self.wrapped("Pointer", mutable, to, 0);
+		case .c_pointer(to):        return self.wrapped("C_Pointer", false, to, 0);
+		case .slice(mutable, of):   return self.wrapped("Slice", mutable, of, 0);
+		case .array(of, count):     return self.wrapped("Array", false, of, count);
+		case .simd(of, count):      return self.wrapped("Simd", false, of, count);
+		case .dynamic_array(of):    return self.wrapped("Dynamic_Array", false, of, 0);
+		case .box(of):              return self.wrapped("Box", false, of, 0);
 		case .map(key, value):
 			held := self.type(value);
 			return source.say("shape:Map:mfalse:e{", held, "}:k{", self.type(key), "}");
 		case .dyn(mutable, viewed): return source.say("dyn:", mutable, ":", self.declared(viewed));
-		case .slice(element):       return source.say("shape:Slice:mfalse:e{", self.type(element), "}");
-		case .struct(known):
-			if (known.template == Symbol_Id(0)) { return source.say("nominal:", self.declared(known.symbol)); }
-			return source.say("instance:", self.application(known.template, known.arguments));
-		case .procedure: return source.say("procedure:", self.program.type_name(id));
+		case .struct(known):   return self.nominal(id, &known, "anon-record", ":f");
+		case .union(known):    return self.nominal(id, &known, "anon-union", ":v");
+		case .enum(known):     return self.nominal(id, &known, "", "");
+		case .distinct(known):
+			symbol := self.program.symbol(known.symbol);
+			if (symbol.name != Name_Id(0) || known.template != Symbol_Id(0)) { return self.nominal(id, &known, "", ""); }
+			return source.say("shape:Distinct:mfalse:pkg{", self.program.package(symbol.package).key, "}", self.copy_site(symbol), ":e{", self.type(known.element), "}");
+		case .interface(symbol):    return source.say("nominal:", self.declared(symbol));
+		case .procedure(signature): return self.signature(id, &signature);
 		}
+	}
+
+	@(private)
+	wrapped :: proc(self: inout, kind: string_view, mutable: bool, of: Type_Id, count: u64) -> string {
+		key := source.say("shape:", kind, ":m", mutable, ":e{", self.type(of), "}");
+		return key if count == 0 else source.say(key, ":n", count);
+	}
+
+	// A type that a declaration makes goes by that, and an anonymous one, which is `called` so, by
+	// its members, with `mark` before each.
+	@(private)
+	nominal :: proc(self: inout, id: Type_Id, known: ^Nominal, called, mark: string_view) -> string {
+		if (known.template != Symbol_Id(0)) { return source.say("instance:", self.application(known.template, known.arguments)); }
+		if (known.symbol != Symbol_Id(0)) { return source.say("nominal:", self.declared(known.symbol)); }
+		key := called.copy();
+		foreach (member in syntax.part(self.program.symbol_lists[:], known.members)) {
+			held := self.program.type_of(member);
+			key = source.say(key, mark, self.program.name_of(member));
+			if (held != VOID || mark == ":f") { key = source.say(key, "{", self.type(held), "}"); }
+		}
+		return key;
+	}
+
+	@(private)
+	signature :: proc(self: inout, id: Type_Id, signature: ^Signature) -> string {
+		key: strings.String_Builder = {};
+		key.append("shape:Proc:mfalse");
+		foreach (parameter in self.program.parameters_of(id)) {
+			held := self.type(parameter.type);
+			if (parameter.mode == .Variadic) { held = bounded_key(source.say("shape:Slice:mfalse:e{", held, "}")); }
+			crossing := "false" if parameter.crossing == .None else "regions" if parameter.crossing == .Regions else "true";
+			key.append(source.say(":p", parameter.mode, ":", parameter.resets, ":", parameter.by_ptr, ":", parameter.escape, ":", crossing, "{", held, "}"));
+		}
+		if (signature.result != Type_Id(0)) { key.append(source.say(":r", signature.inout, "{", self.type(signature.result), "}")); }
+		if (signature.convention != Name_Id(0)) { key.append(source.say(":c{", self.program.names.text(signature.convention), "}")); }
+		if (signature.c_variadic) { key.append(":cvararg"); }
+		if (signature.contract != Symbol_Id(0)) {
+			symbol := self.program.symbol(signature.contract);
+			key.append(source.say(":contract{", self.program.package(symbol.package).key, ":", self.program.names.text(symbol.name), self.copy_site(symbol), "}"));
+		}
+		return key.finish();
 	}
 
 	@(private)
@@ -67,12 +118,21 @@ impl Keys {
 		case .file, .member: return key;
 		case .assertion:     return "static_assert";
 		case .discarded:     return "_";
-		case .body:          return source.say(key, self.site(symbol));
-		case .instance(owner):
-			known := self.program.struct_type(owner) or_else return key;
-			return source.say(key, self.site(symbol), ":in{", self.application(known.template, known.arguments), "}");
-		case .within(owner): return source.say(key, self.site(symbol), ":in{", self.declared(owner), "}");
+		case .body, .instance, .within: return source.say(key, self.copy_site(symbol));
 		case .applied(made): return self.application(made.template, made.arguments);
+		}
+	}
+
+	// Where a symbol is declared, and in which instance of a generic declaration.
+	@(private)
+	copy_site :: proc(self: inout, symbol: Symbol) -> string {
+		at := self.site(symbol);
+		switch (symbol.place) {
+		case .instance(owner):
+			known := self.program.nominal(owner) or_else return at;
+			return source.say(at, ":in{", self.application(known.template, known.arguments), "}");
+		case .within(owner): return source.say(at, ":in{", self.declared(owner), "}");
+		case: return at;
 		}
 	}
 

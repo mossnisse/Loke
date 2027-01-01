@@ -85,9 +85,9 @@ impl Dump {
 		}
 		// Writing one instance may name another.
 		for (at := 0; at < self.instances.len(); at += 1) {
-			named := self.program.struct_type(self.instances[at]) or_else continue;
+			named := self.program.nominal(self.instances[at]) or_else continue;
 			// One without its fields is among those that are not ported.
-			if (named.unported == Name_Id(0)) { instances.append({named.template, self.record(self.instances[at])}); }
+			if (named.unported == Name_Id(0)) { instances.append({named.template, self.nominal(self.instances[at])}); }
 		}
 
 		foreach (symbol, at in known.declared.indexed()) {
@@ -125,10 +125,10 @@ impl Dump {
 		switch (self.program.symbol(id).meaning) {
 		case .unsettled, .refused, .unported, .package, .parameter, .field: return "";
 		case .template:        return source.say("generic ", key, "\n");
-		case .type(record):    return self.record(record);
+		case .type(known):     return self.nominal(known);
 		case .constant(known): return source.say("const ", key, ": ", self.type(known.type), " = ", self.declared_constant(known.value), "\n");
 		case .variable(known): return source.say("var ", key, ": ", self.type(known), "\n");
-		case .procedure(known): return source.say("proc ", key, ": ", self.type(known.type), "\n");
+		case .procedure(known): return source.say("proc ", key, ": ", self.type(known.type), " -> !\n" if known.diverges else "\n");
 		case .group(members):
 			text := source.say("group ", key, ":");
 			foreach (member in syntax.part(self.program.symbol_lists[:], members)) { text = source.say(text, " ", self.keys.symbol(member)); }
@@ -136,15 +136,35 @@ impl Dump {
 		}
 	}
 
-	record :: proc(self: inout, id: Type_Id) -> string {
+	nominal :: proc(self: inout, id: Type_Id) -> string {
 		whole := self.program.layout(id);
-		text := source.say("type ", self.keys.type(id), " struct size=", whole.size, " align=", whole.align);
-		at := Layout{0, 1};
-		foreach (field in self.program.fields(id)) {
-			held := self.program.type_of(field);
-			text = source.say(text, " ", self.program.name_of(field), "@", at.add(self.program.layout(held)), ":", self.type(held));
+		key := source.say("type ", self.keys.type(id));
+		sized := source.say(" size=", whole.size, " align=", whole.align);
+		text: strings.String_Builder = {};
+		switch (self.program.type(id)) {
+		case .struct:
+			text.append(source.say(key, " struct", sized));
+			offsets := self.program.layout_of_fields(id).offsets;
+			foreach (field, at in self.program.fields(id).indexed()) {
+				text.append(source.say(" ", self.program.name_of(field), "@", offsets[at], ":", self.type(self.program.type_of(field))));
+			}
+		case .union:
+			text.append(source.say(key, " union", sized));
+			foreach (variant in self.program.members(id)) {
+				held := self.program.type_of(variant);
+				text.append(source.say(" ", self.program.name_of(variant), ":", "" if held == VOID else self.type(held)));
+			}
+		case .enum:
+			text.append(source.say(key, " enum", sized));
+			foreach (member in self.program.members(id)) {
+				value := self.program.symbol(member).meaning.as(.constant) or_else continue;
+				text.append(source.say(" ", self.program.name_of(member), "=", self.constant(value.value)));
+			}
+		case .distinct(known): text.append(source.say(key, " distinct", sized, " of ", self.type(known.element)));
+		case:                  text.append(source.say(key, " interface"));
 		}
-		return source.say(text, "\n");
+		text.append("\n");
+		return text.finish();
 	}
 
 	// The name of a type, whose instances are then to be written.
@@ -157,15 +177,22 @@ impl Dump {
 		if (self.named[int(id)]) { return; }
 		self.named[int(id)] = true;
 		switch (self.program.type(id)) {
-		case .missing, .basic, .dyn:
+		case .missing, .basic, .dyn, .interface:
 		case .pointer(_, to): self.name(to);
-		case .slice(element): self.name(element);
+		case .c_pointer(to):  self.name(to);
+		case .slice(_, of):   self.name(of);
+		case .array(of, _):   self.name(of);
+		case .simd(of, _):    self.name(of);
+		case .dynamic_array(of): self.name(of);
+		case .box(of):        self.name(of);
 		case .map(key, value):
 			self.name(key);
 			self.name(value);
-		case .struct(known):
+		case .struct, .union, .enum, .distinct:
+			known := self.program.nominal(id) or_else return;
 			if (known.template != Symbol_Id(0)) { self.instances.append(id); }
-			foreach (field in self.program.fields(id)) { self.name(self.program.type_of(field)); }
+			foreach (member in self.program.members(id)) { self.name(self.program.type_of(member)); }
+			self.name(known.element);
 		case .procedure(signature):
 			foreach (parameter in self.program.parameters_of(id)) { self.name(parameter.type); }
 			self.name(signature.result);
@@ -174,7 +201,7 @@ impl Dump {
 
 	constant :: proc(self: inout, id: Value_Id) -> string {
 		switch (self.program.values[int(id)]) {
-		case .missing, .refused: return "_";
+		case .missing, .refused, .computed: return "_";
 		case .boolean(known):  return source.say(known);
 		case .integer(known):  return known.to_text();
 		case .text(known):     return syntax.quoted(bounded_key(known));
@@ -235,6 +262,7 @@ impl Dump {
 
 	lines_of :: proc(self: inout, body: ^Body) {
 		foreach (mention in body.mentions) { self.mention(mention); }
+		foreach (aside in body.asides) { self.node(body, aside); }
 		if (case .procedure(owner) = self.program.symbol(body.owner).meaning) {
 			foreach (parameter in syntax.part(self.program.symbol_lists[:], owner.parameters)) {
 				if (self.program.is_owned(parameter)) { self.local(body, parameter); }

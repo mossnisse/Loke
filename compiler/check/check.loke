@@ -142,6 +142,12 @@ Checker :: struct {
 	possible: map[Possible]bool,
 	/// The records that an `impl` block gives a lifecycle hook.
 	hooked:   map[program.Symbol_Id]bool,
+	/// The types whose `==` or `hash` an `impl` block may give.
+	operated: map[program.Symbol_Id]bool,
+	/// The unions that say which variant is their zero, with where they do, and the types that have
+	/// to hold a borrow. Both are asked about once every record has its fields.
+	zeros:    [dynamic](of: program.Type_Id, span: source.Span),
+	borrowers: [dynamic](type: program.Type_Id, span: source.Span, package: program.Package_Id),
 	/// Those being settled now, from the outermost, or whose signature is tried.
 	settling: [dynamic]program.Symbol_Id,
 	/// Of each procedure whose body was asked for, and of what else has one.
@@ -157,6 +163,8 @@ Checker :: struct {
 	lacking:  program.Name_Id,
 	units:    u32,
 	here:     Location,
+	/// Where it was before, and goes back to. Not in the frames of what recurs, which may be deep.
+	outside:  [dynamic]Location,
 }
 
 impl Checker {
@@ -183,6 +191,13 @@ impl Checker {
 		return {exchange(inout self.lacking, program.Name_Id(0)), exchange(inout self.reports.unit, self.units), self.reports.entries.len()};
 	}
 
+	// Marks the package here for something that no declaration of it and no body shows.
+	leave_unchecked :: proc(self: inout, what: string_view) {
+		reason := self.program.names.intern(what);
+		here := &mut self.program.packages[int(self.here.package)];
+		if (here.unported == program.Name_Id(0)) { here.unported = reason; }
+	}
+
 	// What the unit that `begin_unit` began lacks, or zero where it is settled.
 	end_unit :: proc(self: inout, unit: Unit) -> program.Name_Id {
 		lacked := exchange(inout self.lacking, unit.lacking);
@@ -201,6 +216,15 @@ impl Checker {
 	only_plain_errors :: proc(self: inout, unit: Unit) {
 		if (self.reports.entries.len() > unit.reported) { _ = self.lacks({}, "the notes on an error in an instance"); }
 	}
+
+	// Goes to where the declaration `id` is written, until `move_back`.
+	move_to :: proc(self: inout, id: program.Symbol_Id) {
+		there := self.location_of(id);
+		left := exchange(inout self.here, move(there));
+		self.outside.append(move(left));
+	}
+
+	move_back :: proc(self: inout) { self.here = self.outside.pop() or_else Location{}; }
 
 	refuse :: proc(self: inout, span: source.Span, code: string, message: string) -> Refused {
 		self.here.failed = true;
@@ -221,15 +245,19 @@ impl Checker {
 		self.note_unported_checks(id);
 		self.check_attributes(id);
 		declared := self.program.package(id).declared.clone();
+		// Those that other packages asked for are settled.
 		foreach (symbol in declared) {
 			if (symbol == program.Symbol_Id(0)) { continue; }
 			_ = self.known(symbol, self.program.symbol(symbol).span);
 			self.check_body(symbol);
 		}
 		foreach (symbol in declared) {
-			self.only_shown_defaults(symbol);
 			self.mark_missing_body(symbol, self.program.gap_of(symbol));
 		}
+		self.here.package = id;
+		foreach (symbol in declared) { self.note_unmet_defaults(symbol); }
+		self.check_zeros();
+		self.check_borrowers();
 	}
 
 	// The program begins in the `main` of the package `id`.
@@ -265,6 +293,8 @@ impl Checker {
 			made := self.program.symbol(body.owner).place.as(.applied);
 			site := self.site((made or_else {template = body.owner}).template) or_else continue;
 			if (site.attributes != .None) { self.reports.not_ported(body.span, "a declaration with this attribute in a build"); }
+			declaration := self.trees[int(site.tree)].stmt(site.statement).as(.declaration) or_else continue;
+			if (declaration.storage != .Automatic) { self.reports.not_ported(body.span, "a storage modifier in a build"); }
 		}
 		foreach (id in self.program.order()) {
 			foreach (file in self.program.package(id).files) {
@@ -335,13 +365,13 @@ impl Checker {
 			self.demands.append(.declaration({id, span}));
 			return .err({});
 		}
-		outer := exchange(inout self.here, self.location_of(id));
+		self.move_to(id);
 		self.settling.append(id);
 		unit := self.begin_unit();
 		outcome := self.settle_declaration(id, site);
 		lacked := self.end_unit(unit);
 		_ = self.settling.pop();
-		self.here = move(outer);
+		self.move_back();
 		if (lacked != program.Name_Id(0)) {
 			self.leave_unported(id, lacked);
 		} else if (outcome != .ok({}) && self.bodies.find(id) == .none) {
@@ -356,7 +386,7 @@ impl Checker {
 	// that a variable is written with.
 	leave_unported :: proc(self: inout, id: program.Symbol_Id, why: program.Name_Id) {
 		switch (self.program.symbol(id).meaning) {
-		case .type(made): self.program.leave_fields(made, why);
+		case .type(made): self.program.leave_members(made, why);
 		case .variable:   self.mark_missing_body(id, why);
 		case:             self.program.settle(id, .unported({why, false}));
 		}
@@ -379,24 +409,37 @@ impl Checker {
 		span := self.tree().stmt_span(site.statement);
 		if (site.block != syntax.Stmt_Id(0)) { return .err(self.lacks(span, "a member of an `impl` or `foreign` block")); }
 		declaration := self.tree().stmt(site.statement).as(.declaration) or_else return .err(self.lacks(span, "an item that is no declaration"));
-		if (declaration.values.count != declaration.names.count || declaration.via != syntax.Expr_Id(0)) {
-			return .err(self.lacks(span, "a declaration without a value for each name, or with `via`"));
-		}
+		if (declaration.via != syntax.Expr_Id(0)) { return .err(self.lacks(span, "a declaration with `via`")); }
+		if (declaration.values.count == 0 && !declaration.constant && declaration.type != syntax.Expr_Id(0)) { return self.settle_zero(id, &declaration, span); }
+		if (declaration.values.count != declaration.names.count) { return .err(self.lacks(span, "a declaration without a value for each name")); }
 		value := self.tree().expr_list(declaration.values)[int(site.name)];
 		if (self.program.symbol(id).place == .discarded && self.is_definition(&site)) { return .err(self.lacks(span, "a definition that is called `_`")); }
 		if (declaration.constant) {
+			written := self.tree().expr_span(value);
 			switch (self.tree().expr(value)) {
-			case .procedure(literal):    return self.settle_procedure(id, literal);
+			case .procedure(literal):     return self.settle_procedure(id, literal);
 			case .procedure_group(names): return self.settle_group(id, names);
-			case .struct(definition):    return self.settle_record(id, definition);
-			case .union, .enum, .interface, .distinct, .operator, .hook:
-				return .err(self.lacks(self.tree().expr_span(value), "this kind of type"));
+			case .struct(definition):     return self.settle_record(id, .Struct, definition);
+			case .union(definition):      return self.settle_record(id, .Union, definition);
+			case .enum(backing, members): return self.settle_enum(id, written, backing, members);
+			case .interface:
+				self.settle_interface(id);
+				return;
+			case .operator, .hook: return .err(self.lacks(written, "an operator or a hook"));
 			case:
 			}
+			if (self.is_generic(&site)) {
+				self.leave_unchecked("an alias that takes arguments");
+				self.program.settle(id, .template);
+				return;
+			}
+			if (case .distinct(of) = self.tree().expr(value)) { return self.settle_distinct(id, written, of); }
 		}
-		if (declaration.storage != .Automatic) { return .err(self.lacks(span, "a storage modifier")); }
+		if (declaration.storage == .Static) { return .err(self.lacks(span, "a storage modifier")); }
 		wanted := program.Type_Id(0);
-		if (declaration.type != syntax.Expr_Id(0)) { wanted = self.written_type(declaration.type) or_return; }
+		if (declaration.type != syntax.Expr_Id(0)) {
+			wanted = (self.named_type(declaration.type) if declaration.constant else self.written_type(declaration.type)) or_return;
+		}
 		outcome := self.settle_value(id, declaration.constant, value, wanted);
 		if (outcome != .ok({})) { self.refused_as(id, wanted, declaration.constant); }
 		return outcome;
@@ -407,7 +450,7 @@ impl Checker {
 		// What the written type names is no part of the value.
 		self.here.body = program.new_body(id, self.tree().stmt_span(self.sites[id].statement));
 		if (constant && wanted == program.Type_Id(0) && self.names_type(value)) {
-			named := self.written_type(value) or_return;
+			named := self.named_type(value) or_return;
 			denoted := self.program.add_value(.type(named));
 			self.program.settle(id, .constant({program.TYPE, denoted}));
 		} else {
@@ -436,6 +479,16 @@ impl Checker {
 		}
 		if (self.lacking != program.Name_Id(0)) { return .err({}); }
 		self.program.add_body(exchange(inout self.here.body, {}));
+		self.bodies[id] = .clean(self.program.bodies.len() - 1);
+		return;
+	}
+
+	// The variable `id`, which is written without a value.
+	settle_zero :: proc(self: inout, id: program.Symbol_Id, declaration: ^syntax.Declaration, span: source.Span) -> Status(Refused) {
+		held := self.written_type(declaration.type) or_return;
+		if (self.program.gap_in(held) != program.Name_Id(0) || !self.program.has_zero(held)) { return .err(self.lacks(span, "a variable of a type without a zero")); }
+		self.program.settle(id, .variable(held));
+		self.program.add_body(program.new_body(id, span));
 		self.bodies[id] = .clean(self.program.bodies.len() - 1);
 		return;
 	}
@@ -469,145 +522,48 @@ impl Checker {
 
 	// ------------------------------------------------------- procedures --
 
-	settle_procedure :: proc(self: inout, id: program.Symbol_Id, literal: syntax.Procedure) -> Status(Refused) {
-		span := self.program.symbol(id).span;
-		signature := self.tree().expr(literal.signature).as(.signature) or_else return .err(self.lacks(span, "a procedure without a signature"));
-		if (signature.convention.is_some() || literal.captures.count > 0 || literal.conditions.count > 0 || literal.body == syntax.Stmt_Id(0)) {
-			return .err(self.lacks(span, "a procedure with a convention, captures, conditions, or no body"));
-		}
-		if (signature.result != 0) {
-			written := self.tree().results[int(signature.result)];
-			if (written.form != .Value) { return .err(self.lacks(written.span, "a result by `inout`, or `!`")); }
-		}
-		foreach (parameter in syntax.part(self.tree().parameters[:], signature.parameters)) {
-			foreach (name in syntax.part(self.tree().parameter_names[:], parameter.names)) {
-				if (name.inferred) { return .err(self.lacks(name.span, "a `$` parameter")); }
-			}
-		}
-		if (self.generic_names(self.tree(), signature.parameters).len() > 0) { return self.settle_template(id, signature.parameters, signature.result); }
-		known := self.signature(id, literal) or_return;
-		self.program.settle(id, .procedure(known));
-		return;
-	}
-
-	// The type and the parameters of the procedure `id`, or of an instance of it with what
-	// its `$` names stand for in reach.
-	signature :: proc(self: inout, id: program.Symbol_Id, literal: syntax.Procedure) -> Checked((type: program.Type_Id, parameters: program.Range)) {
-		signature := self.tree().expr(literal.signature).as(.signature) or_else return .err({});
-		parameters: [dynamic]program.Symbol_Id = {};
-		types: [dynamic]program.Parameter_Type = {};
-		foreach (at in 0 ..< int(signature.parameters.count)) {
-			parameter := syntax.part(self.tree().parameters[:], signature.parameters)[at];
-			if (parameter.attributes.count > 0) { return .err(self.lacks(parameter.span, "an attribute of a parameter")); }
-			written := program.Type_Id(0);
-			if (parameter.type != syntax.Expr_Id(0)) { written = self.written_type(parameter.type) or_return; }
-			fallback := program.Value_Id(0);
-			if (parameter.default != syntax.Expr_Id(0)) {
-				self.here.body = program.new_body(id, parameter.span);
-				// A caller sees the procedure without a default that is refused.
-				node := self.default_of(parameter.default, written) or_else return .err(self.lacks(parameter.span, "a refused default"));
-				known := self.here.body.node(node);
-				if (known.value == program.Value_Id(0)) { return .err(self.lacks(known.span, "a default that is not constant")); }
-				written = known.type;
-				fallback = known.value;
-			}
-			switch (parameter.mode) {
-			case .Value, .Inout, .Move, .Variadic:
-			case .Borrow: return .err(self.lacks(parameter.span, "a parameter of this mode"));
-			}
-			if (written == program.Type_Id(0) || parameter.mode != .Value && fallback != program.Value_Id(0)) {
-				return .err(self.lacks(parameter.span, "a parameter without a type, or such a default"));
-			}
-			last := at + 1 == int(signature.parameters.count);
-			foreach (index in 0 ..< int(parameter.names.count)) {
-				name := syntax.part(self.tree().parameter_names[:], parameter.names)[index];
-				self.not_in_reach(name.span) or_return;
-				mode := parameter.mode;
-				if (mode == .Variadic && !(last && index + 1 == int(parameter.names.count))) {
-					_ = self.refuse(parameter.span, "L0574", "a variadic parameter must be the last one");
-					mode = .Value;
-					// A call is still checked, and the body is not.
-					self.bodies[id] = .skipped;
-				}
-				local := self.name(name.span);
-				// `lokec` makes such a default again for each call.
-				if (fallback != program.Value_Id(0) && self.names_symbol(local)) { return .err(self.lacks(name.span, "a default that names what its parameter is called")); }
-				symbol := self.program.add_symbol({
-					name = local, span = name.span, package = self.here.package, meaning = .parameter({mode, written, fallback}),
-				});
-				self.here.locals.append({local, symbol});
-				parameters.append(symbol);
-				types.append({mode = mode, type = written});
-			}
-		}
-		result := program.Type_Id(0);
-		if (signature.result != 0) {
-			result = self.written_type(self.tree().results[int(signature.result)].type) or_return;
-		}
-		// Whose result may hold a borrow or an owner is part of the type.
-		contract := id if self.needs_contract(result) else program.Symbol_Id(0);
-		made := self.program.procedure_type(types[:], result, contract);
-		listed := program.listed(inout self.program.symbol_lists, parameters[:]);
-		return .ok({made, listed});
-	}
-
-	default_of :: proc(self: inout, value: syntax.Expr_Id, wanted: program.Type_Id) -> Checked(program.Node_Id) {
-		node := self.expression(value, wanted) or_return;
-		return self.fixed(node) if wanted == program.Type_Id(0) else self.value_into(node, wanted, .Pass);
-	}
-
-	// Whether a node of the body here is of something that is called `name`.
-	names_symbol :: proc(self: ^, name: program.Name_Id) -> bool {
-		foreach (node in self.here.body.nodes) {
-			if (case .symbol(symbol) = node.form) { if (self.program.symbol(symbol).name == name) { return true; } }
-		}
-		return false;
-	}
-
-	// design.md "Procedure result contracts".
-	needs_contract :: proc(self: ^, id: program.Type_Id) -> bool {
-		switch (self.program.type(id)) {
-		case .missing:      return false;
-		case .basic(basic): return basic.class == .String || self.program.carries_borrow(id);
-		case:               return true;
-		}
-	}
-
 	// Checks what the procedure `id` runs, which is then the body here. Whether it has any.
 	body_of :: proc(self: inout, id: program.Symbol_Id) -> bool {
-		if (case .procedure(procedure) = self.program.symbol(id).meaning) {
-			site := self.site(id) or_else return false;
-			self.here = {package = self.program.symbol(id).package, tree = site.tree};
-			if (case .some(names) = self.applied.find(id)) {
-				self.here.within = id;
-				foreach (local in names^) { self.here.locals.append(local); }
-			}
-			declaration := self.tree().stmt(site.statement).as(.declaration) or_else return false;
-			value := self.tree().expr_list(declaration.values)[int(site.name)];
-			literal := self.tree().expr(value).as(.procedure) or_else return false;
-			span := self.tree().expr_span(value);
-			self.here.body = program.new_body(id, span);
-			if (case .procedure(signature) = self.program.type(procedure.type)) { self.here.result = signature.result; }
-			unknown := program.Name_Id(0);
-			foreach (parameter in syntax.part(self.program.symbol_lists[:], procedure.parameters)) {
-				self.here.locals.append({self.program.symbol(parameter).name, parameter});
-				// It drops one that it owns, whether or not it has a name for that.
-				if (unknown == program.Name_Id(0) && self.program.is_owned(parameter)) { unknown = self.program.gap_in(self.program.type_of(parameter)); }
-			}
-			if (unknown != program.Name_Id(0)) { _ = self.depends(unknown); }
-			flow := Flow{passes = false};
-			self.here.body.root = self.statement_list(literal.body, inout flow);
-			errors := self.here.failed;
-			self.here.failed = self.here.failed || literal.cut;
-			self.settle_ownership();
-			self.here.body.failed = errors || self.here.failed && !literal.cut;
-			if (flow.passes && self.here.result != program.Type_Id(0) && !literal.cut) {
-				_ = self.refuse(span, "L0365", "this procedure can end without returning a value");
-				if (self.ends_in_endless_loop()) { _ = self.lacks(span, "the note on a loop with a condition that always holds"); }
-			}
-			return true;
+		literal := self.begin_body(id) or_else return false;
+		flow := Flow{passes = false};
+		self.here.body.root = self.statement_list(literal.body, inout flow);
+		errors := self.here.failed;
+		self.here.failed = self.here.failed || literal.cut;
+		self.settle_ownership();
+		self.here.body.failed = errors || self.here.failed && !literal.cut;
+		if (flow.passes && self.here.result != program.Type_Id(0) && !literal.cut) {
+			_ = self.refuse(self.here.body.span, "L0365", "this procedure can end without returning a value");
+			if (self.ends_in_endless_loop()) { _ = self.lacks(self.here.body.span, "the note on a loop with a condition that always holds"); }
 		}
-		return false;
+		return true;
+	}
+
+	// Makes `here` the inside of the procedure `id`, if it has one.
+	@(private)
+	begin_body :: proc(self: inout, id: program.Symbol_Id) -> Option(syntax.Procedure) {
+		procedure := self.program.symbol(id).meaning.as(.procedure) or_return;
+		site := self.site(id) or_return;
+		self.here = {package = self.program.symbol(id).package, tree = site.tree};
+		if (case .some(names) = self.applied.find(id)) {
+			self.here.within = id;
+			foreach (local in names^) { self.here.locals.append(local); }
+		}
+		literal := self.declared_value(&site).as(.procedure) or_return;
+		declaration := self.tree().stmt(site.statement).as(.declaration) or_return;
+		span := self.tree().expr_span(self.tree().expr_list(declaration.values)[int(site.name)]);
+		self.here.body = program.new_body(id, span);
+		if (case .procedure(signature) = self.program.type(procedure.type)) {
+			self.here.result = signature.result;
+			if (signature.inout || procedure.diverges) { _ = self.lacks(span, "a procedure that returns a place, or never"); }
+		}
+		unknown := program.Name_Id(0);
+		foreach (parameter in syntax.part(self.program.symbol_lists[:], procedure.parameters)) {
+			self.here.locals.append({self.program.symbol(parameter).name, parameter});
+			// It drops one that it owns, whether or not it has a name for that.
+			if (unknown == program.Name_Id(0) && self.program.is_owned(parameter)) { unknown = self.program.gap_in(self.program.type_of(parameter)); }
+		}
+		if (unknown != program.Name_Id(0)) { _ = self.depends(unknown); }
+		return .some(literal);
 	}
 
 	// Settles what the finished body does with what its locals own. One with an error is not
@@ -666,6 +622,13 @@ impl Checker {
 		}
 		if (found == program.Symbol_Id(0)) { return .err(self.lacks(span, source.say("the name `", self.text(span), "`"))); }
 		return found;
+	}
+
+	// Whether nothing is called what is written at `span`.
+	is_unknown :: proc(self: inout, span: source.Span) -> bool {
+		name := self.name(span);
+		foreach (local in self.here.locals) { if (local.name == name) { return false; } }
+		return self.program.declared(self.here.package, name) == program.Symbol_Id(0) && self.program.declared(program.Package_Id(0), name) == program.Symbol_Id(0);
 	}
 
 	// The package that the name at `span` stands for, if it does.
