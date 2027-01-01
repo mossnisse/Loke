@@ -1464,6 +1464,8 @@ checklist.
   its whole path, not as if it were in the working directory.
 - A source that is there and cannot be opened, as below a directory that one may not search, is no longer said
   not to exist.
+- A negative constant of some 40 digits or more is no longer written with a zero before its digits in an error,
+  as `-0999`.
 - The error on `key not in table` carries its correction where the key is a variable named `key` too.
 - A correction no longer joins what it writes to the word beside it. `return x??0;` became `return xor_else0;`,
   and `return.5;` became `return0.5;`. It writes `return x or_else 0;` and `return 0.5;`.

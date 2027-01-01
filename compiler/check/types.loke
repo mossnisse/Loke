@@ -237,10 +237,7 @@ impl Checker {
 		if (self.tree().expr(id).as(.generic) != .none) { return .err(self.lacks(self.tree().expr_span(id), "a `$` name for a number")); }
 		span := self.tree().expr_span(id);
 		node := self.expression(id, program.INT) or_return;
-		if (self.here.body.node(node).value == program.Value_Id(0)) {
-			computed := self.computed(node, what) or_return;
-			self.here.body.nodes[int(node)].value = computed;
-		}
+		self.fold(node, what) or_return;
 		known := self.here.body.node(node);
 		self.here.body.asides.append(node);
 		switch (self.program.values[int(known.value)]) {

@@ -1,0 +1,12 @@
+package main;
+
+// A value converted to a type that must be used is dropped like the result of a call.
+@(require_results)
+Ticket :: distinct int;
+
+main :: proc() {
+	Ticket(3);
+	_ = Ticket(3);
+	unread := Ticket(4);
+	lasting: static Ticket = Ticket(5);
+}

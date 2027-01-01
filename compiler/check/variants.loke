@@ -17,7 +17,6 @@ impl Checker {
 		}
 		gap := self.program.gap_in(expected);
 		if (gap != program.Name_Id(0)) { return .err(self.depends(gap)); }
-		if (self.program.is_broken(expected)) { return .err({}); }
 		if (case .some(index) = self.variant_at(expected, member)) {
 			if (self.is_bare(expected, index)) { return self.bare_variant(node, expected, index); }
 			return .err(self.refuse(node.span, "L0425", source.say("`", self.program.type_name(expected), ".", name, "` carries a payload: write `.", name, "(value)`")));
@@ -110,7 +109,7 @@ impl Checker {
 	variant_called :: proc(self: inout, node: program.Node, callee: syntax.Expr_Id, arguments: syntax.Range, expected: program.Type_Id) -> Option(Checked(program.Node_Id)) {
 		operand, member := self.tree().expr(callee).as(.selector) or_else return .none;
 		if (self.text(member) == "") {
-			if (operand != syntax.Expr_Id(0) || expected == program.Type_Id(0) || self.program.is_broken(expected)) { return .none; }
+			if (operand != syntax.Expr_Id(0) || expected == program.Type_Id(0)) { return .none; }
 			span := self.tree().expr_span(callee);
 			of := self.unnamed({span = span, syntax = callee}, operand, expected) or_else return .none;
 			return .some(.err(self.refuse_called({callee = callee, span = span, member = member}, of, int(arguments.count))));
@@ -123,7 +122,6 @@ impl Checker {
 			case .err(refused): return .some(.err(refused));
 			}
 		}
-		if (operand == syntax.Expr_Id(0) && self.program.is_broken(owner)) { return .some(.err({})); }
 		if (case .some(index) = self.variant_at(owner, member)) {
 			if (self.payload_of(owner, u32(index)) == program.VOID) { return .some(.err(self.refuse_payload(node.span, owner, member))); }
 			return .some(self.made_variant(node, owner, u32(index), self.tree().expr_span(callee), arguments));

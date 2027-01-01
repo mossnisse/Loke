@@ -1,0 +1,9 @@
+L0306
+@4:31
+unknown type `Missing`
+L0385
+@8:14
+`.Low` names an enum's member or a union's variant, and `Partly` is neither
+L0385
+@9:14
+`.Low` names an enum's member or a union's variant, and `Partly` is neither

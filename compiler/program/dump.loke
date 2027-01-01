@@ -376,7 +376,7 @@ impl Dump {
 			}
 		case .define(symbols, values, _):
 			foreach (known in syntax.part(body.locals[:], symbols)) { self.local(body, known); }
-			foreach (value in body.nodes_in(values)) { self.node(body, value); }
+			foreach (value in body.nodes_in(values)) { self.stored(body, value); }
 		case .declare_parts(symbols, value):
 			foreach (local in syntax.part(body.locals[:], symbols)) { self.local(body, local); }
 			self.node(body, value);

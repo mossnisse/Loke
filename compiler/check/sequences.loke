@@ -118,7 +118,7 @@ impl Checker {
 	keyed_slots :: proc(self: inout, id: syntax.Expr_Id) -> Checked(Slots) {
 		span := self.tree().expr_span(id);
 		if (case .range(op, at, low, high) = self.tree().expr(id)) {
-			sign := sign_at(span, at, op);
+			sign := self.range_sign(span, at, op);
 			if (op != .Range_Incl && op != .Range_Excl) { return .err(self.refuse(sign, "L0372", "an index range is written `lo ..= hi` or `lo ..< hi`")); }
 			first := self.constant_index(low, LAST_INDEX) or_return;
 			last := self.constant_index(high, LAST_INDEX if op == .Range_Incl else LAST_INDEX + 1) or_return;
