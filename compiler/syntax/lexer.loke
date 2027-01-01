@@ -487,11 +487,11 @@ impl Lexer {
 			self.correct(lo, end, byte);
 			return {at, false};
 		case:
-			// The character may be longer than a byte, and the message shows all of it.
+			// The character may be longer than a byte.
 			_, end := self.decode_at(lo + 1);
-			self.error("L0105", lo, at, source.say("unknown escape sequence `", self.text[lo:end], "`"));
+			self.error("L0105", lo, end, source.say("unknown escape sequence `", self.text[lo:end], "`"));
 			self.note_backslash();
-			return {at, false};
+			return {end, false};
 		}
 	}
 

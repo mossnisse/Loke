@@ -16,17 +16,6 @@ import "core:time"
 @(private = "file")
 COMPARE_DIR :: TMP + "/compare"
 
-// How many files the compiler in Loke may leave without an answer in each run of the phase
-// `syntax`, over the whole corpus and over the mutation fuzzer's programs. All have a lexical
-// or a syntax error that it lacks. Lower them as it grows, to zero at milestone 2; till then a
-// new case with such an error raises one.
-@(private = "file")
-NOT_PORTED_AT_MOST := [?]struct { run: string, corpus, mutants: int } {
-	{"tokens", 9, 4},
-	{"tree", 91, 168},
-	{"parse", 91, 168},
-}
-
 // How many programs of the corpus it answers at least in each run of the phases `check` and
 // `emit`, as nearly all reach what the thin slice lacks. Raise them as it grows.
 @(private = "file")
@@ -124,7 +113,8 @@ two_runs_of_the_compiler_agree :: proc(t: ^testing.T) {
 
 // What the compiler in Loke answers is what `lokec` does, and it says so where it lacks a
 // part: on a sample of the corpus, or with LOKE_TEST_FULL on all of it and on the mutation
-// fuzzer's programs. It may lack only what `lokec` refuses, or the driver reports it.
+// fuzzer's programs. It answers every run that the driver's `PORTED` lists, and is counted
+// in the others.
 @(test)
 the_compiler_in_loke_agrees :: proc(t: ^testing.T) {
 	driver, built := build_compare_program(t, "tests/compare", "compare-loke")
@@ -147,18 +137,60 @@ the_compiler_in_loke_agrees :: proc(t: ^testing.T) {
 	}
 	corpus := agrees(t, driver, other, {PHASES})
 	// Counted apart, as a mutant is seldom valid.
-	mutants := agrees(t, driver, other, {PHASES, "-only=mutants/", mutants_option()})
-	for limit in NOT_PORTED_AT_MOST {
-		in_corpus, _ := unanswered(corpus, limit.run)
-		in_mutants, _ := unanswered(mutants, limit.run)
-		testing.expectf(
-			t, in_corpus <= limit.corpus && in_mutants <= limit.mutants, "%s: %d files and %d mutants are not ported, of at most %d and %d",
-			limit.run, in_corpus, in_mutants, limit.corpus, limit.mutants,
-		)
-	}
+	agrees(t, driver, other, {PHASES, "-only=mutants/", mutants_option()})
 	for limit in ANSWERED_AT_LEAST {
 		not_ported, programs := unanswered(corpus, limit.run)
 		testing.expectf(t, programs - not_ported >= limit.programs, "%s: %d programs are answered, of at least %d", limit.run, programs - not_ported, limit.programs)
+	}
+}
+
+// The compiler in Loke records what `lokec` does of each source with an error: the corrections
+// too, which a compiler prints nowhere, so that `every_correction_corrects` speaks for both.
+// With LOKE_TEST_FULL it is given the mutation fuzzer's programs as well.
+@(test)
+both_record_the_same_of_every_broken_source :: proc(t: ^testing.T) {
+	ours, built := build_compare_program(t, "tests/syntax_record", "record-loke")
+	if !built { return }
+	theirs := COMPARE_DIR + "/record-odin.exe"
+	state, _, stderr, err := exec(
+		os.Process_Desc{command = []string{"odin", "build", "tests/syntax_record", "-out:" + COMPARE_DIR + "/record-odin.exe"}}, context.temp_allocator,
+	)
+	if !testing.expectf(t, err == nil && state.exit_code == 0, "record.odin does not build: %v\n%s", err, string(stderr)) { return }
+
+	patterns := make([dynamic]string, context.temp_allocator)
+	append(&patterns, "tests/syntax_err/*.loke", "tests/syntax/*.loke", "tests/err/*.loke", "tests/pkg_err/*/*.loke")
+	if os.get_env("LOKE_TEST_FULL", context.temp_allocator) != "" {
+		_ = mutants_option()
+		append(&patterns, COMPARE_DIR + "/mutants/*.loke")
+	}
+	listed := strings.builder_make(context.temp_allocator)
+	for pattern in patterns {
+		paths, _ := filepath.glob(pattern, context.temp_allocator)
+		testing.expectf(t, len(paths) > 0, "no source is at %s", pattern)
+		for path in paths {
+			slashed, _ := strings.replace_all(path, "\\", "/", context.temp_allocator)
+			fmt.sbprintln(&listed, slashed)
+		}
+	}
+	LIST :: COMPARE_DIR + "/broken.txt"
+	ensure(os.write_entire_file(LIST, listed.buf[:]) == nil)
+	recorded: [2]string
+	for program, at in ([2]string{theirs, ours}) {
+		ran, stdout, said, run_err := exec(os.Process_Desc{command = []string{launch_path(program), LIST}}, context.temp_allocator)
+		testing.expectf(t, run_err == nil && ran.exit_code == 0, "%s exits %d\n%s", program, ran.exit_code, string(said))
+		recorded[at] = string(stdout)
+	}
+	offered := strings.count(recorded[0], "\n  correction ")
+	testing.expectf(t, offered > 100, "the sources give %d corrections", offered)
+	source: string
+	for recorded[0] != recorded[1] {
+		expected, more := strings.split_lines_iterator(&recorded[0])
+		got, _ := strings.split_lines_iterator(&recorded[1])
+		if strings.has_prefix(expected, "== ") { source = expected[3:] }
+		if expected != got || !more {
+			testing.expectf(t, false, "%s is recorded with:\n%s\nand not:\n%s", source, got, expected)
+			return
+		}
 	}
 }
 

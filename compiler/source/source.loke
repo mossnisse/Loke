@@ -64,14 +64,14 @@ Sources :: struct {
 impl Sources {
 	add :: proc(self: inout, @(escape=stored) path, text: move string) -> Source_Id {
 		starts := line_starts_of(text.bytes());
-		self.entries.append({path = move(path), text = move(text), line_starts = starts});
+		self.entries.append({path = move(path), text = move(text), line_starts = move(starts)});
 		return Source_Id(self.entries.len());
 	}
 
 	/// A file that is not UTF-8, for the report that says so.
 	add_bytes :: proc(self: inout, @(escape=stored) path: move string, @(escape=stored) bytes: move [dynamic]u8) -> Source_Id {
 		starts := line_starts_of(bytes[:]);
-		self.entries.append({path = move(path), bytes = move(bytes), line_starts = starts});
+		self.entries.append({path = move(path), bytes = move(bytes), line_starts = move(starts)});
 		return Source_Id(self.entries.len());
 	}
 

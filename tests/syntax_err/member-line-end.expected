@@ -16,3 +16,12 @@ expected `;` after the statement
 L0225
 @23:2
 expected a name after `.`
+L0225
+@25:2
+expected a name after `.`
+L0216
+@26:12
+expected `;` after the statement
+L0225
+@28:2
+expected a name after `.`

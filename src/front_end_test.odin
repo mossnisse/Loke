@@ -1334,6 +1334,7 @@ lexer_rejects_malformed_literals :: proc(t: ^testing.T) {
 		{`'\q\''`, "L0105"},
 		{`"\377"`, "L0105"}, // no octal escapes
 		{`'\0'`, "L0105"},
+		{`"\é"`, "L0105"},
 
 		{`"\ud800"`, "L0114"}, // a surrogate half
 		{`"\U00110000"`, "L0114"}, // past the last code point
@@ -1350,6 +1351,13 @@ lexer_rejects_malformed_literals :: proc(t: ^testing.T) {
 		testing.expectf(t, len(tokens) == 2 && tokens[0].kind == .Error, "`%s`: expected one error token, got %v", test_case.text, tokens)
 		testing.expectf(t, int(tokens[0].hi) == len(test_case.text), "`%s`: the error token did not cover the literal", test_case.text)
 	}
+
+	// An escape of a longer character is quoted whole.
+	accented := test_compiler(`"\é"`)
+	defer destroy_compilation(&accented)
+	accented_tokens := lex(&accented, 0)
+	defer delete(accented_tokens)
+	testing.expect_value(t, accented.diagnostics[0].message, "unknown escape sequence `\\é`")
 
 	// The valid neighbours of every rule above still lex.
 	valid := test_compiler("0b101 0o777 0xff 1e9 1.5e+3 1_000 " + `"é\U0001f600\xff"`)

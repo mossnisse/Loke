@@ -132,7 +132,7 @@ impl Dump {
 			self.attributes(attributes);
 			self.quoted(name);
 			self.put(" ");
-			self.quote_bytes(decode_string(self.text_of(path))[:]);
+			if (path.hi > path.lo) { self.quote_bytes(decode_string(self.text_of(path))[:]); } else { self.put("\"\""); }
 			self.put(")\n");
 		case .foreign(library, members):
 			self.line(depth, "(foreign");
