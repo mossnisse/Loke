@@ -57,6 +57,8 @@ Place :: union {
 	discarded,
 	/// Among the members of this type, or of one that is not known where that is zero.
 	member: Type_Id,
+	/// The same, and no program declares it.
+	provided: Type_Id,
 }
 
 Symbol :: struct {
@@ -152,8 +154,14 @@ Program :: struct {
 	instances:       map[string]Type_Id,
 	@(private)
 	applications:    map[string]Symbol_Id,
+	/// The map types of whose values not everything is known, and why not.
+	@(private)
+	odd_maps:        map[Type_Id]Name_Id,
 	@(private)
 	provided:        map[(of: Type_Id, name: Name_Id)]Symbol_Id,
+	/// What `impl` blocks give to types. The package is zero where that declares the type, and the one
+	/// that adds to the type of another otherwise.
+	given:           map[(of: Type_Id, home: Package_Id, name: Name_Id)]Symbol_Id,
 	/// Those that something asks for, each once and in the order of that.
 	contributions:   [dynamic]Contribution,
 	/// The records that borrow nothing by what was known when their fields were settled, but hold
@@ -273,12 +281,14 @@ impl Program {
 				key := signature_key(self.parameters_of(Type_Id(at)), &known);
 				_ = self.signatures.remove(key);
 			case .struct, .union, .enum, .distinct: self.forget_nominal(Type_Id(at));
-			case: _ = self.shapes.remove(dropped);
+			case:
+				_ = self.shapes.remove(dropped);
+				_ = self.odd_maps.remove(Type_Id(at));
 			}
 		}
 		foreach (at in mark.symbols ..< self.symbols.len()) {
 			switch (self.symbols[at].place) {
-			case .member(of): _ = self.provided.remove({of, self.symbols[at].name});
+			case .provided(of): _ = self.provided.remove({of, self.symbols[at].name});
 			case .applied(made):
 				key := application_key(made.template, syntax.part(self.type_lists[:], made.arguments));
 				_ = self.applications.remove(key);
@@ -319,7 +329,7 @@ impl Program {
 	provide :: proc(self: inout, of: Type_Id, name: Name_Id, parameters: []Parameter_Type, result: Type_Id) -> Symbol_Id {
 		if (case .some(known) = self.provided.find({of, name})) { return known^; }
 		signature := self.procedure_type(parameters, {result = result});
-		made := self.add_symbol({name = name, place = .member(of) if of != Type_Id(0) else .file, meaning = .procedure({type = signature})});
+		made := self.add_symbol({name = name, place = .provided(of) if of != Type_Id(0) else .file, meaning = .procedure({type = signature})});
 		self.provided[{of, name}] = made;
 		return made;
 	}

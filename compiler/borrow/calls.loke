@@ -22,7 +22,7 @@ impl Graph {
 	}
 
 	/// Whether `callee` is the `len` that a map has from the compiler.
-	is_length :: proc(self: ^, callee: program.Symbol_Id) -> bool { return self.program.symbol(callee).place.as(.member) != .none; }
+	is_length :: proc(self: ^, callee: program.Symbol_Id) -> bool { return self.program.symbol(callee).place.as(.provided) != .none; }
 
 	/// Whether the package `id` is one of the compiler's own libraries, whose bodies are taken to
 	/// be right (self-hosting.md "Thin slice").

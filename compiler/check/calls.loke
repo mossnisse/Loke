@@ -47,6 +47,8 @@ impl Checker {
 				called = self.member_of_package(alias, member) or_return;
 			} else if (operand == syntax.Expr_Id(0)) {
 				return .err(self.lacks(span, "a `.name` without what it is of"));
+			} else if (self.names_type(operand)) {
+				called = self.member_of_type(operand, member) or_return;
 			} else {
 				return self.method(node, span, operand, member, written[:]);
 			}
@@ -54,7 +56,9 @@ impl Checker {
 		}
 		switch (self.settled(called, span) or_return) {
 		case .procedure:
-		case .group(members): called = self.chosen(node.span, members, inout written) or_return;
+		case .group(members):
+			if (self.requires_use(called)) { return .err(self.lacks(span, "a group whose results may not be passed over")); }
+			called = self.chosen(node.span, members, inout written) or_return;
 		case .template:
 			alone := program.listed(inout self.program.symbol_lists, []program.Symbol_Id{called});
 			called = self.chosen(node.span, alone, inout written) or_return;
@@ -96,7 +100,32 @@ impl Checker {
 				return self.add(node, program.VOID, .slot({of, 0, arguments}));
 			}
 		}
-		return .err(self.lacks(span, "this method"));
+		found := self.member_of(held, name);
+		if (found == program.Symbol_Id(0)) { return .err(self.lacks(span, "this method")); }
+		return self.called_on(node, span, of, found, written);
+	}
+
+	// The call of the method `member` with the node `of` before what is written.
+	@(private)
+	called_on :: proc(self: inout, node: program.Node, span: source.Span, of: program.Node_Id, member: program.Symbol_Id, written: []Written) -> Checked(program.Node_Id) {
+		procedure := (self.settled(member, span) or_return).as(.procedure) or_else return .err(self.lacks(span, "a generic method, or a group of them"));
+		if (procedure.parameters.count == 0) { return .err(self.lacks(span, "a call of an associated procedure on a value")); }
+		receiver := self.parameter(procedure.parameters, 0);
+		if (receiver.type != self.here.body.node(of).type || receiver.mode == .Move || receiver.mode == .Variadic) { return .err(self.lacks(span, "a method with such a `self`")); }
+		mode: syntax.Argument_Mode = .Inout if receiver.mode == .Inout else .Value;
+		all: [dynamic]Written = {{self.here.body.node(of).span, program.Name_Id(0), mode, syntax.Expr_Id(0), of}};
+		all.append(..written);
+		self.mention(span, self.program.type_of(member), member);
+		return self.bound(node, member, all[:]);
+	}
+
+	// Whether the declaration of `id`, or the block that it is in, says that what it returns is to be
+	// used (design.md "`@(require_results)`").
+	requires_use :: proc(self: ^, id: program.Symbol_Id) -> bool {
+		site := self.site((self.program.symbol(id).place.as(.applied) or_else {template = id}).template) or_else return false;
+		tree := &self.trees[int(site.tree)];
+		return tree.has_attribute(self.sources, tree.stmt_attributes[int(site.statement)], "require_results")
+			|| tree.has_attribute(self.sources, tree.stmt_attributes[int(site.block)], "require_results");
 	}
 
 	// What `core:fmt` calls by the name at `span` and does not declare, if it is that.

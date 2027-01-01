@@ -29,6 +29,12 @@ impl Checker {
 		case .selector(operand, member):
 			if (case .some(alias) = self.package_at(operand)) { return .err(self.lacks(span, "a value of another package")); }
 			if (operand == syntax.Expr_Id(0)) { return .err(self.lacks(span, "a `.name` without what it is of")); }
+			if (self.names_type(operand)) {
+				symbol := self.member_of_type(operand, member) or_return;
+				known := (self.settled(symbol, span) or_return).as(.constant) or_else return .err(self.lacks(span, "a member of a type that is no constant"));
+				if (known.type == program.TYPE) { return .err(self.lacks(span, "an associated type")); }
+				return self.add(node, known.type, .symbol(symbol), known.value);
+			}
 			return self.field(node, operand, member, use);
 		case .index(operand, indices):
 			key := self.tree().expr_list(indices)[0];
@@ -332,7 +338,7 @@ impl Checker {
 			case .Float, .Rune, .Cstring_View, .Raw_Pointer: return .err(self.lacks(node.span, "a constant of this type"));
 			case:
 			}
-		case .enum: return .err(self.lacks(node.span, "a constant of this type"));
+		case .enum, .union: return .err(self.lacks(node.span, "a constant of this type"));
 		case:
 		}
 		if (!self.represents(target, node)) { return .err(self.unrepresentable(node, target)); }
@@ -591,6 +597,13 @@ impl Checker {
 		_ = self.refuse(span, "L0424", source.say(
 			"`", self.program.type_name(held), "` has no zero value, so it cannot be produced by the omitted field `", self.program.name_of(field), "`",
 		));
+		switch (self.program.type(held)) {
+		case .pointer, .box:
+			name := self.program.type_name(held);
+			self.reports.note(span, source.say("a `", name, "` always leads to a value; one that may be absent is an `Option(", name, ")`, whose zero value is `.none`"));
+			return false;
+		case:
+		}
 		self.reports.note(span, "construct the value explicitly, or provide a zero variant (an enum member represented by 0, or a union's `@(zero=first_variant)`)");
 		return false;
 	}

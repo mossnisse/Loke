@@ -89,7 +89,8 @@ impl Checker {
 			if (range.count != 1 || self.tree().expr(value).as(.call) == .none) { return .err(self.lacks(span, "an expression that is no call as a statement")); }
 			result := self.expression(value) or_return;
 			known := self.program.nominal(self.here.body.node(result).type) or_else {};
-			if (known.traits.required) { return .err(self.lacks(span, "a result that may not be passed over")); }
+			called := self.here.body.node(result).form.as(.call);
+			if (known.traits.required || self.requires_use((called or_else {}).procedure)) { return .err(self.lacks(span, "a result that may not be passed over")); }
 			made = .evaluate(result);
 		case .block: return self.block(id, inout flow);
 		case .if(initial, condition, then, otherwise):
@@ -194,6 +195,11 @@ impl Checker {
 			values.resize(count);
 		} else {
 			foreach (at in 0 ..< count) { values.append(self.initial(self.tree().expr_list(declaration.values)[at], wanted) or_else program.Node_Id(0)); }
+		}
+		foreach (value in values) {
+			node := self.here.body.node(value);
+			is_due := (self.program.nominal(node.type) or_else {}).traits.required || self.requires_use((node.form.as(.call) or_else {}).procedure);
+			if (is_due) { return .err(self.lacks(span, "a local whose value may not be passed over")); }
 		}
 		symbols: [dynamic]program.Symbol_Id = {};
 		foreach (at in 0 ..< count) {

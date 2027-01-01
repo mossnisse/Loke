@@ -210,7 +210,8 @@ impl Program {
 		self.instances[key] = made;
 		symbols: [dynamic]Symbol_Id = {};
 		foreach (member, at in members.indexed()) { symbols.append(self.add_symbol({name = member.name, meaning = .field({member.type, u32(at), false})})); }
-		self.settle_members(made, symbols[:]);
+		known := Nominal{members = listed(inout self.symbol_lists, symbols[:])};
+		self.replace(made, known);
 		return made;
 	}
 
@@ -256,6 +257,12 @@ impl Program {
 		settled.members = listed(inout self.symbol_lists, members);
 		settled.element = element;
 		self.settle_nominal(id, settled);
+	}
+
+	/// Makes what there is to know of the anonymous type `id` of its members, which are settled.
+	complete :: proc(self: inout, id: Type_Id) {
+		known := self.nominal(id) or_else return;
+		self.settle_nominal(id, known);
 	}
 
 	/// Says what the `distinct` type `id` wraps.
@@ -315,9 +322,13 @@ impl Program {
 		self.replace(id, known);
 	}
 
+	/// Says why it is not known how a value of the map type `id` is copied and dropped.
+	leave_map :: proc(self: inout, id: Type_Id, why: string_view) { self.odd_maps[id] = self.names.intern(why); }
+
 	/// Why it is not known what a value of the type `id` holds or how it is copied, or zero.
 	gap_in :: proc(self: ^, id: Type_Id) -> Name_Id {
 		if (case .some(known) = self.nominal(id)) { return known.unported if known.unported != Name_Id(0) else known.unhandled; }
+		if (case .some(why) = self.odd_maps.find(id)) { return why^; }
 		held, other := self.held_by(id);
 		if (held == Type_Id(0)) { return Name_Id(0); }
 		gap := self.gap_in(held);

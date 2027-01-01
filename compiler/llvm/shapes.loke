@@ -67,8 +67,9 @@ impl Emitter {
 			if (case .some(known) = self.carriers.find(viewed)) { first = known^; } else { self.carriers[viewed] = id; }
 			name := source.say("dyn.", escaped(source.say("dyn ", self.program.name_of(viewed)), dots = true));
 			return {tagged(source.say("%struct.", name), first), size};
-		case .struct:
-			if (size > LARGEST) { return {NOT_PORTED, size}; }
+		case .struct(known):
+			// Padding of its own, or none.
+			if (size > LARGEST || known.traits.packed || known.traits.align > 0) { return {NOT_PORTED, size}; }
 			return {tagged(source.say("%struct.", self.spelling(id)), id), size};
 		case: return {NOT_PORTED, size};
 		}

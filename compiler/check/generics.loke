@@ -23,6 +23,20 @@ impl Checker {
 		return tree.expr(tree.expr_list(declaration.values)[int(site.name)]);
 	}
 
+	// The procedure that is declared at `site`, as an operator or a hook too, and its syntax.
+	literal_at :: proc(self: ^, site: ^Site) -> Option((procedure: syntax.Procedure, written: syntax.Expr_Id)) {
+		tree := &self.trees[int(site.tree)];
+		declaration := tree.stmt(site.statement).as(.declaration) or_return;
+		if (site.name >= declaration.values.count) { return .none; }
+		written := tree.expr_list(declaration.values)[int(site.name)];
+		switch (tree.expr(written)) {
+		case .operator(_, wrapped): written = wrapped;
+		case .hook(_, wrapped):     written = wrapped;
+		case:
+		}
+		return .some({tree.expr(written).as(.procedure) or_return, written});
+	}
+
 	// Marks the package here for a default of the generic procedure `id` that no instance has, so that
 	// nothing has checked it.
 	note_unmet_defaults :: proc(self: inout, id: program.Symbol_Id) {

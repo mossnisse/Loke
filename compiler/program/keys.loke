@@ -26,9 +26,11 @@ impl Keys {
 	/// The identity of a declaration.
 	symbol :: proc(self: inout, id: Symbol_Id) -> string {
 		key := self.declared(id);
-		if (case .member(owner) = self.program.symbol(id).place) {
-			// Cut off where the owner is not known.
-			key = source.say(key, ":o{", source.say(self.type(owner), "}") if owner != Type_Id(0) else "");
+		switch (self.program.symbol(id).place) {
+		// Cut off where the owner is not known.
+		case .member(owner):   key = source.say(key, ":o{", source.say(self.type(owner), "}") if owner != Type_Id(0) else "");
+		case .provided(owner): key = source.say(key, ":o{", self.type(owner), "}");
+		case:
 		}
 		return bounded_key(key);
 	}
@@ -115,7 +117,7 @@ impl Keys {
 		symbol := self.program.symbol(id);
 		key := source.say(self.program.package(symbol.package).key, ":", self.program.names.text(symbol.name));
 		switch (symbol.place) {
-		case .file, .member: return key;
+		case .file, .member, .provided: return key;
 		case .assertion:     return "static_assert";
 		case .discarded:     return "_";
 		case .body, .instance, .within: return source.say(key, self.copy_site(symbol));

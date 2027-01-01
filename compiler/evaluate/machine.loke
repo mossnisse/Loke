@@ -403,7 +403,7 @@ impl Machine {
 	}
 
 	call :: proc(self: inout, node: program.Node, procedure: program.Symbol_Id, arguments, order: program.Range) -> Run(Held) {
-		if (self.bodies.current().symbol(procedure).place.as(.member) != .none) {
+		if (self.bodies.current().symbol(procedure).place.as(.provided) != .none) {
 			of := self.place(self.body().nodes_in(arguments)[0], true) or_return;
 			count := 0;
 			if (case .parts(entries) = self.at_place(&of)^) { count = entries.len() / 2; }

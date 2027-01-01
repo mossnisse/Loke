@@ -39,6 +39,7 @@ check_program :: proc(
 	runs := root != program.Package_Id(0);
 	order := checker.program.order();
 	checker.declare(order[:]);
+	foreach (id in order) { checker.place_members(id); }
 	foreach (id in order) { if (!runs || !checker.program.is_bundled(id)) { checker.package(id); } }
 	// A program with an error needs nothing of the library's bodies.
 	if (runs && !checker.reports.failed()) {
@@ -105,6 +106,10 @@ Location :: struct {
 	outer:   int,
 	body:    program.Body,
 	result:  program.Type_Id,
+	/// The type that the `impl` block there is of, or zero.
+	subject: program.Type_Id,
+	/// How a member of the `foreign` block there is called unless it says so, or zero.
+	convention: program.Name_Id,
 	/// The loops around, and those around the deferred statement it is in.
 	loops:   int,
 	defers:  Option(int),
@@ -148,6 +153,8 @@ Checker :: struct {
 	/// to hold a borrow. Both are asked about once every record has its fields.
 	zeros:    [dynamic](of: program.Type_Id, span: source.Span),
 	borrowers: [dynamic](type: program.Type_Id, span: source.Span, package: program.Package_Id),
+	/// The anonymous types that were named while a member of theirs was being settled.
+	incomplete: [dynamic]program.Type_Id,
 	/// Those being settled now, from the outermost, or whose signature is tried.
 	settling: [dynamic]program.Symbol_Id,
 	/// Of each procedure whose body was asked for, and of what else has one.
@@ -194,6 +201,10 @@ impl Checker {
 	// Marks the package here for something that no declaration of it and no body shows.
 	leave_unchecked :: proc(self: inout, what: string_view) {
 		reason := self.program.names.intern(what);
+		self.leave_package(reason);
+	}
+
+	leave_package :: proc(self: inout, reason: program.Name_Id) {
 		here := &mut self.program.packages[int(self.here.package)];
 		if (here.unported == program.Name_Id(0)) { here.unported = reason; }
 	}
@@ -322,7 +333,7 @@ impl Checker {
 				switch (tree.stmt(item)) {
 				case .foreign_import: _ = self.lacks(tree.stmt_span(item), "a foreign import");
 				case .foreign:        _ = self.lacks(tree.stmt_span(item), "a `foreign` block");
-				case .impl:           _ = self.lacks(tree.stmt_span(item), "an `impl` block");
+				case .impl(block):    if (!self.is_plain_block(block.subject, block.members)) { _ = self.lacks(tree.stmt_span(item), "what an `impl` block may declare"); }
 				case:
 				}
 			}
@@ -371,6 +382,7 @@ impl Checker {
 		outcome := self.settle_declaration(id, site);
 		lacked := self.end_unit(unit);
 		_ = self.settling.pop();
+		if (self.settling.len() == 0) { foreach (made in exchange(inout self.incomplete, {})) { _ = self.completed(made); } }
 		self.move_back();
 		if (lacked != program.Name_Id(0)) {
 			self.leave_unported(id, lacked);
@@ -407,7 +419,9 @@ impl Checker {
 
 	settle_declaration :: proc(self: inout, id: program.Symbol_Id, site: Site) -> Status(Refused) {
 		span := self.tree().stmt_span(site.statement);
-		if (site.block != syntax.Stmt_Id(0)) { return .err(self.lacks(span, "a member of an `impl` or `foreign` block")); }
+		if (case .member(owner) = self.program.symbol(id).place) {
+			self.here.subject = owner;
+		} else if (site.block != syntax.Stmt_Id(0)) { return self.settle_foreign(id, &site); }
 		declaration := self.tree().stmt(site.statement).as(.declaration) or_else return .err(self.lacks(span, "an item that is no declaration"));
 		if (declaration.via != syntax.Expr_Id(0)) { return .err(self.lacks(span, "a declaration with `via`")); }
 		if (declaration.values.count == 0 && !declaration.constant && declaration.type != syntax.Expr_Id(0)) { return self.settle_zero(id, &declaration, span); }
@@ -425,7 +439,9 @@ impl Checker {
 			case .interface:
 				self.settle_interface(id);
 				return;
-			case .operator, .hook: return .err(self.lacks(written, "an operator or a hook"));
+			case .operator, .hook:
+				literal := self.literal_at(&site) or_else return .err(self.lacks(written, "an operator that is a group"));
+				return self.settle_procedure(id, literal.procedure);
 			case:
 			}
 			if (self.is_generic(&site)) {
@@ -478,6 +494,7 @@ impl Checker {
 			self.program.settle(id, .constant({known.type, known.value}) if constant else .variable(known.type));
 		}
 		if (self.lacking != program.Name_Id(0)) { return .err({}); }
+		if (self.here.subject != program.Type_Id(0)) { return; }
 		self.program.add_body(exchange(inout self.here.body, {}));
 		self.bodies[id] = .clean(self.program.bodies.len() - 1);
 		return;
@@ -486,7 +503,7 @@ impl Checker {
 	// The variable `id`, which is written without a value.
 	settle_zero :: proc(self: inout, id: program.Symbol_Id, declaration: ^syntax.Declaration, span: source.Span) -> Status(Refused) {
 		held := self.written_type(declaration.type) or_return;
-		if (self.program.gap_in(held) != program.Name_Id(0) || !self.program.has_zero(held)) { return .err(self.lacks(span, "a variable of a type without a zero")); }
+		if ((self.program.nominal(held) or_else {}).unported != program.Name_Id(0) || !self.program.has_zero(held)) { return .err(self.lacks(span, "a variable of a type without a zero")); }
 		self.program.settle(id, .variable(held));
 		self.program.add_body(program.new_body(id, span));
 		self.bodies[id] = .clean(self.program.bodies.len() - 1);
@@ -498,7 +515,15 @@ impl Checker {
 		members: [dynamic]program.Symbol_Id = {};
 		foreach (at in 0 ..< int(names.count)) {
 			span := self.tree().names(names)[at];
-			member := self.lookup(span) or_return;
+			member := program.Symbol_Id(0);
+			if (self.here.subject == program.Type_Id(0)) { member = self.lookup(span) or_return; } else {
+				name := self.name(span);
+				member = self.member_of(self.here.subject, name);
+				if (member == program.Symbol_Id(0)) {
+					_ = self.refuse(span, "L0395", source.say("unknown name `", self.text(span), "` in this procedure group"));
+					continue;
+				}
+			}
 			refused := false;
 			switch (self.known(member, span) or_return) {
 			case .group, .package: return .err(self.lacks(span, "a group or a package as a member"));
@@ -506,6 +531,8 @@ impl Checker {
 			case:
 			}
 			if (self.procedure_literal(member) == .none) {
+				site := self.site(member) or_else return .err(self.lacks(span, "such a member of a group"));
+				if (self.literal_at(&site) != .none) { return .err(self.lacks(span, "an operator or a hook as a member of a group")); }
 				_ = self.refuse(span, "L0393", source.say("`", self.text(span), "` is not a procedure, so it cannot be a group member"));
 				continue;
 			}
@@ -532,6 +559,8 @@ impl Checker {
 		self.settle_ownership();
 		self.here.body.failed = errors || self.here.failed && !literal.cut;
 		if (flow.passes && self.here.result != program.Type_Id(0) && !literal.cut) {
+			// Its end may be a success (design.md "Success returns").
+			if (self.program.type(self.program.underlying(self.here.result)).as(.union) != .none) { _ = self.lacks(self.here.body.span, "the end of a procedure that returns a union"); }
 			_ = self.refuse(self.here.body.span, "L0365", "this procedure can end without returning a value");
 			if (self.ends_in_endless_loop()) { _ = self.lacks(self.here.body.span, "the note on a loop with a condition that always holds"); }
 		}
@@ -548,9 +577,9 @@ impl Checker {
 			self.here.within = id;
 			foreach (local in names^) { self.here.locals.append(local); }
 		}
-		literal := self.declared_value(&site).as(.procedure) or_return;
-		declaration := self.tree().stmt(site.statement).as(.declaration) or_return;
-		span := self.tree().expr_span(self.tree().expr_list(declaration.values)[int(site.name)]);
+		literal, written := self.literal_at(&site) or_return;
+		if (literal.body == syntax.Stmt_Id(0)) { return .none; }
+		span := self.tree().expr_span(written);
 		self.here.body = program.new_body(id, span);
 		if (case .procedure(signature) = self.program.type(procedure.type)) {
 			self.here.result = signature.result;
@@ -647,6 +676,7 @@ impl Checker {
 		found := program.Symbol_Id(0);
 		name := self.name(member);
 		if (case .package(target) = self.program.symbol(alias).meaning) { found = self.program.declared(target, name); }
+		if (found != program.Symbol_Id(0) && self.program.symbol(found).package == program.Package_Id(0)) { return found; }
 		site := self.site(found) or_else return .err(self.lacks(member, "this name of another package"));
 		if (!site.public) { return .err(self.lacks(member, "a name that its package does not export")); }
 		return found;

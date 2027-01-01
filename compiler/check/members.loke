@@ -1,0 +1,144 @@
+@(public)
+package check;
+
+import "../program";
+import "../source";
+import "../syntax";
+import "core:slice";
+
+// The members that the language has a use for, whose signatures it then asks about.
+@(private)
+KNOWN_MEMBERS :: [?]string_view{"as_item", "call", "clone", "format", "hash", "iterate", "iterate_mut", "next", "next_mut", "try_clone"};
+
+// What `impl` blocks give to types (design.md "Methods and implementation blocks").
+
+impl Checker {
+	// Gives each member of an `impl` block in the package `id` the type that the block names, from
+	// where a use finds it. One whose block names none that is ported has a mark.
+	place_members :: proc(self: inout, id: program.Package_Id) {
+		declared := self.program.package(id).declared.clone();
+		tree, block, owner := u32(0), syntax.Stmt_Id(0), program.Type_Id(0);
+		why := program.Name_Id(0);
+		foreach (member, at in declared.indexed()) {
+			if (self.program.symbol(member).place.as(.member) == .none || self.program.symbol(member).meaning != .unsettled) { continue; }
+			site := self.site(member) or_else continue;
+			if (site.tree != tree || site.block != block) {
+				tree, block = site.tree, site.block;
+				self.here = {package = id, tree = tree};
+				unit := self.begin_unit();
+				owner = self.owner_of(block) or_else program.Type_Id(0);
+				why = self.end_unit(unit);
+			}
+			if (owner == program.Type_Id(0)) {
+				if (why == program.Name_Id(0)) { self.program.settle(member, .refused); } else { self.program.settle(member, .unported({why, false})); }
+			} else if (!self.place_member(member, owner)) { self.program.packages[int(id)].declared[at] = program.Symbol_Id(0); }
+		}
+	}
+
+	// Whether nothing is left to ask of an `impl` block once its members are placed and settled: it is
+	// of a type that is no instance, and has only procedures that the language knows nothing of and
+	// plain constants.
+	is_plain_block :: proc(self: inout, subject: syntax.Expr_Id, members: syntax.Range) -> bool {
+		if (members.count == 0 || self.applies_template(subject)) { return false; }
+		tree := self.tree();
+		foreach (member in tree.stmt_list(members)) {
+			declaration := tree.stmt(member).as(.declaration) or_else return false;
+			foreach (value in tree.expr_list(declaration.values)) {
+				switch (tree.expr(value)) {
+				case .procedure, .procedure_group, .literal, .unary, .binary:
+				case: return false;
+				}
+			}
+			foreach (name in tree.names(declaration.names)) { if (slice.contains(KNOWN_MEMBERS[:], self.text(name))) { return false; } }
+		}
+		return true;
+	}
+
+	@(private)
+	owner_of :: proc(self: inout, block: syntax.Stmt_Id) -> Checked(program.Type_Id) {
+		written := self.tree().stmt(block).as(.impl) or_else return .err({});
+		return self.named_type(written.subject);
+	}
+
+	// Whether the type `owner` takes `id` for a member, or has one of that name already.
+	@(private)
+	place_member :: proc(self: inout, id: program.Symbol_Id, owner: program.Type_Id) -> bool {
+		member := self.program.symbol(id);
+		is_own := (self.program.nominal(owner) or_else {}).symbol;
+		home := program.Package_Id(0) if is_own != program.Symbol_Id(0) && self.program.symbol(is_own).package == member.package else member.package;
+		clash := self.clash_of(owner, home, member.name);
+		if (clash != "") {
+			_ = self.refuse(member.span, "L0409", source.say("`", self.program.type_name(owner), "` already has a ", clash, " `", self.program.names.text(member.name), "`"));
+			return false;
+		}
+		self.program.symbols[int(id)].place = .member(owner);
+		self.program.given[{owner, home, member.name}] = id;
+		// What another package adds is a name of that package too.
+		exported := (self.site(id) or_else return true).public && home != program.Package_Id(0);
+		if (!exported) { return true; }
+		if (self.program.declared(member.package, member.name) == program.Symbol_Id(0)) {
+			self.program.packages[int(member.package)].scope[member.name] = id;
+		} else {
+			_ = self.refuse(member.span, "L0304", source.say("`", self.program.names.text(member.name), "` is already declared in this package"));
+		}
+		return true;
+	}
+
+	// What a use of `name` finds of the type `owner` before a member, or "".
+	@(private)
+	clash_of :: proc(self: inout, owner: program.Type_Id, home: program.Package_Id, name: program.Name_Id) -> string {
+		if ({owner, home, name} in self.program.given) { return "member"; }
+		if (self.program.nominal(owner) == .none) { return ""; }
+		if (self.program.gap_in(owner) != program.Name_Id(0)) { self.leave_unchecked("a member of a type that is not known"); }
+		if (self.program.type(owner).as(.union) == .none) { foreach (field in self.program.members(owner)) { if (self.program.symbol(field).name == name) { return "field"; } } }
+		text := self.program.names.text(name);
+		switch (self.program.type(owner)) {
+		case .enum:  return "built-in member" if text == "from_int" || text == "values" else "";
+		case .union: return "built-in member" if text == "as" else "";
+		case:        return "";
+		}
+	}
+
+	// The member `id` of a `foreign` block, which is a procedure without a body or a variable (design.md
+	// "Foreign system"). What else there is there is an error, which the package has a mark for.
+	settle_foreign :: proc(self: inout, id: program.Symbol_Id, site: ^Site) -> Status(Refused) {
+		tree := self.tree();
+		self.here.convention = self.program.names.intern("c");
+		if (case .some(attribute) = tree.attribute(self.sources, tree.stmt_attributes[int(site.block)], "default_calling_convention")) {
+			text := self.attribute_text(&attribute) or_else "";
+			self.here.convention = self.convention(attribute.span, text) or_return;
+		}
+		if (case .procedure(literal) = self.declared_value(site)) { return self.settle_procedure(id, literal); }
+		span := tree.stmt_span(site.statement);
+		declaration := tree.stmt(site.statement).as(.declaration) or_else return .err({});
+		if (declaration.constant || declaration.values.count > 0 || declaration.type == syntax.Expr_Id(0)) { return .err(self.lacks(span, "this member of a `foreign` block")); }
+		held := self.written_type(declaration.type) or_return;
+		self.program.settle(id, .variable(held));
+		return;
+	}
+
+	// The calling convention `text`, which is written at `span`.
+	convention :: proc(self: inout, span: source.Span, text: string_view) -> Checked(program.Name_Id) {
+		if (text != "c" && (text != "stdcall" || !self.program.build.windows)) { return .err(self.lacks(span, "a calling convention but that of C")); }
+		return self.program.names.intern(text);
+	}
+
+	// What `member` is of the type that `operand` names.
+	member_of_type :: proc(self: inout, operand: syntax.Expr_Id, member: source.Span) -> Checked(program.Symbol_Id) {
+		owner := self.named_type(operand) or_return;
+		name := self.name(member);
+		found := self.member_of(owner, name);
+		if (found == program.Symbol_Id(0)) { return .err(self.lacks(member, "this member of a type")); }
+		return found;
+	}
+
+	// The member `name` that the type `owner` has where the package here looks, or zero.
+	member_of :: proc(self: ^, owner: program.Type_Id, name: program.Name_Id) -> program.Symbol_Id {
+		foreach (home in [2]program.Package_Id{program.Package_Id(0), self.here.package}) {
+			found := (self.program.given.find({owner, home, name}) or_else continue)^;
+			site := self.site(found) or_else continue;
+			if (site.public || self.program.symbol(found).package == self.here.package) { return found; }
+		}
+		return program.Symbol_Id(0);
+	}
+}

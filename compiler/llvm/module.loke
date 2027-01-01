@@ -131,7 +131,9 @@ impl Emitter {
 			foreach (symbol in self.program.package(id).declared) {
 				if (self.program.symbol(symbol).meaning.as(.procedure) == .none) { continue; }
 				body := (bodies.find(symbol) or_else continue)^;
-				self.list({.Procedure, u32(symbol)}, source.say(prefix, escaped(self.program.name_of(symbol), dots = true)), body);
+				owner := "";
+				if (case .member(of) = self.program.symbol(symbol).place) { owner = source.say(self.spelling(of), "."); }
+				self.list({.Procedure, u32(symbol)}, source.say(prefix, owner, escaped(self.program.name_of(symbol), dots = true)), body);
 			}
 			foreach (body, at in self.program.bodies.indexed()) {
 				symbol := self.program.symbol(body.owner);
@@ -187,7 +189,7 @@ impl Emitter {
 	global :: proc(self: inout, symbol: program.Symbol_Id) -> string {
 		if (case .some(known) = self.variables.find(symbol)) { return known^; }
 		// Of the members that no program declares, only a length is called by name.
-		if (case .member(of) = self.program.symbol(symbol).place) { return self.item(.Length, u32(of)); }
+		if (case .provided(of) = self.program.symbol(symbol).place) { return self.item(.Length, u32(of)); }
 		return self.item(.Procedure, u32(symbol));
 	}
 

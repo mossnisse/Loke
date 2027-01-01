@@ -27,9 +27,10 @@ Possible :: struct { package: program.Package_Id, name: program.Name_Id }
 @(private)
 HOOKED :: "a record with lifecycle hooks";
 
-// The attributes that only the backend, or a build of the tests, reads.
+// The attributes that a use of a declaration asks about. Of the rest the backend reads some, and what
+// others say of a type is in that.
 @(private)
-OF_THE_BUILD :: [?]string_view{"cold", "export", "link_name", "test"};
+OF_A_USE :: [?]string_view{"deprecated", "fieldwise_copy", "intrinsic", "synchronized"};
 
 // What `base:runtime` declares and every package has.
 @(private)
@@ -98,20 +99,26 @@ impl Checker {
 	// Puts what the two packages that every program has give each other package in reach of them
 	// (design.md "Predeclared names").
 	predeclare :: proc(self: inout, id: program.Package_Id) {
-		known := self.program.package(id);
+		key := self.program.package(id).key;
 		given: [dynamic]Local = {};
-		if (known.key == "base:runtime") {
+		if (key == "base:runtime") {
 			foreach (name in RUNTIME_NAMES) {
 				interned := self.program.names.intern(name);
 				given.append({interned, self.program.declared(id, interned)});
 			}
-		} else if (known.key == "base:interfaces") {
-			foreach (symbol in known.declared) {
+		} else if (key == "base:interfaces") {
+			foreach (symbol in self.program.package(id).declared) {
 				site := self.site(symbol) or_else continue;
 				if (site.public && self.declared_value(&site).as(.interface) != .none) { given.append({self.program.symbol(symbol).name, symbol}); }
 			}
 		}
 		foreach (one in given) { self.program.packages[0].scope[one.name] = one.symbol; }
+		// Of what the compiler gives these, its own types are here so far (design.md "Allocators").
+		if (key != "base:runtime" && key != "core:mem") { return; }
+		foreach (name in [2]string_view{"Allocator", "Allocator_Error"}) {
+			interned := self.program.names.intern(name);
+			self.program.packages[int(id)].scope[interned] = self.program.declared(program.Package_Id(0), interned);
+		}
 	}
 
 	// Adds the symbols that the declaration `item` makes, one for each name and zero for one that
@@ -120,6 +127,10 @@ impl Checker {
 	declare_item :: proc(self: inout, item, block: syntax.Stmt_Id, declared: inout [dynamic]program.Symbol_Id) {
 		declaration := self.tree().stmt(item).as(.declaration) or_else return;
 		is_member := self.tree().stmt(block).as(.impl) != .none;
+		if (is_member && (!declaration.constant || declaration.storage != .Automatic || declaration.via != syntax.Expr_Id(0))) {
+			_ = self.refuse(self.tree().stmt_span(item), "L0406", "an `impl` member is a constant, a procedure, or an associated type");
+			return;
+		}
 		if (!declaration.constant) { self.refuse_public_variable(item); }
 		foreach (at in 0 ..< int(declaration.names.count)) {
 			span := self.tree().names(declaration.names)[at];
@@ -471,7 +482,7 @@ visibility :: proc(tree: ^syntax.Tree, sources: ^source.Sources, attributes: syn
 		name := sources.text(path[0]) if path.len() == 1 else "";
 		if (name == "public" || name == "private") {
 			public = name == "public";
-		} else if (!slice.contains(OF_THE_BUILD[:], name)) {
+		} else if (slice.contains(OF_A_USE[:], name)) {
 			weight = .Use;
 		} else if (weight == .None) { weight = .Build; }
 	}
