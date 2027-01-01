@@ -72,7 +72,7 @@ collect_tree_packages :: proc(dir: string, packages: ^[dynamic]string) -> bool {
 	slice.sort(children[:])
 	readable := true
 	for name in children {
-		below, _ := filepath.join({dir, name}, context.temp_allocator)
+		below := join_path({dir, name}, context.temp_allocator)
 		readable = collect_tree_packages(below, packages) && readable
 	}
 	return readable

@@ -833,6 +833,20 @@ main :: proc() { _ = absent(); }
 	)
 }
 
+// design.md "Foreign system": a file named twice, in any spelling, is linked once, so one that is
+// missing is missing once.
+@(test)
+a_foreign_file_is_one_input_in_any_spelling :: proc(t: ^testing.T) {
+	os.make_directory(TMP)
+	source := fmt.tprintf("%s/foreign-spellings.loke", TMP)
+	defer os.remove(source)
+	whole, _ := strings.replace_all(absolute(TMP + "/none.obj"), "\\", "/", context.temp_allocator)
+	program := fmt.tprintf("package main;\nforeign import a \"none.obj\";\nforeign import b \"%s\";\nforeign import c \"../tmp/none.obj\";\nmain :: proc() {{ }}\n", whole)
+	_ = os.write_entire_file(source, transmute([]u8)program)
+	state, _, stderr, err := exec(os.Process_Desc{command = []string{compiler_path(), source, "-o", TMP + "/foreign-spellings.exe"}}, context.temp_allocator)
+	testing.expectf(t, err == nil && state.exit_code == 2 && strings.count(string(stderr), "error[L0631]") == 1, "exits %d:\n%s", state.exit_code, string(stderr))
+}
+
 // A path on the command line may use any character, which Windows' narrow arguments
 // cannot say. Both the one read and the one reported keep it.
 @(test)

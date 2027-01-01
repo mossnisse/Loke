@@ -1435,6 +1435,12 @@ checklist.
 - `-copy-cost=N` and `-test-jobs=N` refuse a count too large for the compiler to hold. It wrapped, so that
   `-copy-cost=18446744073709551616` warned of every copy. They take decimal digits alone, and no longer `0x200`,
   `+5`, or `_`, which no document mentioned.
+- A foreign file that is named both by a relative and by an absolute path is linked once, as
+  [Foreign system](docs/design.md#foreign-system) says. An assembly source named so was assembled twice, and the
+  link failed with its names defined twice.
+- On Windows, `-runtime=`, `LOKE_CLANG`, and an entry of `PATH` may be a path from the root of the drive, as
+  `\tools\clang.exe`. Its first separator was lost.
+- On Windows, a build of `C:.` or `C:..` is named after that directory, as one of `.` is, and no longer `..exe`.
 - A hook whose procedure has a capture clause, as `hook(drop) proc(self: inout T) capture(n) { }`, is an
   `L0716` at the clause, and no longer the syntax error `a hook needs a procedure body`.
 - [`-fmt`](docs/compiler-guide.md#common-options) and `-migrate` leave a source as it was when it cannot be
