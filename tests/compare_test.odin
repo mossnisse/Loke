@@ -123,6 +123,11 @@ takes_inputs_to_format_as_lokec :: proc(t: ^testing.T, other: string) {
 		// A report names the file from the working directory, however the command line does.
 		{ROOT + "/in/../c.loke", "-fmt"}, {absolute(ROOT + "/c.loke"), "-fmt"}, {absolute(ROOT), "-fmt-check"},
 		{strings.to_upper(absolute(ROOT + "/c.loke"), context.temp_allocator), "-fmt"},
+		// With a wrong configuration nothing is laid out, nor read.
+		{ROOT + "/b.LOKE", "-fmt", "-define:BAD"}, {ROOT + "/b.LOKE", "-fmt", "-collection:bad"},
+		{ROOT + "/...", "-fmt", "-define:BAD"}, {ROOT + "/...", "-fmt-check", "-collection:bad"},
+		{ROOT + "/empty/...", "-fmt", "-define:BAD"}, {ROOT + "/none", "-fmt", "-define:BAD"},
+		{ROOT, "-parse-only", "-define:BAD"}, {ROOT + "/b.LOKE", "-dump-checked", "-collection:bad"},
 		{ROOT + "/...", "-fmt"},
 	}
 	for arguments in command_lines {
@@ -206,9 +211,9 @@ the_compiler_in_loke_agrees :: proc(t: ^testing.T) {
 	)
 }
 
-// The compiler in Loke records what `lokec` does of every source here: the corrections of one
-// with an error, which a compiler prints nowhere, so that `every_correction_corrects` speaks
-// for both, and the doc comments of one without. With LOKE_TEST_FULL it is given the mutation
+// The compiler in Loke records what `lokec` does of every source here, those in the tutorials
+// too: where the comments are, the corrections of one with an error, which a compiler prints
+// nowhere, so that `every_correction_corrects` speaks for both, and the doc comments of one without. With LOKE_TEST_FULL it is given the mutation
 // fuzzer's programs as well.
 @(test)
 both_record_the_same_of_every_source :: proc(t: ^testing.T) {
@@ -222,6 +227,9 @@ both_record_the_same_of_every_source :: proc(t: ^testing.T) {
 
 	listed := strings.builder_make(context.temp_allocator)
 	for root in ([]string{"base", "bench", "compiler", "core", "examples", "tests"}) { list_sources(t, root, &listed) }
+	TUTORIALS :: COMPARE_DIR + "/tutorials"
+	write_tutorials(t, TUTORIALS)
+	list_sources(t, TUTORIALS, &listed)
 	if os.get_env("LOKE_TEST_FULL", context.temp_allocator) != "" {
 		_ = mutants_option()
 		list_sources(t, COMPARE_DIR + "/mutants", &listed)
@@ -234,7 +242,7 @@ both_record_the_same_of_every_source :: proc(t: ^testing.T) {
 		testing.expectf(t, run_err == nil && ran.exit_code == 0, "%s exits %d\n%s", program, ran.exit_code, string(said))
 		recorded[at] = string(stdout)
 	}
-	for kind in ([2]string{"\n  correction ", "\ndoc "}) {
+	for kind in ([3]string{"\n  correction ", "\ndoc ", "\ncomment "}) {
 		found := strings.count(recorded[0], kind)
 		testing.expectf(t, found > 100, "the sources give %d of %q", found, kind)
 	}

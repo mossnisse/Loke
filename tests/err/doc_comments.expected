@@ -15,6 +15,8 @@ warning[L0260]: this doc comment documents nothing
 L0315
 @76:17
 warning[L0260]: this doc comment documents nothing
-@187:3
+@210:4
 warning[L0260]: this doc comment documents nothing
-@193:1
+@229:3
+warning[L0260]: this doc comment documents nothing
+@235:1

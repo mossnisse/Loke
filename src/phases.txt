@@ -4,7 +4,8 @@
 #
 # A line is a file, its digest, and its phases. A file belongs to the phase it is
 # part of, first, and to each other phase whose own files name something it
-# declares. The digest is of the file as last ported, or `-` while no phase that
+# declares, or whose options run it, as `-fmt` does the tree's and the command
+# line's. The digest is of the file as last ported, or `-` while no phase that
 # uses it is. A change to a ported phase lands in both compilers, and
 # `check-phases.ps1 -Update` then records the new digests.
 #
@@ -67,7 +68,7 @@ src/conversions.odin - check ownership emission borrow
 src/copy_sites.odin - ownership check emission borrow
 src/customization.odin - check
 src/doc.odin - tools check
-src/doc_comments.odin 086e30ab1d7a8285 syntax check tools
+src/doc_comments.odin 6532aba1a7618502 syntax check tools
 src/emission_contract.odin - emission check ownership
 src/emit_llvm.odin - emission tools
 src/emit_llvm_abi.odin - emission
@@ -145,7 +146,7 @@ src/iteration_yield.odin - check
 src/layout.odin - check ownership emission tools
 src/lexer.odin 2de69737b957b4c7 syntax check emission borrow tools
 src/lifecycle.odin 2246dd09f7d16755 ownership syntax check emission borrow
-src/main.odin - tools
+src/main.odin 4f98269abdb10b40 tools syntax
 src/materialize.odin - check emission borrow
 src/migrate.odin - tools check
 src/operators.odin - check emission borrow
@@ -156,7 +157,7 @@ src/ownership_forms.odin - ownership check emission borrow
 src/packages.odin e64c68f6d6fb67dd check syntax emission tools
 src/panic_free.odin - borrow check ownership emission
 src/parallel.odin b50f375d14d77981 check syntax emission borrow
-src/parser.odin 1b87a396a3f5417b syntax check tools
+src/parser.odin 9c3d69376d87ba1b syntax check tools
 src/paths.odin 7bf9f7b6e908d6e6 tools syntax check emission
 src/paths_linux.odin - tools check
 src/paths_windows.odin - tools check
@@ -228,7 +229,7 @@ src/test_runner.odin - tools
 src/text.odin - check emission borrow tools
 src/thread_summaries.odin - borrow check
 src/transfer_facts.odin - ownership check borrow
-src/tree.odin - tools
+src/tree.odin 6f22f23e3288bbaa tools syntax
 src/typeid.odin - check emission tools
 src/types.odin a3e7bfbd32c36426 check syntax ownership emission borrow tools
 src/union.odin - check ownership emission borrow

@@ -6,6 +6,8 @@
 @(public)
 package source;
 
+import "core:slice";
+
 /// Zero names no file.
 Source_Id :: distinct u32;
 
@@ -35,12 +37,7 @@ Source :: struct {
 impl Source {
 	/// The line, counted from 0, that holds the byte at `offset`.
 	line_of :: proc(self: ^, offset: u32) -> int {
-		low, high := 0, self.line_starts.len();
-		for (high - low > 1) {
-			middle := (low + high) / 2;
-			if (self.line_starts[middle] <= offset) { low = middle; } else { high = middle; }
-		}
-		return low;
+		return slice.partition_point(self.line_starts[:], proc(start: u32) -> bool capture(offset) { return start <= offset; }) - 1;
 	}
 
 	line_start :: proc(self: ^, line: int) -> int { return int(self.line_starts[line]); }

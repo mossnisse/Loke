@@ -87,10 +87,6 @@ rewrite_tree :: proc(
 	check: bool,
 	rewrite: proc(c: ^Compiler, input: string, check: bool) -> int,
 ) -> int {
-	packages, code := tree_packages(root)
-	if len(packages) == 0 {
-		return code
-	}
 	s: Compilation_Session
 	defer destroy_session(&s)
 	c := &s.compiler
@@ -98,6 +94,7 @@ rewrite_tree :: proc(
 		report(c)
 		return 1
 	}
+	packages, code := tree_packages(root)
 	for dir in packages {
 		code = max(code, rewrite(c, dir, check))
 	}

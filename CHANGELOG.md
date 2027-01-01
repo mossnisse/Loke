@@ -1437,6 +1437,13 @@ checklist.
 - A source that is there and cannot be opened, as below a directory that one may not search, is no longer said
   not to exist.
 - The error on `key not in table` carries its correction where the key is a variable named `key` too.
+- A correction no longer joins what it writes to the word beside it. `return x??0;` became `return xor_else0;`,
+  and `return.5;` became `return0.5;`. It writes `return x or_else 0;` and `return 0.5;`.
+- A [doc comment](docs/design.md#doc-comments) on a field of a record type that is written in an attribute's value,
+  in a `via` expression, or in the signature of a procedure with a capture clause documents that field. It was
+  reported as documenting nothing, `L0260`.
+- `-fmt` and `-migrate` of a tree without packages report a wrong `-define` or `-collection`, as they do of any
+  other input.
 - [`-fmt`](docs/compiler-guide.md#common-options) writes `(none: | other: int)` for `(none:|other: int)`. It
   wrote `(none: |other: int)`, which formatting again changed, so that `-fmt-check` refused what `-fmt` had
   written.

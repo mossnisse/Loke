@@ -419,8 +419,29 @@ parse_note :: proc(p: ^Parser, span: Span, format: string, args: ..any) {
 @(private = "file")
 parse_fix :: proc(p: ^Parser, title: string, edits: ..Text_Edit) {
 	if !p.unreported {
-		add_fix(p.c, title, ..edits)
+		add_fix(p.c, title, ..apart(p, edits))
 	}
+}
+
+// The edits with a blank wherever a word or number would otherwise join one beside it, as
+// `x??0` would become `xor_else0`.
+@(private = "file")
+apart :: proc(p: ^Parser, edits: []Text_Edit) -> []Text_Edit {
+	source := p.c.sources[p.file].text
+	separated := slice.clone(edits, context.temp_allocator)
+	for &edit in separated {
+		before := edit.span.lo > 0 && is_ident_part(source[edit.span.lo - 1])
+		after := int(edit.span.hi) < len(source) && is_ident_part(source[edit.span.hi])
+		text := edit.text
+		if text == "" {
+			edit.text = " " if before && after else ""
+			continue
+		}
+		edit.text = strings.concatenate({
+			" " if before && is_ident_part(text[0]) else "", text, " " if after && is_ident_part(text[len(text) - 1]) else "",
+		}, context.temp_allocator)
+	}
+	return separated
 }
 
 // For a correction whose edits are known only further on: the error just reported, and
@@ -433,7 +454,7 @@ report_mark :: proc(p: ^Parser) -> int {
 @(private = "file")
 fix_marked :: proc(p: ^Parser, mark: int, title: string, edits: ..Text_Edit) {
 	if mark == len(p.c.diagnostics) {
-		add_fix(p.c, title, ..edits)
+		add_fix(p.c, title, ..apart(p, edits))
 	}
 }
 

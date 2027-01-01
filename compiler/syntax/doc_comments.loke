@@ -19,12 +19,8 @@ is_doc_comment :: proc(written: string_view) -> bool {
 /// The comments directly above what begins at `offset`, as a range of `file.comments`: each on a
 /// line of its own, with no blank line between them or after the last.
 comment_block :: proc(file: ^source.Source, offset: u32) -> (first, last: int) {
-	low, high := 0, file.comments.len();
-	for (low < high) {
-		middle := (low + high) / 2;
-		if (file.comments[middle].hi <= offset) { low = middle + 1; } else { high = middle; }
-	}
-	first, below := low, int(offset);
+	end := slice.partition_point(file.comments[:], proc(comment: source.Span) -> bool capture(offset) { return comment.hi <= offset; });
+	first, below := end, int(offset);
 	for (; first > 0; first -= 1) {
 		comment := file.comments[first - 1];
 		gap := file.text[int(comment.hi):below];
@@ -32,7 +28,7 @@ comment_block :: proc(file: ^source.Source, offset: u32) -> (first, last: int) {
 		if (strings.count(gap, "\n") != 1 || !has_only_blanks(gap) || !has_only_blanks(before)) { break; }
 		below = int(comment.lo);
 	}
-	return {first, low};
+	return {first, end};
 }
 
 /// The text of the doc comments in the block above what begins at `offset`, without their
@@ -79,18 +75,12 @@ check_doc_comments :: proc(file: ^source.Source, tree: ^Tree, reports: inout sou
 */
 documentable_items :: proc(file: ^source.Source, tree: ^Tree) -> [dynamic]u32 {
 	found: [dynamic]u32 = {};
-	// What holds no item, though a type may be written in it.
-	without: [dynamic]source.Span = {};
+	bodies: [dynamic]source.Span = {};
 	if (tree.package_name.is_some()) { found.append(first_token(file)); }
-	foreach (statement, at in tree.stmts.indexed()) {
-		declaration := statement.as(.declaration) or_else continue;
-		found.append(tree.stmt_spans[at].lo);
-		if (declaration.via != Expr_Id(0)) { without.append(tree.expr_span(declaration.via)); }
-	}
-	foreach (attribute in tree.attribute_lists) { without.append(attribute.span); }
+	foreach (statement, at in tree.stmts.indexed()) { if (statement.as(.declaration) != .none) { found.append(tree.stmt_spans[at].lo); } }
 	foreach (form in tree.exprs) {
 		switch (form) {
-		case .procedure(procedure): if (procedure.body != Stmt_Id(0)) { without.append(tree.stmt_span(procedure.body)); }
+		case .procedure(procedure): if (procedure.body != Stmt_Id(0)) { bodies.append(tree.stmt_span(procedure.body)); }
 		case .struct(definition): foreach (field in part(tree.fields[:], definition.members)) { found.append(field.span.lo); }
 		case .record(fields): foreach (field in part(tree.fields[:], fields)) { found.append(field.span.lo); }
 		case .union(definition): foreach (variant in part(tree.variants[:], definition.members)) { found.append(variant.span.lo); }
@@ -101,12 +91,12 @@ documentable_items :: proc(file: ^source.Source, tree: ^Tree) -> [dynamic]u32 {
 		}
 	}
 	slice.sort(found[mut :]);
-	slice.sort_by(without[mut :], proc(a, b: source.Span) -> bool { return a.lo < b.lo; });
+	slice.sort_by(bodies[mut :], proc(a, b: source.Span) -> bool { return a.lo < b.lo; });
 	kept: [dynamic]u32 = {};
 	next := 0;
 	end: u32 = 0;
 	foreach (offset in found) {
-		for (; next < without.len() && without[next].lo <= offset; next += 1) { end = math.max(end, without[next].hi); }
+		for (; next < bodies.len() && bodies[next].lo <= offset; next += 1) { end = math.max(end, bodies[next].hi); }
 		if (offset >= end) { kept.append(offset); }
 	}
 	return kept;

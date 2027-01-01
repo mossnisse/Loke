@@ -181,6 +181,48 @@ Bounded :: interface($T: type) where size_of((
 	(t: T) t -> T;
 }
 
+/// Documented, with a field in an attribute's value.
+@(align=align_of((
+	/// A field, in a declaration's attribute.
+	w: int,
+)))
+Aligned :: struct { x: int }
+
+when (false) {
+	/// Documented, with a field in its `via` expression.
+	numbers: [dynamic]int via allocator_for(size_of((
+		/// A field, in a `via` expression.
+		w: int,
+	)));
+
+	/// Documented, with a field in the signature before its captures.
+	captured :: proc(p: (
+		/// A field, in a captured procedure's parameter.
+		w: int,
+	)) capture(x) { }
+
+	/// Documented, with fields in attributes further in.
+	noted :: proc(@(note=size_of((
+		/// A field, in a parameter's attribute.
+		w: int,
+	))) p: int) {
+		_ = proc(@(note=size_of((
+			/// In a body.
+			w: int,
+		))) q: int) { };
+	}
+
+	/// Documented.
+	Noted :: struct {
+		/// A field.
+		@(note=size_of((
+			/// A field, in a field's attribute.
+			w: int,
+		)))
+		x: int,
+	}
+}
+
 local_type :: proc() -> int {
 	// A declaration in a body is not an item, so neither is its field.
 	Local :: struct {

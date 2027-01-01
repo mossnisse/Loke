@@ -1,0 +1,13 @@
+// A correction writes a word or number where a mark was, which may have had no blank beside it.
+package main;
+
+without_blanks :: proc(x: int) -> int {
+	return x??0;
+}
+
+a_point_first :: proc() -> f64 {
+	return.5;
+}
+
+sentinel :: 1;
+main :: proc() {}

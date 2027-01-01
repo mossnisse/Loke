@@ -143,6 +143,7 @@ check_doc_comments :: proc(c: ^Compiler, file: ^File) {
 // a procedure's body holds none.
 documentable_items :: proc(file: ^File, allocator := context.allocator) -> []u32 {
 	starts := make([dynamic]u32, allocator)
+	walk_documented_attributes(&starts, file.attributes)
 	if file.package_name != "" {
 		append(&starts, file.package_lo)
 	}
@@ -154,10 +155,14 @@ documentable_items :: proc(file: ^File, allocator := context.allocator) -> []u32
 
 @(private = "file")
 walk_documented_item :: proc(starts: ^[dynamic]u32, item: Item) {
+	if base := item_base(item); base != nil {
+		walk_documented_attributes(starts, base.attributes)
+	}
 	#partial switch v in item {
 	case ^Decl:
 		append(starts, v.span.lo)
 		walk_documented_type(starts, v.declared_type)
+		walk_documented_type(starts, v.via)
 		for value in v.values {
 			walk_documented_type(starts, value)
 		}
@@ -217,6 +222,16 @@ walk_documented_type :: proc(starts: ^[dynamic]u32, e: Expr) {
 		walk_documented_type(starts, v.signature)
 		walk_documented_exprs(starts, v.where_clauses)
 	case:
+		#partial switch v in e {
+		case ^Type_Proc:
+			for parameter in v.params {
+				walk_documented_attributes(starts, parameter.attributes)
+			}
+		case ^Expr_Composite:
+			if v.capture != nil {
+				walk_documented_type(starts, v.capture.procedure)
+			}
+		}
 		// Anywhere else a type may be written: an element type, a parameter's
 		// type or default, an array's length, or a call's arguments, as in
 		// `Box((x: int))`.
@@ -243,9 +258,17 @@ walk_documented_exprs :: proc(starts: ^[dynamic]u32, exprs: []Expr) {
 }
 
 @(private = "file")
+walk_documented_attributes :: proc(starts: ^[dynamic]u32, attributes: []Attribute) {
+	for attribute in attributes {
+		walk_documented_type(starts, attribute.value)
+	}
+}
+
+@(private = "file")
 walk_documented_fields :: proc(starts: ^[dynamic]u32, fields: []Field) {
 	for field in fields {
 		append(starts, field.span.lo)
+		walk_documented_attributes(starts, field.attributes)
 		walk_documented_type(starts, field.type)
 	}
 }

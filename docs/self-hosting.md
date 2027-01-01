@@ -726,7 +726,7 @@ unported in the corpus or in the [mutants](../tests/compare_test.odin), and pars
   empty for a valid source.
 - **Corrections** are printed by neither compiler, so [tests/syntax_record](../tests/syntax_record/record.odin)
   is a program in each language that writes what lexing and parsing give of a list of sources. A test
-  compares the two over every source here, and in full over the mutants.
+  compares the two over every source here, those in the tutorials too, and in full over the mutants.
 - **The formatter** is [made from the tokens](../compiler/syntax/formatter.loke), as the Odin one is. The parser
   leaves in them which words it read as keywords. `-fmt` writes a file in place, so that it keeps its
   permissions and a link to it stays one, and puts the old text back where writing fails.
@@ -752,6 +752,11 @@ after an unterminated string that ends in a blank outside ASCII, and showed some
 `lokec`, `-fmt` lost a file whose write failed, a hook with a capture clause was a syntax error, and an
 operator with one declared nothing. All are fixed. Two limits on Linux come from `core:fs`: a FIFO named as
 a source is read, where `lokec` passes over it, and a name that is not UTF-8 is refused.
+
+A second review found what both compilers had wrong, so that no comparison could: the correction of `x??0`
+wrote `xor_else0`, and a field documented in an attribute or a `via` expression was said to document
+nothing. It also found that `-fmt` still wrote with a wrong `-define` or `-collection`, which had come with the
+options of milestone 3. The test of the command lines now has such ones.
 
 Measured with other work on the machine, so as ratios to `lokec`: parsing `core/` takes 0.84 of the time,
 131,000 lines 0.77, `-fmt-check` of `core/` 0.88, and `-fmt` of 71,900 badly laid out lines 0.92. The lexer

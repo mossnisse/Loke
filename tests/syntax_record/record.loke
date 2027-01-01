@@ -11,7 +11,7 @@ import "core:os";
 import "core:strings";
 
 // Everything that lexing and parsing give of each source that a file lists, one to a
-// line, and the doc comments of one without an error, as record.odin writes it of `lokec`.
+// line, its comments too, and the doc comments of one without an error, as record.odin writes it of `lokec`.
 
 main :: proc() -> Status(io.Error) {
 	listed := fs.read_text(os.args[1]) or_return;
@@ -21,6 +21,7 @@ main :: proc() -> Status(io.Error) {
 		out.append(source.say("== ", path, "\n"));
 		if (case .some(file) = compilation.load(path)) {
 			foreach (token in compilation.tokens(file)) { out.append(source.say(token.lo, " ", token.hi, " ", token.kind, "\n")); }
+			foreach (comment in compilation.sources.get(file).comments) { out.append(source.say("comment", place(comment), "\n")); }
 			compilation.reports.entries.clear();
 			tree := compilation.parse(file);
 			out.append(syntax.dump(&compilation.trees[tree], &compilation.sources));

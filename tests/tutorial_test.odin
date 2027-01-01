@@ -49,15 +49,13 @@ Tutorial_Program :: struct {
 	runs:        [dynamic]Tutorial_Run,
 }
 
-@(test)
-tutorials_compile_and_run :: proc(t: ^testing.T) {
-	root := fmt.tprintf("%s/tutorials", TMP)
-	os.make_directory(TMP)
+// Writes every file that a page shows into `root`, a directory for them alone.
+@(private)
+write_tutorials :: proc(t: ^testing.T, root: string) -> (programs: map[string]Tutorial_Program, files: map[string]string) {
 	remove_tree(root)
-	os.make_directory(root)
-
-	programs := make(map[string]Tutorial_Program, context.temp_allocator)
-	files := make(map[string]string, context.temp_allocator)
+	os.make_directory_all(root)
+	programs = make(map[string]Tutorial_Program, context.temp_allocator)
+	files = make(map[string]string, context.temp_allocator)
 
 	pages, _ := filepath.glob("tutorials/*.md", context.temp_allocator)
 	testing.expect(t, len(pages) > 0, "tutorials/ holds no pages")
@@ -68,7 +66,13 @@ tutorials_compile_and_run :: proc(t: ^testing.T) {
 		}
 		read_tutorial_page(t, page, string(text), root, &programs, &files)
 	}
+	return
+}
 
+@(test)
+tutorials_compile_and_run :: proc(t: ^testing.T) {
+	root := fmt.tprintf("%s/tutorials", TMP)
+	programs, files := write_tutorials(t, root)
 	compile_tutorial_c_files(t, root, files)
 
 	for name, program in programs {

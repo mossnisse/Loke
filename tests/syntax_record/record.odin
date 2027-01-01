@@ -1,5 +1,5 @@
 // Everything that lexing and parsing give of each source that a file lists, one to a
-// line, and the doc comments of one without an error, as plain text: what record.loke
+// line, its comments too, and the doc comments of one without an error, as plain text: what record.loke
 // writes of the compiler in Loke. So the two are compared in what `lokec` prints nowhere,
 // the corrections and the text of every doc comment, and over thousands of sources in two
 // processes (compare_test.odin).
@@ -25,6 +25,7 @@ main :: proc() {
 			tokens := lokec.lex(&c, file)
 			defer delete(tokens)
 			for token in tokens { fmt.sbprintfln(&out, "%d %d %v", token.lo, token.hi, token.kind) }
+			for comment in c.sources[file].comments { fmt.sbprintfln(&out, "comment%s", place(comment)) }
 			ast := lokec.parse(&c, file, tokens)
 			defer lokec.destroy_ast(&ast)
 			dump := lokec.ast_dump(&ast)

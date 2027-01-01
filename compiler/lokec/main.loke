@@ -86,7 +86,8 @@ main :: proc() -> i32 {
 	compilation.program.build = options.settings.build.clone();
 	compilation.program.build.define(options.settings.defines[:], inout compilation.reports);
 	compilation.register_collections(options.collections[:]);
-	status := run(inout compilation, inout options);
+	// With a wrong configuration nothing is read, and above all nothing written.
+	status := run(inout compilation, inout options) if !compilation.reports.failed() else 1;
 	fmt.eprint(compilation.report());
 	if (case .some(missing) = compilation.reports.missing) {
 		fmt.eprintln("not ported in part:" if compilation.outcome == .Checked else "not ported:", missing.message);

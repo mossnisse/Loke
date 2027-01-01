@@ -87,7 +87,24 @@ impl Parser {
 	}
 
 	correct :: proc(self: inout, title: string, edits: ..source.Edit) {
-		if (!self.unreported) { self.reports.correct(title, ..edits); }
+		if (!self.unreported) { self.reports.correct(title, ..self.apart(edits)[:]); }
+	}
+
+	// The edits with a blank wherever a word or number would otherwise join one beside it, as
+	// `x??0` would become `xor_else0`.
+	@(private)
+	apart :: proc(self, edits: []source.Edit) -> [dynamic]source.Edit {
+		separated: [dynamic]source.Edit = {};
+		bytes := self.text.bytes();
+		foreach (edit in edits) {
+			lo, hi := int(edit.span.lo), int(edit.span.hi);
+			before, after := lo > 0 && is_ident_part(bytes[lo - 1]), hi < bytes.len() && is_ident_part(bytes[hi]);
+			text := edit.text.bytes();
+			left := " " if before && (is_ident_part(text[0]) if text.len() > 0 else after) else "";
+			right := " " if after && text.len() > 0 && is_ident_part(text[text.len() - 1]) else "";
+			separated.append({span = edit.span, text = source.say(left, edit.text, right)});
+		}
+		return separated;
 	}
 
 	correct_at :: proc(self: inout, token: Token, text: string) { self.correct(source.say("Write `", text, "`"), {span = self.span_of(token), text = text}); }
@@ -97,7 +114,7 @@ impl Parser {
 	report_mark :: proc(self) -> int { return -1 if self.unreported else self.reports.entries.len(); }
 
 	correct_marked :: proc(self: inout, mark: int, title: string, edits: ..source.Edit) {
-		if (mark == self.reports.entries.len()) { self.reports.correct(title, ..edits); }
+		if (mark == self.reports.entries.len()) { self.reports.correct(title, ..self.apart(edits)[:]); }
 	}
 
 	// Notes which opening the end of the file leaves unclosed. A `}` that is indented

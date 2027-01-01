@@ -2063,9 +2063,10 @@ all. The driver prints how many runs of each kind are not ported, and how many e
 dumps, those of a bundled package once; `the_compiler_in_loke_agrees` holds limits for them.
 
 [tests/syntax_record](../tests/syntax_record/record.odin) is one program in Odin and one in Loke that
-write all that lexing and parsing give of a list of sources, with the corrections, which neither
-compiler prints, and the text of every doc comment. `both_record_the_same_of_every_source` compares the
-two over the sources of this repository, and with `-Full` over the mutants. As each reads all its
+write all that lexing and parsing give of a list of sources, with where the comments are, the
+corrections, which neither compiler prints, and the text of every doc comment.
+`both_record_the_same_of_every_source` compares the two over the sources of this repository and those
+its tutorials show, and with `-Full` over the mutants. As each reads all its
 sources in one process, they also compare thousands of generated ones in seconds.
 
 The whole corpus takes one to two minutes for each of the phases `syntax`
