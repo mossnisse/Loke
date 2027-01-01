@@ -46,11 +46,11 @@ impl Checker {
 		gap := self.program.gap_in(held);
 		if (gap != program.Name_Id(0)) { return .err(self.depends(gap)); }
 		written := syntax.part(self.tree().cases[:], cases).clone();
-		foreach (one in written) { if (self.is_expanded(one)) { return .err(self.lacks(one.span, "a `case` for each variant")); } }
 		made: [dynamic]program.Case = {};
 		inside := Flow{};
+		each := self.place_for_each(held, written[:]) or_return;
 		complete := self.value_cases(span, of, held, written[:], mistaken, inout made, inout inside) or_return if !self.program.is_union(held) && self.program.type(held).as(.dyn) == .none
-			else self.variant_cases(span, of, held, written[:], mistaken, inout made, inout inside) or_return;
+			else self.variant_cases(span, of, held, written[:], mistaken, each, inout made, inout inside) or_return;
 		inside.passes = inside.passes || !complete;
 		flow = {passes, flow.breaks};
 		flow.then(past);
@@ -68,14 +68,6 @@ impl Checker {
 		if (self.found(name) != program.Symbol_Id(0) || self.unsaid(name) != .none) { return false; }
 		_ = self.refuse(self.tree().expr_span(subject), "L0426", source.say("a switch binds in its cases: write `switch (subject)` with `case .variant(", self.text(name), "):`"));
 		return true;
-	}
-
-	@(private)
-	is_expanded :: proc(self: ^, one: syntax.Case) -> bool {
-		if (one.values.count == 0) { return false; }
-		value := self.tree().expr(self.tree().expr_list(one.values)[0]);
-		if (case .call(callee, _) = value) { value = self.tree().expr(callee); }
-		return value.as(.generic) != .none;
 	}
 
 	// Whether one of `cases` takes every value, of which there may be one.
@@ -216,13 +208,21 @@ impl Checker {
 	// ownership").
 	@(private)
 	variant_cases :: proc(
-		self: inout, span: source.Span, of: program.Node_Id, held: program.Type_Id, cases: []syntax.Case, mistaken: bool, made: inout [dynamic]program.Case, flow: inout Flow,
+		self: inout, span: source.Span, of: program.Node_Id, held: program.Type_Id, cases: []syntax.Case, mistaken: bool, each: Option(int),
+		made: inout [dynamic]program.Case, flow: inout Flow,
 	) -> Checked(bool) {
+		for_each := Each_Variant{};
+		if (case .some(at) = each) {
+			outer := self.enter();
+			read := self.read_for_each(self.tree().expr_list(cases[at].values)[0]);
+			self.leave(outer);
+			for_each = read or_return;
+		}
 		patterns: [dynamic]Pattern = {};
 		binds, writes := false, false;
-		foreach (one in cases) {
-			pattern := Pattern{};
-			if (one.values.count == 1) { pattern = self.pattern_of(self.tree().expr_list(one.values)[0]); }
+		foreach (one, at in cases.indexed()) {
+			pattern := for_each.payload.clone() if each == .some(at) else Pattern{};
+			if (one.values.count == 1 && each != .some(at)) { pattern = self.pattern_of(self.tree().expr_list(one.values)[0]); }
 			foreach (name in pattern.names) { binds, writes = true, writes || name.mutable; }
 			patterns.append(move(pattern));
 		}
@@ -237,6 +237,7 @@ impl Checker {
 		defaults := self.check_defaults(cases);
 		seen := Coverage{unnamed = mistaken};
 		foreach (one, at in cases.indexed()) {
+			if (each == .some(at)) { self.case_of_each(held, one, &for_each, lent, inout seen, inout made, inout flow); continue; }
 			pattern := [1]syntax.Expr_Id{patterns[at].value};
 			nodes := self.variants_named(held, pattern[:] if patterns[at].names.len() > 0 else self.tree().expr_list(one.values), inout seen);
 			outer := self.enter();
@@ -324,7 +325,7 @@ impl Checker {
 	@(private)
 	variant_in :: proc(self: inout, held: program.Type_Id, member, span: source.Span) -> Checked(u32) {
 		if (case .some(index) = self.variant_at(held, member)) { return u32(index); }
-		if ((self.program.nominal(self.program.underlying(held)) or_else {}).rejected) { return .err({}); }
+		if (self.program.may_lack_member(held)) { return .err({}); }
 		refused := self.refuse(span, "L0426", source.say("`", self.program.type_name(held), "` has no variant `", self.text(member), "`"));
 		self.note_near_member(held, member);
 		return .err(refused);

@@ -31,8 +31,20 @@ impl Checker {
 		if (self.trials > 0 || site == .Repeated || cheap) { return; }
 		named := self.here.body.named(of);
 		once := takes_a_move(site) && self.program.is_owned(named) && self.is_returned_once(named);
-		self.here.copies.append({copy, of, held, site, self.here.loops > 0, once, field});
+		costly_copy := Costly_Copy{copy, of, held, site, self.here.loops + self.here.looped > 0, once, field};
 		if (allocates) { self.here.owns = true; }
+		if (!allocates || !once && !self.may_hand_over(costly_copy, named)) { self.report_copy(costly_copy, false); return; }
+		self.here.copies.append(move(costly_copy));
+	}
+
+	// Whether the copy `costly` of something in the local `named` may yet be a move at the last use of it.
+	@(private)
+	may_hand_over :: proc(self: ^, costly: Costly_Copy, named: program.Symbol_Id) -> bool {
+		switch (costly.site) {
+		case .Binding, .Assignment: return costly.copy != program.Node_Id(0);
+		case .Literal, .Variant, .Conditional: return self.program.is_owned(named);
+		case: return false;
+		}
 	}
 
 	// Settles what the finished body does with what its locals own. One with an error is not
@@ -43,7 +55,6 @@ impl Checker {
 			deferred := false;
 			foreach (statement in self.here.body.statements) { deferred = deferred || statement.as(.defer) != .none; }
 			if (self.here.owns || self.here.hands_over && deferred) { _ = self.lacks(self.here.body.span, "what a body with an error owns"); }
-			foreach (copy in copies) { if (!self.program.clone_may_allocate(copy.held)) { self.report_copy(copy, false); } }
 			return;
 		}
 		reported := self.reports.entries.len();

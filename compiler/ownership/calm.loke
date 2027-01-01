@@ -36,7 +36,7 @@ statement_is_calm :: proc(known: ^program.Program, body: ^program.Body, id: prog
 	case .for(initial, condition, post, _):
 		tested := condition == program.Node_Id(0) || is_calm(known, body, condition);
 		return statement_is_calm(known, body, initial) && tested && statement_is_calm(known, body, post);
-	case .foreach: return false;
+	case .foreach, .expanded: return false;
 	case .when:    return true;
 	case .switch(initial, subject, cases, _):
 		// What a case of a union binds may be a copy.
@@ -151,6 +151,6 @@ may_panic_itself :: proc(known: ^program.Program, body: ^program.Body, id: progr
 		if (!known.is_managed(own)) { return false; }
 		foreach (element in syntax.part(body.elements[:], elements)) { if (element.count > 1) { return true; } }
 		return false;
-	case .entry, .element, .slice, .entries, .conversion, .call, .invoke, .slot, .builtin, .text, .unbox, .from_int, .as, .convert, .weaken, .copy, .borrow: return true;
+	case .entry, .element, .slice, .entries, .conversion, .call, .invoke, .slot, .builtin, .of_each, .text, .unbox, .from_int, .as, .convert, .weaken, .copy, .borrow: return true;
 	}
 }

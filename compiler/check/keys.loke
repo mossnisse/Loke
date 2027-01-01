@@ -40,23 +40,15 @@ impl Checker {
 	/// Refuses the type `held` at `span`, where something is declared or made with it, for what is wrong in
 	/// it. A part that was refused is reported where it is written.
 	is_usable :: proc(self: inout, held: program.Type_Id, span: source.Span) -> Status(Refused) {
-		if (!self.has_refused_parts && !self.has_odd_keys) { return; }
+		if (self.program.is_broken(held)) { return .err({}); }
+		if (!self.has_odd_keys) { return; }
 		reached: [dynamic]program.Type_Id = {};
 		self.reach(held, inout reached);
-		if (self.has_refused_parts && slice.contains(reached[:], program.Type_Id(0))) { return .err({}); }
 		foreach (id in reached) {
 			keys := (self.program.type(id).as(.map) or_else continue).key;
 			if (!self.is_usable_key(keys)) { return .err(self.refuse_keys(keys, span)); }
 		}
 		return;
-	}
-
-	// Whether something of the type `held` was refused, so that more about that would add nothing.
-	has_refused_part :: proc(self: ^, held: program.Type_Id) -> bool {
-		if (!self.has_refused_parts || held == program.Type_Id(0)) { return false; }
-		reached: [dynamic]program.Type_Id = {};
-		self.reach(held, inout reached);
-		return slice.contains(reached[:], program.Type_Id(0));
 	}
 
 	// Says that `keys` are none, once for each type of them.
@@ -115,7 +107,7 @@ impl Checker {
 		left := false;
 		foreach (known in self.program.types) {
 			keys := (known.as(.map) or_else continue).key;
-			if (self.has_refused_part(keys)) { continue; }
+			if (self.program.is_broken(keys)) { continue; }
 			left = left || !self.is_usable_key(keys) && !slice.contains(self.refused_keys[:], keys);
 		}
 		if (left) { self.leave_unchecked(ODD_KEY); }

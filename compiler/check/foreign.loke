@@ -138,6 +138,18 @@ impl Checker {
 		if (signature.result != program.Type_Id(0) && !signature.inout) { self.foreign_part(signature.result, "result", span); }
 	}
 
+	// Whether C has all that the type `id` of a procedure says, or that is of no foreign one. The body of
+	// another has an error around it already.
+	fits_c :: proc(self: ^, id: program.Type_Id) -> bool {
+		signature := self.program.type(id).as(.procedure) or_else return true;
+		if (signature.convention == program.Name_Id(0)) { return true; }
+		foreach (parameter in self.program.parameters_of(id)) {
+			if (parameter.mode == .Move || parameter.mode == .Variadic) { return false; }
+			if (parameter.mode == .Value && !parameter.by_ptr && self.program.unsafe_in_c(parameter.type) != .none) { return false; }
+		}
+		return signature.result == program.Type_Id(0) || signature.inout || self.program.unsafe_in_c(signature.result) == .none;
+	}
+
 	@(private)
 	foreign_part :: proc(self: inout, held: program.Type_Id, what: string, span: source.Span) {
 		if (held != program.Type_Id(0)) { self.ask_later(.foreign_part({held, what}), span); }

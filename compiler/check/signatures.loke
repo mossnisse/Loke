@@ -32,6 +32,8 @@ impl Checker {
 		signature := self.tree().expr(literal.signature).as(.signature) or_else return .err({});
 		diverges := signature.result != 0 && self.tree().results[int(signature.result)].form == .Diverges;
 		self.program.settle(id, .procedure({known.type, known.parameters, diverges}));
+		misnamed := signature.convention.is_some() && (self.program.type(known.type).as(.procedure) or_else {}).convention == program.Name_Id(0);
+		if (misnamed || self.program.is_broken(known.type)) { self.bodies[id] = .skipped; }
 		return;
 	}
 
@@ -297,7 +299,7 @@ impl Checker {
 
 	// Whether what is settled here is one instance of a declaration that serves many.
 	is_shared :: proc(self: ^) -> bool {
-		if (self.here.within != program.Symbol_Id(0)) { return true; }
+		if (self.here.within != program.Symbol_Id(0) || self.here.step != 0) { return true; }
 		foreach (local in self.here.locals) {
 			known := self.program.symbol(local.symbol);
 			if (known.place == .file && known.meaning.as(.type) != .none) { return true; }

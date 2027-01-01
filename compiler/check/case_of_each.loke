@@ -1,0 +1,125 @@
+@(public)
+package check;
+
+import "../program";
+import "../source";
+import "../syntax";
+
+// `case $variant(payload):`, which is a case for each variant that no case before it names (design.md
+// "Per-variant switch cases").
+
+/// What such a case writes: a name for what describes the variant, and one for what that carries.
+@(private)
+Each_Variant :: struct { written: syntax.Expr_Id, descriptor: source.Span, payload: Pattern }
+
+impl Checker {
+	// Whether the value `id` of a case is for each variant.
+	@(private)
+	is_for_each :: proc(self: ^, id: syntax.Expr_Id) -> bool {
+		value := self.tree().expr(id);
+		if (case .call(callee, _) = value) { value = self.tree().expr(callee); }
+		return value.as(.generic) != .none;
+	}
+
+	// Which of `cases` is for each variant of a `held`, if one is: it stands alone, and last.
+	@(private)
+	place_for_each :: proc(self: inout, held: program.Type_Id, cases: []syntax.Case) -> Checked(Option(int)) {
+		found: Option(int) = .none;
+		if (self.program.type(held).as(.dyn) != .none) { return .ok(.none); }
+		foreach (one, at in cases.indexed()) {
+			foreach (index in 0 ..< int(one.values.count)) {
+				value := self.tree().expr_list(one.values)[index];
+				if (!self.is_for_each(value)) { continue; }
+				span := self.tree().expr_span(value);
+				if (found != .none) { return .err(self.refuse(span, "L0367", "a switch has at most one expanded case")); }
+				if (one.values.count > 1) { return .err(self.refuse(span, "L0367", "an expanded case covers every remaining variant, so it names nothing else")); }
+				found = .some(at);
+			}
+		}
+		at := found or_else return .ok(.none);
+		if (self.program.type(held).as(.union) == .none) {
+			value := self.tree().expr_list(cases[at].values)[0];
+			return .err(self.refuse(self.tree().expr_span(value), "L0426", source.say("an expanded case needs a union subject, and this switch is over `", self.program.type_name(held), "`")));
+		}
+		if (at + 1 == cases.len()) { return found; }
+		next := cases[at + 1];
+		return .err(self.refuse(next.span, "L0367", "`default:` cannot follow an expanded case, which already covers every remaining variant" if next.values.count == 0
+			else "an expanded case covers every remaining variant, so it is the last case"));
+	}
+
+	// The names that the case with the value `id` gives, which are looked at once for all of them.
+	@(private)
+	read_for_each :: proc(self: inout, id: syntax.Expr_Id) -> Checked(Each_Variant) {
+		written, arguments := id, syntax.Range{};
+		if (case .call(callee, given) = self.tree().expr(id)) { written, arguments = callee, given; }
+		descriptor := self.tree().expr(written).as(.generic) or_else return .err({});
+		reported := self.reports.entries.len();
+		if (self.text(descriptor) != "_" && !self.may_declare(descriptor) || self.reports.entries.len() > reported) { return .err({}); }
+		if (arguments.count > 1) {
+			second := syntax.part(self.tree().arguments[:], arguments)[1].span;
+			return .err(self.refuse(second, "L0426", source.say("an expanded case binds the whole payload, `$", self.text(descriptor), "(payload)`: the payloads differ in shape, so it cannot bind their fields")));
+		}
+		if (arguments.count == 0) { return .ok({id, descriptor, {}}); }
+		argument := syntax.part(self.tree().arguments[:], arguments)[0];
+		name, mutable := argument.value, false;
+		if (case .unary(op, writes, operand) = self.tree().expr(name)) { if (op == .Amp && writes) { name, mutable = operand, true; } }
+		if (self.tree().expr(name).as(.name) == .none || argument.name.is_some() || argument.mode != .Value) {
+			return .err(self.refuse(argument.span, "L0426", "an expanded case binds its payload to a name, or to `&mut name`"));
+		}
+		return .ok({id, descriptor, {id, {{self.tree().expr_span(name), mutable}}}});
+	}
+
+	// Makes a case of `one` for each variant that none of those `made` names, of which each has types of its
+	// own in the same text.
+	@(private)
+	case_of_each :: proc(
+		self: inout, held: program.Type_Id, one: syntax.Case, names: ^Each_Variant, lent: bool, seen: inout Coverage, made: inout [dynamic]program.Case, flow: inout Flow,
+	) {
+		span := self.tree().expr_span(names.written);
+		foreach (index in 0 ..< self.program.members(held).len()) {
+			variant := self.program.members(held)[index];
+			if (seen.members.find(variant) != .none) { continue; }
+			seen.members[variant] = true;
+			mentions, asides, reported := self.here.body.mentions.len(), self.here.body.asides.len(), self.reports.entries.len();
+			around := self.here.step;
+			self.here.step = self.program.add_step(u32(index) + 1, around);
+			nodes := [1]program.Node_Id{self.add({span = span, syntax = names.written}, held, .variant(u32(index)))};
+			outer := self.enter();
+			self.describe(names.descriptor);
+			bound := self.bind_of_each(held, names, nodes[:], lent, variant);
+			inside := FLOWS;
+			body := self.statements(one.statements, one.span, inout inside);
+			self.leave(outer);
+			flow.either(inside);
+			self.here.step = around;
+			if (self.reports.entries.len() > reported) { self.reports.note_context(reported, span, source.say("in the expanded case for `.", self.program.name_of(variant), "`")); }
+			self.here.body.steps.append({
+				span = one.span, body = body,
+				mentions = {from = u32(mentions), count = u32(self.here.body.mentions.len() - mentions)},
+				asides = {from = u32(asides), count = u32(self.here.body.asides.len() - asides)},
+			});
+			listed := program.listed(inout self.here.body.node_lists, nodes[:]);
+			made.append({span = one.span, values = listed, locals = bound, step = u32(self.here.body.steps.len()), body = body});
+		}
+	}
+
+	// Declares the name at `span` of what describes a variant, which is of a type that reflection gives.
+	@(private)
+	describe :: proc(self: inout, span: source.Span) {
+		if (self.text(span) == "_") { return; }
+		why := self.program.names.intern("what describes a variant");
+		symbol := self.add_local(span, .unported({why, false}));
+		self.program.symbols[int(symbol)].bound = true;
+	}
+
+	// Gives the payload of `variant` its name, if it has one here. One without a payload has the value of
+	// `Unit`.
+	@(private)
+	bind_of_each :: proc(self: inout, held: program.Type_Id, names: ^Each_Variant, nodes: []program.Node_Id, lent: bool, variant: program.Symbol_Id) -> program.Range {
+		if (self.program.type_of(variant) != program.VOID) { return (self.bind_case(held, &names.payload, nodes, lent) or_else {locals = {}, fields = {}}).locals; }
+		unit := self.program.unit();
+		value := self.zero_of(unit);
+		if (names.payload.names.len() > 0) { _ = self.bind_local(names.payload.names[0].span, .constant({unit, value})); }
+		return {};
+	}
+}

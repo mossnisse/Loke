@@ -27,7 +27,7 @@ impl Checker {
 	// The type that `id` is or that its value has, which `name` is asked of.
 	operand_type :: proc(self: inout, id: syntax.Expr_Id, name: string) -> Checked(program.Type_Id) {
 		switch (self.type_or_value(id) or_return) {
-		case .type(named): return named;
+		case .type(named): return .err({}) if self.program.is_broken(named) else .ok(named);
 		case .value(node):
 			held := self.here.body.node(node).type;
 			if (!self.program.is_unfixed(held)) { return held; }

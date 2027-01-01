@@ -1,13 +1,9 @@
 @(public)
 package check;
 
-import "core:slice";
-
 import "../program";
 import "../source";
 import "../syntax";
-
-// What a declaration stands for, which is settled when something first asks for it.
 
 impl Checker {
 	// What `id`, which is used at `span`, is, and an error where it has one of its own.
@@ -175,7 +171,7 @@ impl Checker {
 			self.program.settle(id, .constant({program.TYPE, denoted}));
 		} else {
 			made := self.initial_node(value, wanted, what, constant);
-			if (!constant && wanted == program.Type_Id(0)) { made = self.stored(made, self.here.body.span); }
+			if (wanted == program.Type_Id(0)) { made = self.stored(made, self.here.body.span, constant); }
 			node := made or_return;
 			if (self.here.body.node(node).value == program.Value_Id(0)) {
 				// Not settled until then, as a body that runs may ask for it.

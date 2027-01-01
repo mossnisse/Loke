@@ -188,6 +188,7 @@ impl Program {
 		case .simd(of, _):       return {of};
 		case .dynamic_array(of): return {of};
 		case .box(of):           return {of};
+		case .range(of):         return {of};
 		case .map(key, value):   return {key, value};
 		case .procedure(signature):
 			named: [dynamic]Type_Id = {};
@@ -386,6 +387,26 @@ impl Program {
 			return true;
 		case: return false;
 		}
+	}
+
+	/// Whether a member of the type `id` was refused, so that one that is asked for may be that.
+	may_lack_member :: proc(self: ^, id: Type_Id) -> bool { return (self.nominal(self.underlying(id)) or_else return false).rejected; }
+
+	/// Whether the type `id` has, holds, or leads to what was refused, as the type of a field was. What is
+	/// wrong was said where that is written.
+	is_broken :: proc(self: ^, id: Type_Id) -> bool {
+		if (!self.has_broken || id == Type_Id(0)) { return false; }
+		seen: map[Type_Id]bool = {};
+		return self.leads_to_broken(id, inout seen);
+	}
+
+	@(private)
+	leads_to_broken :: proc(self: ^, id: Type_Id, seen: inout map[Type_Id]bool) -> bool {
+		if (id in seen) { return false; }
+		seen[id] = true;
+		if (id == Type_Id(0)) { return true; }
+		foreach (held in self.named_in(id)) { if (self.leads_to_broken(held, inout seen)) { return true; } }
+		return false;
 	}
 }
 

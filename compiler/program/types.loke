@@ -350,7 +350,7 @@ impl Program {
 		self.replace(id, known);
 	}
 
-	/// Says that a member of the type `id` was refused.
+	/// Says that a member of the type `id` was refused, and is not among the others.
 	reject_members :: proc(self: inout, id: Type_Id) {
 		known := self.nominal(id) or_else return;
 		known.rejected = true;

@@ -39,10 +39,17 @@ impl Checker {
 	call :: proc(self: inout, node: program.Node, callee: syntax.Expr_Id, arguments: syntax.Range, expected: program.Type_Id) -> Checked(program.Node_Id) {
 		written := self.written_arguments(arguments);
 		self.check_spread(inout written) or_return;
+		foreach (at in 0 ..< written.len()) {
+			if (written[at].mode != .Spread) { continue; }
+			of := written[at].node;
+			if (self.program.type(self.here.body.node(of).type).as(.union) != .none) { return self.call_of_each(node, callee, arguments, at, of, expected); }
+			break;
+		}
 		return self.call_with(node, callee, inout written, expected);
 	}
 
-	// The call of `callee` with the arguments `written`.
+	// The same with what is `written` for it.
+	@(private)
 	call_with :: proc(self: inout, node: program.Node, callee: syntax.Expr_Id, written: inout [dynamic]Written, expected: program.Type_Id) -> Checked(program.Node_Id) {
 		at := Naming{callee = callee, span = self.tree().expr_span(callee), expected = expected};
 		switch (self.tree().expr(callee)) {
@@ -78,19 +85,16 @@ impl Checker {
 		return written;
 	}
 
-	// Checks the first argument that is spread, which for a union makes the call one for each variant
-	// (design.md "Union argument expansion").
+	// Checks the first argument that is spread, as the call is another where that is a union.
 	@(private)
 	check_spread :: proc(self: inout, written: inout [dynamic]Written) -> Status(Refused) {
 		foreach (at in 0 ..< written.len()) {
-			value, span := written[at].value, written[at].span;
+			value := written[at].value;
 			if (written[at].mode != .Spread) { continue; }
 			if (self.waits_for_type(value)) { return; }
 			switch (self.effect(value, program.Type_Id(0), .Value)) {
-			case .ok(node):
-				if (self.program.type(self.here.body.node(node).type).as(.union) != .none) { return .err(self.lacks(span, "a call for each variant of a union")); }
-				written[at].node = node;
-			case .err: written[at].refused = true;
+			case .ok(node): written[at].node = node;
+			case .err:      written[at].refused = true;
 			}
 			return;
 		}
@@ -119,10 +123,10 @@ impl Checker {
 		}
 	}
 
-	// What `id` is, which a call names. What `lokec` says of a call of one with an error in its
-	// declaration, and of the arguments, depends on what it made of that.
+	// What `id` is, which a call names. What `lokec` says of a call of a procedure with an error in its
+	// declaration, and of the arguments, depends on what it made of that. It says nothing of another.
 	callable :: proc(self: inout, id: program.Symbol_Id, span: source.Span) -> Checked(program.Meaning) {
-		if ((self.known(id, span) or_return) == .refused) { return .err(self.lacks(span, "a call of what has an error in its declaration")); }
+		if ((self.known(id, span) or_return) == .refused) { return .err(self.lacks(span, "a call of what has an error in its declaration") if self.defines(id) else {}); }
 		return self.settled(id, span);
 	}
 
@@ -147,17 +151,11 @@ impl Checker {
 		self: inout, node: program.Node, at: Naming, group: program.Symbol_Id, members: syntax.Range, written: inout [dynamic]Written,
 	) -> Checked(program.Node_Id) {
 		chosen := self.chosen(node.span, source.say("`", self.program.name_of(group), "`"), members, inout written) or_return;
+		if (members.count > 1) { self.picked[node.span] = {chosen, members}; }
 		self.refuse_hook(chosen, node.span) or_return;
 		made := self.named_call(node, at, chosen, written[:]) or_return;
-		self.note_choice(made, members);
 		self.demand_use(group, chosen, made);
 		return made;
-	}
-
-	// Keeps what the call `made` chose among, for what is said where its value does not fit.
-	@(private)
-	note_choice :: proc(self: inout, made: program.Node_Id, members: syntax.Range) {
-		if (self.trials == 0 && members.count > 1) { self.here.selecting.append({made, members}); }
 	}
 
 	// A group may say what the procedure that it chose does not: that the result is to be used.
@@ -250,9 +248,9 @@ impl Checker {
 		if (self.is_place(of) && self.all_receive(members, .Move)) { return .err(self.refuse_consuming(of, called)); }
 		if (held.form.as(.move) == .none && self.all_receive(members, .Inout)) { self.check_written(of, at.member if at.member.is_some() else at.span, "the receiver of a mutating method") or_return; }
 		chosen := self.choose(node.span, source.say("method `", called, "`"), members, all[:]) or_return;
+		if (members.count > 1) { self.picked[node.span] = {chosen, members}; }
 		self.refuse_hook(chosen, node.span) or_return;
 		made := self.named_call(node, at, chosen, all[:]) or_return;
-		self.note_choice(made, members);
 		group := self.member_of(held.type, name);
 		if (group != program.Symbol_Id(0)) { self.demand_use(group, chosen, made); }
 		return made;

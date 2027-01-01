@@ -5,8 +5,6 @@ import "../program";
 import "../source";
 import "../syntax";
 
-// The instances of a record or a union over types (design.md "Generics").
-
 // How many instances may each be asked for by the one before, and how many there may be.
 // `lokec` has the same limit of the first, but here the declarations between them count as
 // well, and it has twice the second. So what is within these is within its own.
@@ -186,4 +184,53 @@ impl Checker {
 		outcome or_return;
 		return made.type;
 	}
+}
+
+@(private)
+is_among :: proc(members: []program.Member, name: program.Name_Id) -> bool {
+	foreach (member in members) { if (member.name == name) { return true; } }
+	return false;
+}
+
+// Whether the type that `id` writes names `name`.
+@(private)
+names_any :: proc(tree: ^syntax.Tree, sources: ^source.Sources, id: syntax.Expr_Id, name: string_view) -> bool {
+	parts: [dynamic]syntax.Expr_Id = {};
+	if (tree.expr(id).as(.name) != .none && sources.text(tree.expr_span(id)) == name) { return true; }
+	type_parts(tree, id, inout parts);
+	foreach (part in parts) { if (names_any(tree, sources, part, name)) { return true; } }
+	return false;
+}
+
+// The expressions that the type that `id` writes is made of.
+@(private)
+type_parts :: proc(tree: ^syntax.Tree, id: syntax.Expr_Id, parts: inout [dynamic]syntax.Expr_Id) {
+	switch (tree.expr(id)) {
+	case .pointer(_, to):         parts.append(to);
+	case .c_pointer(to):          parts.append(to);
+	case .slice_type(_, element): parts.append(element);
+	case .dynamic_array(element): parts.append(element);
+	case .array(length, element): parts.append(length, element);
+	case .map(key, value):        parts.append(key, value);
+	case .distinct(of):           parts.append(of);
+	case .dyn(_, viewed):         parts.append(viewed);
+	case .selector(operand, _):   parts.append(operand);
+	case .call(callee, arguments):
+		parts.append(callee);
+		foreach (argument in syntax.part(tree.arguments[:], arguments)) { parts.append(argument.value); }
+	case .signature(signature):
+		if (signature.result != 0) { parts.append(tree.results[int(signature.result)].type); }
+		foreach (parameter in syntax.part(tree.parameters[:], signature.parameters)) { parts.append(parameter.type); }
+	case .record(fields):            foreach (field in syntax.part(tree.fields[:], fields)) { parts.append(field.type); }
+	case .anonymous_union(variants): foreach (variant in syntax.part(tree.variants[:], variants)) { parts.append(variant.value); }
+	case:
+	}
+}
+
+// The type that was `found`, or zero, which makes what holds it `refused` and is no reason to leave the
+// rest of that unchecked.
+@(private)
+or_refused :: proc(found: Checked(program.Type_Id), refused: inout bool) -> program.Type_Id {
+	if (found == .err({})) { refused = true; }
+	return found or_else program.Type_Id(0);
 }

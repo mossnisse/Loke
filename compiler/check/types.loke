@@ -21,10 +21,17 @@ impl Checker {
 		return found;
 	}
 
+	// The same of a value that is written here. One of a type with an error in what it holds or leads to
+	// has an error already.
+	value_type :: proc(self: inout, id: syntax.Expr_Id) -> Checked(program.Type_Id) {
+		found := self.written_type(id) or_return;
+		return .err({}) if self.program.is_broken(found) else .ok(found);
+	}
+
 	// The type `id` of something else that is declared with it, which may have errors of its own
 	// beside that: a distinct type is one for `lokec` with an error in it too.
 	type_of_declaration :: proc(self: inout, id: syntax.Expr_Id) -> Checked(program.Type_Id) {
-		found := self.written_type(id);
+		found := self.value_type(id);
 		if (found.as(.err) != .none && self.tree().expr(id).as(.distinct) != .none) { _ = self.lacks(self.tree().expr_span(id), UNORDERED); }
 		return found;
 	}
@@ -114,7 +121,7 @@ impl Checker {
 			// Each that is written in place is another type.
 			held := self.wrapped(span, of) or_return;
 			place: program.Place = .within(self.here.within) if self.here.within != program.Symbol_Id(0) else .body;
-			symbol := self.program.add_symbol({span = span, package = self.here.package, place = place});
+			symbol := self.program.add_symbol({span = span, package = self.here.package, place = place, step = self.here.step});
 			made := self.program.declared_type(.Distinct, symbol);
 			self.program.settle(symbol, .type(made));
 			waits := !(self.can_hold(held) or_return);
@@ -173,11 +180,11 @@ impl Checker {
 		}
 		return self.refuse_as_type(span, what);
 	}
-
 	@(private)
 	refuse_as_type :: proc(self: inout, span: source.Span, what: string) -> Refused {
 		return self.refuse(span, "L0306", source.say("`", self.text(span), "` is ", what, ", not a type"));
 	}
+
 
 	composed :: proc(self: inout, span: source.Span, made: program.Type_Id) -> program.Type_Id {
 		self.mention(span, made, program.Symbol_Id(0));
@@ -458,47 +465,4 @@ impl Checker {
 		case: return .none;
 		}
 	}
-}
-
-// Whether the type that `id` writes names `name`.
-@(private)
-names_any :: proc(tree: ^syntax.Tree, sources: ^source.Sources, id: syntax.Expr_Id, name: string_view) -> bool {
-	parts: [dynamic]syntax.Expr_Id = {};
-	if (tree.expr(id).as(.name) != .none && sources.text(tree.expr_span(id)) == name) { return true; }
-	type_parts(tree, id, inout parts);
-	foreach (part in parts) { if (names_any(tree, sources, part, name)) { return true; } }
-	return false;
-}
-
-// The expressions that the type that `id` writes is made of.
-@(private)
-type_parts :: proc(tree: ^syntax.Tree, id: syntax.Expr_Id, parts: inout [dynamic]syntax.Expr_Id) {
-	switch (tree.expr(id)) {
-	case .pointer(_, to):         parts.append(to);
-	case .c_pointer(to):          parts.append(to);
-	case .slice_type(_, element): parts.append(element);
-	case .dynamic_array(element): parts.append(element);
-	case .array(length, element): parts.append(length, element);
-	case .map(key, value):        parts.append(key, value);
-	case .distinct(of):           parts.append(of);
-	case .dyn(_, viewed):         parts.append(viewed);
-	case .selector(operand, _):   parts.append(operand);
-	case .call(callee, arguments):
-		parts.append(callee);
-		foreach (argument in syntax.part(tree.arguments[:], arguments)) { parts.append(argument.value); }
-	case .signature(signature):
-		if (signature.result != 0) { parts.append(tree.results[int(signature.result)].type); }
-		foreach (parameter in syntax.part(tree.parameters[:], signature.parameters)) { parts.append(parameter.type); }
-	case .record(fields):            foreach (field in syntax.part(tree.fields[:], fields)) { parts.append(field.type); }
-	case .anonymous_union(variants): foreach (variant in syntax.part(tree.variants[:], variants)) { parts.append(variant.value); }
-	case:
-	}
-}
-
-// The type that was `found`, or zero, which makes what holds it `refused` and is no reason to leave the
-// rest of that unchecked.
-@(private)
-or_refused :: proc(found: Checked(program.Type_Id), refused: inout bool) -> program.Type_Id {
-	if (found == .err({})) { refused = true; }
-	return found or_else program.Type_Id(0);
 }

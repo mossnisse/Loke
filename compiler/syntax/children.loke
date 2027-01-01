@@ -1,0 +1,68 @@
+@(public)
+package syntax;
+
+impl Tree {
+	/// The expressions that `id` is made of, but for those of a definition, and of a procedure that is
+	/// written there.
+	children :: proc(self: ^, id: Expr_Id) -> [dynamic]Expr_Id {
+		switch (self.expr(id)) {
+		case .pointer(_, to):         return {to};
+		case .c_pointer(to):          return {to};
+		case .slice_type(_, element): return {element};
+		case .dynamic_array(element): return {element};
+		case .distinct(of):           return {of};
+		case .dyn(_, viewed):         return {viewed};
+		case .array(length, element): return {length, element};
+		case .map(key, value):        return {key, value};
+		case .selector(operand, _):   return {operand};
+		case .index(operand, indices):
+			all := [dynamic]Expr_Id{operand};
+			all.append(..self.expr_list(indices));
+			return all;
+		case .slice(_, operand, low, high): return {operand, low, high};
+		case .call(callee, arguments):
+			all := [dynamic]Expr_Id{callee};
+			foreach (argument in part(self.arguments[:], arguments)) { all.append(argument.value); }
+			return all;
+		case .dereference(operand, _):          return {operand};
+		case .or_return(operand, _, failure):   return {operand, failure};
+		case .unary(_, _, operand):             return {operand};
+		case .binary(_, _, left, right):        return {left, right};
+		case .range(_, _, low, high):           return {low, high};
+		case .or_else(value, fallback):         return {value, fallback};
+		case .or_else_exit(value, exit):
+			left := self.stmt(exit).as(.return) or_else return {value};
+			return {value, left.value};
+		case .conditional(then, condition, otherwise): return {then, condition, otherwise};
+		case .move(of):                         return {of};
+		case .composite(held, elements):
+			all := [dynamic]Expr_Id{held};
+			has_fields := true;
+			switch (self.expr(held)) {
+			case .array, .slice_type, .dynamic_array, .map: has_fields = false;
+			case:
+			}
+			foreach (element in part(self.elements[:], elements)) {
+				if (!has_fields || self.expr(element.key).as(.name) == .none) { all.append(element.key); }
+				all.append(element.value);
+			}
+			return all;
+		case .operator(_, value): return {value};
+		case .hook(_, value):     return {value};
+		case .signature(signature):
+			all: [dynamic]Expr_Id = {};
+			foreach (parameter in part(self.parameters[:], signature.parameters)) { all.append(..[]Expr_Id{parameter.type, parameter.default}); }
+			if (signature.result != 0) { all.append(self.results[int(signature.result)].type); }
+			return all;
+		case .record(fields):
+			all: [dynamic]Expr_Id = {};
+			foreach (field in part(self.fields[:], fields)) { all.append(field.type); }
+			return all;
+		case .anonymous_union(variants):
+			all: [dynamic]Expr_Id = {};
+			foreach (variant in part(self.variants[:], variants)) { all.append(variant.value); }
+			return all;
+		case .missing, .error, .literal, .name, .procedure, .procedure_group, .type, .generic, .struct, .union, .enum, .interface: return {};
+		}
+	}
+}

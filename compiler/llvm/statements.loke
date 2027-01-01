@@ -45,6 +45,7 @@ impl Emitter {
 		case .missing:
 		case .define(symbols, _):
 			foreach (symbol in syntax.part(self.body().locals[:], symbols)) { if (self.program.symbol(symbol).storage != .Automatic) { self.lacks("a variable that lasts"); } }
+		case .expanded: self.lacks("an expanded `foreach`");
 		case .declare_via: self.lacks("a declaration with `via`");
 		case .declare_parts, .assign_parts: self.lacks("a record taken apart");
 		case .declare(symbols, values): self.declare(symbols, values);
