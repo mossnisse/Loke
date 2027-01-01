@@ -1,0 +1,55 @@
+L0713
+@9:5
+`Box` needs its element type, as in `Box(Node)`
+L0713
+@10:5
+`Box` takes one element type, as in `Box(Node)`
+L0432
+@11:9
+a generic `type` parameter needs a type argument
+L0432
+@12:9
+a generic `type` parameter needs a type argument
+L0713
+@13:9
+a box holds a runtime value, found `type`
+L0681
+@14:5
+`Simd` needs its element type and lane count, as in `Simd(f32, 4)`
+L0681
+@15:5
+`Simd` takes an element type and a lane count, as in `Simd(f32, 4)`
+L0683
+@16:15
+a SIMD lane count is a power of two from 1 through 64, found 3
+L0682
+@17:10
+`string` is not a SIMD lane type; lanes are `bool`, an integer up to 64 bits, or a float
+L0432
+@18:10
+a generic `type` parameter needs a type argument
+L0341
+@19:15
+`count` is a mutable variable and cannot be read at compile time
+a SIMD lane count is required at compile time
+L0306
+@20:5
+unknown type `Range`
+L0432
+@21:11
+a generic `type` parameter needs a type argument
+L0432
+@22:11
+a generic `type` parameter needs a type argument
+L0458
+@23:11
+a range needs integer or rune endpoints, found `string`
+L0689
+@24:5
+`Range` takes one endpoint type, as in `Range(int)`
+L0713
+@27:22
+`Box` takes one element type, as in `Box(Node)`
+L0253
+@27:26
+a generic argument is positional and takes no `name =`, `inout`, or `..`

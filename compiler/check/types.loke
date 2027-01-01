@@ -38,26 +38,26 @@ impl Checker {
 
 	// The type that the syntax `id` names, which is noted.
 	named_type :: proc(self: inout, id: syntax.Expr_Id) -> Checked(program.Type_Id) {
-		if (self.here.in_type) {
+		if (self.here.written.is_read) {
 			inner := self.formed_type(id);
 			// One of these is a type for `lokec` with an error in it too, and what is around it has one.
 			stands := self.tree().expr(id).as(.signature) != .none || self.tree().expr(id).as(.distinct) != .none;
 			if (stands && inner.as(.err) != .none) { _ = self.lacks(self.tree().expr_span(id), UNORDERED); }
 			return inner;
 		}
-		self.here.in_type, self.here.gives_twice = true, false;
+		self.here.written = {is_read = true, mistaken = self.tree().is_mistaken(id)};
 		reported := self.reports.entries.len();
 		found := self.formed_type(id);
-		self.here.in_type = false;
+		written := exchange(inout self.here.written, {});
 		if (found.as(.err) == .none) { return found; }
 		// A syntax error in the type is one that it met.
-		if ((self.here.gives_twice || self.tree().is_mistaken(id)) && self.has_reported(reported)) { _ = self.lacks(self.tree().expr_span(id), UNORDERED); }
+		if ((written.gives_twice || written.mistaken) && self.has_reported(reported)) { _ = self.lacks(self.tree().expr_span(id), UNORDERED); }
 		return found;
 	}
 
 	// Whether what is being settled has an error that was not among the first `count` reports.
 	has_reported :: proc(self: ^, count: int) -> bool {
-		foreach (entry in self.reports.entries[count:]) { if (entry.unit == self.reports.unit) { return true; } }
+		foreach (entry in self.reports.entries[count:]) { if (entry.severity == .Error && entry.unit == self.reports.unit) { return true; } }
 		return false;
 	}
 
@@ -71,6 +71,7 @@ impl Checker {
 			case:
 			}
 			symbol := self.lookup(span, .Type) or_return;
+			if (case .some(refused) = self.refuse_undefined(span, symbol)) { return .err(refused); }
 			return self.type_called(span, symbol);
 		case .selector(operand, member):
 			alias := self.package_at(operand) or_else return self.associated_type(span, operand, member);
@@ -101,9 +102,11 @@ impl Checker {
 		case .array(length, element):
 			held := self.written_type(element) or_return;
 			if (length == syntax.Expr_Id(0)) { return .err(self.refuse(span, "L0384", "`[?]T` takes its length from a composite literal, so it is not a type on its own")); }
-			reported := self.reports.entries.len();
+			reported, at := self.reports.entries.len(), self.tree().expr_span(length);
 			counted := self.count(length, "an array length", "L0384");
-			if (counted.as(.err) != .none && self.has_reported(reported) && self.names_type(length)) { self.reports.note({}, "a map is written `map[Key]Value`"); }
+			if (counted.as(.err) != .none && self.has_reported(reported) && self.reports.entries[reported].span == at && self.names_type(length)) {
+				self.reports.note({}, "a map is written `map[Key]Value`");
+			}
 			count := counted or_return;
 			made := self.shaped(span, .array({held, count})) or_return;
 			if (self.program.layout(made).size > program.LARGEST_LAYOUT) { return .err(self.lacks(span, TOO_LARGE)); }
@@ -128,7 +131,12 @@ impl Checker {
 			self.program.list_members(made, {}, held);
 			self.complete(made, waits);
 			return self.composed(span, made);
-		case .signature(signature): return self.signature_type(span, &signature);
+		case .signature(signature):
+			// Each part of it is a type of its own.
+			around := exchange(inout self.here.written, {});
+			made := self.signature_type(span, &signature);
+			self.here.written = around;
+			return made;
 		case .record(fields):            return self.anonymous_record(span, fields);
 		case .anonymous_union(variants): return self.anonymous_union(span, variants);
 		case .dyn(mutable, viewed):      return self.viewing_type(span, mutable, viewed);
@@ -151,12 +159,7 @@ impl Checker {
 		if (!self.is_constant(symbol)) { return .err(self.refuse_as_type(span, "a variable")); }
 		if (self.is_plain_procedure(symbol)) { return .err(self.refuse_as_type(span, "a procedure")); }
 		meaning := self.known(symbol, span) or_return;
-		if (meaning == .refused) {
-			// A variable is no type, whatever its own is.
-			place := self.program.symbol(symbol).place;
-			is_variable := self.site(symbol) == .none && (place.as(.body) != .none || place.as(.within) != .none);
-			return .err(self.refuse_type(span, .variable(program.Type_Id(0))) if is_variable else {});
-		}
+		if (meaning == .refused) { return .err({}); }
 		denoted := self.denoted(meaning);
 		if (denoted == program.Type_Id(0)) { return .err(self.refuse_type(span, meaning)); }
 		_ = self.settled(symbol, span) or_return;
@@ -164,8 +167,17 @@ impl Checker {
 		return denoted;
 	}
 
+	// Refuses the name at `span` of a variable, which is no type whatever its own is, and of a constant
+	// that is being settled, which is none yet.
+	refuse_undefined :: proc(self: inout, span: source.Span, symbol: program.Symbol_Id) -> Option(Refused) {
+		meaning := self.program.symbol(symbol).meaning;
+		if (meaning != .unsettled && meaning != .refused || self.is_plain_procedure(symbol)) { return .none; }
+		// A local variable has no site.
+		if (self.site(symbol) == .none || !self.is_constant(symbol)) { return .some(self.refuse_type(span, .variable(program.Type_Id(0)))); }
+		return .some(self.refuse_unknown_type(span)) if self.is_settling(symbol) else .none;
+	}
+
 	// Says what the name at `span` is of, which is no type.
-	@(private)
 	refuse_type :: proc(self: inout, span: source.Span, meaning: program.Meaning) -> Refused {
 		what := "";
 		switch (meaning) {
@@ -183,6 +195,7 @@ impl Checker {
 	}
 	@(private)
 	refuse_as_type :: proc(self: inout, span: source.Span, what: string) -> Refused {
+		if (self.here.written.mistaken) { return {}; }
 		return self.refuse(span, "L0306", source.say("`", self.text(span), "` is ", what, ", not a type"));
 	}
 
@@ -215,7 +228,7 @@ impl Checker {
 		if (self.tree().expr(id).as(.generic) != .none) { return .err(self.lacks(self.tree().expr_span(id), "a `$` name for a number")); }
 		span := self.tree().expr_span(id);
 		node := self.expression(id, program.INT) or_return;
-		self.require_value(node, what) or_return;
+		self.fold(node, what) or_return;
 		known := self.here.body.node(node);
 		self.here.body.asides.append(node);
 		switch (self.program.values[int(known.value)]) {
@@ -305,7 +318,7 @@ impl Checker {
 				name := self.name(written) if self.text(written) != "_" else program.Name_Id(0);
 				if (name != program.Name_Id(0) && is_among(members[:], name)) {
 					_ = self.refuse(written, "L0304", source.say("`", self.text(written), "` is already a field of this record"));
-					self.here.gives_twice = true;
+					self.here.written.gives_twice = true;
 					continue;
 				}
 				members.append({name = name, type = held});
@@ -401,20 +414,21 @@ impl Checker {
 		arguments := syntax.part(self.tree().arguments[:], written).clone();
 		if (name == "Range") { return self.range_type(span, arguments); }
 		if (name == "Simd") { return self.vector_type(span, arguments[:]); }
-		foreach (argument in arguments) { if (argument.name.is_some() || argument.mode != .Value) { return .err(self.lacks(argument.span, "such an argument of a type")); } }
-		if (arguments.len() != 1) { return .err(self.lacks(span, source.say("the name `", name, "`"))); }
+		if (arguments.len() != 1 || !is_plain(arguments[0])) { return .err(self.refuse(span, "L0713", "`Box` takes one element type, as in `Box(Node)`")); }
 		held := self.type_argument(arguments[0].value) or_return;
+		if (held == program.TYPE) { return .err(self.refuse(self.tree().expr_span(arguments[0].value), "L0713", "a box holds a runtime value, found `type`")); }
 		return self.shaped(span, .box(held));
 	}
 
-	// The type `id`, which a type of the language's is given, and which is read as a value where it is none.
+	// The type that is the argument `id` of another.
 	type_argument :: proc(self: inout, id: syntax.Expr_Id) -> Checked(program.Type_Id) {
+		if (self.tree().expr(id).as(.type) != .none) { return program.TYPE; }
 		if (self.names_type(id)) { return self.written_type(id); }
+		// What is wrong with it is said as of a value.
 		node := self.expression(id) or_return;
 		if (self.is_typeless(node)) { return .err({}); }
-		span := self.tree().expr_span(id);
-		if (self.program.type(self.here.body.node(node).type).as(.procedure) != .none) { return .err(self.lacks(span, "a procedure for a type")); }
-		return .err(self.refuse(span, "L0432", "a generic `type` parameter needs a type argument"));
+		if (self.here.body.node(node).type == program.TYPE) { return .err(self.lacks(self.tree().expr_span(id), "a type that is computed")); }
+		return .err(self.refuse(self.tree().expr_span(id), "L0432", "a generic `type` parameter needs a type argument"));
 	}
 
 	// The type that a name with this meaning stands for, or zero.

@@ -136,8 +136,8 @@ impl Checker {
 		}
 		if (case .some(both) = self.program.joined_contracts(x, y)) { return self.add(node, both, .conditional({operands.a, test, operands.b})); }
 		met := self.unified(inout operands, node.span, .Question) or_return;
-		operands.a = self.handed(operands.a, .Conditional, returned) or_return;
-		operands.b = self.handed(operands.b, .Conditional, returned) or_return;
+		operands.a = self.handed(operands.a, .Conditional, returned);
+		operands.b = self.handed(operands.b, .Conditional, returned);
 		value := program.Value_Id(0);
 		decides := self.here.body.node(test).value;
 		if (decides != program.Value_Id(0) && !self.is_refused(decides)) { value = self.here.body.node(operands.a if self.boolean(decides) else operands.b).value; }

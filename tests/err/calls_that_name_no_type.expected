@@ -1,0 +1,72 @@
+L0310
+@10:14
+a `string` constant is not a value of `int`
+L0713
+@17:4
+the handle type is spelled `Box(...)`, not `box(...)`
+L0713
+@18:4
+the handle type is spelled `Shared(...)`, not `shared(...)`
+L0713
+@19:4
+the handle type is spelled `Weak(...)`, not `weak(...)`
+L0713
+@20:5
+the handle type is spelled `Weak(...)`, not `weak(...)`
+L0306
+@21:4
+`SIZE` is a constant, not a type
+L0306
+@22:4
+`count` is a variable, not a type
+L0306
+@23:4
+this call does not compute a type: it returns nothing
+L0306
+@24:4
+this call does not compute a type: it returns `int`
+L0306
+@25:4
+this call does not compute a type: it returns nothing
+L0306
+@26:4
+`both` is a procedure, not a type
+L0306
+@27:4
+`Alias` is not generic, so it takes no arguments
+L0306
+@28:4
+`Node` is not generic, so it takes no arguments
+L0306
+@29:4
+`string` is not generic, so it takes no arguments
+L0306
+@30:4
+`WRONG` is a constant, not a type
+L0306
+@31:4
+`fmt` is a package, not a type
+L0306
+@32:4
+`size_of` is a procedure, not a type
+L0306
+@33:4
+unknown type `unknown`
+L0306
+@37:5
+`local` is a variable, not a type
+L0306
+@38:14
+this call does not compute a type: it returns `int`
+L0306
+@39:9
+this call does not compute a type: it returns `int`
+L0713
+@40:7
+the handle type is spelled `Box(...)`, not `box(...)`
+L0713
+@41:7
+the handle type is spelled `Shared(...)`, not `shared(...)`
+L0713
+@42:15
+the handle type is spelled `Weak(...)`, not `weak(...)`

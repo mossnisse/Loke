@@ -138,12 +138,12 @@ impl Checker {
 		case .error(unfinished): return .ok(self.unfinished(unfinished, span));
 		case .declaration(declaration):
 			if (self.tree().has_attribute(self.sources, self.tree().stmt_attributes[int(id)], "intrinsic")) { return .ok(.missing); }
-			made := self.local_declaration(id, span, declaration) or_return;
+			made := self.local_declaration(id, span, declaration);
 			flow = self.past();
 			if (declaration.constant) { flow = FLOWS; }
 			return made;
 		case .assign(assignment):
-			made := self.assignment(assignment.op, assignment.at, assignment.left, assignment.right, span) or_return;
+			made := self.assignment(assignment.op, assignment.at, assignment.left, assignment.right, span);
 			flow = self.past();
 			return made;
 		case .expressions(range): return self.evaluated(range, span, inout flow);

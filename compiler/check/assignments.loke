@@ -46,7 +46,7 @@ impl Checker {
 		found := self.destination(target, .Insert if op == .Assign else .Place);
 		if (case .err = found) {
 			// The value may have errors of its own, and `lokec` still says what a copy of it costs.
-			given := self.expression(value) or_return;
+			given := self.effect(value) or_return;
 			self.here.owns = self.here.owns || self.is_place(given) && self.program.clone_may_allocate(self.here.body.node(given).type);
 		}
 		place := found or_return;
@@ -56,10 +56,7 @@ impl Checker {
 			self.note_owed(program.Symbol_Id(0), given);
 			return .ok({place, given});
 		}
-		written := program.Symbol_Id(0);
-		if (case .symbol(name) = self.here.body.node(place).form) { written = name; }
-		keeps := self.program.symbol(written).meaning.as(.variable) != .none && self.program.is_owned(written);
-		operand := self.compound_operand(op, held, value, sign_at(span, at, op), keeps) or_return;
+		operand := self.compound_operand(op, place, value, sign_at(span, at, op)) or_return;
 		return .ok({place, operand});
 	}
 
@@ -127,11 +124,18 @@ impl Checker {
 		}
 	}
 
-	// What `op`, such as `+=` at `sign`, takes on its right for a place of type `held`, which `keeps` what it
-	// views alive where it is all of a local variable.
-	compound_operand :: proc(self: inout, op: syntax.Kind, held: program.Type_Id, value: syntax.Expr_Id, sign: source.Span, keeps: bool) -> Checked(program.Node_Id) {
-		plain := syntax.plain_operator(op);
-		if (self.program.is_text(held) || !self.program.is_builtin(held) || !self.program.operates(plain, held)) { return self.joined_operand(op, held, value, sign, keeps); }
+	// Whether `place` is a whole variable of the body, which ends with its block.
+	@(private)
+	is_local :: proc(self: ^, place: program.Node_Id) -> bool {
+		symbol := self.here.body.node(place).form.as(.symbol) or_else return false;
+		named := self.program.symbol(symbol);
+		return named.meaning.as(.variable) != .none && named.storage == .Automatic && self.program.is_local(symbol);
+	}
+
+	// What `op`, such as `+=` at `sign`, takes on its right for `place`.
+	compound_operand :: proc(self: inout, op: syntax.Kind, place: program.Node_Id, value: syntax.Expr_Id, sign: source.Span) -> Checked(program.Node_Id) {
+		held, plain := self.here.body.node(place).type, syntax.plain_operator(op);
+		if (self.program.is_text(held) || !self.program.is_builtin(held) || !self.program.operates(plain, held)) { return self.joined_operand(op, held, value, sign, self.is_local(place)); }
 		if (self.is_lanes(held)) { return self.vector_operand(op, held, value, sign); }
 		if (plain == .Shl || plain == .Shr) {
 			count := self.expression(value) or_return;
@@ -144,7 +148,7 @@ impl Checker {
 	}
 
 	// The same where the language does not calculate in the place. Text and more of it is new text, which
-	// replaces what is there.
+	// replaces what is there. A view of it `keeps` that alive.
 	@(private)
 	joined_operand :: proc(self: inout, op: syntax.Kind, held: program.Type_Id, value: syntax.Expr_Id, sign: source.Span, keeps: bool) -> Checked(program.Node_Id) {
 		node := self.expression(value) or_return;

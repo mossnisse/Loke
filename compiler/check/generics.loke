@@ -18,7 +18,9 @@ impl Checker {
 	// Whether `id` is declared as a procedure, at file scope and without generic parameters.
 	is_plain_procedure :: proc(self: ^, id: program.Symbol_Id) -> bool {
 		site := self.site(id) or_else return false;
-		return self.is_constant_at(&site) && self.declared_value(&site).as(.procedure) != .none && !self.is_generic(&site);
+		if (!self.is_constant_at(&site)) { return false; }
+		value := self.declared_value(&site);
+		return value.as(.procedure_group) != .none || value.as(.procedure) != .none && !self.is_generic(&site);
 	}
 
 	// Where the procedure is written that `id` is declared as.
@@ -143,7 +145,7 @@ impl Checker {
 			self.settling.append(template);
 			outcome := self.fitted_instance(template, literal, inferred[:], written, span);
 			_ = self.settling.pop();
-			reported := self.reports.entries.len() > trial.reports;
+			reported := self.has_reported(trial.reports);
 			if (self.end(&trial)) { continue; }
 			if (reported) { return .err(self.lacks(span, "an error in the signature of an instance")); }
 			return move(outcome);
@@ -171,12 +173,13 @@ impl Checker {
 	location_of :: proc(self: ^, id: program.Symbol_Id) -> Location {
 		tree := u32(0);
 		if (case .some(site) = self.site(id)) { tree = site.tree; }
-		there := Location{package = self.program.symbol(id).package, tree = tree};
+		place := self.program.symbol(id).place;
+		there := Location{package = self.program.symbol(id).package, tree = tree, subject = place.as(.member) or_else program.Type_Id(0)};
 		if (case .some(known) = self.enclosed.find(id)) {
 			there.locals = known^.clone();
 			there.captured, there.outer = known.len(), known.len();
 			there.step = self.program.symbol(id).step;
-			if (case .within(owner) = self.program.symbol(id).place) { there.within = owner; }
+			if (case .within(owner) = place) { there.within = owner; }
 		}
 		return there;
 	}

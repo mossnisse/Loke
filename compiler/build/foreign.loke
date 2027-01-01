@@ -1,0 +1,89 @@
+package build;
+
+import "../source";
+import "core:fs";
+import "core:path";
+import "core:strings";
+
+// What a program's foreign imports give the linker (design.md "Foreign system").
+
+Foreign :: struct {
+	files:     [dynamic]string,
+	// Those of them that were made here.
+	assembled: [dynamic]string,
+	failed:    bool,
+}
+
+// Each library and file once, in the order of the imports, with the sources for NASM assembled.
+foreign_inputs :: proc(options: ^Options, target: ^source.Target, sources: ^source.Sources, reports: inout source.Diagnostics) -> Foreign {
+	found := Foreign{};
+	seen: map[string]bool = {};
+	foreach (named in options.imports) {
+		if (case .some(library) = system_library(named.path)) {
+			flag := source.say("-l", library);
+			if (flag in seen) { continue; }
+			seen[flag] = true;
+			found.files.append(flag);
+			continue;
+		}
+		// It is beside the source that imports it.
+		importer := path.directory(sources.get(named.span.file).path);
+		file := named.path if source.is_rooted(named.path) else path.join([]string_view{importer, named.path});
+		// One file is one input in whatever way it is named.
+		key := source.say("file:", fs.canonicalize(file, .Keep) or_else folded(path.clean(file)));
+		if (key in seen) { continue; }
+		seen[move(key)] = true;
+		if (!has_kind(file, .File)) {
+			reports.error(named.span, "L0631", source.say("cannot find the foreign import `", file, "`"));
+			found.failed = true;
+			continue;
+		}
+		if (strings.to_lower(extension(file)) == ".asm") {
+			switch (assemble(file, options.output, target, named.span, inout reports)) {
+			case .some(object):
+				found.assembled.append(object);
+				found.files.append(object);
+			case .none: found.failed = true;
+			}
+			continue;
+		}
+		// Only what Windows links says which C runtime it was compiled for.
+		if (target.is_windows) { warn_of_runtime(file, named.span, inout reports); }
+		found.files.append(file);
+	}
+	return found;
+}
+
+// The library that `system:` names, without the `.lib` or `.a` that it may be written with.
+system_library :: proc(name: string_view) -> Option(string) {
+	library := strings.cut_prefix(name, "system:") or_return;
+	ending := strings.to_lower(extension(library));
+	return .some((without_extension(library) if ending == ".lib" || ending == ".a" else library).copy());
+}
+
+// The command that assembles the source `file`, or "" where it is none. Clang takes one in its own
+// syntax among what it links.
+assembler_of :: proc(file: string_view, target: ^source.Target) -> string {
+	switch (strings.to_lower(extension(file))) {
+	case ".asm": return source.say("nasm -f ", nasm_format(target));
+	case ".s":   return "clang -c";
+	case:        return "";
+	}
+}
+
+nasm_format :: proc(target: ^source.Target) -> string_view { return "win64" if target.is_windows else "elf64"; }
+
+assemble :: proc(file, output: string_view, target: ^source.Target, at: source.Span, reports: inout source.Diagnostics) -> Option(string) {
+	configured := environment("LOKE_NASM");
+	// The digest of its path tells apart two sources of one name.
+	name := source.say(path.base(without_extension(file)), ".", source.hexadecimal(source.fnv_1a(folded(path.clean(file)).bytes())), target.object);
+	object := path.join([]string_view{path.directory(output), name});
+	arguments := words("-f", nasm_format(target), file, "-o", object);
+	switch (run(configured if configured != "" else "nasm", arguments[:], "")) {
+	case .some(ran):
+		if (ran.status == 0) { return .some(object); }
+		reports.error(at, "L0632", source.say("`nasm` failed to assemble `", file, "`:\n", source.text_of(ran.stderr[:])));
+	case .none: reports.error(at, "L0632", source.say("cannot assemble `", file, "`: install `nasm` on PATH or set LOKE_NASM"));
+	}
+	return .none;
+}

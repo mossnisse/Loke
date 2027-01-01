@@ -21,6 +21,7 @@ impl Checker {
 		self.here.in_default = true;
 		made := self.expression(parameter.default);
 		if (case .ok(node) = made) { made = self.fixed(node); }
+		made = self.stored(made, parameter.span, false);
 		self.here.in_default = false;
 		if (self.demands.len() > 0) {
 			// The trial is made again once that is there.

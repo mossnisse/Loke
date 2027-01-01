@@ -657,25 +657,35 @@ quoted :: proc(text: string_view) -> string {
 	return out.finish();
 }
 
+/// `r` as a rune literal in the same characters.
+quoted_rune :: proc(r: rune) -> string {
+	out: strings.String_Builder = {};
+	out.append("'");
+	escape(inout out, r, '\'');
+	out.append("'");
+	return out.finish();
+}
+
 @(private)
-write_escaped :: proc(out: inout strings.String_Builder, text: string_view) {
-	foreach (r in text) {
-		switch (r) {
-		case '"', '\\':
-			out.append("\\");
-			out.append(r);
-		case ' ' ..= '~', '¡' ..= '¬', '®' ..= 'ÿ': out.append(r);
-		case '\a': out.append("\\a");
-		case '\b': out.append("\\b");
-		case '\e': out.append("\\e");
-		case '\f': out.append("\\f");
-		case '\n': out.append("\\n");
-		case '\r': out.append("\\r");
-		case '\t': out.append("\\t");
-		case '\v': out.append("\\v");
-		case '\x00' ..= '\x1f': out.append(source.say("\\x", source.hexadecimal(u64(r), 2)));
-		case '\x7f' ..= '\uffff': out.append(source.say("\\u", source.hexadecimal(u64(r), 4)));
-		case: out.append(source.say("\\U", source.hexadecimal(u64(r), 8)));
-		}
+write_escaped :: proc(out: inout strings.String_Builder, text: string_view) { foreach (r in text) { escape(inout out, r, '"'); } }
+
+// `r` in what is between two of `quote`.
+@(private)
+escape :: proc(out: inout strings.String_Builder, r: rune, quote: rune) {
+	if (r == quote) { out.append("\\"); }
+	switch (r) {
+	case ' ' ..= '[', ']' ..= '~', '¡' ..= '¬', '®' ..= 'ÿ': out.append(r);
+	case '\\': out.append("\\\\");
+	case '\a': out.append("\\a");
+	case '\b': out.append("\\b");
+	case '\e': out.append("\\e");
+	case '\f': out.append("\\f");
+	case '\n': out.append("\\n");
+	case '\r': out.append("\\r");
+	case '\t': out.append("\\t");
+	case '\v': out.append("\\v");
+	case '\x00' ..= '\x1f': out.append(source.say("\\x", source.hexadecimal(u64(r), 2)));
+	case '\x7f' ..= '\uffff': out.append(source.say("\\u", source.hexadecimal(u64(r), 4)));
+	case: out.append(source.say("\\U", source.hexadecimal(u64(r), 8)));
 	}
 }

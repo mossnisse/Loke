@@ -27,8 +27,8 @@ impl Checker {
 			span = known.span;
 			switch (known.meaning) {
 			case .procedure, .group: within = self.program.names.text(known.name).copy();
-			case .variable:          if (known.place == .file) { within = ""; }
-			case:
+			case .parameter:
+			case:                    if (known.place == .file) { within = ""; }
 			}
 		}
 		value := self.location_of_source(held, span, within);
@@ -62,9 +62,11 @@ impl Checker {
 		if (case .selector(operand, _) = self.tree().expr(id)) {
 			if (case .some(alias) = self.package_at(operand)) { self.mention(self.tree().expr_span(operand), program.VOID, alias); }
 		}
-		if (symbol != program.Symbol_Id(0)) {
+		if (self.is_variable(symbol)) { return symbol; }
+		// A constant is none of these, whatever its value is.
+		if (symbol != program.Symbol_Id(0) && (self.site(symbol) == .none || self.defines(symbol))) {
 			switch (self.known(symbol, span) or_return) {
-			case .procedure, .group, .template, .variable, .parameter, .binding:
+			case .procedure, .group, .template, .parameter, .binding:
 				if (self.program.symbol(symbol).marked && self.is_test(symbol)) { return .err(self.refuse_test(symbol, span)); }
 				return symbol;
 			case .refused: return .err(self.lacks(span, "where a name with an error is declared"));
@@ -72,6 +74,20 @@ impl Checker {
 			}
 		}
 		return .err(self.refuse(span, "L0573", "`source_location` takes the name of a variable or a procedure"));
+	}
+
+	// Whether `id` is declared as a variable, whatever is wrong with that or still to be read of it.
+	@(private)
+	is_variable :: proc(self: ^, id: program.Symbol_Id) -> bool {
+		if (id == program.Symbol_Id(0)) { return false; }
+		switch (self.program.symbol(id).meaning) {
+		case .variable:            return true;
+		case .unsettled, .refused:
+			site := self.site(id) or_else return self.program.is_local(id);
+			declaration := self.trees[int(site.tree)].stmt(site.statement).as(.declaration) or_else return false;
+			return !declaration.constant;
+		case: return false;
+		}
 	}
 
 	// `build_config(NAME, default)`, whose name is no value (design.md "Build constants").

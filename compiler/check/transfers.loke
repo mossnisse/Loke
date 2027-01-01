@@ -166,7 +166,7 @@ impl Checker {
 		}
 		value := self.expression(written[1].value, held) or_return;
 		value = self.value_into(value, held, .Write) or_return;
-		value = self.taken(value, .Write) or_return;
+		value = self.taken(value, .Write);
 		return self.supplied(call, [2]program.Node_Id{place, value}[:], program.VOID);
 	}
 

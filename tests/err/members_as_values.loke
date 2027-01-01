@@ -1,0 +1,39 @@
+package main;
+
+// A member that the language gives to a type is a procedure as any other, and so is a variant that
+// carries something.
+
+Shape :: union { circle: f64, text: string, empty }
+Named :: distinct [dynamic]int;
+Held :: struct { p: ^int }
+
+use :: proc(f: proc(list: inout [dynamic]int, values: ..int)) { }
+
+main :: proc() {
+	use(([dynamic]int).append);
+	use(([dynamic]int).insert);
+	use(([dynamic]u8).append);
+	add := ([dynamic]int).append;
+	list: [dynamic]int = {};
+	add(inout list, 1, 2);
+	add(list, 1);
+	add(inout list, "a");
+	([dynamic]int).append(inout list, 1);
+	([dynamic]int).append(list, "a");
+	_ = ([dynamic]int).nope;
+	_ = ([dynamic]^int).resize;
+	_ = (map[int]Held).find_or_insert;
+	_ = ([]int).swap;
+	_ = Named.append;
+
+	build: proc(x: f64) -> Shape = Shape.circle;
+	other := Shape.circle;
+	a := other(1.5);
+	a = other("a");
+	a = Shape.circle;
+	a = Shape.empty;
+	a = Shape.empty(1);
+	a = Shape.circle();
+	a = Shape.circle(1, 2);
+	a = .circle;
+}

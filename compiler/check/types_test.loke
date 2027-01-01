@@ -1,6 +1,5 @@
 package check;
 
-import "../program";
 import "../source";
 
 Settled :: struct { program, answer: string }

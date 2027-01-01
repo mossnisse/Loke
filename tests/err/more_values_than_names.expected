@@ -1,0 +1,43 @@
+L0308
+@4:1
+1 name but 2 initialisers
+L0310
+@4:17
+a `bool` constant is not a value of `int`
+L0308
+@5:1
+2 names but 4 initialisers
+L0310
+@5:25
+a `bool` constant is not a value of `int`
+L0310
+@5:34
+a `string` constant is not a value of `int`
+L0376
+@8:30
+a `map[int]int` literal writes each entry as `key = value`
+L0586
+@11:1
+`[dynamic]int` cannot be a map key: it needs an inherent `==` and `value.hash(seed: uint) -> uint` pair in its own package
+an extension block does not qualify; wrap the key in a local `distinct` type with its own inherent operations
+L0308
+@14:2
+1 name but 2 initialisers
+L0310
+@14:14
+a `bool` constant is not a value of `int`
+L0372
+@15:23
+a `[dynamic]int` literal lists its elements positionally
+L0308
+@16:2
+2 names but 1 initialiser
+L0360
+@17:2
+2 destinations but 1 value
+L0315
+@17:9
+unknown name `unknown`
+L0360
+@18:2
+2 destinations but 1 value

@@ -366,7 +366,7 @@ collect_foreign_link_inputs :: proc(
 		dir := path_dir(c.sources[imp.span.file].path)
 		resolved := filepath.is_abs(imp.path) ? imp.path : join_path({dir, imp.path})
 		// One file in any spelling the host takes for it is one link input.
-		input_key := strings.concatenate({"file:", dir_key(filepath.clean(resolved) or_else resolved)})
+		input_key := strings.concatenate({"file:", path_key(resolved)})
 		if seen[input_key] {
 			continue
 		}
@@ -449,7 +449,7 @@ assemble_nasm :: proc(c: ^Compiler, source, exe_path: string, span: Span) -> (ob
 
 // Hashing the path keeps two packages' `helper.asm` objects apart.
 assembly_object_path :: proc(source, exe_path: string, target: Target_Info) -> string {
-	name := fmt.aprintf("%s.%x%s", filepath.stem(source), path_digest(filepath.clean(source) or_else source), target.object_ext)
+	name := fmt.aprintf("%s.%x%s", filepath.stem(source), path_digest(clean_path(source)), target.object_ext)
 	return join_path({path_dir(exe_path), name})
 }
 

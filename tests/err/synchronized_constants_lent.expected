@@ -1,0 +1,27 @@
+L0705
+@25:17
+`Gate` holds the synchronized field `state`, which changes through a `^`, so this constant cannot be borrowed from read-only storage; declare it as a variable
+L0705
+@25:24
+`[2]Gate` holds the synchronized field `state`, which changes through a `^`, so this constant cannot be borrowed from read-only storage; declare it as a variable
+L0705
+@25:32
+`Table` holds the synchronized field `state`, which changes through a `^`, so this constant cannot be borrowed from read-only storage; declare it as a variable
+L0705
+@25:46
+`[2]Gate` holds the synchronized field `state`, which changes through a `^`, so this constant cannot be borrowed from read-only storage; declare it as a variable
+L0705
+@27:6
+`[2]Gate` holds the synchronized field `state`, which changes through a `^`, so this constant cannot be borrowed from read-only storage; declare it as a variable
+L0705
+@28:11
+`[2]Gate` holds the synchronized field `state`, which changes through a `^`, so this constant cannot be borrowed from read-only storage; declare it as a variable
+L0705
+@29:7
+`[2]Gate` holds the synchronized field `state`, which changes through a `^`, so this constant cannot be borrowed from read-only storage; declare it as a variable
+L0705
+@31:19
+`[2]Gate` holds the synchronized field `state`, which changes through a `^`, so this constant cannot be borrowed from read-only storage; declare it as a variable
+L0705
+@36:9
+`[2]Gate` holds the synchronized field `state`, which changes through a `^`, so this constant cannot be borrowed from read-only storage; declare it as a variable

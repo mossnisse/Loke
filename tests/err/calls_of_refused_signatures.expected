@@ -1,0 +1,66 @@
+L0306
+@8:25
+unknown type `Nope`
+L0306
+@9:25
+unknown type `Nope`
+L0306
+@11:18
+unknown type `Nope`
+L0306
+@12:26
+unknown type `Nope`
+L0306
+@13:19
+unknown type `Nope`
+L0306
+@14:27
+unknown type `Nope`
+L0306
+@14:37
+unknown type `Nope`
+L0304
+@17:23
+`x` is already a parameter of this procedure
+L0306
+@17:26
+unknown type `Nope`
+L0310
+@22:17
+a `string` constant is not a value of `int`
+L0322
+@25:7
+this procedure takes 2 arguments, found 3
+L0371
+@27:20
+no parameter named `z`
+it takes `x`, `y`
+L0315
+@28:13
+unknown name `zip`
+L0310
+@29:20
+a `string` constant is not a value of `int`
+L0315
+@31:18
+unknown name `zip`
+L0315
+@32:15
+unknown name `zip`
+L0371
+@32:46
+no parameter named `a`
+it takes `x`
+L0315
+@33:29
+unknown name `zip`
+L0315
+@35:15
+unknown name `zip`
+L0392
+@35:38
+method `takes` does not take these arguments
+`takes` does not apply: it takes 1 argument, found 0
+L0315
+@39:16
+unknown name `zip`

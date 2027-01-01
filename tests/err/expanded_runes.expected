@@ -1,0 +1,13 @@
+L0310
+@7:89
+cannot pass `rune` as `string`
+`core:fmt` writes a value as text: `fmt.to_string(allocator, value)`
+in static expansion 0, for `'a'`
+in static expansion 1, for `'\n'`
+in static expansion 2, for `'\''`
+in static expansion 3, for `'"'`
+in static expansion 4, for `'\\'`
+in static expansion 5, for `'é'`
+in static expansion 6, for `'\u03bb'`
+in static expansion 7, for `'\x00'`
+in static expansion 8, for `'\u007f'`

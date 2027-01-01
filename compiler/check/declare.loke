@@ -152,7 +152,7 @@ impl Checker {
 		declaration := self.tree().stmt(item).as(.declaration) or_else return;
 		is_member := self.tree().stmt(block).as(.impl) != .none;
 		if (is_member && (!declaration.constant || declaration.storage != .Automatic || declaration.via != syntax.Expr_Id(0))) {
-			self.misplaced.append({self.here.package, self.here.tree, block, self.tree().stmt_span(item)});
+			self.misplaced.append({self.here.package, self.here.tree, block, item});
 			return;
 		}
 		if (!declaration.constant) { self.refuse_public_variable(item); }

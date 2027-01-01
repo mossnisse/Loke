@@ -3,7 +3,6 @@ package check;
 
 import "../program";
 import "../source";
-import "../syntax";
 
 // What the language does with a `string`, a `string_view`, or a `cstring_view`, and makes one of (design.md
 // "string type", "string type conversions", "C string views").

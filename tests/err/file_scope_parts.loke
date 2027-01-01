@@ -1,0 +1,40 @@
+package main;
+
+// Variables at file scope, and in a body those that last, take a record apart whose value is known.
+// They are settled when one of them is asked for.
+
+Pair :: struct { a: int, b: string }
+Single :: struct { a: int }
+pair :: proc() -> Pair { return {1, "x"}; }
+three :: proc() -> (a: int, b: int, c: int) { return {1, 2, 3}; }
+maybe :: proc() -> Option(Pair) { return .none; }
+
+A, B := pair();
+C, D := Pair{2, "y"};
+E, _ := pair();
+F, G, H := pair();
+I, J := 1;
+K, L := maybe();
+M, N := Single{1};
+O, P: int = pair();
+Q, R := nope();
+S, T := three();
+U, U := pair();
+V, W := Pair{W, "w"};
+X, Y := 1, 2, 3;
+_, _ := pair();
+
+main :: proc() {
+	x, y: static = pair();
+	x = y;
+	z, w: static = Pair{x, "a"};
+	u, v: static int = pair();
+	one, two, more: thread_local = pair();
+	a: string = A;
+	b: int = B;
+	c: string = C;
+	_ = E + F + K + Q + S + T;
+	A = 3;
+	C = 3;
+	D = 4;
+}

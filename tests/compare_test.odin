@@ -5,8 +5,10 @@
 package tests
 
 import "core:fmt"
+import "core:hash"
 import "core:os"
 import "core:path/filepath"
+import "core:slice"
 import "core:strconv"
 import "core:strings"
 import "core:sync"
@@ -274,6 +276,8 @@ the_compiler_in_loke_agrees :: proc(t: ^testing.T) {
 		return
 	}
 	PHASES :: "-phases=syntax,format,check,emit"
+	// The module is that of `lokec` with each option that changes it as well.
+	agrees(t, driver, other, {"-phases=settings", "-only=thin_slice"})
 	if os.get_env("LOKE_TEST_FULL", context.temp_allocator) == "" {
 		agrees(t, driver, other, {PHASES, "-sample=60", "-also=thin_slice"})
 		return
@@ -355,8 +359,8 @@ list_sources :: proc(t: ^testing.T, directory: string, listed: ^strings.Builder)
 }
 
 // The compiler at `built` makes the executable that `lokec` does, of each program of the thin
-// slice and of hello world, compiles the runtime beside it once, and refuses the command lines
-// that `lokec` does.
+// slice and of hello world, compiles the runtime beside it once, and answers each command line as
+// `lokec` does.
 @(private = "file")
 builds_as_lokec :: proc(t: ^testing.T, built: string) {
 	INSTALLED :: COMPARE_DIR + "/installed"
@@ -364,6 +368,9 @@ builds_as_lokec :: proc(t: ^testing.T, built: string) {
 	ensure(os.make_directory(INSTALLED) == nil && os.make_directory(INSTALLED + "/runtime") == nil)
 	other := launch_path(INSTALLED + "/lokec.exe")
 	ensure(os.copy_file(other, built) == nil)
+	// A report names the runtime, so the two share it.
+	beside := launch_path(INSTALLED + "/odin-lokec.exe")
+	ensure(os.copy_file(beside, compiler_path()) == nil)
 	runtime, _ := filepath.glob("runtime/*.[ch]", context.temp_allocator)
 	for source in runtime {
 		ensure(os.copy_file(fmt.tprintf("%s/runtime/%s", INSTALLED, filepath.base(source)), source) == nil, source)
@@ -409,23 +416,92 @@ builds_as_lokec :: proc(t: ^testing.T, built: string) {
 			testing.expectf(t, os.exists(object), "%s was not kept", object)
 		}
 	}
-	missing := []string{other, "examples/hello.loke", "-collection", "base=base", "-collection", "core=core", "-o", INSTALLED + "/none/a.exe"}
-	state, _, said, err := exec(os.Process_Desc{command = missing}, context.temp_allocator)
-	testing.expectf(t, err == nil && state.exit_code == 2 && strings.has_prefix(string(said), "error[L0401]"), "a build to no directory exits %d:\n%s", state.exit_code, string(said))
+	answers_as_lokec(t, {beside, other}, INSTALLED + "/work \u00e5")
+}
 
-	misused :: proc(t: ^testing.T, compiler: string, options: []string) -> string {
-		command := make([dynamic]string, context.temp_allocator)
-		append(&command, compiler, "examples/hello.loke")
-		append(&command, ..options)
-		state, _, said, err := exec(os.Process_Desc{command = command[:]}, context.temp_allocator)
-		testing.expectf(t, err == nil && state.exit_code == 2, "%s with %v exits %d", compiler, options, state.exit_code)
-		return normalise(string(said))
+// The two `compilers` print the same for each command line, exit alike, and leave the same files in
+// `directory`, which is empty but for a few sources: with each option that has a part in the build, for
+// names of every kind, and where the command line, a tool, or an input is wrong.
+@(private = "file")
+answers_as_lokec :: proc(t: ^testing.T, compilers: [2]string, directory: string) {
+	Case :: struct { exits: int, arguments: []string, env: string }
+	IMPORTS :: "package main;\nforeign import given \"%s\";\nmain :: proc() {{ }}\n"
+	absent := fmt.tprintf("LOKE_CLANG=%s", absolute(TMP + "/no-such-clang.exe"))
+	cases := make([dynamic]Case, context.temp_allocator)
+	append(&cases, ..[]Case {
+		{0, {"hello.loke"}, ""}, {0, {"a b/bl\u00e5.loke", "-keep-temps"}, ""}, {0, {"a b"}, ""}, {0, {"hello.loke", "-o", "a b/x y.exe"}, ""},
+		{0, {"hello.loke", "-opt=speed"}, ""}, {0, {"hello.loke", "-opt=minimal", "-panic=abort"}, ""}, {0, {"hello.loke", "-cpu=x86-64-v2"}, ""},
+		{0, {"hello.loke", "-build-mode=obj"}, ""}, {0, {"hello.loke", "-build-mode=obj", "-cpu=x86-64-v3", "-opt=size", "-keep-temps"}, ""},
+		{0, {"hello.loke", "-emit-ll", "-o", "x.exe", "-cpu=x86-64-v3", "-panic=abort"}, ""}, {0, {"hello.loke", "-check"}, ""},
+		{0, {"hello.loke", "-o", "x.ll"}, ""}, {0, {"hello.loke", "-runtime=../runtime"}, ""}, {0, {"system.loke"}, ""}, {0, {"windowed.loke"}, ""},
+		{2, {"hello.loke", "-o", "none/a.exe"}, ""}, {2, {"hello.loke", "-o", "hello.loke"}, ""}, {2, {"hello.loke", "-runtime=none"}, ""},
+		{2, {"missing.loke"}, ""}, {2, {"rooted.loke"}, ""}, {2, {"assembly.loke", "-build-mode=obj"}, ""}, {2, {"assembly.loke"}, "LOKE_NASM=no-such-nasm"},
+		{2, {"hello.loke"}, absent}, {2, {"hello.loke", "-build-mode=obj"}, absent}, {0, {"-print-toolchain"}, absent},
+		{0, {"-print-toolchain", "-cpu=x86-64-v3"}, ""}, {0, {"hello.loke", "-help"}, ""}, {2, {}, ""},
+		{2, {"hello.loke", "-target=linux-amd64" when ODIN_OS == .Windows else "-target=windows-amd64"}, ""}, {2, {"hello.loke", "-api"}, ""},
+		{2, {"hello.loke", "-parse-only", "-emit-ll"}, ""}, {2, {"hello.loke", "-runtime="}, ""}, {2, {"hello.loke", "-o"}, ""}, {2, {"hello.loke", "-collection"}, ""},
+		{2, {"hello.loke", "-cpu=native"}, ""}, {2, {"hello.loke", "-copy-cost=18446744073709551616"}, ""}, {2, {"hello.loke", "-test-jobs=2"}, ""},
+		{2, {"hello.loke", "-test", "-build-mode=exe"}, ""}, {2, {"hello.loke", "-chekc"}, ""}, {2, {"hello.loke", "-O2"}, ""}, {2, {"hello.loke", "-x"}, ""},
+		{2, {"hello.loke", "system.loke"}, ""}, {2, {"run", "hello.loke"}, ""},
+	})
+	nasm := os.get_env("LOKE_NASM", context.temp_allocator)
+	if _, _, _, err := exec(os.Process_Desc{command = []string{nasm if nasm != "" else "nasm", "-v"}}, context.temp_allocator); err == nil {
+		append(&cases, Case{0, {"assembly.loke", "-keep-temps"}, ""}, Case{0, {"assembly.loke"}, ""})
+	} else {
+		skipped_capability(t, "no nasm, so no build of the compiler in Loke assembles")
 	}
-	misuses := [][]string{{"-parse-only", "-emit-ll"}, {"-runtime="}, {"-o"}, {"-collection"}}
-	for options in misuses {
-		theirs := misused(t, compiler_path(), options)
-		ours := misused(t, other, options)
-		testing.expectf(t, ours == theirs, "%v is refused with:\n%s\nand not:\n%s", options, ours, theirs)
+	hello, _ := os.read_entire_file("examples/hello.loke", context.temp_allocator)
+	helper, _ := os.read_entire_file("tests/obj/helper.asm", context.temp_allocator)
+	sources := [?]struct { name, text: string } {
+		{"hello.loke", string(hello)}, {"a b/bl\u00e5.loke", string(hello)}, {"helper.asm", string(helper)},
+		{"missing.loke", fmt.tprintf(IMPORTS, "a b/none.lib")}, {"assembly.loke", fmt.tprintf(IMPORTS, "helper.asm")},
+		{"rooted.loke", fmt.tprintf(IMPORTS, "/none/a.lib")}, {"windowed.loke", "@(subsystem=\"windows\")\npackage main;\nmain :: proc() { }\n"},
+		{"system.loke", fmt.tprintf(IMPORTS, "system:user32.lib" when ODIN_OS == .Windows else "system:c")},
+	}
+	inherited, _ := os.environ(context.temp_allocator)
+	for one in cases {
+		said: [2]string
+		for compiler, at in compilers {
+			remove_tree(directory)
+			for source in sources {
+				path := join_path({directory, source.name}, context.temp_allocator)
+				os.make_directory_all(filepath.dir(path))
+				ensure(os.write_entire_file(path, transmute([]u8)source.text) == nil, path)
+			}
+			command := make([dynamic]string, context.temp_allocator)
+			append(&command, compiler)
+			if len(one.arguments) > 0 {
+				for name in ([]string{"base", "core"}) { append(&command, fmt.tprintf("-collection:%s=%s", name, absolute(name))) }
+			}
+			append(&command, ..one.arguments)
+			state, printed, errors, err := exec(
+				os.Process_Desc{command = command[:], working_dir = directory, env = append_env(inherited, one.env) if one.env != "" else nil}, context.temp_allocator,
+			)
+			testing.expectf(t, err == nil && state.exit_code == one.exits, "%v exits %d\n%s", command, state.exit_code, string(errors))
+			out := strings.builder_make(context.temp_allocator)
+			fmt.sbprintf(&out, "exits %d and prints:\n%s\n%s", state.exit_code, string(printed), string(errors))
+			describe_files(directory, &out)
+			said[at] = strings.to_string(out)
+		}
+		testing.expectf(t, said[0] == said[1], "%v %s\n%s\nand not as `lokec`, which %s", one.arguments, one.env, said[1], said[0])
+	}
+}
+
+// Writes the name and the digest of each file in `directory` and below it, but for the time that an
+// object of Windows holds.
+@(private = "file")
+describe_files :: proc(directory: string, out: ^strings.Builder) {
+	entries, _ := os.read_all_directory_by_path(directory, context.temp_allocator)
+	slice.sort_by(entries, proc(a, b: os.File_Info) -> bool { return a.name < b.name })
+	for entry in entries {
+		path := join_path({directory, entry.name}, context.temp_allocator)
+		if entry.type == .Directory {
+			describe_files(path, out)
+			continue
+		}
+		data, _ := os.read_entire_file(path, context.temp_allocator)
+		if ODIN_OS == .Windows && filepath.ext(path) == ".obj" && len(data) > 8 { slice.zero(data[4:8]) }
+		fmt.sbprintfln(out, "%s: %d bytes, %x", path, len(data), hash.fnv64a(data))
 	}
 }
 

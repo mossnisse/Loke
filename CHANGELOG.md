@@ -1181,6 +1181,9 @@ checklist.
 - Checking procedures that call each other and build a recursive type, as a parser's do, is faster: a
   parser of 2300 lines checks in 0.7 seconds rather than 1.3. So is a procedure that leaves owners at
   thousands of places in one parameter: 6000 take 0.4 seconds rather than 2.
+- Checking procedures that call each other and share one large record, as a compiler's do, is faster,
+  and so is calling one of a type's thousands of methods: a package of 45,000 lines with 2,800 methods
+  of one record checks in 2.1 seconds rather than 3.2. The errors and the generated code are the same.
 - Checking a long procedure is faster, most of all a generated one. 6000 calls that change one local
   take 0.5 seconds rather than 147, 60 exits with a `defer fmt.println` pending before each 0.7
   rather than 12, 1000 managed locals with a `break` after each 0.7 rather than 14, and 4000 borrows
@@ -1432,6 +1435,21 @@ checklist.
 
 ### Fixed
 
+- A static `foreach` with a binding whose name is missing, as `foreach (, $a in values)`, reports only that
+  syntax error. It also reported an `L0454` about a binding without a name, at a place in `base:runtime`.
+- A `switch` with a constant as a case whose declaration has an error, as `SHADE: Shade : 1;`, no longer has
+  an `L0366` as well that a member is not covered.
+- A selector from a package that a syntax error leaves without a name, as `mem. @(public) Layout`, reports
+  only that. It was also an `L0335` that the package has no declaration with an empty name.
+- `-copy-cost=N` and `-test-jobs=N` refuse a count too large for the compiler to hold. It wrapped, so that
+  `-copy-cost=18446744073709551616` warned of every copy. They take decimal digits alone, and no longer `0x200`,
+  `+5`, or `_`, which no document mentioned.
+- A foreign file that is named both by a relative and by an absolute path is linked once, as
+  [Foreign system](docs/design.md#foreign-system) says. An assembly source named so was assembled twice, and the
+  link failed with its names defined twice.
+- On Windows, `-runtime=`, `LOKE_CLANG`, and an entry of `PATH` may be a path from the root of the drive, as
+  `\tools\clang.exe`. Its first separator was lost.
+- On Windows, a build of `C:.` or `C:..` is named after that directory, as one of `.` is, and no longer `..exe`.
 - A hook whose procedure has a capture clause, as `hook(drop) proc(self: inout T) capture(n) { }`, is an
   `L0716` at the clause, and no longer the syntax error `a hook needs a procedure body`.
 - [`-fmt`](docs/compiler-guide.md#common-options) and `-migrate` leave a source as it was when it cannot be
@@ -2391,6 +2409,9 @@ checklist.
   longer reported as not being a compile-time constant, `L0311`: that error is the reason.
 - A constant whose value is not of its written type, as `K: int : "x";`, no longer gives an error to each use of
   it, as `K + 1`, which was said not to apply to `int`, `L0355`.
+- Which of the procedures that call each other is declared first no longer decides whether a program is
+  accepted where one of them is the `next` of a loop or a copy hook, or returns a view that a string is
+  read through. The element, the copy, or the string could be held to borrow all that was passed.
 
 ## [0.11.0] - 2026-12-06
 

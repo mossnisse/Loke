@@ -123,11 +123,6 @@ impl Checker {
 			}
 			own := self.program.underlying(target);
 			node := self.here.body.node(id);
-			if (self.maker_of(node) == target) {
-				written := self.excerpt(node.syntax);
-				self.reports.note({}, source.say("`", written, "` carries a payload: write `", written, "(value)`"));
-				return;
-			}
 			holds: Option(int) = .none;
 			foreach (at in 0 ..< self.program.members(own).len()) {
 				payload := self.program.type_of(self.program.members(own)[at]);
@@ -206,19 +201,10 @@ impl Checker {
 		if (!written.mutable && wanted.mutable && !given.mutable) { self.reports.note(node.span, "`a[lo:hi]` is read-only; write `a[mut lo:hi]` for a mutable slice"); }
 	}
 
-	// The union that the value `node` is a procedure to make, as `Shape.circle` is, or zero.
-	@(private)
-	maker_of :: proc(self: ^, node: program.Node) -> program.Type_Id {
-		symbol := node.form.as(.symbol) or_else return program.Type_Id(0);
-		owner := self.program.symbol(symbol).place.as(.provided) or_else return program.Type_Id(0);
-		return owner if self.program.is_union(owner) else program.Type_Id(0);
-	}
-
 	// A procedure where the value that a call of it gives belongs.
 	@(private)
 	note_uncalled :: proc(self: inout, id: program.Node_Id, target: program.Type_Id) {
 		node := self.here.body.node(id);
-		if (self.maker_of(node) != program.Type_Id(0)) { return; }
 		signature := self.program.type(self.program.underlying(node.type)).as(.procedure) or_else return;
 		// That it carries a payload, `note_wrapped_value` says.
 		if (self.makes_variant(id, signature.result)) { return; }

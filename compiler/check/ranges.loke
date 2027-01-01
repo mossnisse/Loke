@@ -15,7 +15,7 @@ impl Checker {
 		from, to := left or_return, right or_return;
 		self.check_end(from, low) or_return;
 		self.check_end(to, high) or_return;
-		sign := source.Span{file = node.span.file, lo = at, hi = at + u32(syntax.spelling(op).len())};
+		sign := self.range_sign(node.span, at, op);
 		x, y := self.here.body.node(from).type, self.here.body.node(to).type;
 		met := x;
 		if (self.program.is_unfixed(x)) {
@@ -32,6 +32,13 @@ impl Checker {
 		if (!self.is_countable(met)) { return .err(self.refuse_endpoint(met, sign)); }
 		held := self.program.range_of(met);
 		return self.add(node, held, .range({op, from, to}));
+	}
+
+	// Where the sign of a range `within` is. One written `..`, which is an error, is read as `..=`.
+	range_sign :: proc(self: ^, within: source.Span, at: u32, op: syntax.Kind) -> source.Span {
+		sign := sign_at(within, at, op);
+		if (self.text(sign) != syntax.spelling(op)) { sign.hi = at + u32(syntax.spelling(.Range).len()); }
+		return sign;
 	}
 
 	@(private)
@@ -65,7 +72,7 @@ impl Checker {
 
 	// `Range(T)`.
 	range_type :: proc(self: inout, span: source.Span, arguments: []syntax.Argument) -> Checked(program.Type_Id) {
-		if (arguments.len() != 1 || arguments[0].name.is_some() || arguments[0].mode != .Value) {
+		if (arguments.len() != 1 || !is_plain(arguments[0])) {
 			return .err(self.refuse(span, "L0689", "`Range` takes one endpoint type, as in `Range(int)`"));
 		}
 		of := self.type_argument(arguments[0].value) or_return;

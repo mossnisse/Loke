@@ -3,7 +3,6 @@ package check;
 
 import "../program";
 import "../source";
-import "../syntax";
 import "core:slice";
 
 // What may be the key of a map (design.md "Maps").

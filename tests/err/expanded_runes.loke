@@ -1,0 +1,8 @@
+package main;
+
+// A note names the rune of a step as a literal.
+take :: proc(text: string) { }
+
+main :: proc() {
+	foreach ($r in [?]rune{'a', '\n', '\'', '"', '\\', 'é', 'λ', '\x00', '\x7f'}) { take(r); }
+}

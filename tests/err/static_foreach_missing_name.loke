@@ -1,0 +1,8 @@
+package main;
+
+// A binding of a static `foreach` whose name is missing has a syntax error, which is all that is said of
+// it: there is no name that could carry `$`.
+main :: proc() {
+	foreach (, $a in [?]int{1}) { _ = a; }
+	foreach ($a, in [?]int{1}) { _ = a; }
+}

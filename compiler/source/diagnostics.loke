@@ -88,6 +88,12 @@ impl Diagnostics {
 		return last.file == span.file && last.lo >= span.lo && last.hi <= span.hi;
 	}
 
+	/// Whether something was reported of what is at `span`.
+	are_at :: proc(self: ^, span: Span) -> bool {
+		foreach (entry in self.entries) { if (entry.span == span) { return true; } }
+		return false;
+	}
+
 	/// Attaches a correction to it.
 	correct :: proc(self: inout, title: string, edits: ..Edit) {
 		made: [dynamic]Edit = {};
@@ -286,8 +292,7 @@ underline_end :: proc(file: ^Source, span: Span, line_end: int) -> int {
 	return end;
 }
 
-// `bytes` as text, with each run of them that is none as one U+FFFD.
-@(private)
+/// `bytes` as text, with each run of them that is none as one U+FFFD.
 text_of :: proc(bytes: []u8) -> string {
 	out: strings.String_Builder = {};
 	for (rest := bytes; rest.len() > 0;) {

@@ -533,7 +533,7 @@ declare_impl_member :: proc(
 			continue
 		}
 		name_id := name_identifier(k.c, name)
-		previous := symbol_of(k.c, member_named(k.c, existing, name_id))
+		previous := symbol_of(k.c, table_member(k.c, existing, name_id))
 		generated := previous != nil && previous.synth != .None
 		clash := impl_member_clash(k, item.subject, name.text, name_id, out[:])
 		if previous != nil {
@@ -673,12 +673,16 @@ withdraw_impl_member :: proc(k: ^Checker, kind: Impl_Kind, subject: Type_Id, in_
 
 // Puts `entry` where `previous` is in the table `impl_member_table` reads.
 replace_impl_member :: proc(k: ^Checker, kind: Impl_Kind, subject: Type_Id, in_pkg: Package_Id, previous, entry: Symbol_Id) {
-	for &member in impl_member_table(k, kind, subject, in_pkg) {
-		if member == previous {
-			member = entry
-			return
-		}
+	table := impl_member_table(k, kind, subject, in_pkg)
+	if at, found := slice.linear_search(table, previous); found {
+		set_table_member(k.c, table, at, entry)
 	}
+}
+
+// The one way to write to a table that may have been searched already.
+set_table_member :: proc(c: ^Compiler, table: []Symbol_Id, at: int, entry: Symbol_Id) {
+	table[at] = entry
+	delete_key(&c.member_indexes, raw_data(table))
 }
 
 member_named :: proc(c: ^Compiler, members: []Symbol_Id, name: Identifier_Id) -> Symbol_Id {
@@ -688,6 +692,75 @@ member_named :: proc(c: ^Compiler, members: []Symbol_Id, name: Identifier_Id) ->
 		}
 	}
 	return INVALID_SYMBOL
+}
+
+// Which members of a table have each name: where the first is, from 1, and for each
+// member where the next of its name is, or 0.
+Member_Index :: struct {
+	first: map[Identifier_Id]int,
+	next:  []int,
+}
+
+// A table this long is searched through an index, as a type with the whole of a program's
+// state may have thousands of methods, and each call looks one up. Most are shorter and
+// searched a few times, or replaced as they grow, and cost less to read through.
+@(private)
+INDEXED_MEMBERS :: 128
+
+@(private)
+Named_Members :: struct {
+	table: []Symbol_Id,
+	name:  Identifier_Id,
+	// The index's, or nil for a table that is read through.
+	next:  []int,
+	// Where to go on, from 1.
+	at:    int,
+}
+
+// The members of `name` in `table`, one that `impl_member_table` gives, in its order. Such
+// a table grows by being replaced by another, so its storage tells it apart, and what is
+// written to it drops its index (`set_table_member`).
+@(private)
+members_of_name :: proc(c: ^Compiler, table: []Symbol_Id, name: Identifier_Id) -> Named_Members {
+	if len(table) < INDEXED_MEMBERS {
+		return {table = table, name = name, at = 1}
+	}
+	index, built := c.member_indexes[raw_data(table)]
+	if !built {
+		index = {make(map[Identifier_Id]int, len(table), c.semantic_allocator), make([]int, len(table), c.semantic_allocator)}
+		#reverse for member, position in table {
+			if sym := symbol_of(c, member); sym != nil {
+				index.next[position] = index.first[sym.name]
+				index.first[sym.name] = position + 1
+			}
+		}
+		c.member_indexes[raw_data(table)] = index
+	}
+	return {table = table, name = name, next = index.next, at = index.first[name]}
+}
+
+@(private)
+next_of_name :: proc(c: ^Compiler, it: ^Named_Members) -> (member: Symbol_Id, found: bool) {
+	if it.next != nil {
+		if it.at == 0 { return }
+		member = it.table[it.at - 1]
+		it.at = it.next[it.at - 1]
+		return member, true
+	}
+	for it.at <= len(it.table) {
+		member = it.table[it.at - 1]
+		it.at += 1
+		if sym := symbol_of(c, member); sym != nil && sym.name == it.name { return member, true }
+	}
+	return INVALID_SYMBOL, false
+}
+
+// The first member of `name` in `table`, as `members_of_name` takes it.
+@(private = "file")
+table_member :: proc(c: ^Compiler, table: []Symbol_Id, name: Identifier_Id) -> Symbol_Id {
+	it := members_of_name(c, table, name)
+	member, _ := next_of_name(c, &it)
+	return member
 }
 
 // The search for a body-local record's hooks among the statements after it.
@@ -983,9 +1056,9 @@ member_candidates :: proc(k: ^Checker, type: Type_Id, name: Identifier_Id) -> []
 excluded_member :: proc(k: ^Checker, type: Type_Id, name: Identifier_Id) -> ^Symbol {
 	pkg := lookup_package(k)
 	for table in ([][]Symbol_Id{impl_member_table(k, .Impl, type, pkg), impl_member_table(k, .Extend, type, pkg)}) {
-		for member in table {
-			sym := symbol_of(k.c, member)
-			if sym != nil && sym.name == name && sym.bound_excluded {
+		it := members_of_name(k.c, table, name)
+		for member in next_of_name(k.c, &it) {
+			if sym := symbol_of(k.c, member); sym.bound_excluded {
 				return sym
 			}
 		}
@@ -996,7 +1069,7 @@ excluded_member :: proc(k: ^Checker, type: Type_Id, name: Identifier_Id) -> ^Sym
 // The member `name` that `type` has and the observer does not see, so "no such member" can
 // say why.
 private_member :: proc(k: ^Checker, type: Type_Id, name: Identifier_Id) -> ^Symbol {
-	sym := symbol_of(k.c, member_named(k.c, impl_member_table(k, .Impl, type, lookup_package(k)), name))
+	sym := symbol_of(k.c, table_member(k.c, impl_member_table(k, .Impl, type, lookup_package(k)), name))
 	hidden := sym != nil && !sym.public && !sym.bound_excluded && sym.hook == .None && !member_is_visible(k, sym)
 	return sym if hidden else nil
 }
@@ -1063,16 +1136,13 @@ require_visible_field :: proc(k: ^Checker, span: Span, subject: Type_Id, field: 
 
 @(private = "file")
 expand_visible_members :: proc(k: ^Checker, subject: Type_Id, members: []Symbol_Id, name: Identifier_Id, out: ^[dynamic]Symbol_Id) {
-	for entry in members {
-		sym := symbol_of(k.c, entry)
-		if sym == nil || sym.name != name {
-			continue
-		}
+	it := members_of_name(k.c, members, name)
+	for entry in next_of_name(k.c, &it) {
 		member := visible_or_fallback(k, entry)
 		if member == INVALID_SYMBOL {
 			continue
 		}
-		sym = member_with_signature(k, member, subject)
+		sym := member_with_signature(k, member, subject)
 		sym.looked_up = true
 		if sym.kind == .Proc_Group {
 			append_group_members(k, sym, out)
@@ -1108,7 +1178,7 @@ find_member :: proc(k: ^Checker, type: Type_Id, name: Identifier_Id) -> Symbol_I
 
 @(private = "file")
 visible_member_named :: proc(k: ^Checker, members: []Symbol_Id, name: Identifier_Id) -> Symbol_Id {
-	member := visible_or_fallback(k, member_named(k.c, members, name))
+	member := visible_or_fallback(k, table_member(k.c, members, name))
 	if sym := symbol_of(k.c, member); sym != nil {
 		sym.looked_up = true
 	}

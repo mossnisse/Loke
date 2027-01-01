@@ -1,0 +1,63 @@
+L0308
+@15:12
+`Pair` has 2 fields, so it fills 2 bindings, not 3
+L0308
+@16:1
+2 names but 1 initialiser
+L0308
+@17:1
+2 names but 1 initialiser
+`or_else` or `or_return` takes out what the `Option(Pair)` holds, and a `switch` tells its cases apart
+L0308
+@18:9
+`Single` has 1 field, so it fills 1 binding, not 2
+L0308
+@19:1
+a destructuring declaration takes each binding's type from its field; write `a, b := record`
+L0315
+@20:9
+unknown name `nope`
+L0308
+@21:9
+`(a: int, b: int, c: int)` has 3 fields, so it fills 3 bindings, not 2
+L0304
+@22:4
+`U` is already declared in this scope
+`U` is declared here
+a new value is given by `U = value;`
+L0324
+@23:14
+global initialisation cycle involving `W`
+L0308
+@24:1
+2 names but 3 initialisers
+L0310
+@29:6
+cannot assign `string` to `int`
+`core:strconv` reads a number from text, as in `strconv.parse_int(text)`
+L0341
+@30:17
+`x` is a mutable variable and cannot be read at compile time
+a `static` initializer is required at compile time
+evaluation stopped here
+L0308
+@31:2
+a destructuring declaration takes each binding's type from its field; write `a, b := record`
+L0308
+@32:33
+`Pair` has 2 fields, so it fills 2 bindings, not 3
+L0310
+@33:14
+cannot initialise `string` with `int`
+`core:fmt` writes a value as text: `fmt.to_string(allocator, value)`
+L0310
+@34:11
+cannot initialise `int` with `string`
+`core:strconv` reads a number from text, as in `strconv.parse_int(text)`
+L0310
+@35:14
+cannot initialise `string` with `int`
+`core:fmt` writes a value as text: `fmt.to_string(allocator, value)`
+L0352
+@39:6
+4 is not a value of `string`

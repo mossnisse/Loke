@@ -1,0 +1,36 @@
+package main;
+
+// A pack `..^T` lends what it is given: values of `T`, pointers to one, and the elements of what is
+// spread, each without a copy.
+
+P :: struct { n: int }
+Q :: struct { a: u8, n: int }
+U :: union { a: int, b: string }
+Handle :: distinct ^int;
+
+keep :: proc(all: ..^P) -> int { return all.len(); }
+ints :: proc(first: int, all: ..^int) -> int { return all.len(); }
+muts :: proc(all: ..^mut int) -> int { return all.len(); }
+made :: proc(all: ..^U) -> int { return all.len(); }
+handles :: proc(all: ..Handle) -> int { return all.len(); }
+either :: proc{ints, bytes};
+bytes :: proc(first: string, all: ..^u8) -> int { return all.len(); }
+
+main :: proc() {
+	p := P{1};
+	xs := [2]P{{1}, {2}};
+	_ = keep(p, P{2}, &p, {3}) + keep(..xs) + keep(..xs[:], p) + keep();
+	_ = keep(1, {"a"}, nil, xs);
+	_ = keep(..1);
+	_ = keep(..p);
+	_ = keep(inout p);
+	x: u8 = 1;
+	y := 1;
+	_ = ints(1, y, 2, &y) + ints(1, x) + ints(1, 1.5) + ints(1, inout y) + ints(1, all = y);
+	pair := [2]u8{1, 2};
+	_ = ints(1, ..pair) + ints(1, pair);
+	_ = muts(y) + muts(&mut y) + muts(&y);
+	_ = made(.a(1), .b("x"), .c(1), 3);
+	_ = handles(y) + handles(&y) + handles(Handle(&y));
+	_ = either(1, y) + either("a", x) + either("a", y) + either(1, ..pair);
+}

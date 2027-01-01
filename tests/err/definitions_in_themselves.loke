@@ -1,0 +1,43 @@
+package main;
+
+// A type that holds itself by value has no size, and neither has one whose definition asks for it.
+// What is said of each is said once, and what uses it is checked as if it held nothing.
+
+Plain :: struct { s: Plain }
+Around :: struct { x: Plain, n: int }
+First :: struct { b: [2]Second }
+Second :: struct { c: Third }
+Third :: struct { a: First, d: Fourth }
+Fourth :: struct { b: Second }
+Choice :: union { a: Choice, b }
+Turned :: distinct [2]Turned;
+Within :: struct { b: (a: Within, n: int) }
+
+// These lead to themselves, and hold a pointer to one.
+Node :: struct { next: Option(Box(Node)), all: [dynamic]Node, by: map[int]Node, p: ^Node, f: proc(n: Node) -> Node }
+
+Sized :: struct { a: [size_of(Sized)]int }
+Aligned :: struct { a: [align_of([2]Aligned)]int }
+Offset :: struct { n: int, a: [offset_of(Offset, n)]int }
+Counted :: struct { a: [COUNT]int }
+COUNT :: size_of(Counted);
+
+takes :: proc(x: Plain, y: Plain = {}) -> Plain { return y; }
+
+main :: proc() {
+	Local :: struct { s: Local }
+	x: Plain = {};
+	w := Around{};
+	w.x.q = 3;
+	w.n = "a";
+	n: int = w;
+	_ = takes({}).s.s.nope;
+	c := Choice.b;
+	switch (c) { case .b: }
+	h: Turned = {};
+	h[0] = 3;
+	l: Local = {};
+	node := Node{};
+	node.p = 3;
+	_ = size_of(Plain);
+}

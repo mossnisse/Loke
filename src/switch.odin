@@ -205,7 +205,8 @@ check_case_value :: proc(k: ^Checker, value: Expr, subject: Type_Id, cases: ^Cas
 	}
 	base := expr_base(value)
 	if !base_is_const(base) {
-		return true // an ordered dynamic case, compared in source order
+		// Another is an ordered dynamic case, compared in source order.
+		return !names_refused_constant(k.c, value)
 	}
 	if earlier, repeats := case_value_repeats(k.c, cases, base.const_value, expr_span(value)); repeats {
 		errorf(k.c, expr_span(value), "L0367", "this value is already covered by an earlier case")
@@ -218,6 +219,20 @@ check_case_value :: proc(k: ^Checker, value: Expr, subject: Type_Id, cases: ^Cas
 		}
 	}
 	return true
+}
+
+// Whether `value` names a constant that has no value, which its declaration reported.
+@(private = "file")
+names_refused_constant :: proc(c: ^Compiler, value: Expr) -> bool {
+	#partial switch named in value {
+	case ^Expr_Ident:
+		symbol := symbol_of(c, named.resolution.symbol)
+		return symbol != nil && symbol.kind == .Const
+	case ^Expr_Selector:
+		symbol := symbol_of(c, named.resolution.symbol)
+		return symbol != nil && symbol.kind == .Const
+	}
+	return false
 }
 
 // Where an earlier case names `value`; otherwise records that the one at `span` does.

@@ -1,0 +1,111 @@
+L0354
+@21:6
+a union argument expansion has one result type, but its call for `.a` returns `int` and for `.b` returns `string`
+L0371
+@22:8
+a union argument expansion is the call's last argument
+L0220
+@23:12
+expected an expression
+L0371
+@24:11
+no parameter named `b`
+it takes `a`
+in the union argument expansion for `.b`
+L0315
+@25:8
+unknown name `nope`
+in the union argument expansion for `.a`
+in the union argument expansion for `.b`
+L0392
+@26:6
+no overload of `g` applies to these arguments
+`ga` does not apply: it has no parameter named `none`
+`gb` does not apply: it has no parameter named `none`
+in the union argument expansion for `.none`
+`ga` does not apply: it has no parameter named `some`
+`gb` does not apply: it has no parameter named `some`
+in the union argument expansion for `.some`
+L0315
+@27:6
+unknown name `nope`
+in the union argument expansion for `.a`
+in the union argument expansion for `.b`
+L0310
+@31:36
+cannot initialise `int` with `string`
+`core:strconv` reads a number from text, as in `strconv.parse_int(text)`
+in the expanded case for `.b`
+L0367
+@32:32
+`default:` cannot follow an expanded case, which already covers every remaining variant
+L0367
+@33:29
+a switch has at most one expanded case
+L0367
+@34:24
+an expanded case covers every remaining variant, so it names nothing else
+L0426
+@35:26
+an expanded case binds the whole payload, `$w(payload)`: the payloads differ in shape, so it cannot bind their fields
+L0426
+@36:20
+`V` has no variant `zip`
+it has `a`, `b`
+L0315
+@36:35
+unknown name `missing`
+in the expanded case for `.a`
+in the expanded case for `.b`
+L0426
+@37:20
+an expanded case needs a union subject, and this switch is over `int`
+L0365
+@41:10
+this procedure can end without returning a value
+L0376
+@42:49
+`[0]int` holds 0 elements
+in static expansion 0, for `0`
+L0376
+@42:52
+`[0]int` holds 0 elements
+in static expansion 0, for `0`
+L0376
+@42:52
+`[1]int` holds 1 element
+in static expansion 1, for `1`
+L0358
+@43:42
+a constant cannot be an assignment destination
+`::` declares `a` a constant here; a variable is declared by `a := value;`
+in static expansion 0, for `Pair{1, "x"}`
+L0310
+@43:58
+cannot initialise `int` with `string`
+`core:strconv` reads a number from text, as in `strconv.parse_int(text)`
+in static expansion 0, for `Pair{1, "x"}`
+L0454
+@44:12
+`Pair` has 2 fields, so it fills 2 bindings, not 3
+L0454
+@45:15
+`j` is a runtime binding in a static expansion; every binding carries `$`
+L0304
+@46:16
+`i` is already declared in this scope
+L0454
+@47:17
+`int` is a type, so it is not iterable
+L0454
+@48:17
+a static `foreach` needs a compile-time array or slice, subrange, `Enum.values()`, range, or descriptor array, found `untyped int`
+L0315
+@49:17
+unknown name `nope`
+L0455
+@49:25
+`break` cannot target a static expansion; it is not a loop
+L0454
+@50:17
+a static `foreach` range expands to too many elements

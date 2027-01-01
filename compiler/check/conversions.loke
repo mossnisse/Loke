@@ -3,7 +3,6 @@ package check;
 
 import "../program";
 import "../source";
-import "../syntax";
 
 // How a value becomes one of the type its place has (design.md "Implicit type conversions").
 
@@ -45,7 +44,7 @@ impl Checker {
 				return self.here.body.wrap(id, target, .weaken(id)) if self.program.takes(target, node.type) else id;
 			}
 			// The elements of a slice are aligned.
-			if (self.program.type(self.program.underlying(node.type)).as(.array) != .none && node.value == program.Value_Id(0) && self.refuse_packed(id, node.span, "slice")) { return .err({}); }
+			if (self.program.type(self.program.underlying(node.type)).as(.array) != .none && !self.lends_constant(id) && self.refuse_packed(id, node.span, "slice")) { return .err({}); }
 			if (self.program.widens(node.type, target) && node.value != program.Value_Id(0)) {
 				value := self.represented(node.value, node.type, target, false) or_else node.value;
 				self.here.body.nodes[int(id)].type = target;
@@ -104,7 +103,7 @@ impl Checker {
 	value_into :: proc(self: inout, id: program.Node_Id, target: program.Type_Id, purpose: Purpose) -> Checked(program.Node_Id) {
 		given, reported := self.here.body.node(id).type, self.reports.entries.len();
 		outcome := self.materialized(id, target);
-		if (outcome.as(.err) != .none && self.reports.entries.len() > reported) { self.note_wrapped_value(given, target, id); }
+		if (outcome.as(.err) != .none && self.has_reported(reported)) { self.note_wrapped_value(given, target, id); }
 		made := outcome or_return;
 		node := self.here.body.node(made);
 		if (node.type == target || self.program.takes(target, node.type)) { return made; }

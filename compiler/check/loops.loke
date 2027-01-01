@@ -23,7 +23,7 @@ Spelt :: enum { Expanded, Mutable }
 
 /// What a header says of its loop: what it goes over, in which direction, and numbered how often.
 @(private)
-Traversal :: struct { over: program.Node_Id, reversed: bool, ordinals: u32 }
+Traversal :: struct { over: program.Node_Id, reversals, ordinals: u32 }
 
 impl Yield {
 	// Whether it is a record whose fields are handed over each in its own way.
@@ -46,21 +46,22 @@ impl Checker {
 		outer := self.enter();
 		by_reference := self.any_binding(bindings, .Mutable);
 		in_header := exchange(inout self.here.in_header, true);
-		header := self.header_of(iterable) or_return;
+		found := self.header_of(iterable);
 		self.here.in_header = in_header;
 		flow = self.past();
+		header := found or_return;
 		if (by_reference != .none && self.tree().expr(iterable).as(.move) != .none) {
 			return .err(self.refuse(by_reference or_else span, "L0457", "a by-reference `foreach` cannot traverse `move(...)`; iterate the source itself to mutate its elements"));
 		}
 		subject := self.here.body.node(header.over).type;
+		if (header.reversals > 0 && !self.is_sequence(subject)) { return .err(self.lacks(span, "a traversal of this that is reversed")); }
 		yield := Yield{ordinals = header.ordinals, paired = self.program.type(subject).as(.map) != .none};
+		if (self.program.type(subject).as(.array) != .none) { _ = self.lends_constant(header.over); }
 		element := self.traversed(subject, header.over) or_return;
 		if (case .some(at) = by_reference) {
-			if (yield.paired && yield.ordinals > 0) { return .err(self.refuse(at, "L0457", "`indexed()` over a map entry is not a mutable traversal; count with a variable")); }
-			self.can_be_written(header.over, element, at) or_return;
+			self.can_be_written(header, element, at, self.tree().expr_span(iterable)) or_return;
 			yield.mode = .Mutable;
 		} else { yield.mode = .Borrowed if self.is_stored(subject) else .Owned; }
-		if (header.reversed && !self.is_sequence(subject)) { return .err(self.lacks(span, "a traversal of this that is reversed")); }
 		foreach (_ in 0 ..< header.ordinals) { element = self.numbered(element); }
 		gap := self.program.gap_in(element);
 		if (gap != program.Name_Id(0)) { return .err(self.depends(gap)); }
@@ -73,7 +74,7 @@ impl Checker {
 		looped := self.looped(body, inout inside);
 		self.leave(outer);
 		return .ok(.foreach({
-			over = header.over, element = element, ordinals = header.ordinals, reversed = header.reversed,
+			over = header.over, element = element, ordinals = header.ordinals, reversed = header.reversals % 2 == 1,
 			lent = by_reference == .none && !yield.is_owned(), leaves = kept, body = looped,
 		}));
 	}
@@ -94,21 +95,20 @@ impl Checker {
 	@(private)
 	header_of :: proc(self: inout, id: syntax.Expr_Id) -> Checked(Traversal) {
 		at := id;
-		ordinals: u32 = 0;
-		reversed, wraps := false, false;
+		reversals, ordinals: u32 = 0, 0;
 		for (case .call(callee, arguments) = self.tree().expr(at)) {
 			named := self.tree().expr(callee).as(.selector) or_else break;
 			name := self.text(named.member);
 			if (arguments.count > 0 || named.operand == syntax.Expr_Id(0) || name != "indexed" && name != "reversed") { break; }
 			if (self.package_at(named.operand) != .none || self.names_type(named.operand)) { break; }
-			if (name == "reversed") { reversed = !reversed; } else {
+			if (name == "reversed") { reversals += 1; } else {
 				// An indexed view goes forward only.
-				if (reversed) { return .err(self.lacks(self.tree().expr_span(at), "a reversed view that is numbered, or the reverse")); }
+				if (reversals > 0) { return .err(self.lacks(self.tree().expr_span(at), "a reversed view that is numbered, or the reverse")); }
 				ordinals += 1;
 			}
-			wraps = true;
 			at = named.operand;
 		}
+		wraps := reversals + ordinals > 0;
 		if (!wraps && self.names_type(at)) { return .err(self.refuse_type_iterable(at, "L0456")); }
 		over := self.expression(at) or_return;
 		if (self.here.body.node(over).type == program.UNFIXED_STRING) { over = self.materialized(over, program.STRING_VIEW) or_return; }
@@ -119,7 +119,7 @@ impl Checker {
 			if (self.may_traverse(held) || wraps) { return .err(self.lacks(self.tree().expr_span(id), "a traversal by the iteration protocol")); }
 			return .err(self.refuse_iterable(at, over));
 		}
-		return .ok({over, reversed, ordinals});
+		return .ok({over, reversals, ordinals});
 	}
 
 	@(private)
@@ -216,24 +216,46 @@ impl Checker {
 	@(private)
 	numbered :: proc(self: inout, element: program.Type_Id) -> program.Type_Id { return self.pair("value", element, "index", program.INT); }
 
-	// Whether a loop may write the elements of `over`, for the binding at `at` (design.md "By-reference
-	// iteration").
+	// Whether the `header` of a loop that is `written` there lets the body write each `element`, which the name
+	// at `at` is for. What is numbered or reversed is a view, and only of one that may be written itself.
 	@(private)
-	can_be_written :: proc(self: inout, over: program.Node_Id, element: program.Type_Id, at: source.Span) -> Status(Refused) {
-		held := self.here.body.node(over).type;
+	can_be_written :: proc(self: inout, header: Traversal, element: program.Type_Id, at, written: source.Span) -> Status(Refused) {
+		held := self.here.body.node(header.over).type;
+		views := header.ordinals + header.reversals;
+		if (views > 1 && !self.writes_through(held)) { return .err(self.refuse_read_view(header, at, written)); }
 		switch (self.program.type(held)) {
 		case .slice(mutable, _):
 			if (mutable) { return; }
+			if (views > 0) { return .err(self.refuse_read_view(header, at, written)); }
 			return .err(self.refuse(at, "L0480", source.say(
 				"`", self.program.type_name(held), "` yields read-only elements, so it cannot be iterated by reference; use `[]mut ", self.program.type_name(element),
 				"` for mutation, or drop the `&mut` to read them",
 			)));
 		case .range: return .err(self.refuse(at, "L0457", "a range produces values, so it cannot be iterated by reference"));
 		case .basic: return .err(self.refuse(at, "L0564", "a string yields decoded code points, so it cannot be iterated by reference"));
-		case:
-			if (!self.is_assignable(over)) { return .err(self.refuse_write(over, "a by-reference `foreach`")); }
-			return;
+		case .map:
+			if (views > 0) { return .err(self.refuse(at, "L0457", "`indexed()` over a map entry is not a mutable traversal; count with a variable")); }
+		case: if (views > 0) { return .err(self.refuse_read_view(header, at, written)); }
 		}
+		if (!self.is_assignable(header.over)) { return .err(self.refuse_write(header.over, "a by-reference `foreach`")); }
+		return;
+	}
+
+	@(private)
+	writes_through :: proc(self: ^, held: program.Type_Id) -> bool { return (self.program.type(held).as(.slice) or_else return false).mutable; }
+
+	@(private)
+	refuse_read_view :: proc(self: inout, header: Traversal, at, written: source.Span) -> Refused {
+		name := "indexed" if header.ordinals > 0 else "reversed";
+		of := self.program.type_name(self.here.body.node(header.over).type);
+		// All but the last.
+		foreach (_ in 0 ..< int(header.reversals if header.ordinals > 0 else header.reversals - 1)) { of = source.say("Reversed(", of, ")"); }
+		foreach (_ in 1 ..< int(header.ordinals)) { of = source.say("Indexed(", of, ")"); }
+		refused := self.refuse(at, "L0457", source.say("`", name, "()` over `", of, "` is a read-only view, so it cannot be iterated by reference"));
+		self.reports.note(written, source.say(
+			"apply `", name, "()` to a mutable view instead, such as `values[mut :].", name, "()` for an array or `items.slice().", name, "()` for a `Small_Array`",
+		));
+		return refused;
 	}
 
 	// Gives the names `bindings` to a value of the type `held`, or to the fields of it, that are handed
