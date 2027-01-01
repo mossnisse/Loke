@@ -137,6 +137,7 @@ impl Checker {
 		case .missing:         return .ok(.missing);
 		case .error(unfinished): return .ok(self.unfinished(unfinished, span));
 		case .declaration(declaration):
+			if (self.tree().has_attribute(self.sources, self.tree().stmt_attributes[int(id)], "intrinsic")) { return .ok(.missing); }
 			made := self.local_declaration(id, span, declaration) or_return;
 			flow = self.past();
 			if (declaration.constant) { flow = FLOWS; }
@@ -217,8 +218,10 @@ impl Checker {
 			made := self.effect(value);
 			clean := !self.here.failed;
 			self.here.failed = failed || !clean;
-			result := made or_else continue;
+			// One that names something with an error is as idle as any other.
+			result := made or_else program.Node_Id(0);
 			if (clean && !self.tree().is_mistaken(value) && !self.has_effect(value, result)) { self.refuse_idle(value, result); }
+			if (result == program.Node_Id(0)) { continue; }
 			self.refuse_unused(result);
 			evaluated.append(self.here.body.add_statement(.evaluate(result), self.tree().expr_span(value)));
 		}
@@ -253,6 +256,8 @@ impl Checker {
 				self.reports.note({}, "one is added by `x += 1`" if op == .Plus else "one is subtracted by `x -= 1`");
 			}
 		}
+		names := self.named(id) or_else program.Symbol_Id(0);
+		if (made == program.Node_Id(0) && self.defines(names)) { _ = self.lacks(self.tree().expr_span(id), "a name of what has an error in its declaration"); }
 		signature := self.program.type(self.here.body.node(made).type).as(.procedure) or_else return;
 		switch (self.tree().expr(id)) {
 		case .name, .selector, .index, .dereference:

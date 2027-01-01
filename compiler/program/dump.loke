@@ -424,6 +424,11 @@ impl Dump {
 			self.statement(body, initial);
 			self.node(body, subject);
 			foreach (one in syntax.part(body.cases[:], cases)) {
+				if (one.step != 0) {
+					which := self.variant_key(body.node(body.nodes_in(one.values)[0]));
+					self.step(body, int(one.step) - 1, source.say(self.owner, " case ", one.span.lo, " ", which));
+					continue;
+				}
 				foreach (value in body.nodes_in(one.values)) { self.node(body, value); }
 				foreach (bound in syntax.part(body.locals[:], one.locals)) { self.local(body, bound); }
 				self.statement(body, one.body);
@@ -511,6 +516,8 @@ impl Dump {
 			text = source.say(text, " is ", self.keys.symbol(procedure), " call", self.passing(body, self.program.type_of(procedure), arguments, order));
 		case .invoke(callee, arguments, order):
 			text = source.say(text, " call", self.passing(body, self.program.underlying(body.node(callee).type), arguments, order));
+		case .of_each(_, arms):
+			foreach (at in 0 ..< int(arms.count)) { self.step(body, int(arms.from) + at, source.say(self.owner, " arm ", node.span.lo, " [", at, "]")); }
 		case:
 		}
 		self.line(node.span, text);

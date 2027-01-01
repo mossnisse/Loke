@@ -354,6 +354,49 @@ impl Program {
 		case: return false;
 		}
 	}
+
+	/// Whether a member of the type `id` was refused, so that one that is asked for may be that. A record
+	/// has such a field all the same.
+	may_lack_member :: proc(self: ^, id: Type_Id) -> bool {
+		own := self.underlying(id);
+		return (self.nominal(own) or_else return false).rejected && self.type(own).as(.struct) == .none;
+	}
+
+	/// Whether the type `id` is a record of which a field was refused, or holds or leads to one. What is
+	/// wrong was said where that is declared.
+	is_broken :: proc(self: ^, id: Type_Id) -> bool {
+		if (!self.has_broken) { return false; }
+		seen: map[Type_Id]bool = {};
+		return self.leads_to_broken(id, inout seen);
+	}
+
+	@(private)
+	leads_to_broken :: proc(self: ^, id: Type_Id, seen: inout map[Type_Id]bool) -> bool {
+		if (id in seen) { return false; }
+		seen[id] = true;
+		led: [dynamic]Type_Id = {};
+		switch (self.type(id)) {
+		case .pointer(_, to):    led = {to};
+		case .slice(_, of):      led = {of};
+		case .array(of, _):      led = {of};
+		case .simd(of, _):       led = {of};
+		case .c_pointer(to):     led = {to};
+		case .dynamic_array(of): led = {of};
+		case .box(of):           led = {of};
+		case .range(of):         led = {of};
+		case .map(key, value):   led = {key, value};
+		case .procedure(known):
+			foreach (parameter in self.parameters_of(id)) { led.append(parameter.type); }
+			led.append(known.result);
+		case .struct(known):
+			if (known.rejected) { return true; }
+			led = self.parts(id);
+		case .union, .distinct:  led = self.parts(id);
+		case:
+		}
+		foreach (held in led) { if (self.leads_to_broken(held, inout seen)) { return true; } }
+		return false;
+	}
 }
 
 impl Escape {

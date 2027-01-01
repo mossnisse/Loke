@@ -211,6 +211,9 @@ Program :: struct {
 	/// The records that borrow nothing by what was known when their fields were settled, but hold
 	/// one whose own were not (see `settle_fields`).
 	waiting:         [dynamic]Type_Id,
+	/// Whether a type is there of which a member was refused.
+	@(private)
+	has_broken:      bool,
 	/// The fields of each type of ranges.
 	@(private)
 	range_fields:    map[Type_Id]Range,

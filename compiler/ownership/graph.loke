@@ -502,6 +502,24 @@ impl Graph {
 		program.cut(inout self.held, held);
 	}
 
+	// A call for each variant of the union `of`, in the steps `arms`.
+	@(private)
+	of_each :: proc(self: inout, of: program.Node_Id, arms: []program.Step) {
+		held := self.held.len();
+		self.hold(of);
+		kills, unwind_kills := self.kills, self.unwind_kills;
+		before, after := self.current, self.block();
+		foreach (arm in arms) {
+			self.current = before;
+			self.next_block();
+			self.statement(arm.body);
+			self.link(self.current, after);
+		}
+		self.current = after;
+		self.relink_after(kills, unwind_kills);
+		program.cut(inout self.held, held);
+	}
+
 	// Where paths meet again, a link to the unwinding that one made did not see what another moved.
 	@(private)
 	relink_after :: proc(self: inout, kills, unwind_kills: int) { if (self.kills != kills) { self.unwind_kills = unwind_kills; } }
@@ -729,6 +747,7 @@ impl Graph {
 		}
 		switch (node.form) {
 		case .conditional(then, condition, otherwise): self.conditional(then, condition, otherwise);
+		case .of_each(of, arms): self.of_each(of, syntax.part(self.body.steps[:], arms));
 		case .or_else(of, _, fallback, exit):
 			self.expression(of);
 			after := self.fork();

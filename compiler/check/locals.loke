@@ -101,7 +101,7 @@ impl Checker {
 			value := self.tree().expr_list(declaration.values)[at];
 			keeps := at < count && symbols[at] != program.Symbol_Id(0);
 			made := self.initial_value(span, declaration, value, wanted, keeps);
-			if (!declaration.constant && wanted == program.Type_Id(0)) { made = self.stored(made, span); }
+			if (wanted == program.Type_Id(0)) { made = self.stored(made, span, declaration.constant); }
 			meanings.append(self.initial_meaning(made, declaration.constant, wanted));
 			values.append(or_no_node(made, inout refused));
 		}
@@ -138,9 +138,10 @@ impl Checker {
 		return .ok(.declare({locals, listed}) if via == program.Node_Id(0) else .declare_via({locals, listed, via}));
 	}
 
-	// The value that was `made` for a variable whose declaration is at `span`.
-	stored :: proc(self: inout, made: Checked(program.Node_Id), span: source.Span) -> Checked(program.Node_Id) {
+	// The value that was `made` for a variable or a constant whose declaration is at `span`.
+	stored :: proc(self: inout, made: Checked(program.Node_Id), span: source.Span, constant: bool) -> Checked(program.Node_Id) {
 		node := made or_return;
+		if (constant) { return .err({}) if self.program.is_broken(self.here.body.node(node).type) else .ok(node); }
 		self.has_storage(self.here.body.node(node).type, span) or_return;
 		return node;
 	}
@@ -425,6 +426,12 @@ impl Checker {
 		switch (node.form) {
 		case .call(called): if (self.requires_use(called.procedure)) { return .some(called.procedure); }
 		case .slot, .builtin, .invoke:
+		case .of_each(_, arms):
+			foreach (arm in syntax.part(self.here.body.steps[:], arms)) {
+				made := self.here.body.statements[int(arm.body)].as(.evaluate) or_else continue;
+				if (case .some(by) = self.owed_for(made)) { return .some(by); }
+			}
+			return .none;
 		case: return .none;
 		}
 		return .some(program.Symbol_Id(0)) if self.program.must_be_used(node.type) else .none;

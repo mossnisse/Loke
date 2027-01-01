@@ -32,6 +32,8 @@ impl Checker {
 		signature := self.tree().expr(literal.signature).as(.signature) or_else return .err({});
 		diverges := signature.result != 0 && self.tree().results[int(signature.result)].form == .Diverges;
 		self.program.settle(id, .procedure({known.type, known.parameters, diverges}));
+		misnamed := signature.convention.is_some() && (self.program.type(known.type).as(.procedure) or_else {}).convention == program.Name_Id(0);
+		if (misnamed || self.program.is_broken(known.type)) { self.bodies[id] = .skipped; }
 		return;
 	}
 

@@ -74,6 +74,9 @@ Form :: union {
 	slot: (view: Node_Id, index: u32, arguments: Range),
 	/// A call of what the compiler supplies.
 	builtin: (procedure: Symbol_Id, which: Builtin, arguments: Range),
+	/// The call of `arms`, as steps, for the variant that the union `of` is (design.md "Union argument
+	/// expansion").
+	of_each: (of: Node_Id, arms: Range),
 	/// What the language does with text, or makes text of.
 	text: (op: Text_Op, of: Node_Id),
 	/// What the box held, which ends.
@@ -140,8 +143,9 @@ Leaf :: struct { symbol: Symbol_Id, path: Range }
 
 /// What a `switch` runs for any of `values`, or for what no other has where there is none. In a switch
 /// over a union each is a `.variant`, and the `locals` are the payload of the one there is, or those
-/// of its fields that have the indices `fields`, as `orders`, unless these are none.
-Case :: struct { span: source.Span, values, locals, fields: Range, body: Statement_Id }
+/// of its fields that have the indices `fields`, as `orders`, unless these are none. One of several
+/// that a program writes as one is the `step`, counted from one.
+Case :: struct { span: source.Span, values, locals, fields: Range, step: u32, body: Statement_Id }
 
 /// A value for the field with that index, whose name `key` is where that is written. Of a sequence
 /// or a map, `at` is where the element goes, or zero, and of a sequence it is for `count` of them
@@ -254,7 +258,7 @@ Body :: struct {
 }
 
 /// How long each table of a body was, which `restore` goes back to.
-Body_Mark :: struct { nodes, statements, statement_spans, mentions, asides, node_lists, statement_lists, locals, elements, orders, leaves, cases: int }
+Body_Mark :: struct { nodes, statements, statement_spans, mentions, asides, node_lists, statement_lists, locals, elements, orders, leaves, cases, steps: int }
 
 new_body :: proc(owner: Symbol_Id, span: source.Span) -> Body {
 	return {owner = owner, span = span, nodes = {{}}, statements = {.missing}, statement_spans = {{}}};
@@ -297,7 +301,7 @@ impl Body {
 			nodes = self.nodes.len(), statements = self.statements.len(), statement_spans = self.statement_spans.len(),
 			mentions = self.mentions.len(), asides = self.asides.len(), node_lists = self.node_lists.len(),
 			statement_lists = self.statement_lists.len(), locals = self.locals.len(), elements = self.elements.len(), orders = self.orders.len(),
-			leaves = self.leaves.len(), cases = self.cases.len(),
+			leaves = self.leaves.len(), cases = self.cases.len(), steps = self.steps.len(),
 		};
 	}
 
@@ -315,6 +319,7 @@ impl Body {
 		cut(inout self.orders, mark.orders);
 		cut(inout self.leaves, mark.leaves);
 		cut(inout self.cases, mark.cases);
+		cut(inout self.steps, mark.steps);
 	}
 
 	/// What the node `id` is made of, in written order, without what a program does not write.
@@ -350,6 +355,7 @@ impl Body {
 			made.append(called.view);
 			made.append(..self.nodes_in(called.arguments));
 		case .builtin(called): made.append(..self.nodes_in(called.arguments));
+		case .of_each(of, _):   made.append(of);
 		case .text(_, of):     made.append(of);
 		case .move(moved):       made.append(moved.of);
 		case .convert(of):       made.append(of);
@@ -433,6 +439,9 @@ impl Body {
 		switch (node.form) {
 		case .call(called):    return (known.symbol(called.procedure).meaning.as(.procedure) or_else return false).diverges;
 		case .builtin(called): return called.which == .Panic || called.which == .Allocation_Failed;
+		case .of_each(_, arms):
+			foreach (arm in syntax.part(self.steps[:], arms)) { if (!self.never_ends(known, self.node(self.statements[int(arm.body)].as(.evaluate) or_else return false))) { return false; } }
+			return arms.count > 0;
 		case:                  return false;
 		}
 	}

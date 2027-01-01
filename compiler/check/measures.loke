@@ -27,7 +27,7 @@ impl Checker {
 	// The type that `id` is or that its value has, which `name` is asked of.
 	operand_type :: proc(self: inout, id: syntax.Expr_Id, name: string) -> Checked(program.Type_Id) {
 		switch (self.type_or_value(id) or_return) {
-		case .type(named): return named;
+		case .type(named): return .err({}) if self.program.is_broken(named) else .ok(named);
 		case .value(node):
 			held := self.here.body.node(node).type;
 			if (!self.program.is_unfixed(held)) { return held; }
@@ -50,6 +50,7 @@ impl Checker {
 	// Refuses a type that exists only while compiling (design.md "`type` and `typeid`").
 	has_storage :: proc(self: inout, held: program.Type_Id, span: source.Span) -> Status(Refused) {
 		if (self.program.type(held).as(.interface) != .none) { return .err(self.lacks(span, "an interface as the type of a value")); }
+		if (self.program.is_broken(held)) { return .err({}); }
 		if (self.program.underlying(held) != program.TYPE) { return; }
 		refused := self.refuse(span, "L0378", "`type` is compile-time only and cannot be stored in a variable");
 		self.reports.note({}, "a type is given a name by `Name :: ...;`");

@@ -151,6 +151,6 @@ may_panic_itself :: proc(known: ^program.Program, body: ^program.Body, id: progr
 		if (!known.is_managed(own)) { return false; }
 		foreach (element in syntax.part(body.elements[:], elements)) { if (element.count > 1) { return true; } }
 		return false;
-	case .entry, .element, .slice, .entries, .conversion, .call, .invoke, .slot, .builtin, .text, .unbox, .from_int, .as, .convert, .weaken, .copy, .borrow: return true;
+	case .entry, .element, .slice, .entries, .conversion, .call, .invoke, .slot, .builtin, .of_each, .text, .unbox, .from_int, .as, .convert, .weaken, .copy, .borrow: return true;
 	}
 }

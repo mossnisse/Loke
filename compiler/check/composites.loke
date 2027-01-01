@@ -69,7 +69,7 @@ impl Checker {
 	literal_type :: proc(self: inout, written: syntax.Expr_Id, elements: []syntax.Element, slots: inout [dynamic]Slots) -> Checked(program.Type_Id) {
 		if (case .array(length, element) = self.tree().expr(written)) {
 			if (length == syntax.Expr_Id(0)) {
-				held := self.written_type(element) or_return;
+				held := self.value_type(element) or_return;
 				slots = self.slots_of(elements) or_return;
 				count := i64(0);
 				foreach (taken in slots) { count = math.max(count, taken.high); }
@@ -78,7 +78,7 @@ impl Checker {
 				return made;
 			}
 		}
-		return self.written_type(written);
+		return self.value_type(written);
 	}
 
 	// The value of an element of a literal for a place of type `held`, which is `returned` with that.

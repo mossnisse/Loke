@@ -12,6 +12,7 @@ import "../syntax";
 impl Checker {
 	written_conversion :: proc(self: inout, node: program.Node, callee: syntax.Expr_Id, arguments: syntax.Range) -> Checked(program.Node_Id) {
 		target := self.named_type(callee) or_return;
+		if (self.program.is_broken(target)) { return .err({}); }
 		name := self.program.type_name(target);
 		gap := self.program.gap_in(target);
 		if (gap != program.Name_Id(0)) { return .err(self.depends(gap)); }

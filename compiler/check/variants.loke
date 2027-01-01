@@ -18,6 +18,7 @@ impl Checker {
 		}
 		gap := self.program.gap_in(expected);
 		if (gap != program.Name_Id(0)) { return .err(self.depends(gap)); }
+		if (self.program.is_broken(expected)) { return .err({}); }
 		if (case .some(index) = self.variant_at(expected, member)) {
 			if (self.is_bare(expected, index)) { return self.bare_variant(node, expected, index); }
 			return .err(self.refuse(node.span, "L0425", source.say("`", self.program.type_name(expected), ".", name, "` carries a payload: write `.", name, "(value)`")));
@@ -78,7 +79,7 @@ impl Checker {
 
 	@(private)
 	refuse_variant :: proc(self: inout, span: source.Span, owner: program.Type_Id, member: source.Span) -> Refused {
-		if ((self.program.nominal(self.program.underlying(owner)) or_else {}).rejected) { return {}; }
+		if (self.program.may_lack_member(owner)) { return {}; }
 		refused := self.refuse(span, "L0425", source.say("`", self.program.type_name(owner), "` has no variant `", self.text(member), "`"));
 		self.note_near_member(owner, member);
 		return refused;
@@ -96,6 +97,7 @@ impl Checker {
 			case .err(refused): return .some(.err(refused));
 			}
 		}
+		if (operand == syntax.Expr_Id(0) && self.program.is_broken(owner)) { return .some(.err({})); }
 		if (case .some(index) = self.variant_at(owner, member)) {
 			if (self.payload_of(owner, u32(index)) == program.VOID) { return .some(.err(self.lacks(node.span, "a call of what is no procedure"))); }
 			return .some(self.made_variant(node, owner, u32(index), self.tree().expr_span(callee), arguments));
