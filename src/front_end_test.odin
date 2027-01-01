@@ -1052,6 +1052,14 @@ default_output_resolves_a_dot_directory :: proc(t: ^testing.T) {
 			actual,
 		)
 	}
+	when ODIN_OS == .Windows {
+		// Nor does one behind a volume.
+		volume := filepath.volume_name(absolute_path(".", context.temp_allocator) or_else "")
+		for dots in ([]string{".", ".."}) {
+			actual := default_output_path(strings.concatenate({volume, dots}, context.temp_allocator), ".exe")
+			testing.expect_value(t, filepath.base(actual), filepath.base(default_output_path(dots, ".exe")))
+		}
+	}
 }
 
 // The roots this host has: `/` on each, the current volume's on Windows, where
@@ -1253,6 +1261,18 @@ path_spellings_fold_as_the_volume_does :: proc(t: ^testing.T) {
 			testing.expectf(t, same_spelling(pair[0], pair[1]), "%q and %q are two spellings", pair[0], pair[1])
 		}
 	}
+}
+
+// On Windows a path from the root of a drive stays one: `core:path` cleans `\a` to `a`.
+@(test)
+paths_keep_their_root :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	absolute, _ := absolute_path("/a/b")
+	testing.expect_value(t, absolute_path(join_path({"/a", "", "c/../b"})) or_else "", absolute)
+	testing.expect_value(t, clean_path(path_dir("/../a/b/c")), clean_path("/a/b"))
+	testing.expect_value(t, forward_slashes(clean_path("/../a//b/")), "/a/b")
+	testing.expect_value(t, forward_slashes(join_path({"", "a", "", "b/."})), "a/b")
+	testing.expect_value(t, path_dir("a"), ".")
 }
 
 // A search of PATH passes over what the host would not run, which would
@@ -2502,6 +2522,41 @@ semantic_arena_serves_maps_and_large_blocks :: proc(t: ^testing.T) {
 	for i in 0 ..< 4096 {
 		id := new_symbol(&c, Symbol{name = intern_identifier(&c, fmt.tprintf("sym%d", i))})
 		testing.expectf(t, symbol_of(&c, id) != nil, "symbol %d was given an ID it was never stored under", i)
+	}
+}
+
+// A table of members gives those of a name in its order, and once one has taken the
+// place of another that one, whether it is long enough for an index or not.
+@(test)
+members_are_found_by_name_in_their_order :: proc(t: ^testing.T) {
+	c: Compiler
+	defer destroy_compilation(&c)
+	init_semantic_stores(&c)
+	k := Checker{c = &c}
+	names: [7]Identifier_Id
+	for &name, index in names { name = intern_identifier(&c, fmt.tprintf("member%d", index)) }
+	expect_scanned :: proc(t: ^testing.T, c: ^Compiler, table: []Symbol_Id, names: []Identifier_Id) {
+		for name in names {
+			it := members_of_name(c, table, name)
+			for member in table {
+				if symbol_of(c, member).name != name { continue }
+				found, ok := next_of_name(c, &it)
+				testing.expect(t, ok && found == member)
+			}
+			_, more := next_of_name(c, &it)
+			testing.expect(t, !more)
+		}
+	}
+	for count in ([]int{1, INDEXED_MEMBERS - 1, INDEXED_MEMBERS, 3 * INDEXED_MEMBERS}) {
+		members := make([]Symbol_Id, count, context.temp_allocator)
+		// The last name has no member.
+		for &member, index in members { member = new_symbol(&c, Symbol{name = names[index * index % 11 % 6], kind = .Proc}) }
+		type := new_type(&c, Type_Info{kind = .Struct})
+		install_impl_members(&k, .Impl, type, members, INVALID_PACKAGE)
+		table := impl_member_table(&k, .Impl, type, INVALID_PACKAGE)
+		expect_scanned(t, &c, table, names[:])
+		replace_impl_member(&k, .Impl, type, INVALID_PACKAGE, table[count / 2], new_symbol(&c, Symbol{name = names[6], kind = .Proc}))
+		expect_scanned(t, &c, impl_member_table(&k, .Impl, type, INVALID_PACKAGE), names[:])
 	}
 }
 

@@ -1,0 +1,102 @@
+package main;
+
+import "../build";
+import "../session";
+import "../source";
+import "core:fmt";
+import "core:os";
+import "core:strings";
+
+/// What a run does, which is one thing. A build has no option.
+Action :: enum {
+	Build, Help, Version, Print_Toolchain, Check, Emit_Ll, Parse_Only, Dump_Ast, Dump_Tokens, Dump_Checked, Check_Layout,
+	Doc, Api, Api_Check, Fmt, Fmt_Check, Migrate, Migrate_Check,
+}
+
+ACTIONS :: [?](flag: string_view, action: Action){
+	{"-h", .Help}, {"-help", .Help}, {"--help", .Help}, {"-version", .Version}, {"--version", .Version},
+	{"-print-toolchain", .Print_Toolchain}, {"-check", .Check}, {"-emit-ll", .Emit_Ll}, {"-parse-only", .Parse_Only},
+	{"-dump-ast", .Dump_Ast}, {"-dump-tokens", .Dump_Tokens}, {"-dump-checked", .Dump_Checked}, {"-check-layout", .Check_Layout},
+	{"-doc", .Doc}, {"-api", .Api}, {"-api-check", .Api_Check}, {"-fmt", .Fmt}, {"-fmt-check", .Fmt_Check},
+	{"-migrate", .Migrate}, {"-migrate-check", .Migrate_Check},
+};
+
+/// `flag` is the option that chose the action, if one did. `tree` is the directory of a tree that is
+/// the input, or "".
+Options :: struct { action: Action, flag: string, input, tree: string, artifact: build.Options, collections: [dynamic]string, settings: Settings }
+
+// What the command line asks for, or the exit status after saying what is wrong with it.
+read_options :: proc() -> Result(Options, i32) {
+	options := Options{settings = Settings.default()};
+	for (at := 1; at < os.args.len(); at += 1) {
+		argument := os.args[at];
+		if (case .some(action) = action_of(argument)) {
+			if (action == .Help || action == .Version) { return .ok({action = action, settings = Settings.default()}); }
+			if (options.flag.len() > 0 && options.flag != argument) { return .err(misused(options.flag, " and ", argument, " cannot be combined")); }
+			options.action, options.flag = action, argument;
+			continue;
+		}
+		switch (argument) {
+		case "-keep-temps": options.artifact.keep_temps = true;
+		case "-o":
+			at += 1;
+			if (at == os.args.len()) { return .err(misused("-o needs a path")); }
+			options.artifact.output = os.args[at];
+		case "-collection":
+			at += 1;
+			if (at == os.args.len()) { return .err(misused("-collection needs name=path")); }
+			options.collections.append(os.args[at]);
+		case:
+			if (case .some(directory) = strings.cut_prefix(argument, "-runtime=")) {
+				if (directory.len() == 0) { return .err(misused("-runtime needs a directory")); }
+				options.artifact.runtime = directory.copy();
+				continue;
+			}
+			if (case .some(written) = strings.cut_prefix(argument, "-collection:")) {
+				options.collections.append(written.copy());
+				continue;
+			}
+			switch (options.settings.take(argument)) {
+			case .Yes:   continue;
+			case .No:
+			case .Wrong: return .err(NOT_BUILT);
+			}
+			if (strings.starts_with(argument, "-")) { return .err(misused("unknown option `", argument, "`", option_hint(argument))); }
+			if (options.input.len() > 0) {
+				return .err(misused("more than one input, `", options.input, "` and `", argument, "`", input_hint(options.input, argument)));
+			}
+			options.input = argument;
+		}
+	}
+	if (!options.settings.finish()) { return .err(NOT_BUILT); }
+	if (case .some(root) = session.tree_root(options.input)) {
+		if (!options.takes_tree()) {
+			return .err(misused("a tree input `", options.input, "` needs -test, -build-mode=test, -fmt, -migrate, or -api"));
+		}
+		options.tree = root.copy();
+	}
+	if (options.input.len() == 0 && options.action != .Print_Toolchain) {
+		if (os.args.len() > 1) { return .err(misused("no input file or directory")); }
+		fmt.eprint(USAGE);
+		return .err(NOT_BUILT);
+	}
+	return .ok(options);
+}
+
+impl Options {
+	// Whether it writes what a build does, or a part of that.
+	makes :: proc(self: ^) -> bool { return self.action == .Build || self.action == .Emit_Ll; }
+
+	// Whether it takes each package of a tree in turn (compiler-guide.md "Trees").
+	takes_tree :: proc(self: ^) -> bool {
+		switch (self.action) {
+		case .Fmt, .Fmt_Check, .Migrate, .Migrate_Check, .Api, .Api_Check: return true;
+		case: return self.makes() && self.settings.build.mode == .Test;
+		}
+	}
+}
+
+action_of :: proc(argument: string_view) -> Option(Action) {
+	foreach (known in ACTIONS) { if (known.flag == argument) { return .some(known.action); } }
+	return .none;
+}

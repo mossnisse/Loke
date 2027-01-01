@@ -1,5 +1,6 @@
 package build;
 
+import "../program";
 import "../source";
 import "core:fs";
 import "core:io";
@@ -35,37 +36,55 @@ runtime_sources :: proc(directory: string_view, reports: inout source.Diagnostic
 		foreach (name in names) { sources.append(path.join([]string_view{directory, name})); }
 		if (sources.len() > 0) { return .some(sources); }
 	case .err(error):
-		reason = "the directory does not exist; pass `-runtime=<dir>`" if io.is(error, .Not_Found) else source.say("the directory cannot be listed: ", error);
+		reason = "the directory does not exist; pass `-runtime=<dir>`" if io.is(error, .Not_Found) else source.say(
+			"the directory cannot be listed: ", "permission denied" if io.is(error, .Permission_Denied) else "invalid directory" if has_kind(directory, .File) else source.say(error),
+		);
 	}
 	reports.error({}, "L0551", source.say("no seed runtime sources in `", "<unknown>" if directory == "" else directory, "`: ", reason));
 	return .none;
 }
 
-// The runtime's objects, compiled once for all links that would compile it alike
-// (compiler-architecture.md "Runtime and library boundary"), or none, and the link compiles
-// the sources. A set's directory is named by the digest of what it was built from and never
-// changes, so links at the same time can share it, those of `lokec` too.
-prebuilt_runtime :: proc(tools: ^Tools, directory: string_view, sources: []string, target: ^source.Target) -> Option([dynamic]string) {
-	switch (settle_runtime(tools, directory, sources, target)) {
-	case .ok(objects): return .some(objects);
+// What a link takes for the runtime: the objects of a prebuilt set, which may be bitcode, or the
+// sources.
+Runtime :: struct { files: [dynamic]string, is_bitcode, is_prebuilt: bool }
+
+// The source that checks the processor, and so is code for every one.
+CPU_CHECK :: "cpu.c";
+
+runtime_inputs :: proc(tools: ^Tools, directory: string_view, sources: []string, target: ^source.Target, level: program.Optimization) -> Runtime {
+	bitcode := level != .None && has_linker(tools.clang, target);
+	switch (settle_runtime(directory, sources, tools, target, level, bitcode)) {
+	case .ok(objects): return {files = objects, is_bitcode = bitcode, is_prebuilt = true};
 	case .err(reason):
 		sets := path.join([]string_view{directory, "prebuilt"});
 		_ = fs.create_directories(sets);
 		_ = fs.write_text(path.join([]string_view{sets, LAST_FAILURE}), source.say(reason, "\n"));
-		return .none;
+		files: [dynamic]string = {};
+		files.append(..sources);
+		return {files = files};
 	}
 }
 
-settle_runtime :: proc(tools: ^Tools, directory: string_view, sources: []string, target: ^source.Target) -> Result([dynamic]string, string) {
-	arguments := [dynamic]string{"-c"};
-	foreach (file in sources) { arguments.append(file.copy()); }
-	append_code_flags(inout arguments, target);
-	append_all(inout arguments, "-I", directory);
-	arguments.append(..tools.flags[:]);
-	manifest := describe(tools.clang, directory, arguments[:]) or_else return .err(source.say("cannot read the runtime sources in `", directory, "`"));
+// Whether LLVM's linker is beside Clang, which optimizes the runtime with the module. It takes both as
+// bitcode, so that the runtime's small operations can be inlined where they are hot.
+has_linker :: proc(clang: string_view, target: ^source.Target) -> bool {
+	directory := path.clean(path.directory(clang));
+	linker := source.say("lld-link" if target.is_windows else "ld.lld", HOST_EXTENSION);
+	return directory != "." && has_kind(path.join([]string_view{directory, linker}), .File);
+}
+
+// The runtime's objects, compiled once for all links that would compile it alike
+// (compiler-architecture.md "Runtime and library boundary"), or why there are none. A set's
+// directory is named by the digest of what it was built from and never changes, so links at the
+// same time can share it, those of `lokec` too.
+settle_runtime :: proc(
+	directory: string_view, sources: []string, tools: ^Tools, target: ^source.Target, level: program.Optimization, bitcode: bool,
+) -> Result([dynamic]string, string) {
+	commands := runtime_commands(directory, sources, tools, target, level, bitcode);
+	manifest := describe(tools.clang, directory, commands[:]) or_else return .err(source.say("cannot read the runtime sources in `", directory, "`"));
 
 	// The digest decides, and the rest of the name is for a reader.
-	name := source.say(target.triple, "-", target.cpu, "-None-", source.hexadecimal(source.fnv_1a(manifest.bytes()), 16));
+	name := source.say(target.triple, "-", source.CPU_NAMES[int(target.cpu)], "-", level, "-", source.hexadecimal(source.fnv_1a(manifest.bytes()), 16));
 	sets := path.join([]string_view{directory, "prebuilt"});
 	set := path.join([]string_view{sets, name});
 	objects: [dynamic]string = {};
@@ -79,8 +98,10 @@ settle_runtime :: proc(tools: ^Tools, directory: string_view, sources: []string,
 	case .err(error): return .err(source.say("cannot create a directory in `", sets, "`: ", error));
 	}
 	defer remove_files(staging);
-	ran := run(tools.clang, arguments[:], staging) or_else return .err(source.say("cannot run `", tools.clang, "`"));
-	if (ran.status != 0) { return .err(source.say("`", tools.clang, "` exited with ", ran.status, ":\n", text_of(ran.stderr[:]))); }
+	foreach (command in commands) {
+		ran := run(tools.clang, command[:], staging) or_else return .err(source.say("cannot run `", tools.clang, "`"));
+		if (ran.status != 0) { return .err(source.say("`", tools.clang, "` exited with ", ran.status, ":\n", source.text_of(ran.stderr[:]))); }
+	}
 	if (case .err(error) = fs.write_text(path.join([]string_view{staging, MANIFEST}), manifest)) {
 		return .err(source.say("cannot write `", MANIFEST, "` in `", staging, "`: ", error));
 	}
@@ -89,6 +110,26 @@ settle_runtime :: proc(tools: ^Tools, directory: string_view, sources: []string,
 		if (!is_current(set, objects[:], manifest)) { return .err(source.say("cannot rename `", staging, "` to `", set, "`: ", error)); }
 	}
 	return .ok(objects);
+}
+
+// What Clang is given to compile a set, each time for several sources at once, whose objects it
+// writes where it runs. The one that checks the processor stays machine code among bitcode, so
+// that nothing of a higher level is inlined into it (compiler-guide.md "CPU levels").
+runtime_commands :: proc(
+	directory: string_view, sources: []string, tools: ^Tools, target: ^source.Target, level: program.Optimization, bitcode: bool,
+) -> [dynamic][dynamic]string {
+	commands: [dynamic][dynamic]string = {};
+	foreach (optimized in []bool{true, false}) {
+		command := words("-c");
+		foreach (file in sources) { if ((bitcode && path.base(file) != CPU_CHECK) == optimized) { command.append(file); } }
+		if (command.len() == 1) { continue; }
+		append_code_flags(inout command, target, level);
+		if (optimized) { append_all(inout command, "-flto"); }
+		append_all(inout command, "-I", directory);
+		command.append(..tools.flags[:]);
+		commands.append(command);
+	}
+	return commands;
 }
 
 // A new directory in `parent`, which no other link has: of the first number from `first` on that
@@ -107,10 +148,12 @@ own_directory :: proc(parent: string_view, first: i64) -> Result(string, io.Erro
 // All that decides what the objects are. Files are told by their contents, since an edit can
 // keep both size and time, and Clang by its time, which a new installation changes. Clang reads
 // INCLUDE where the command names no toolset.
-describe :: proc(clang, directory: string_view, arguments: []string) -> Option(string) {
+describe :: proc(clang, directory: string_view, commands: [][dynamic]string) -> Option(string) {
 	text: strings.String_Builder = {};
-	text.append(source.say(clang, "\n"));
-	foreach (argument in arguments) { text.append(source.say(argument, "\n")); }
+	foreach (command, at in commands.indexed()) {
+		text.append(source.say("\n" if at > 0 else "", clang, "\n"));
+		foreach (argument in command) { text.append(source.say(argument, "\n")); }
+	}
 	modified: i64 = 0;
 	if (case .ok(found) = fs.metadata(clang)) { if (case .some(at) = found.modified) { modified = at.unix_nanoseconds(); } }
 	text.append(source.say("clang modified ", modified, "\nINCLUDE ", environment("INCLUDE"), "\n"));
@@ -127,12 +170,14 @@ is_current :: proc(set: string_view, objects: []string, manifest: string_view) -
 	return true;
 }
 
+LONGEST_PAUSE :: 160 * time.MILLISECOND;
+
 // Windows refuses to move a directory while a process holds a file in it open, and a scanner
 // opens what Clang just wrote, so a refusal is tried again for about two seconds. It also
 // refuses where `to` exists, which no wait changes.
 rename_directory :: proc(from, to: string_view) -> Status(io.Error) {
 	started := time.tick_now();
-	for (pause := 5 * time.MILLISECOND;; pause = 2 * pause) {
+	for (pause := 5 * time.MILLISECOND;; pause = 2 * pause if pause < LONGEST_PAUSE else pause) {
 		switch (fs.rename(from, to)) {
 		case .ok: return .ok;
 		case .err(error):

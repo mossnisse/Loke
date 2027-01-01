@@ -1,30 +1,56 @@
 /**
-	From the IR of a program to its executable: Clang compiles the module and links it with the
-	runtime (compiler-architecture.md "LLVM and toolchain"). Each failure is reported.
+	From the IR of a program to its object or its executable: Clang compiles the module, and links
+	it with the runtime and what the program imports (compiler-architecture.md "LLVM and
+	toolchain"). Each failure is reported.
 */
 @(public)
 package build;
 
+import "../program";
 import "../source";
 import "core:fs";
 import "core:path";
-import "core:process";
+
+/// The IR of a program, and the rules by which a debugger shows its values, or "".
+Module :: struct { text, natvis: string }
 
 Options :: struct {
-	/// The executable, beside which the module is written.
-	output:     string,
-	keep_temps: bool,
+	/// The executable or the object, beside which the module is written.
+	output:       string,
+	mode:         program.Build_Mode,
+	optimization: program.Optimization,
+	/// The module has debug information, which the linker is to keep.
+	debug_info:   bool,
+	/// What is only made on the way stays.
+	keep_temps:   bool,
 	/// The directory of the runtime, or "" for the one beside the compiler.
-	runtime:    string,
+	runtime:      string,
+	/// Windows gives the executable no console (design.md "`@(subsystem=<string>)`").
+	windowed:     bool,
+	/// The stack that the executable asks Windows for (design.md "`@(stack_size=N)`").
+	stack_size:   Option(int),
+	/// What the program's foreign imports name, and where they are.
+	imports:      [dynamic](path: string, span: source.Span),
 }
 
-/// What a build to `x.exe` may write beside it, each named `x` with its own extension.
-@(private)
-SIBLINGS :: [?]string_view{".ll", ".natvis", ".pdb"};
+/// What a build to `x.exe` may write beside it, each named `x` with its own extension: the module,
+/// and with debug information on Windows the debugger's rules and the linker's database.
+@(private) MODULE :: ".ll";
+@(private) NATVIS :: ".natvis";
+@(private) SIBLINGS :: [?]string_view{MODULE, NATVIS, ".pdb"};
+
+/// What a build in `mode` adds to the name of its input.
+extension_of :: proc(mode: program.Build_Mode, target: ^source.Target) -> string {
+	switch (mode) {
+	case .Exe:  return target.extension.copy();
+	case .Obj:  return target.object.copy();
+	case .Test: return source.say(".test", target.extension);
+	}
+}
 
 /// Where a build of `input` goes that is not told, or none where that is nowhere
 /// (compiler-guide.md "Inputs and output paths").
-default_output :: proc(input: string_view, target: ^source.Target) -> Option(string) {
+default_output :: proc(input: string_view, mode: program.Build_Mode, target: ^source.Target) -> Option(string) {
 	is_directory := has_kind(input, .Directory);
 	stem := without_extension(input).copy();
 	if (is_directory) {
@@ -34,7 +60,7 @@ default_output :: proc(input: string_view, target: ^source.Target) -> Option(str
 		if (base == "" || base == "." || base == "..") { stem = without_end(fs.canonicalize(input, .Keep) or_else return .none).copy(); }
 		if (stem == path.volume(stem)) { return .none; }
 	}
-	extension := target.extension;
+	extension := extension_of(mode, target);
 	if (extension == "" && (is_directory || stem == input)) { extension = ".out"; }
 	output := source.say(stem, extension);
 	return .none if replaces(output, input) else .some(output);
@@ -48,59 +74,53 @@ replaces :: proc(output, input: string_view) -> bool {
 
 /// Writes the module of a build to `output`, and answers where.
 write_module :: proc(module: string_view, output: string_view, reports: inout source.Diagnostics) -> Option(string) {
-	file := beside(output, ".ll");
-	if (fs.write_text(file, module) == .ok) { return .some(file); }
+	return write(beside(output, MODULE), module, inout reports);
+}
+
+@(private)
+write :: proc(file: string, text: string_view, reports: inout source.Diagnostics) -> Option(string) {
+	if (fs.write_text(file, text) == .ok) { return .some(file); }
 	reports.error({}, "L0401", source.say("cannot write `", file, "`"));
 	directory := path.clean(path.directory(file));
 	if (!has_kind(directory, .Directory)) { reports.note({}, source.say("there is no directory `", directory, "`")); }
 	return .none;
 }
 
-/// Makes the executable of `module`.
-executable :: proc(module: string_view, options: ^Options, target: ^source.Target, reports: inout source.Diagnostics) -> bool {
-	file := write_module(module, options.output, inout reports) or_else return false;
-	linked := link(file, options, target, inout reports);
-	if (!options.keep_temps && !same_path(file, options.output)) { _ = fs.remove(file); }
-	return linked;
+/// Makes the object or the executable of `module`, and whether it could.
+make :: proc(module: ^Module, options: ^Options, target: ^source.Target, sources: ^source.Sources, reports: inout source.Diagnostics) -> bool {
+	file := write_module(module.text, options.output, inout reports) or_else return false;
+	// The output may have the name of what is made on the way.
+	defer { if (!options.keep_temps && !same_path(file, options.output)) { _ = fs.remove(file); } }
+	if (options.mode == .Obj) { return compile(file, options, target, inout reports); }
+	if (module.natvis == "") { return link(file, "", options, target, sources, inout reports); }
+
+	rules := beside(options.output, NATVIS);
+	// The linker reads the rules while it writes the executable, and Microsoft's cannot open one file
+	// as both.
+	if (same_path(rules, options.output)) { rules = source.say(options.output, NATVIS); }
+	rules = write(rules, module.natvis, inout reports) or_else return false;
+	defer { if (!options.keep_temps) { _ = fs.remove(rules); } }
+	return link(file, rules, options, target, sources, inout reports);
 }
 
+// Makes the object, whose host links it with the runtime and with what it imports (design.md
+// "Build modes").
 @(private)
-link :: proc(module: string_view, options: ^Options, target: ^source.Target, reports: inout source.Diagnostics) -> bool {
-	directory := options.runtime.copy() if options.runtime.len() > 0 else beside_compiler("runtime");
-	sources := runtime_sources(directory, inout reports) or_else return false;
-	tools := find_tools(target);
-	// A directory of the user's own is never written to.
-	prebuilt: Option([dynamic]string) = .none if options.runtime.len() > 0 else prebuilt_runtime(&tools, directory, sources[:], target);
-
-	arguments := [dynamic]string{module.copy(), "-o", options.output.copy()};
-	append_code_flags(inout arguments, target);
-	// The linker then hashes the image where it would write the time, so that one source
-	// gives one executable.
-	if (target.is_windows) { append_all(inout arguments, "-Xlinker", "/Brepro"); }
-	switch (prebuilt) {
-	case .some(objects): arguments.append(..objects[:]);
-	case .none:
-		// Only the sources read the headers, and Clang warns of an `-I` without a use.
-		arguments.append(..sources[:]);
-		append_all(inout arguments, "-I", directory);
-	}
-	// Clang adds the version of MSVC that it finds to the triple, which the module lacks.
-	arguments.append("-Wno-override-module");
-	if (target.is_windows) { append_all(inout arguments, "-rtlib=compiler-rt"); } else { append_all(inout arguments, "-lm", "-pthread"); }
-	arguments.append(..tools.flags[:]);
-
-	ran: process.Output = {};
-	switch (run(tools.clang, arguments[:], "")) {
-	case .some(output): ran = output;
-	case .none:
-		clang := "LLVM (`winget install LLVM.LLVM`)" if LOKE_OS == .Windows else "Clang 18 or later and lld,";
-		reports.error({}, "L0402", source.say("cannot run `", tools.clang, "`: install ", clang, " or set LOKE_CLANG"));
+compile :: proc(module: string_view, options: ^Options, target: ^source.Target, reports: inout source.Diagnostics) -> bool {
+	foreach (named in options.imports) {
+		assembler := assembler_of(named.path, target);
+		if (assembler == "") { continue; }
+		reports.error(named.span, "L0603", source.say(
+			"an object build cannot assemble `", named.path, "`; the final consumer must assemble it with `", assembler, "` and link the result",
+		));
 		return false;
 	}
+	clang := find_clang();
+	arguments := words("-c", module, "-o", options.output);
+	append_code_flags(inout arguments, target, options.optimization);
+	append_all(inout arguments, ANY_TRIPLE);
+	ran := run_clang(clang, arguments[:], inout reports) or_else return false;
 	if (ran.status == 0) { return true; }
-	// Microsoft's linker reports on standard output, and Clang and lld on standard error.
-	reports.error({}, "L0403", source.say(
-		"`", tools.clang, "` failed (seed runtime: `", directory, "`):\n", text_of(ran.stdout[:]), text_of(ran.stderr[:]),
-	));
+	reports.error({}, "L0403", source.say("`", clang, " -c` failed:\n", source.text_of(ran.stderr[:])));
 	return false;
 }

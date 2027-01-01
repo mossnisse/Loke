@@ -1181,6 +1181,9 @@ checklist.
 - Checking procedures that call each other and build a recursive type, as a parser's do, is faster: a
   parser of 2300 lines checks in 0.7 seconds rather than 1.3. So is a procedure that leaves owners at
   thousands of places in one parameter: 6000 take 0.4 seconds rather than 2.
+- Checking procedures that call each other and share one large record, as a compiler's do, is faster,
+  and so is calling one of a type's thousands of methods: a package of 45,000 lines with 2,800 methods
+  of one record checks in 2.1 seconds rather than 3.2. The errors and the generated code are the same.
 - Checking a long procedure is faster, most of all a generated one. 6000 calls that change one local
   take 0.5 seconds rather than 147, 60 exits with a `defer fmt.println` pending before each 0.7
   rather than 12, 1000 managed locals with a `break` after each 0.7 rather than 14, and 4000 borrows
@@ -1432,6 +1435,15 @@ checklist.
 
 ### Fixed
 
+- `-copy-cost=N` and `-test-jobs=N` refuse a count too large for the compiler to hold. It wrapped, so that
+  `-copy-cost=18446744073709551616` warned of every copy. They take decimal digits alone, and no longer `0x200`,
+  `+5`, or `_`, which no document mentioned.
+- A foreign file that is named both by a relative and by an absolute path is linked once, as
+  [Foreign system](docs/design.md#foreign-system) says. An assembly source named so was assembled twice, and the
+  link failed with its names defined twice.
+- On Windows, `-runtime=`, `LOKE_CLANG`, and an entry of `PATH` may be a path from the root of the drive, as
+  `\tools\clang.exe`. Its first separator was lost.
+- On Windows, a build of `C:.` or `C:..` is named after that directory, as one of `.` is, and no longer `..exe`.
 - A hook whose procedure has a capture clause, as `hook(drop) proc(self: inout T) capture(n) { }`, is an
   `L0716` at the clause, and no longer the syntax error `a hook needs a procedure body`.
 - [`-fmt`](docs/compiler-guide.md#common-options) and `-migrate` leave a source as it was when it cannot be

@@ -34,6 +34,8 @@ Item :: struct {
 Emitter :: struct {
 	program:  ^program.Program,
 	target:   source.Target,
+	/// Whether a panic runs what each function owes.
+	unwinds:  bool,
 	here:     Function,
 	/// Those begun before it and not finished.
 	around:   [dynamic]Function,
@@ -69,9 +71,10 @@ Emitter :: struct {
 	numbers:  int,
 }
 
-/// The text for `known`, which has a `main`, or what it has that is not ported.
-emit :: proc(known: ^program.Program, target: source.Target) -> Result(string, string) {
-	emitter := Emitter{program = known, target = target};
+/// The text for `known`, which has a `main`, or what it has that is not ported. Whether a panic
+/// `unwinds` is the option `-panic`.
+emit :: proc(known: ^program.Program, target: source.Target, unwinds := true) -> Result(string, string) {
+	emitter := Emitter{program = known, target = target, unwinds = unwinds};
 	emitter.settle_shapes();
 	order := known.order();
 	bodies: map[program.Symbol_Id]int = {};
@@ -79,7 +82,7 @@ emit :: proc(known: ^program.Program, target: source.Target) -> Result(string, s
 	emitter.list_procedures(order[:], &bodies);
 	emitter.list_members();
 	variables := emitter.file_scope(order[:], &bodies);
-	entries := source.say(entry_guards(target.is_windows), emitter.entry());
+	entries := source.say(entry_guards(target.is_windows), emitter.processor_check() if known.build.mode == .Obj else emitter.entry());
 	for (at := 0; at < emitter.queue.len(); at += 1) {
 		slot := emitter.queue[at];
 		text := emitter.definition_of(slot);
@@ -235,7 +238,10 @@ impl Emitter {
 	@(private)
 	entry :: proc(self: inout) -> string {
 		main := self.program.main;
-		self.begin("define i32 @", self.target.entry, "(i32 %argc, ptr %argv)");
+		// It is code for every processor, so that what this one lacks is told before it runs.
+		baseline := self.target.cpu == .X86_64;
+		self.begin("define i32 @", self.target.entry, "(i32 %argc, ptr %argv)", "" if baseline else BASELINE);
+		if (!baseline) { self.require_processor(); }
 		_ = self.call(VOID, "@loke_rt_v1_args_init", {I32, "%argc"}, address("%argv"));
 		_ = self.call(VOID, "@loke_rt_v1_enable_stack_report");
 		_ = self.call(VOID, "@loke_rt_v1_thread_attach");
@@ -246,5 +252,23 @@ impl Emitter {
 		_ = self.call(VOID, "@loke_rt_v1_thread_detach");
 		self.returns({I32, status.text});
 		return self.finish(defers = false, last = true);
+	}
+
+	// An object has no entry to ask from, so the host's C runtime does before its `main`, if the
+	// processor may lack something (compiler-guide.md "CPU levels").
+	@(private)
+	processor_check :: proc(self: inout) -> string {
+		if (self.target.cpu == .X86_64) { return ""; }
+		name := self.claimed("@loke.require_cpu");
+		constructors := source.say("@llvm.global_ctors = appending global [1 x { i32, ptr, ptr }] [{ i32, ptr, ptr } { i32 65535, ptr ", name, ", ptr null }]\n");
+		self.begin("define internal void ", name, "()", BASELINE);
+		self.require_processor();
+		self.returns_nothing();
+		return source.say(constructors, self.finish(defers = false, last = true));
+	}
+
+	@(private)
+	require_processor :: proc(self: inout) {
+		_ = self.call(VOID, "@loke_rt_v1_require_cpu", {I32, source.say(int(self.target.cpu))});
 	}
 }

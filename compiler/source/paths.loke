@@ -1,0 +1,22 @@
+@(public)
+package source;
+
+import "core:fs";
+import "core:os";
+import "core:path";
+
+/// `name` by its absolute path, cleaned, with each element as it is written there. It need not be there.
+absolute :: proc(name: string_view) -> string {
+	if (path.is_absolute(name)) { return path.clean(name); }
+	directory := os.working_directory() or_else "";
+	volume := path.volume(name);
+	// Windows also has paths from the root of the drive, `\a`, and from where a drive is at, `C:a`.
+	if (volume != "") { return path.join([]string_view{fs.canonicalize(volume, .Keep) or_else volume.copy(), name[volume.len():]}); }
+	return path.join([]string_view{path.volume(directory) if is_rooted(name) else directory, name});
+}
+
+/// Whether `name` is a path from a root, and not from a directory, though Windows may take it for one
+/// of the drive that it is at.
+is_rooted :: proc(name: string_view) -> bool {
+	return path.is_absolute(name) || name.len() > 0 && path.is_separator(name.bytes()[0]);
+}

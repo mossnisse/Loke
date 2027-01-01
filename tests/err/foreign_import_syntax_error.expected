@@ -1,0 +1,11 @@
+L0250
+expected the library path, as a string literal
+@6:20
+
+L0105
+unknown escape sequence `\q`
+@7:25
+
+L0250
+expected the library path, as a string literal
+@8:23

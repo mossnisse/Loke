@@ -94,8 +94,8 @@ impl Session {
 	}
 
 	/// The IR of the program that was checked, or none where it has something not ported.
-	emit :: proc(self: inout, target: ^source.Target) -> Option(string) {
-		switch (llvm.emit(&self.program, target^)) {
+	emit :: proc(self: inout, target: ^source.Target, unwinds := true) -> Option(string) {
+		switch (llvm.emit(&self.program, target^, unwinds)) {
 		case .ok(module): return .some(module);
 		case .err(what):
 			self.reports.not_ported({}, what);

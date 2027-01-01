@@ -1,7 +1,23 @@
 @(public)
 package llvm;
 
+import "../source";
 import "core:strings";
+
+/// What makes a function code for every processor whatever level the build is for, whose features
+/// Clang would otherwise take from its command line.
+@(private)
+BASELINE :: ` "target-cpu"="x86-64" "target-features"="+cmov,+cx8,+fxsr,+mmx,+sse,+sse2,+x87"`;
+
+// The declaration in `RUNTIME` before which that of the processor's check is, where it is asked for.
+@(private)
+WRITE_STD :: "declare void @loke_rt_v1_write_std(ptr, ptr, i64)\n";
+
+@(private)
+declarations :: proc(cpu: source.Cpu) -> string {
+	if (cpu == .X86_64) { return RUNTIME.copy(); }
+	return strings.replace(RUNTIME, WRITE_STD, source.say("declare void @loke_rt_v1_require_cpu(i32)\n", WRITE_STD));
+}
 
 /// What the runtime, LLVM, and the types of every module are, whether it uses them or not
 /// (compiler-architecture.md "Runtime and library boundary").

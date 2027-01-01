@@ -1,102 +1,160 @@
 package build;
 
+import "../program";
 import "../source";
 import "core:fs";
 import "core:path";
 import "core:process";
 import "core:strings";
 
-// The Clang that a build uses, and what it needs beyond its defaults to find the C library.
-Tools :: struct { clang: string, flags: [dynamic]string }
+// What the name of a program ends in where this runs.
+HOST_EXTENSION :: ".exe" if LOKE_OS == .Windows else "";
+
+// The Clang that a build uses, and what it needs beyond its defaults to find the C library, which is
+// all there where they are `complete`. On Linux it finds that itself.
+Tools :: struct { clang: string, flags: [dynamic]string, complete: bool }
 
 find_tools :: proc(target: ^source.Target) -> Tools {
-	return {clang = find_clang(), flags = msvc_flags() if target.is_windows else {}};
+	tools := Tools{clang = find_clang(), complete = true};
+	// In a developer prompt Clang reads these itself.
+	if (!target.is_windows || environment("INCLUDE").len() > 0 && environment("LIB").len() > 0) { return tools; }
+	toolset, kit := newest_toolset(), newest_kit();
+	if (toolset != "") { append_all(inout tools.flags, "-Xmicrosoft-visualc-tools-root", toolset); }
+	if (kit != "") {
+		append_all(inout tools.flags,
+			"-Xmicrosoft-windows-sdk-root", path.directory(path.directory(kit)), "-Xmicrosoft-windows-sdk-version", path.base(kit),
+		);
+	}
+	tools.complete = toolset != "" && kit != "";
+	return tools;
+}
+
+/// What a build for `target` would use here, a line for each word of a command, and whether it
+/// could run at all (compiler-guide.md "Inspecting a compilation").
+@(public)
+describe_tools :: proc(target: ^source.Target) -> string {
+	tools := find_tools(target);
+	// One that PATH does not show is only known to be there once it runs.
+	runs := tools.complete;
+	if (case .none = run(tools.clang, words("--version")[:], "")) { runs = false; }
+	out: strings.String_Builder = {};
+	out.append(source.say("clang=", tools.clang, "\n"));
+	if (target.is_windows) { out.append(source.say("msvc=", newest_toolset(), "\n")); }
+	out.append(source.say("lto=", "yes" if has_linker(tools.clang, target) else "no", "\n"));
+	flags := target_flags(target);
+	flags.append(..tools.flags[:]);
+	foreach (flag in flags) { out.append(source.say("flag=", flag, "\n")); }
+	foreach (flag in link_flags(target)) { out.append(source.say("link=", flag, "\n")); }
+	out.append(source.say("ready=", "yes" if runs else "no", "\n"));
+	return out.finish();
 }
 
 // LOKE_CLANG, else where LLVM's installer puts it on Windows, else as PATH finds it.
 find_clang :: proc() -> string {
 	configured := environment("LOKE_CLANG");
-	if (configured.len() > 0) { return on_path(configured); }
+	if (configured.len() > 0) { return on_path(configured, environment("PATH")); }
 	if (LOKE_OS == .Windows) {
 		foreach (installed in []string_view{`C:\Program Files\LLVM\bin\clang.exe`, `C:\Program Files (x86)\LLVM\bin\clang.exe`}) {
 			if (has_kind(installed, .File)) { return installed.copy(); }
 		}
 	}
-	return on_path("clang");
+	return on_path("clang", environment("PATH"));
 }
 
-// Where PATH finds a program named without a directory, else the name as it is.
-on_path :: proc(name: string_view) -> string {
-	if (path.base(name) != name) { return name.copy(); }
-	foreach (directory in strings.split(environment("PATH"), ";" if LOKE_OS == .Windows else ":")) {
-		if (directory.len() == 0) { continue; }
-		foreach (ending in []string_view{"", ".exe"}) {
+// Where `search`, written as PATH is, finds a program named without a directory, else the name as it is.
+on_path :: proc(name, search: string_view) -> string {
+	// An entry that is empty is the directory this runs in, and a search without one finds nothing.
+	if (search == "" || path.base(name) != name) { return name.copy(); }
+	foreach (directory in strings.split(search, ";" if LOKE_OS == .Windows else ":")) {
+		foreach (ending in []string_view{"", HOST_EXTENSION}) {
 			file := path.join([]string_view{directory, source.say(name, ending)});
 			// A relative entry holds only where the search runs.
-			if (has_kind(file, .File)) { return file if path.is_absolute(file) else fs.canonicalize(file, .Keep) or_else name.copy(); }
+			if (has_kind(file, .File) && may_run(file)) { return source.absolute(file); }
 		}
 	}
 	return name.copy();
 }
 
-// The options naming the MSVC toolset and Windows SDK found here, or none in a developer
-// prompt, whose INCLUDE and LIB Clang reads itself. What is missing Clang names.
-msvc_flags :: proc() -> [dynamic]string {
-	flags: [dynamic]string = {};
-	if (environment("INCLUDE").len() > 0 && environment("LIB").len() > 0) { return flags; }
-	toolsets, kits: [dynamic]string = {}, {};
-	foreach (root in []string_view{`C:\Program Files`, `C:\Program Files (x86)`}) {
-		foreach (release in directories_in(source.say(root, `\Microsoft Visual Studio`))) {
-			foreach (edition in directories_in(release)) {
-				foreach (toolset in directories_in(source.say(edition, `\VC\Tools\MSVC`))) { toolsets.append(toolset); }
-			}
+// The MSVC toolset and the Windows SDK that a build takes, or "". Clang takes headers and libraries from
+// those that it is told of alone, and its own headers before them.
+newest_toolset :: proc() -> string {
+	toolsets: [dynamic]string = {};
+	foreach (root in PROGRAMS) {
+		foreach (release in entries_in(source.say(root, `\Microsoft Visual Studio`))) {
+			foreach (edition in entries_in(release)) { toolsets.append(..entries_in(source.say(edition, `\VC\Tools\MSVC`))[:]); }
 		}
-		foreach (kit in directories_in(source.say(root, `\Windows Kits\10\Include`))) { kits.append(kit); }
 	}
-	if (case .some(toolset) = newest(toolsets[:], "include", `lib\x64`)) { append_all(inout flags, "-Xmicrosoft-visualc-tools-root", toolset); }
-	// A link needs the libraries of `um`, which are installed with its headers.
-	if (case .some(kit) = newest(kits[:], "ucrt", "um")) {
-		append_all(inout flags,
-			"-Xmicrosoft-windows-sdk-root", path.directory(path.directory(kit)), "-Xmicrosoft-windows-sdk-version", path.base(kit),
-		);
-	}
-	return flags;
+	return newest(toolsets[:], "include", `lib\x64`);
 }
+
+// A link needs the libraries of `um`, which are installed with its headers.
+newest_kit :: proc() -> string {
+	kits: [dynamic]string = {};
+	foreach (root in PROGRAMS) { kits.append(..entries_in(source.say(root, `\Windows Kits\10\Include`))[:]); }
+	return newest(kits[:], "ucrt", "um");
+}
+
+PROGRAMS :: [?]string_view{`C:\Program Files`, `C:\Program Files (x86)`};
 
 // The one with the highest version, which is its name, that has each of `children`. Versions
 // of one toolset are alike in length, so comparing them as text is enough.
-newest :: proc(found: []string, children: ..string_view) -> Option(string) {
+newest :: proc(found: []string, children: ..string_view) -> string {
 	best := "";
 	foreach (candidate in found) {
 		is_whole := path.base(candidate) > path.base(best);
 		foreach (child in children) { is_whole = is_whole && has_kind(path.join([]string_view{candidate, child}), .Directory); }
 		if (is_whole) { best = candidate; }
 	}
-	return .some(best.copy()) if best.len() > 0 else .none;
+	return best;
 }
 
+// Clang's option for each `Optimization`. None is `-Ofast`, which changes what floats mean.
+OPTIMIZATIONS :: [?]string_view{"-O0", "-O1", "-Os", "-O2", "-O3"};
+
+// Clang adds the version of MSVC that it finds to the triple, which a module lacks, and would warn.
+ANY_TRIPLE :: "-Wno-override-module";
+
 // What every command that generates code passes, for the module and the runtime alike.
+append_code_flags :: proc(arguments: inout [dynamic]string, target: ^source.Target, level: program.Optimization) {
+	append_all(inout arguments, OPTIMIZATIONS[int(level)]);
+	// A checked index leaves a branch in a loop that only this takes out of it (comments.md
+	// "`-opt=speed` unswitches loops").
+	if (level == .Speed) { append_all(inout arguments, "-mllvm", "-enable-nontrivial-unswitch"); }
+	arguments.append(..target_flags(target)[:]);
+}
+
 // `-ffp-contract=off`, since Clang's default fuses `a*b + c` (design.md "Floating-point
 // operators").
-append_code_flags :: proc(arguments: inout [dynamic]string, target: ^source.Target) {
-	append_all(inout arguments, "-O0", source.say("--target=", target.triple), source.say("-march=", target.cpu), "-ffp-contract=off");
+target_flags :: proc(target: ^source.Target) -> [dynamic]string {
+	return words(source.say("--target=", target.triple), source.say("-march=", source.CPU_NAMES[int(target.cpu)]), "-ffp-contract=off");
+}
+
+// The libraries that the runtime calls into. Microsoft's C runtime lacks the conversions of `f16`,
+// and the C library of Linux keeps its mathematics and threads apart.
+link_flags :: proc(target: ^source.Target) -> [dynamic]string { return words("-rtlib=compiler-rt") if target.is_windows else words("-lm", "-pthread"); }
+
+words :: proc(given: ..string_view) -> [dynamic]string {
+	made: [dynamic]string = {};
+	append_all(inout made, ..given);
+	return made;
 }
 
 append_all :: proc(arguments: inout [dynamic]string, words: ..string_view) {
 	foreach (word in words) { arguments.append(word.copy()); }
 }
 
-// Runs `program` in `directory`, or here for "".
-run :: proc(program: string_view, arguments: []string, directory: string_view) -> Option(process.Output) {
-	words: [dynamic]string_view = {};
-	foreach (argument in arguments) { words.append(argument); }
-	return .some(process.output({program = program, arguments = words[:], directory = directory}) or_else return .none);
+// Runs Clang here, or reports that it cannot be.
+run_clang :: proc(clang: string_view, arguments: []string, reports: inout source.Diagnostics) -> Option(process.Output) {
+	if (case .some(ran) = run(clang, arguments, "")) { return .some(ran); }
+	missing := "LLVM (`winget install LLVM.LLVM`)" if LOKE_OS == .Windows else "Clang 18 or later and lld,";
+	reports.error({}, "L0402", source.say("cannot run `", clang, "`: install ", missing, " or set LOKE_CLANG"));
+	return .none;
 }
 
-// What a program wrote, which need not be UTF-8: the linker writes in the console's own code page.
-text_of :: proc(bytes: []u8) -> string {
-	if (case .some(text) = string.from_utf8(bytes)) { return text; }
-	plain: [dynamic]u8 = {};
-	foreach (byte in bytes) { plain.append(byte if byte < 0x80 else '?'); }
-	return string.from_utf8(plain[:]) or_else "";
+// Runs the program `file` in `directory`, or here for "". Windows takes `clang` for `clang.exe`, as a path too.
+run :: proc(file: string_view, arguments: []string, directory: string_view) -> Option(process.Output) {
+	words: [dynamic]string_view = {};
+	foreach (argument in arguments) { words.append(argument); }
+	program := source.say(file, HOST_EXTENSION if extension(file) == "" && !has_kind(file, .File) else "");
+	return .some(process.output({program = program, arguments = words[:], directory = directory}) or_else return .none);
 }

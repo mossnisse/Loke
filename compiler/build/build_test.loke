@@ -1,8 +1,10 @@
 package build;
 
+import "../program";
 import "../source";
 import "core:fs";
 import "core:path";
+import "core:slice";
 import "core:strings";
 
 SCRATCH :: "tests/tmp/build-package";
@@ -11,18 +13,26 @@ SCRATCH :: "tests/tmp/build-package";
 an_output_is_named_after_its_input :: proc() {
 	target := source.host();
 	target.extension = ".exe";
-	assert(default_output("examples/hello.loke", &target) == .some("examples/hello.exe"));
-	assert(default_output("compiler/build/", &target) == .some("compiler/build.exe"));
-	assert(strings.ends_with(default_output(".", &target) or_else "", ".exe") && default_output(".", &target) != .some("..exe"));
-	assert(default_output("/", &target) == .none);
+	assert(default_output("examples/hello.loke", .Exe, &target) == .some("examples/hello.exe"));
+	assert(default_output("compiler/build/", .Exe, &target) == .some("compiler/build.exe"));
+	assert(strings.ends_with(default_output(".", .Exe, &target) or_else "", ".exe") && default_output(".", .Exe, &target) != .some("..exe"));
+	assert(default_output("/", .Exe, &target) == .none);
 	// None may be the input, or what is written beside the output.
-	foreach (input in []string_view{"hello.exe", "hello.ll", "hello.natvis", "hello.pdb"}) { assert(default_output(input, &target) == .none, "it would be replaced:", input); }
+	foreach (input in []string_view{"hello.exe", "hello.ll", "hello.natvis", "hello.pdb"}) { assert(default_output(input, .Exe, &target) == .none, "it would be replaced:", input); }
 
 	target.extension = "";
-	assert(default_output("examples/hello.loke", &target) == .some("examples/hello"));
-	assert(default_output("examples/hello", &target) == .some("examples/hello.out"));
-	assert(default_output("compiler/build", &target) == .some("compiler/build.out"));
-	assert(default_output("hello.ll", &target) == .none);
+	assert(default_output("examples/hello.loke", .Exe, &target) == .some("examples/hello"));
+	assert(default_output("examples/hello", .Exe, &target) == .some("examples/hello.out"));
+	assert(default_output("compiler/build", .Exe, &target) == .some("compiler/build.out"));
+	assert(default_output("hello.ll", .Exe, &target) == .none);
+	target = source.host();
+	foreach (mode in []program.Build_Mode{.Obj, .Test}) {
+		assert(default_output("examples/hello.loke", mode, &target) == .some(source.say("examples/hello", extension_of(mode, &target))));
+		assert(extension_of(mode, &target) != "");
+	}
+	// A name may begin with the dot of its extension.
+	assert(extension("a.b/.loke") == ".loke" && extension("a.b/c") == "" && extension("a.tar.gz") == ".gz" && without_extension("a/..") == "a/.");
+	assert((folded("Blå/É") == folded("bLÅ/é")) == target.is_windows);
 	// Nor may one that is given, however it is spelled.
 	assert(replaces("readme", "readme.ll") && replaces("./docs/../readme.md", "readme.md") && !replaces("docs/readme.md", "readme.md"));
 }
@@ -36,10 +46,12 @@ a_module_that_cannot_be_written_is_reported :: proc() {
 
 @(test)
 a_runtime_without_sources_is_reported :: proc() {
-	foreach (directory in []string_view{"docs", "tests/tmp/no such directory"}) {
+	foreach (known in [](directory, why: string_view){
+		{"docs", "holds no `.c` files"}, {"tests/tmp/no such directory", "does not exist; pass `-runtime=<dir>`"}, {"readme.md", "cannot be listed: invalid directory"},
+	}) {
 		reports := source.Diagnostics{};
-		if (case .some = runtime_sources(directory, inout reports)) { panic("sources in", directory); }
-		assert(reports.entries[0].code == "L0551");
+		if (case .some = runtime_sources(known.directory, inout reports)) { panic("sources in", known.directory); }
+		assert(reports.entries[0].code == "L0551" && strings.ends_with(reports.entries[0].message, known.why));
 	}
 }
 
@@ -53,9 +65,24 @@ the_newest_whole_version_is_taken :: proc() {
 		_ = fs.create_directories(path.join([]string_view{versions, version, "include"}));
 	}
 	foreach (version in []string_view{"14.30", "14.44"}) { _ = fs.create_directories(path.join([]string_view{versions, version, "lib"})); }
-	assert(newest(found[:], "include", "lib") == .some(found[1].copy()));
-	assert(newest(found[:], "include") == .some(found[2].copy()));
-	assert(newest(found[:], "bin") == .none);
+	assert(newest(found[:], "include", "lib") == found[1]);
+	assert(newest(found[:], "include") == found[2]);
+	assert(newest(found[:], "bin") == "");
+}
+
+// What PATH finds is absolute, as it may be run from another directory. Nothing is found in the one that
+// this runs in, unless PATH names it.
+@(test)
+a_program_is_found_where_path_says :: proc() {
+	directory := path.join([]string_view{SCRATCH, "tools"});
+	_ = fs.create_directories(path.join([]string_view{directory, "clang"}));
+	assert(on_path("readme.md", "") == "readme.md" && on_path("clang", directory) == "clang" && on_path("a/clang", directory) == "a/clang");
+	if (LOKE_OS != .Windows) { return; }
+	_ = fs.write_text(path.join([]string_view{directory, "clang.exe"}), "");
+	assert(on_path("clang", source.say(SCRATCH, ";", directory)) == source.absolute(path.join([]string_view{directory, "clang.exe"})));
+	// Windows runs a program by its path without the extension.
+	shell := without_extension(environment("ComSpec")).copy();
+	assert((run(shell, words("/c", "exit 3")[:], "") or_else panic("it does not run:", shell)).status == 3);
 }
 
 // A set of objects is taken for what it was built from: not after a header changed, and not
@@ -67,11 +94,12 @@ objects_are_reused_until_a_source_changes :: proc() {
 	header := path.join([]string_view{directory, "a.h"});
 	_ = fs.write_text(header, "one");
 	_ = fs.write_text(path.join([]string_view{directory, "a.c"}), "");
-	arguments := [dynamic]string{"-c"};
-	before := describe("clang", directory, arguments[:]) or_else "";
-	assert(before == (describe("clang", directory, arguments[:]) or_else "") && strings.contains(before, "\na.c cbf29ce484222325\n"));
+	commands: [dynamic][dynamic]string = {};
+	commands.append(words("-c"));
+	before := describe("clang", directory, commands[:]) or_else "";
+	assert(before == (describe("clang", directory, commands[:]) or_else "") && strings.contains(before, "\na.c cbf29ce484222325\n"));
 	_ = fs.write_text(header, "two");
-	assert(before != (describe("clang", directory, arguments[:]) or_else ""));
+	assert(before != (describe("clang", directory, commands[:]) or_else ""));
 
 	object := path.join([]string_view{directory, "a.o"});
 	objects := [dynamic]string{object.copy()};
@@ -94,8 +122,77 @@ links_at_the_same_time_are_apart :: proc() {
 	remove_files(second);
 }
 
+// The source that checks the processor is never bitcode, and a set that is machine code takes one
+// command.
 @(test)
-what_a_program_writes_need_not_be_text :: proc() {
-	assert(text_of("blå".bytes()) == "blå");
-	assert(text_of([]u8{'b', 'l', 0x86, '\n'}) == "bl?\n");
+the_processor_is_checked_by_machine_code :: proc() {
+	target := source.host(.X86_64_V3);
+	sources := words("runtime/a.c", "runtime/cpu.c", "runtime/z.c");
+	tools := Tools{clang = "clang"};
+	commands := runtime_commands("runtime", sources[:], &tools, &target, .Speed, true);
+	assert(commands.len() == 2 && slice.equal(commands[0][:3], words("-c", "runtime/a.c", "runtime/z.c")[:]) && slice.contains(commands[0][:], "-flto"));
+	assert(slice.equal(commands[1][:2], words("-c", "runtime/cpu.c")[:]) && !slice.contains(commands[1][:], "-flto"));
+	foreach (command in commands) { assert(slice.contains(command[:], "-march=x86-64-v3") && slice.contains(command[:], "-O2")); }
+	assert(runtime_commands("runtime", sources[:], &tools, &target, .None, false).len() == 1);
+}
+
+// A library is one input in each spelling, and a file by each way to it. What is not there is
+// reported, and the rest is looked for.
+@(test)
+a_foreign_input_is_given_once :: proc() {
+	directory := path.join([]string_view{SCRATCH, "foreign å"});
+	_ = fs.create_directories(path.join([]string_view{directory, "in"}));
+	_ = fs.write_text(path.join([]string_view{directory, "one.lib"}), "");
+	sources := source.Sources{};
+	importer := sources.add(path.join([]string_view{directory, "main.loke"}), "");
+	target := source.host();
+	options := Options{output = "x"};
+	foreach (named in []string_view{"system:c", "one.lib", "system:C.LIB", "system:c.lib", "in/../one.lib", "system:c.a", "./one.lib", "none.lib", "in"}) {
+		options.imports.append({named.copy(), {file = importer, lo = 0, hi = 0}});
+	}
+	reports := source.Diagnostics{};
+	found := foreign_inputs(&options, &target, &sources, inout reports);
+	assert(found.failed && found.assembled.len() == 0);
+	assert(slice.equal(found.files[:], words("-lc", path.join([]string_view{directory, "one.lib"}), "-lC")[:]));
+	assert(reports.entries.len() == 2 && reports.entries[0].code == "L0631" && reports.entries[1].code == "L0631");
+}
+
+// Each is named by what its own syntax needs.
+@(test)
+assembly_is_no_part_of_an_object :: proc() {
+	target := source.host();
+	foreach (known in [](file, command: string_view){{"a.asm", source.say("nasm -f ", nasm_format(&target))}, {"a.S", "clang -c"}, {"a.s", "clang -c"}, {"a.lib", ""}, {"system:asm", ""}}) {
+		assert(assembler_of(known.file, &target) == known.command, "it is assembled otherwise:", known.file);
+	}
+}
+
+// The linker is told what the sources say of the program, and what is made on the way goes, also where the
+// output has the name of it.
+@(test)
+an_executable_is_all_that_a_build_leaves :: proc() {
+	target := source.host();
+	if (!strings.contains(describe_tools(&target), "\nready=yes\n")) { return; }
+	directory := path.join([]string_view{SCRATCH, "made b"});
+	module := Module{text = source.say(
+		"define i32 @", target.entry, "(i32 %argc, ptr %argv) {\n  ret i32 0\n}\n", "define void @loke_rt_v1_program_tls_cleanup() {\n  ret void\n}\n",
+		"define void @loke_rt_v1_program_tls_init() {\n  ret void\n}\n", "define void @loke_rt_v1_sink_write(ptr %w, ptr %bytes, i64 %count) {\n  ret void\n}\n",
+	)};
+	options := Options{runtime = "runtime", debug_info = true, windowed = true, stack_size = .some(0x30_0000)};
+	if (target.is_windows) { module.natvis = "<?xml version=\"1.0\"?><AutoVisualizer xmlns=\"http://schemas.microsoft.com/vstudio/debugger/natvis/2010\"/>"; }
+	foreach (name in []string_view{"a.exe", "a.natvis"}) {
+		remove_files(directory);
+		_ = fs.create_directories(directory);
+		options.output = path.join([]string_view{directory, name});
+		sources, reports := source.Sources{}, source.Diagnostics{};
+		if (!make(&module, &options, &target, &sources, inout reports)) { panic("it is not built:", reports.render(&sources)); }
+		left := files_in(directory, "") or_else panic("the directory cannot be read");
+		expected := words(name, "a.pdb") if target.is_windows else words(name);
+		slice.sort(expected[mut :]);
+		assert(slice.equal(left[:], expected[:]), "a build leaves more or less than that");
+		if (!target.is_windows) { continue; }
+		// Where the header has the subsystem, 2 for one with windows, and the stack.
+		bytes := fs.read_bytes(options.output) or_else panic("the executable cannot be read");
+		header := number_at(bytes[:], 0x3c, 4);
+		assert(number_at(bytes[:], header + 0x5c, 2) == 2 && number_at(bytes[:], header + 0x60, 8) == 0x30_0000);
+	}
 }

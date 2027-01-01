@@ -226,6 +226,8 @@ impl Emitter {
 				self.place(goes_on);
 			}
 			self.store(made.value, target_at);
+			// Only a panic has to find it.
+			if (!self.unwinds) { continue; }
 			part := self.field_at(shape, to, at);
 			guards[at] = self.guard(held, part);
 		}

@@ -1,0 +1,140 @@
+package build;
+
+import "../source";
+import "core:fs";
+import "core:strconv";
+import "core:strings";
+
+// The C runtime that a foreign object or library asks the linker of Windows for. An executable has
+// the static one, and no linker says when an input wants another, so the program would quietly hold
+// two (compiler-guide.md "C runtime").
+
+// A C runtime, as the directive of an object names it, and as a report does, with the option that
+// selects it.
+Crt :: struct { library, described: string_view }
+
+// The first is that of an executable.
+CRTS :: [?]Crt{
+	{"libcmt", "the static C runtime (`/MT`)"},
+	{"libcmtd", "the debug static C runtime (`/MTd`)"},
+	{"msvcrt", "the dynamic C runtime (`/MD`)"},
+	{"msvcrtd", "the debug dynamic C runtime (`/MDd`)"},
+};
+
+// Which of the `CRTS` something asks for.
+Requested :: [CRTS.len()]bool;
+
+warn_of_runtime :: proc(file: string_view, at: source.Span, reports: inout source.Diagnostics) {
+	// The linker names one that cannot be read.
+	bytes := fs.read_bytes(file) or_else return;
+	requested := requested_crts(bytes[:]);
+	others := "";
+	foreach (crt, which in CRTS[1:].indexed()) { if (requested[which + 1]) { others = source.say(others, " and " if others != "" else "", crt.described); } }
+	if (others == "") { return; }
+	// The linker takes a member of an archive only for a name that it defines.
+	archive := is_archive(bytes[:]);
+	reports.warning(at, "L0755", source.say(
+		"`", file, "` ", "holds objects compiled" if archive else "was compiled", " for ", others, ", but the executable links ", CRTS[0].described,
+		", so the program would hold more than one C runtime", " if the linker takes those objects" if archive else "",
+	));
+	reports.note({}, "link a build of the library compiled with `/MT`, or its DLL through the DLL's import library");
+}
+
+ARCHIVE :: "!<arch>\n";
+MEMBER_HEADER :: 60;
+
+is_archive :: proc(data: []u8) -> bool { return holds(data, 0, ARCHIVE); }
+
+// Whether `text` is at `at` in `data`.
+holds :: proc(data: []u8, at: int, text: string_view) -> bool {
+	if (at + text.len() > data.len()) { return false; }
+	foreach (byte, index in text.bytes().indexed()) { if (data[at + index] != byte) { return false; } }
+	return true;
+}
+
+// The number in the `width` bytes from `at` on, which are there, the lowest first.
+number_at :: proc(data: []u8, at, width: int) -> int {
+	number := 0;
+	for (index := width - 1; index >= 0; index -= 1) { number = number << 8 | int(data[at + index]); }
+	return number;
+}
+
+// What the directives of an object ask for, or of each object in an archive. The members of an import library
+// ask for none, and neither does an object that is not plain COFF, as one for link-time optimization is.
+requested_crts :: proc(data: []u8) -> Requested {
+	requested := Requested{};
+	if (!is_archive(data)) {
+		object_crts(data, inout requested);
+		return requested;
+	}
+	for (at := ARCHIVE.len(); at + MEMBER_HEADER <= data.len();) {
+		written := string_view.from_utf8(data[at + 48:at + 58]) or_else break;
+		size := strconv.parse_int(strings.trim_space(written), 10) or_else break;
+		from := at + MEMBER_HEADER;
+		if (size < 0 || size > data.len() - from) { break; }
+		// `/`, `//`, and `/<ECSYMBOLS>/` are tables, where an object is `name/` or `/<offset>`.
+		second := data[at + 1];
+		is_table := data[at] == '/' && (second == ' ' || second == '/' || second == '<');
+		if (!is_table) { object_crts(data[from:from + size], inout requested); }
+		// Each begins at an even offset.
+		at = from + size + size % 2;
+	}
+	return requested;
+}
+
+HEADER :: 20;
+BIG_HEADER :: 56;
+SECTION_HEADER :: 40;
+
+// The class in the header of an object with more sections than the old one can count, whose first
+// four bytes a member of an import library has as well.
+BIG_CLASS :: [?]u8{0xc7, 0xa1, 0xba, 0xd1, 0xee, 0xba, 0xa9, 0x4b, 0xaf, 0x20, 0xfa, 0xf6, 0x6a, 0xa4, 0xdc, 0xb8};
+
+object_crts :: proc(object: []u8, requested: inout Requested) {
+	if (object.len() < HEADER) { return; }
+	sections, count := HEADER, number_at(object, 2, 2);
+	if (number_at(object, 0, 4) == 0xffff_0000) {
+		if (object.len() < BIG_HEADER || number_at(object, 4, 2) < 2) { return; }
+		foreach (byte, at in BIG_CLASS[:].indexed()) { if (object[12 + at] != byte) { return; } }
+		sections, count = BIG_HEADER, number_at(object, 44, 4);
+	} else if (number_at(object, 16, 2) != 0) {
+		// Only what is no object has the optional header.
+		return;
+	}
+	foreach (index in 0 ..< count) {
+		at := sections + index * SECTION_HEADER;
+		if (at + SECTION_HEADER > object.len()) { return; }
+		if (!holds(object, at, ".drectve")) { continue; }
+		size, from := number_at(object, at + 16, 4), number_at(object, at + 20, 4);
+		if (from > object.len() || size > object.len() - from) { continue; }
+		directive_crts(object[from:from + size], inout requested);
+	}
+}
+
+// The directives are options of the linker with blanks between them: `/DEFAULTLIB:"MSVCRT"` of MSVC,
+// `-defaultlib:msvcrt.lib` of Clang. As on a command line, quotes anywhere in one keep its blanks and
+// are no part of it.
+directive_crts :: proc(directives: []u8, requested: inout Requested) {
+	option: [dynamic]u8 = {};
+	quoted := false;
+	foreach (at in 0 ..= directives.len()) {
+		// The byte order mark that may come first is part of no option.
+		if (at < 3 && holds(directives, 0, "\ufeff")) { continue; }
+		byte := directives[at] if at < directives.len() else ' ';
+		ends := at == directives.len() || !quoted && (byte == ' ' || byte == '\t' || byte == '\r' || byte == '\n' || byte == 0);
+		if (byte == '"') { quoted = !quoted; } else if (!ends) { option.append(byte); }
+		if (!ends) { continue; }
+		if (case .some(which) = crt_of(option[:])) { requested[which] = true; }
+		option.clear();
+	}
+}
+
+// The place among the `CRTS` of the one that the option asks for, if it does.
+crt_of :: proc(option: []u8) -> Option(int) {
+	if (option.len() == 0 || option[0] != '/' && option[0] != '-') { return .none; }
+	written := strings.to_lower(string_view.from_utf8(option[1:]) or_return);
+	library := strings.cut_prefix(written, "defaultlib:") or_return;
+	library = strings.cut_suffix(library, ".lib") or_else library;
+	foreach (crt, which in CRTS[:].indexed()) { if (library == crt.library) { return .some(which); } }
+	return .none;
+}

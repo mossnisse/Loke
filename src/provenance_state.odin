@@ -11,6 +11,8 @@ Prov_State :: struct {
 	region_index:    Fact_Index,
 	// Past the alias `prov_add_written_alias` found last, where it looks first.
 	next_alias:      int,
+	// The same of `prov_add_region_content`.
+	next_content:    int,
 	input: ^Prov_Input,
 	// The conversions the walk is evaluating the sources of (`prov_repr`).
 	converting: [dynamic]Prov_Converting,
