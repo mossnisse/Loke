@@ -1,0 +1,205 @@
+@(public)
+package llvm;
+
+import "../program";
+import "../source";
+import "../syntax";
+
+/// What a switch over a union is over: the value, where that is, and where the subject itself is if a case
+/// names a part of it there. `consumes` is that nothing else has the value.
+@(private)
+Subject :: struct { type: program.Type_Id, value: Value, slot, place: string, consumes: bool }
+
+impl Emitter {
+	@(private)
+	switch_over :: proc(self: inout, initial: program.Statement_Id, subject: program.Node_Id, cases: program.Range, complete: bool) {
+		self.enter();
+		// Without an initial statement what the subject leaves unnamed is the statement's.
+		has_initial := initial != program.Statement_Id(0);
+		if (has_initial) {
+			self.statement(initial);
+			self.begin_statement();
+		}
+		of := self.program.underlying(self.node(subject).type);
+		if (self.program.type(of).as(.union) != .none) { self.switch_on_variant(subject, cases); }
+		else { self.switch_on_value(subject, cases, complete); }
+		if (has_initial) { self.end_statement(); }
+		self.leave();
+	}
+
+	// The values are asked in the order of the source, wherever the case for the others is, and each in a
+	// statement of its own, as the next may not run (design.md "switch statement").
+	@(private)
+	switch_on_value :: proc(self: inout, subject: program.Node_Id, cases: program.Range, complete: bool) {
+		of := self.node(subject).type;
+		value := self.borrowed(subject);
+		done := self.label("switch.done");
+		bodies: [dynamic]string = {};
+		others := done;
+		foreach (one in self.cases(cases)) {
+			bodies.append(self.label("case.body"));
+			label := bodies[bodies.len() - 1];
+			if (one.values.count == 0) { others = label; }
+			foreach (tested in self.body().nodes_in(one.values)) {
+				self.enter();
+				self.begin_statement();
+				matches := self.is_case(tested, of, value);
+				self.end_statement();
+				self.leave();
+				next := self.label("case.test");
+				self.branch_if(matches, label, next);
+				self.place(next);
+			}
+		}
+		if (others == done && complete) { self.unreachable(); } else { self.branch(others); }
+		foreach (one, at in self.cases(cases).indexed()) {
+			self.place(bodies[at]);
+			self.scoped(one.body);
+			self.branch(done);
+		}
+		self.place(done);
+	}
+
+	@(private)
+	cases :: proc(self: ^, of: program.Range) -> []program.Case { return syntax.part(self.body().cases[:], of); }
+
+	@(private)
+	is_case :: proc(self: inout, tested: program.Node_Id, of: program.Type_Id, value: Value) -> Value {
+		if (case .range(op, low, high) = self.node(tested).form) {
+			from := self.borrowed(low);
+			to := self.borrowed(high);
+			above := self.compared(.Gt_Eq, of, value, from);
+			below := self.compared(.Lt if op == .Range_Excl else .Lt_Eq, of, value, to);
+			return self.both(above, below);
+		}
+		other := self.borrowed(tested);
+		return self.equal(of, value, other);
+	}
+
+	// ----------------------------------------------------------- unions --
+
+	@(private)
+	switch_on_variant :: proc(self: inout, id: program.Node_Id, cases: program.Range) {
+		subject := self.union_subject(id, cases);
+		tag := self.tag_of(subject.type, subject.value);
+		done := self.label("typeswitch.done");
+		bodies, targets: [dynamic]string = {}, {};
+		targets.resize(self.program.members(self.program.underlying(subject.type)).len());
+		others := done;
+		foreach (one in self.cases(cases)) {
+			bodies.append(self.label("typecase.body"));
+			label := bodies[bodies.len() - 1];
+			if (one.values.count == 0) { others = label; }
+			foreach (tested in self.body().nodes_in(one.values)) {
+				if (case .variant(index) = self.node(tested).form) { targets[int(index)] = label; }
+			}
+		}
+		self.switch_on(tag, targets[:], others);
+		foreach (one, at in self.cases(cases).indexed()) {
+			self.place(bodies[at]);
+			self.enter();
+			self.bind_case(&subject, &one);
+			self.statements_of(one.body);
+			self.leave();
+			self.branch(done);
+		}
+		self.place(done);
+	}
+
+	@(private)
+	union_subject :: proc(self: inout, id: program.Node_Id, cases: program.Range) -> Subject {
+		of := self.node(id).type;
+		shape := self.shape(of);
+		consumes := !self.is_place(id);
+		if (consumes && self.program.is_managed(of)) { self.lacks("a `switch` that takes a union apart which owns something"); }
+		// A large one is read where it is.
+		in_place := !consumes && self.is_somewhere(id) && shape.large;
+		place := "";
+		if (in_place || self.binds_place(id, cases)) { place = self.address_of(id); }
+		value := Value{shape, place};
+		if (!in_place) { value = self.load(shape, place) if place.len() > 0 else self.value(id); }
+		slot := self.owned_place(value) if consumes else self.placed(value);
+		return {of, value, slot, place, consumes};
+	}
+
+	/// Where `value` is, in storage that may be written.
+	owned_place :: proc(self: inout, value: Value) -> string { return value.text if value.shape.large && value.text.bytes()[0] == '%' else self.spill(value); }
+
+	// Whether a case names a part of the subject `id` where that is.
+	@(private)
+	binds_place :: proc(self: ^, id: program.Node_Id, cases: program.Range) -> bool {
+		foreach (one in self.cases(cases)) {
+			foreach (symbol in syntax.part(self.body().locals[:], one.locals)) {
+				if (case .binding(_, how, _) = self.program.symbol(symbol).meaning) { if (how == .Payload_Place) { return true; } }
+				if (self.names_storage(symbol) && self.is_somewhere(id)) { return true; }
+			}
+		}
+		return false;
+	}
+
+	// A packed field may not be aligned as its type asks, so that is copied.
+	@(private)
+	names_storage :: proc(self: ^, symbol: program.Symbol_Id) -> bool {
+		if (symbol == program.Symbol_Id(0)) { return false; }
+		_, how, packed := self.program.symbol(symbol).meaning.as(.binding) or_else return false;
+		return (how == .Payload || how == .Payload_Place) && packed == program.Name_Id(0);
+	}
+
+	@(private)
+	bind_case :: proc(self: inout, subject: ^Subject, one: ^program.Case) {
+		if (one.locals.count == 0) { return; }
+		if (one.fields.count > 0) {
+			self.bind_fields(subject, one);
+			return;
+		}
+		symbol := self.body().locals[int(one.locals.from)];
+		if (symbol == program.Symbol_Id(0)) { return; }
+		if (subject.place.len() > 0 && self.names_storage(symbol)) {
+			self.bind(symbol, subject.place);
+			return;
+		}
+		held := self.program.type_of(symbol);
+		shape := self.shape(held);
+		if (subject.consumes && shape.large) {
+			self.bind(symbol, subject.slot);
+			return;
+		}
+		binding := self.case_binding(symbol, shape);
+		if (held == subject.type) {
+			self.store(subject.value, binding);
+			return;
+		}
+		carried := self.load(shape, subject.slot);
+		self.store(carried, binding);
+	}
+
+	@(private)
+	case_binding :: proc(self: inout, symbol: program.Symbol_Id, shape: Shape) -> string {
+		binding := self.label("%bind");
+		self.alloca_named(binding, shape.name);
+		self.bind(symbol, binding);
+		return binding;
+	}
+
+	// Each name is a field of what the variant carries.
+	@(private)
+	bind_fields :: proc(self: inout, subject: ^Subject, one: ^program.Case) {
+		index := self.node(self.body().nodes_in(one.values)[0]).form.as(.variant) or_else return;
+		carried := self.carried(subject.type, int(index));
+		foreach (at in 0 ..< int(one.locals.count)) {
+			symbol := self.body().locals[int(one.locals.from) + at];
+			if (symbol == program.Symbol_Id(0)) { continue; }
+			field := int(self.body().orders[int(one.fields.from) + at]);
+			stored := !subject.consumes && subject.place.len() > 0 && self.names_storage(symbol);
+			place := self.part_at(carried, subject.place if stored else subject.slot, field);
+			if (!subject.consumes && (stored || subject.slot != subject.place)) {
+				self.bind(symbol, place);
+				continue;
+			}
+			shape := self.shape(self.program.part_type(carried, field));
+			binding := self.case_binding(symbol, shape);
+			value := self.load(shape, place);
+			self.store(value, binding);
+		}
+	}
+}

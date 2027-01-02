@@ -1,0 +1,342 @@
+@(public)
+package llvm;
+
+import "../program";
+import "../source";
+import "../syntax";
+
+// Comparison, and the hashes of keys, which have to agree with `==` (design.md "Maps").
+
+/// The comparison of parts in order, which the first that is unequal ends. One that runs an `==` of the
+/// program's own is behind a branch on those before it, and no other has an effect to pass over.
+@(private)
+Chain :: struct { result: Value, answer, done: string }
+
+/// An array that has more elements or more bytes is walked in a loop.
+@(private)
+UNROLLED_ELEMENTS :: 8;
+@(private)
+UNROLLED_BYTES :: 64;
+
+impl Emitter {
+	/// `left op right` of two values of the type `of`, which has that built in.
+	compared :: proc(self: inout, op: syntax.Kind, of: program.Type_Id, left, right: Value) -> Value {
+		own := self.program.underlying(of);
+		is_equality := op == .Eq_Eq || op == .Not_Eq;
+		if (self.is_text(own)) {
+			a, a_length := self.view_parts(left);
+			b, b_length := self.view_parts(right);
+			if (is_equality) {
+				equal := self.equal_text({a, a_length}, {b, b_length});
+				return equal if op == .Eq_Eq else self.negated(equal);
+			}
+			order := self.call(I32, "@loke_rt_v1_bytes_compare", a, a_length, b, b_length);
+			return self.operation(I1, source.say("icmp ", relation(op, true)), order, {I32, "0"});
+		}
+		switch (self.program.type(own)) {
+		case .struct, .array, .union, .range:
+			if (!is_equality) { return self.ordered(op, own, left, right); }
+			equal := self.equal(of, left, right);
+			return equal if op == .Eq_Eq else self.negated(equal);
+		case:
+			name := self.comparison(op, own);
+			return self.operation(I1, name, left, right);
+		}
+	}
+
+	is_text :: proc(self: ^, of: program.Type_Id) -> bool { return self.program.is_class(of, .String) || self.program.is_class(of, .String_View); }
+
+	// The instruction that compares two numbers, or addresses, of the type `of`.
+	comparison :: proc(self: ^, op: syntax.Kind, of: program.Type_Id) -> string {
+		if (self.program.is_class(self.program.underlying(of), .Float)) { return source.say("fcmp ", float_relation(op)); }
+		return source.say("icmp ", relation(op, self.is_signed(of)));
+	}
+
+	@(private)
+	equal_text :: proc(self: inout, left, right: Text) -> Value {
+		self.needs("@memcmp", "i32", "ptr, ptr, i64");
+		alike := self.operation(I1, "icmp eq", left.length, right.length);
+		before := self.current("teq.entry");
+		empty, bytes, done := self.label("teq.empty"), self.label("teq.bytes"), self.label("teq.done");
+		self.branch_if(alike, empty, done);
+		self.place(empty);
+		is_empty := self.is_zero(left.length);
+		self.branch_if(is_empty, done, bytes);
+		self.place(bytes);
+		order := self.call(I32, "@memcmp", left.data, right.data, left.length);
+		same := self.is_zero(order);
+		self.place(done);
+		return self.made(I1, "phi i1 [ false, %", before, " ], [ true, %", empty, " ], [ ", same.text, ", %", bytes, " ]");
+	}
+
+	// Two records in the order of their first unequal field (design.md "Comparison operators"), which is
+	// built from the last one back.
+	@(private)
+	ordered :: proc(self: inout, op: syntax.Kind, of: program.Type_Id, left, right: Value) -> Value {
+		swapped := op == .Gt || op == .Gt_Eq;
+		result := truth(op == .Lt_Eq || op == .Gt_Eq);
+		for (at := self.program.fields(of).len() - 1; at >= 0; at -= 1) {
+			held := self.program.part_type(of, at);
+			a := self.part(of, left, at);
+			b := self.part(of, right, at);
+			if (swapped) { a, b = b, a; }
+			equal := self.equal(held, a, b);
+			less := self.compared(.Lt, held, a, b);
+			result = self.made(I1, "select i1 ", equal.text, ", i1 ", result.text, ", i1 ", less.text);
+		}
+		return result;
+	}
+
+	/// The member `index` of `whole`, a record or an array of the type `of`. That of what is in memory is
+	/// read there.
+	part :: proc(self: inout, of: program.Type_Id, whole: Value, index: int) -> Value {
+		held := self.shape(self.program.part_type(of, index));
+		if (!whole.shape.large && !self.record_form(of).bytes) { return self.extract(whole, index, held); }
+		base := self.placed(whole);
+		place := self.part_at(of, base, index);
+		return self.held(held, place);
+	}
+
+	/// Whether two values of the type `of` are equal, part by part.
+	equal :: proc(self: inout, of: program.Type_Id, left, right: Value) -> Value {
+		own := self.program.underlying(of);
+		if (self.program.is_operated(of)) { self.lacks("an `==` of the program's own"); }
+		switch (self.program.type(own)) {
+		case .union: return self.equal_unions(own, left, right);
+		case .array(element, count):
+			if (self.walks_in_loop(own)) {
+				a := self.placed(left);
+				b := self.placed(right);
+				return self.equal_elements(element, a, b, count);
+			}
+			return self.equal_parts(own, left, right);
+		case .struct, .range:
+			if (!self.record_form(own).bytes) { return self.equal_parts(own, left, right); }
+			// One copy of each, and not one for each field.
+			in_memory := left.shape;
+			in_memory.large = true;
+			a := self.placed(left);
+			b := self.placed(right);
+			return self.equal_parts(own, {in_memory, a}, {in_memory, b});
+		case: return self.compared(.Eq_Eq, of, left, right);
+		}
+	}
+
+	@(private)
+	walks_in_loop :: proc(self: ^, of: program.Type_Id) -> bool {
+		_, count := self.program.type(of).as(.array) or_else return false;
+		return count > UNROLLED_ELEMENTS || self.shape(of).size > UNROLLED_BYTES;
+	}
+
+	@(private)
+	equal_parts :: proc(self: inout, of: program.Type_Id, left, right: Value) -> Value {
+		chain := Chain{result = truth(true)};
+		foreach (at in 0 ..< self.program.count_of_parts(of)) {
+			a := self.part(of, left, at);
+			b := self.part(of, right, at);
+			self.chain(inout chain, self.program.part_type(of, at), a, b);
+		}
+		if (chain.answer.len() == 0) { return chain.result; }
+		self.put(chain.result, chain.answer);
+		self.place(chain.done);
+		return self.load(I1, chain.answer);
+	}
+
+	@(private)
+	chain :: proc(self: inout, known: inout Chain, of: program.Type_Id, left, right: Value) {
+		if (known.result.text != "true" && self.program.is_operated(of)) {
+			if (known.answer.len() == 0) {
+				known.answer = self.alloca(I1);
+				known.done = self.label("equal.done");
+			}
+			self.put(known.result, known.answer);
+			next := self.label("equal.next");
+			self.branch_if(known.result, next, known.done);
+			self.place(next);
+			known.result = truth(true);
+		}
+		equal := self.equal(of, left, right);
+		known.result = self.both(known.result, equal);
+	}
+
+	both :: proc(self: inout, first, second: Value) -> Value { return second if first.text == "true" else self.operation(I1, "and", first, second); }
+
+	@(private)
+	equal_elements :: proc(self: inout, of: program.Type_Id, left, right: string, count: u64) -> Value {
+		shape := self.shape(of);
+		same := self.alloca(I1);
+		self.put(truth(true), same);
+		counter := self.counter();
+		loop := self.open_counted(counter, "equal", source.say(count), "slt");
+		one_at := self.element_at(shape, left, loop.index.text);
+		one := self.held(shape, one_at);
+		other_at := self.element_at(shape, right, loop.index.text);
+		other := self.held(shape, other_at);
+		equal := self.equal(of, one, other);
+		if (self.program.is_operated(of)) {
+			self.put(equal, same);
+			next := self.label("equal.next");
+			self.branch_if(equal, next, loop.done);
+			self.place(next);
+		} else {
+			so_far := self.load(I1, same);
+			all := self.both(so_far, equal);
+			self.put(all, same);
+		}
+		self.close_counted(&loop);
+		return self.load(I1, same);
+	}
+
+	// The same variant, and then what that carries, since what is there as another is no value of it.
+	@(private)
+	equal_unions :: proc(self: inout, of: program.Type_Id, left, right: Value) -> Value {
+		tag := self.tag_of(of, left);
+		other := self.tag_of(of, right);
+		same := self.operation(I1, "icmp eq", tag, other);
+		a := self.placed(left);
+		b := self.placed(right);
+		answer := self.alloca(I1);
+		self.put(same, answer);
+		done, payloads := self.label("unioneq.done"), self.label("unioneq.payloads");
+		self.branch_if(same, payloads, done);
+		self.place(payloads);
+		hits := self.variant_labels(of, "unioneq.hit", .Payload);
+		self.switch_on(tag, hits[:], done);
+		foreach (hit, at in hits.indexed()) {
+			if (hit.len() == 0) { continue; }
+			held := self.carried(of, at);
+			self.place(hit);
+			one := self.held(self.shape(held), a);
+			another := self.held(self.shape(held), b);
+			equal := self.equal(held, one, another);
+			self.put(equal, answer);
+			self.branch(done);
+		}
+		self.place(done);
+		return self.load(I1, answer);
+	}
+
+	// ------------------------------------------------------------ hash --
+
+	/// The hash of the key `value`, begun with `seed`.
+	@(private)
+	hashed :: proc(self: inout, of: program.Type_Id, value, seed: Value) -> Value {
+		if (self.program.is_operated(of)) { self.lacks("a `hash` of the program's own"); }
+		own := self.program.underlying(of);
+		if (self.is_text(own)) {
+			data, length := self.view_parts(value);
+			return self.call(I64, "@loke_rt_v1_hash_bytes", data, length, seed);
+		}
+		switch (self.program.type(own)) {
+		case .struct, .range: return self.hashed_parts(own, value, seed);
+		case .union:  return self.hashed_union(own, value, seed);
+		case .array(element, count):
+			if (self.walks_in_loop(own)) { return self.hashed_elements(element, count, value, seed); }
+			return self.hashed_parts(own, value, seed);
+		case .pointer, .c_pointer: return self.hashed_address(value, seed);
+		case:
+			if (self.program.is_class(own, .Raw_Pointer)) { return self.hashed_address(value, seed); }
+			return self.hashed_number(value, seed, self.is_signed(own));
+		}
+	}
+
+	@(private)
+	hashed_parts :: proc(self: inout, of: program.Type_Id, value, seed: Value) -> Value {
+		current := seed;
+		foreach (at in 0 ..< self.program.count_of_parts(of)) {
+			held := self.part(of, value, at);
+			current = self.hashed(self.program.part_type(of, at), held, current);
+		}
+		return current;
+	}
+
+	@(private)
+	hashed_elements :: proc(self: inout, of: program.Type_Id, count: u64, value, seed: Value) -> Value {
+		shape := self.shape(of);
+		at := self.placed(value);
+		state := self.alloca(I64);
+		self.put(seed, state);
+		counter := self.counter();
+		loop := self.open_counted(counter, "hash.array", source.say(count), "slt");
+		place := self.element_at(shape, at, loop.index.text);
+		element := self.held(shape, place);
+		so_far := self.load(I64, state);
+		next := self.hashed(of, element, so_far);
+		self.put(next, state);
+		self.close_counted(&loop);
+		return self.load(I64, state);
+	}
+
+	// Its tag as well, so that two variants with one payload differ.
+	@(private)
+	hashed_union :: proc(self: inout, of: program.Type_Id, value, seed: Value) -> Value {
+		tag := self.tag_of(of, value);
+		wide := self.resized(tag, I64, false);
+		tagged := self.mixed(seed, wide);
+		at := self.placed(value);
+		state := self.alloca(I64);
+		self.put(tagged, state);
+		done := self.label("unionhash.done");
+		hits := self.variant_labels(of, "unionhash.hit", .Payload);
+		self.switch_on(tag, hits[:], done);
+		foreach (hit, index in hits.indexed()) {
+			if (hit.len() == 0) { continue; }
+			held := self.carried(of, index);
+			self.place(hit);
+			payload := self.held(self.shape(held), at);
+			hash := self.hashed(held, payload, tagged);
+			self.put(hash, state);
+			self.branch(done);
+		}
+		self.place(done);
+		return self.load(I64, state);
+	}
+
+	@(private)
+	hashed_address :: proc(self: inout, value, seed: Value) -> Value {
+		bits := self.made(I64, "ptrtoint ptr ", value.text, " to i64");
+		return self.mixed(seed, bits);
+	}
+
+	@(private)
+	hashed_number :: proc(self: inout, value, seed: Value, signed: bool) -> Value {
+		low := self.resized(value, I64, value.shape.size <= 8 && signed);
+		if (value.shape.size <= 8) { return self.mixed(seed, low); }
+		shifted := self.operation(value.shape, "lshr", value, {value.shape, "64"});
+		high := self.resized(shifted, I64, false);
+		half := self.mixed(seed, low);
+		return self.mixed(half, high);
+	}
+
+	@(private)
+	mixed :: proc(self: inout, seed, bits: Value) -> Value {
+		met := self.operation(I64, "xor", seed, bits);
+		return self.operation(I64, "mul", met, {I64, "1099511628211"});
+	}
+}
+
+// How LLVM calls the comparison `op` of integers.
+@(private)
+relation :: proc(op: syntax.Kind, signed: bool) -> string_view {
+	switch (op) {
+	case .Eq_Eq:  return "eq";
+	case .Not_Eq: return "ne";
+	case .Lt:     return "slt" if signed else "ult";
+	case .Lt_Eq:  return "sle" if signed else "ule";
+	case .Gt:     return "sgt" if signed else "ugt";
+	case:         return "sge" if signed else "uge";
+	}
+}
+
+// And of floats, of which only `!=` holds for what has no order.
+@(private)
+float_relation :: proc(op: syntax.Kind) -> string_view {
+	switch (op) {
+	case .Eq_Eq:  return "oeq";
+	case .Not_Eq: return "une";
+	case .Lt:     return "olt";
+	case .Lt_Eq:  return "ole";
+	case .Gt:     return "ogt";
+	case:         return "oge";
+	}
+}

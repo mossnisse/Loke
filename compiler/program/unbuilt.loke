@@ -23,36 +23,18 @@ impl Program {
 				what := self.unbuilt_in(&body, &node);
 				if (what != "") { return .some({span = node.span, message = what.copy()}); }
 			}
-			foreach (statement, at in body.statements.indexed()) {
-				op, _, targets, _ := statement.as(.assign) or_else continue;
-				if (op == .Assign || !self.is_class(body.node(body.nodes_in(targets)[0]).type, .String_View)) { continue; }
-				return .some({span = body.statement_spans[at], message = "text that is added to a view in a build"});
-			}
 		}
 		return .none;
 	}
 
-	// The same of the node `node` of `body`, or "". A build that takes `.weaken` has the borrow checker ask
-	// whether the body of a procedure keeps to the contract of the type it is taken as (L0645).
+	// The same of the node `node` of `body`, or "".
 	@(private)
 	unbuilt_in :: proc(self: ^, body: ^Body, node: ^Node) -> string_view {
 		if (node.type != Type_Id(0) && !self.is_built(node.type)) { return "a value of this type in a build"; }
-		switch (self.values[int(node.value)]) {
-		case .float, .nil, .variant, .procedure: return "this constant in a build";
-		case:
-		}
-		switch (node.form) {
-		case .binary(op, _, left, _):
-			if (op == .Shl || op == .Shr) { return "a shift in a build"; }
-			if (self.type(body.node(left).type).as(.struct) != .none) { return "a comparison of records in a build"; }
-			if (op != .Eq_Eq && op != .Not_Eq && op != .And_And && op != .Or_Or && op != .In && self.is_boolean(body.node(left).type)) { return "an order of `bool` in a build"; }
-		case .symbol(symbol): if (self.symbol(symbol).meaning.as(.procedure) != .none && !self.is_length(symbol)) { return "a procedure as a value in a build"; }
-		// Outside its package that counts as a write of the record for the borrow checker.
-		case .field(selected):
+		if (case .field(selected) = node.form) {
+			// Outside its package that counts as a write of the record for the borrow checker.
 			field := self.symbol(selected.field);
 			if ((field.meaning.as(.field) or_else {}).synchronized && field.package != self.symbol(body.owner).package) { return "a synchronized field in a build"; }
-		case .element, .dereference, .address, .slice, .conditional, .range, .or_else, .or_return, .sequence, .entries, .construct, .conversion, .lent, .weaken, .unbox, .from_int, .as: return "this expression in a build";
-		case:
 		}
 		return "";
 	}
@@ -60,16 +42,12 @@ impl Program {
 	@(private)
 	is_built :: proc(self: ^, id: Type_Id) -> bool {
 		switch (self.type(id)) {
-		case .basic(basic):
-			switch (basic.class) {
-			case .Float, .Rune, .Raw_Pointer, .Typeid, .Allocator, .Allocator_Error: return false;
-			case:                                                                     return true;
-			}
-		case .missing, .pointer, .dyn, .procedure: return true;
-		case .map(keys, _):      return self.type(keys).as(.basic) != .none && self.is_built(keys);
-		case .slice(mutable, _): return !mutable;
-		case .struct(known):     return known.symbol != Symbol_Id(0);
-		case:                    return false;
+		case .basic(basic): return basic.class != .Typeid && basic.class != .Allocator;
+		case .map(keys, _): return self.type(keys).as(.basic) != .none && self.is_built(keys);
+		case .box, .dynamic_array: return false;
+		case .array(of, _): return !self.is_managed(of);
+		case .union:        return !self.is_managed(id);
+		case:               return true;
 		}
 	}
 }

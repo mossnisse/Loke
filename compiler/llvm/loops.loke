@@ -1,0 +1,35 @@
+@(public)
+package llvm;
+
+import "../source";
+
+/// A loop of the compiler's own over `index`, which `cursor` counts.
+@(private)
+Counted :: struct { cursor, head, done: string, index: Value }
+
+impl Emitter {
+	/// A variable that counts from zero.
+	counter :: proc(self: inout) -> string {
+		slot := self.alloca(I64);
+		self.put(word(0), slot);
+		return slot;
+	}
+
+	/// Goes on with what it does for each number from that in `cursor` to before `count`, which `compare` says.
+	open_counted :: proc(self: inout, cursor: string, prefix: string_view, count: string_view, compare: string_view) -> Counted {
+		head, body, done := self.label(source.say(prefix, ".head")), self.label(source.say(prefix, ".body")), self.label(source.say(prefix, ".done"));
+		self.place(head);
+		index := self.load(I64, cursor);
+		more := self.made(I1, "icmp ", compare, " i64 ", index.text, ", ", count);
+		self.branch_if(more, body, done);
+		self.place(body);
+		return {cursor, head, done, index};
+	}
+
+	close_counted :: proc(self: inout, loop: ^Counted) {
+		next := self.operation(I64, "add", loop.index, word(1));
+		self.put(next, loop.cursor);
+		self.branch(loop.head);
+		self.place(loop.done);
+	}
+}

@@ -18,10 +18,20 @@ impl Emitter {
 	/// The block `id`, in a scope of its own.
 	scoped :: proc(self: inout, id: program.Statement_Id) {
 		self.enter();
-		if (case .block(range) = self.body().statements[int(id)]) {
-			foreach (statement in syntax.part(self.body().statement_lists[:], range)) { self.full_statement(statement); }
-		}
+		self.statements_of(id);
 		self.leave();
+	}
+
+	/// Those of the block `id`. What follows one that leaves is a block of its own, as LLVM asks.
+	statements_of :: proc(self: inout, id: program.Statement_Id) {
+		range := self.body().statements[int(id)].as(.block) or_else return;
+		foreach (statement in syntax.part(self.body().statement_lists[:], range)) {
+			if (self.here.terminated) {
+				label := self.label("unreachable");
+				self.place(label);
+			}
+			self.full_statement(statement);
+		}
 	}
 
 	/// The statement `id`, in a scope of its own.
@@ -47,27 +57,24 @@ impl Emitter {
 			foreach (symbol in syntax.part(self.body().locals[:], symbols)) { if (self.program.symbol(symbol).storage != .Automatic) { self.lacks("a variable that lasts"); } }
 		case .expanded: self.lacks("an expanded `foreach`");
 		case .declare_via: self.lacks("a declaration with `via`");
-		case .declare_parts, .assign_parts: self.lacks("a record taken apart");
+		case .declare_parts(symbols, value): self.declare_parts(symbols, value);
+		case .assign_parts(targets, value):  self.assign_parts(targets, value);
 		case .declare(symbols, values): self.declare(symbols, values);
 		case .assign(op, _, targets, values):
 			if (op == .Assign) { self.assign(targets, values); } else {
 				self.compound(syntax.plain_operator(op), self.body().nodes_in(targets)[0], self.body().nodes_in(values)[0]);
 			}
 		case .evaluate(called):
-			of := self.node(called).type;
-			value := self.value(called);
-			if (self.program.is_managed(of)) {
-				place := self.spill(value);
-				self.drop(of, place);
-			}
+			self.discard(called);
 		case .block: self.scoped(id);
 		case .if(initial, condition, then, otherwise): self.choose(initial, condition, then, otherwise);
 		case .for(initial, condition, post, body):     self.repeat(initial, condition, post, body);
 		case .foreach(over, _, ordinals, reversed, _, leaves, body):
 			if (self.program.type(self.node(over).type).as(.slice) == .none || ordinals > 1 || reversed) { self.lacks("a `foreach` over this"); }
 			self.traverse(over, ordinals == 1, syntax.part(self.body().leaves[:], leaves).clone(), body);
-		case .switch: self.lacks("a `switch`");
-		case .when:   self.lacks("a `when` in a body");
+		case .switch(initial, subject, cases, complete): self.switch_over(initial, subject, cases, complete);
+		// The branch is in the scope around it.
+		case .when(_, _, branch): if (branch != program.Statement_Id(0)) { self.statements_of(branch); }
 		case .defer(on_failure, deferred):
 			if (on_failure) { self.lacks("an `errdefer`"); }
 			self.owe_statement(deferred);
@@ -81,8 +88,21 @@ impl Emitter {
 
 	@(private)
 	set_result :: proc(self: inout, value: program.Node_Id) {
-		returned := self.value(value);
 		result_at := self.here.result_at;
+		if (self.here.gives_place) {
+			place := self.address_of(value);
+			self.put(address(place), result_at);
+			return;
+		}
+		shape := self.shape(self.here.result);
+		// A large one that is written out is built where it goes, if no part of it may leave before.
+		if (case .record(elements) = self.node(value).form) {
+			if (shape.large && !self.body().may_leave(value)) {
+				self.construct(elements, self.here.result, result_at);
+				return;
+			}
+		}
+		returned := self.value(value);
 		self.store(returned, result_at);
 		// A local that is returned as it is has moved.
 		if (case .symbol(symbol) = self.node(value).form) {
@@ -97,15 +117,116 @@ impl Emitter {
 		foreach (at in 0 ..< int(symbols.count)) {
 			symbol := self.body().locals[int(symbols.from) + at];
 			value := self.body().nodes_in(values)[at];
-			shape := self.shape(self.program.type_of(symbol));
-			name := self.label(source.say("%", self.program.name_of(symbol)));
-			self.alloca_named(name, shape.name);
-			self.bind(symbol, name);
-			if (value != program.Node_Id(0)) {
-				initial := self.value_for(value, true);
-				self.store(initial, name);
+			if (symbol == program.Symbol_Id(0)) {
+				if (value != program.Node_Id(0)) { self.discard(value); }
+				continue;
 			}
+			if (value == program.Node_Id(0)) { _ = self.declared(symbol); } else { self.initialize(symbol, value); }
 			self.owe_local(symbol, value != program.Node_Id(0));
+		}
+	}
+
+	// The storage of the local `symbol`.
+	@(private)
+	declared :: proc(self: inout, symbol: program.Symbol_Id) -> string {
+		name := self.label(source.say("%", self.program.name_of(symbol)));
+		self.local(name, self.shape(self.program.type_of(symbol)));
+		self.bind(symbol, name);
+		return name;
+	}
+
+	// The temporary of a large value becomes the local, where it can.
+	@(private)
+	initialize :: proc(self: inout, symbol: program.Symbol_Id, value: program.Node_Id) {
+		if (!self.shape(self.program.type_of(symbol)).large || self.node(value).form == .unset) {
+			name := self.declared(symbol);
+			if (self.node(value).form == .unset) { return; }
+			initial := self.value_for(value, true);
+			self.store(initial, name);
+			return;
+		}
+		if (case .copy(copied) = self.node(value).form) {
+			if (!copied.clones && self.node(copied.of).form.as(.convert) == .none) {
+				// Nothing runs between the read of the place and the write.
+				name := self.declared(symbol);
+				from := self.address_of(copied.of);
+				self.copy_bytes(name, from, self.shape(self.program.type_of(symbol)).size);
+				return;
+			}
+		}
+		initial := self.value_for(value, true);
+		if (self.keep_temporary(initial.text)) {
+			self.bind(symbol, initial.text);
+			return;
+		}
+		name := self.declared(symbol);
+		self.store(initial, name);
+	}
+
+	// Evaluates `id` and drops what it gives, unless a place has that.
+	@(private)
+	discard :: proc(self: inout, id: program.Node_Id) {
+		value := self.value(id);
+		of := self.node(id).type;
+		if (!self.program.is_managed(of) || self.is_place(id)) { return; }
+		place := self.owned_place(value);
+		self.drop(of, place);
+	}
+
+	// ------------------------------------------------ a record apart --
+
+	// The fields of the record `id`, each of which goes to a name or a place of its own.
+	@(private)
+	fields_of :: proc(self: inout, id: program.Node_Id, taken: []bool) -> [dynamic]Value {
+		of := self.node(id).type;
+		if (self.program.is_managed(of)) { self.lacks("a record taken apart that owns something"); }
+		// A large one in a place is not copied whole.
+		in_place := self.is_place(id) && self.shape(of).large;
+		record := Value{self.shape(of), self.address_of(id)} if in_place else self.value(id);
+		values: [dynamic]Value = {};
+		foreach (is_taken, at in taken.indexed()) {
+			if (in_place && !is_taken) {
+				values.append({});
+				continue;
+			}
+			if (in_place) {
+				place := self.part_at(of, record.text, at);
+				values.append(self.load(self.shape(self.program.part_type(of, at)), place));
+			} else { values.append(self.part(of, record, at)); }
+		}
+		return values;
+	}
+
+	@(private)
+	declare_parts :: proc(self: inout, symbols: program.Range, value: program.Node_Id) {
+		taken: [dynamic]bool = {};
+		foreach (symbol in syntax.part(self.body().locals[:], symbols)) { taken.append(symbol != program.Symbol_Id(0)); }
+		values := self.fields_of(value, taken[:]);
+		foreach (is_taken, at in taken.indexed()) {
+			if (!is_taken) { continue; }
+			symbol := self.body().locals[int(symbols.from) + at];
+			name := self.declared(symbol);
+			self.store(values[at], name);
+			self.owe_local(symbol, true);
+		}
+	}
+
+	@(private)
+	assign_parts :: proc(self: inout, targets: program.Range, value: program.Node_Id) {
+		taken: [dynamic]bool = {};
+		foreach (target in self.body().nodes_in(targets)) { taken.append(self.node(target).form != .discard); }
+		values := self.fields_of(value, taken[:]);
+		places: [dynamic]string = {};
+		foreach (target, at in self.body().nodes_in(targets).indexed()) {
+			if (case .entry(found) = self.node(target).form) { if (found.inserts) { self.lacks("an entry of a map that is assigned a part of a record"); } }
+			places.append(self.address_of(target) if taken[at] else "");
+		}
+		foreach (target, at in self.body().nodes_in(targets).indexed()) {
+			if (!taken[at]) { continue; }
+			from, into := self.program.part_type(self.node(value).type, at), self.node(target).type;
+			stored := self.number_as(values[at], from, into, false) if self.program.widens(from, into) else values[at];
+			guard := Cleanup{};
+			self.replace(target, stored, places[at], &guard);
 		}
 	}
 
@@ -172,9 +293,15 @@ impl Emitter {
 	compound :: proc(self: inout, op: syntax.Kind, target, value: program.Node_Id) {
 		of := self.node(target).type;
 		place := self.address_of(target);
+		if (self.is_text(self.program.underlying(of))) {
+			joined := self.added_text(of, place, value);
+			guard := Cleanup{};
+			self.replace(target, joined, place, &guard);
+			return;
+		}
 		right := self.value(value);
 		left := self.load(self.shape(of), place);
-		result := self.calculated(op, of, left, right);
+		result := self.calculated(op, of, left, right, self.node(value).type);
 		self.store(result, place);
 	}
 
@@ -224,6 +351,8 @@ impl Emitter {
 	leave_loop :: proc(self: inout, breaks: bool) {
 		loop := self.here.loop.clone();
 		self.leave_scopes(loop.breaks if breaks else loop.continues, loop.scopes, loop.open, {});
+		if (loop.open.statements < self.here.large.marks.len()) { self.end_lifetimes(ends_of(self.here.large.taken[self.here.large.marks[loop.open.statements]:])); }
+		if (loop.scopes < self.here.scopes.len()) { self.end_lifetimes(ends_of(self.here.large.locals[self.here.scopes[loop.scopes].large:])); }
 		self.branch(loop.leaves if breaks else loop.repeats);
 	}
 
@@ -257,7 +386,7 @@ impl Emitter {
 		data, length := self.view_parts(slice);
 		head, inside, next, done := self.label("foreach.head"), self.label("foreach.body"), self.label("foreach.post"), self.label("foreach.done");
 		counter := self.alloca(I64);
-		self.put(number(0), counter);
+		self.put(word(0), counter);
 		outer := self.begin_loop(done, next);
 		self.place(head);
 		at := self.load(I64, counter);
@@ -283,7 +412,7 @@ impl Emitter {
 		self.leave();
 		self.place(next);
 		reached := self.load(I64, counter);
-		following := self.operation(I64, "add", reached, number(1));
+		following := self.operation(I64, "add", reached, word(1));
 		self.put(following, counter);
 		self.branch(head);
 		self.place(done);

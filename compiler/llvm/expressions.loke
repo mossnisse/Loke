@@ -5,58 +5,101 @@ import "../program";
 import "../source";
 import "../syntax";
 
-/// Text to be joined.
-@(private)
-Text :: struct { data, length: Value }
-
 impl Emitter {
 	/// What `id` gives. Whoever takes it owns what it holds, but for that of a place.
 	value :: proc(self: inout, id: program.Node_Id) -> Value {
 		node := self.node(id);
 		if (case .convert(of) = node.form) { return self.converted(of, node.type); }
 		if (node.value != program.Value_Id(0)) { return self.constant(node.value, node.type); }
+		shape := self.shape(node.type);
 		switch (node.form) {
-		case .copy(copied):   return self.copied(copied.of, copied.clones, false);
-		case .symbol, .field, .entry:
+		case .copy(copied): return self.copied(copied.of, copied.clones, false);
+		case .symbol(symbol):
+			if (self.program.symbol(symbol).meaning.as(.procedure) != .none) { return {shape, self.global(symbol)}; }
+			place := self.place_of(symbol);
+			return self.load(shape, place);
+		case .field, .entry, .element, .dereference:
 			place := self.address_of(id);
-			return self.load(self.shape(node.type), place);
+			return self.load(shape, place);
 		case .record(elements):
-			slot := self.alloca(self.shape(node.type));
+			slot := self.temporary(shape);
 			self.construct(elements, node.type, slot);
-			return self.load(self.shape(node.type), slot);
-		case .unary(op, operand):   return self.unary(op, node.type, operand);
-		case .binary(op, _, left, right):
-			switch (op) {
-			case .And_And, .Or_Or: return self.logical(op, left, right);
-			case .In: return self.contains(left, right);
-			case .Eq_Eq, .Not_Eq, .Lt, .Lt_Eq, .Gt, .Gt_Eq:
-				a := self.borrowed(left);
-				b := self.borrowed(right);
-				return self.compared(op, self.node(left).type, a, b);
-			case .Plus: if (!self.program.is_class(node.type, .Integer)) { return self.joined(id); }
-			case:
-			}
-			a := self.value(left);
-			b := self.value(right);
-			return self.calculated(op, node.type, a, b);
+			return self.held(shape, slot);
+		case .sequence(elements): return self.sequence(elements, node.type);
+		case .range(op, low, high):
+			from := self.value(low);
+			to := self.value(high);
+			return self.built(shape, from, to, truth(op == .Range_Incl));
+		case .slice(_, of, low, high): return self.subrange(of, low, high, node.type);
+		case .address(_, of):      return address(self.address_of(of));
+		case .unary(op, operand):  return self.unary(op, node.type, operand);
+		case .binary(op, _, left, right): return self.binary(id, op, left, right);
+		case .conditional(then, condition, otherwise): return self.chosen(condition, then, otherwise, node.type);
+		case .or_else(of, copied, fallback, exit): return self.success_or(of, copied, fallback, exit);
+		case .or_return(of, copied, exit):         return self.success_of(of, copied, exit);
+		case .failed:              return self.failure();
+		case .construct(made):
+			if (made.payload == program.Node_Id(0)) { return self.construct_variant(made.owner, int(made.index), {}); }
+			payload := self.value(made.payload);
+			return self.construct_variant(made.owner, int(made.index), payload);
+		case .conversion(of):
+			value := self.value(of);
+			return self.number_as(value, self.node(of).type, node.type, true);
+		case .from_int(owner, of): return self.member_with(owner, of, node.type);
+		case .as(of, index, _):    return self.as_variant(of, int(index), node.type);
 		case .move(of, _):
 			value := self.value(of);
 			self.kill(self.body().named(of));
 			return value;
-		case .call(called):        return self.called(called.procedure, called.arguments, called.order);
+		case .call(called):
+			result := self.called(called.procedure, called.arguments, called.order);
+			return self.load(shape, result.text) if self.is_place(id) else result;
+		case .invoke(called):
+			callee := self.value(called.callee);
+			result := self.call_of(self.node(called.callee).type, callee.text, called.arguments, called.order);
+			return self.load(shape, result.text) if self.is_place(id) else result;
 		case .slot(called):        return self.called_by_slot(called.view, int(called.index), called.arguments);
 		case .builtin(called):     return self.builtin(called.which, called.arguments, node.type);
-		case .text(op, of):
-			if (op == .Copy) { return self.copy_of_text(of); }
-			self.lacks("what is done with text");
-			return {self.shape(node.type), ZERO};
+		case .text(op, of):        return self.text_operation(op, of, node.type);
 		case .pack(values):        return self.pack(values, node.type);
 		case .borrow(lent):        return address(self.address_of(lent.of));
-		case .missing, .literal, .convert, .discard: return {self.shape(node.type), ZERO};
+		case .lent(of):            return address(self.address_of(of));
+		case .weaken(of):
+			value := self.value(of);
+			return {shape, value.text};
+		case .procedure(symbol):   return {shape, self.global(symbol)};
+		case .missing, .literal, .convert, .discard: return zero_of(shape);
 		case:
 			self.lacks("this expression");
-			return {self.shape(node.type), ZERO};
+			return zero_of(shape);
 		}
+	}
+
+	@(private)
+	binary :: proc(self: inout, id: program.Node_Id, op: syntax.Kind, left, right: program.Node_Id) -> Value {
+		of := self.node(id).type;
+		held := self.node(left).type;
+		is_vector := self.program.type(self.program.underlying(held)).as(.simd) != .none;
+		switch (op) {
+		case .And_And, .Or_Or: return self.logical(op, left, right);
+		case .In:
+			ranged := self.program.type(self.node(right).type).as(.range) != .none;
+			return self.within(left, right) if ranged else self.contains(left, right);
+		case .Eq_Eq, .Not_Eq, .Lt, .Lt_Eq, .Gt, .Gt_Eq:
+			if (is_vector) {
+				a := self.value(left);
+				b := self.value(right);
+				return self.compared_lanes(op, held, a, b);
+			}
+			a := self.borrowed(left);
+			b := self.borrowed(right);
+			return self.compared(op, held, a, b);
+		case .Plus: if (self.is_text(self.program.underlying(held))) { return self.joined(id); }
+		case:
+		}
+		a := self.value(left);
+		b := self.value(right);
+		return self.calculated(op, of, a, b, self.node(right).type);
 	}
 
 	/// The value for a variable or a place of one, where it is `stored`, whose allocator a copy is
@@ -78,16 +121,23 @@ impl Emitter {
 	/// Whether the value of `id` stays with a place.
 	is_place :: proc(self: ^, id: program.Node_Id) -> bool {
 		switch (self.node(id).form) {
-		case .field, .entry: return true;
+		case .field, .entry, .element, .dereference: return true;
 		case .symbol(symbol):
 			switch (self.program.symbol(symbol).meaning) {
-			case .variable, .parameter: return true;
-			case:                       return false;
+			case .variable, .parameter, .binding, .constant: return true;
+			case:                                            return false;
 			}
+		case .call(called):   return self.gives_place(self.program.type_of(called.procedure));
+		case .invoke(called): return self.gives_place(self.node(called.callee).type);
 		case .convert(of): return self.is_place(of);
+		case .weaken(of):  return self.is_place(of);
 		case:              return false;
 		}
 	}
+
+	// Whether what a procedure of the type `of` gives is a place.
+	@(private)
+	gives_place :: proc(self: ^, of: program.Type_Id) -> bool { return (self.program.type(self.program.underlying(of)).as(.procedure) or_else {}).inout; }
 
 	/// The value of an operand that is only read, which the statement drops if nothing owns it.
 	borrowed :: proc(self: inout, id: program.Node_Id) -> Value {
@@ -98,259 +148,5 @@ impl Emitter {
 			self.owe(node.type, slot);
 		}
 		return value;
-	}
-
-	// ----------------------------------------------------------- places --
-
-	/// Where `id` is. What has no place gets one until the end of the statement.
-	address_of :: proc(self: inout, id: program.Node_Id) -> string {
-		node := self.node(id);
-		switch (node.form) {
-		case .symbol(symbol):
-			if (node.value == program.Value_Id(0)) { return self.place_of(symbol); }
-			constant := self.constant(node.value, node.type);
-			return self.spill(constant);
-		case .field(selected):
-			of := self.shape(self.node(selected.of).type);
-			base := self.address_of(selected.of);
-			field := self.program.symbol(selected.field).meaning.as(.field) or_else return base;
-			return self.field_at(of, base, int(field.index));
-		case .entry(found): return self.entry_of(found.of, found.key);
-		case .record(elements):
-			slot := self.alloca(self.shape(node.type));
-			self.construct(elements, node.type, slot);
-			self.owe(node.type, slot);
-			return slot;
-		case:
-			value := self.value(id);
-			slot := self.spill(value);
-			self.owe(node.type, slot);
-			return slot;
-		}
-	}
-
-	// Whether `id` has a place without being given one.
-	@(private)
-	is_somewhere :: proc(self: ^, id: program.Node_Id) -> bool {
-		node := self.node(id);
-		switch (node.form) {
-		case .symbol:          return node.value == program.Value_Id(0);
-		case .field(selected): return self.is_somewhere(selected.of);
-		case .entry, .record:  return true;
-		case:                  return false;
-		}
-	}
-
-	// Puts the record of `elements` at `place`. What is there already is dropped if a later
-	// element panics or leaves.
-	@(private)
-	construct :: proc(self: inout, elements: program.Range, of: program.Type_Id, place: string) {
-		fields := self.program.fields(of).len();
-		if (int(elements.count) < fields) { self.zero_bytes(place, self.shape(of).size); }
-		guards: [dynamic]Cleanup = {};
-		foreach (at in 0 ..< int(elements.count)) {
-			element := self.body().elements[int(elements.from) + at];
-			held := self.program.type_of(self.program.fields(of)[int(element.field)]);
-			before := self.begin_operand();
-			value := self.value(element.value);
-			written := self.field_at(self.shape(of), place, int(element.field));
-			self.store(value, written);
-			self.end_operand(before);
-			guards.append({});
-			if (self.program.is_managed(held)) {
-				part := self.field_at(self.shape(of), place, int(element.field));
-				guards[at] = self.hold_at(held, part);
-			}
-		}
-		self.here.frame.reusing = false;
-		for (at := guards.len() - 1; at >= 0; at -= 1) { self.release(&guards[at]); }
-	}
-
-	// ------------------------------------------------------ conversions --
-
-	// A borrowed interface value of `of`, or the view of a `string`.
-	@(private)
-	converted :: proc(self: inout, of: program.Node_Id, into: program.Type_Id) -> Value {
-		from := self.node(of);
-		if (case .dyn = self.program.type(into)) {
-			place := "";
-			if (self.is_somewhere(of)) { place = self.address_of(of); } else {
-				value := self.value(of);
-				place = self.spill(value);
-				if (from.value == program.Value_Id(0) && !self.is_place(of)) { self.owe(from.type, place); }
-			}
-			table := self.item(.Witness, u32(from.type));
-			return self.built(self.shape(into), address(place), address(table));
-		}
-		place := self.address_of(of);
-		text := self.load(STRING, place);
-		data, length := self.view_parts(text);
-		return self.built(STRING_VIEW, data, length);
-	}
-
-	// ------------------------------------------------------- operators --
-
-	@(private)
-	unary :: proc(self: inout, op: syntax.Kind, of: program.Type_Id, operand: program.Node_Id) -> Value {
-		value := self.value(operand);
-		switch (op) {
-		case .Minus: return self.checked(.Minus, of, {value.shape, "0"}, value);
-		case .Tilde: return self.operation(value.shape, "xor", value, {value.shape, "-1"});
-		case .Not:   return self.negated(value);
-		case:        return value;
-		}
-	}
-
-	/// `left op right`, of integers of type `of`.
-	calculated :: proc(self: inout, op: syntax.Kind, of: program.Type_Id, left, right: Value) -> Value {
-		switch (op) {
-		case .Plus, .Minus, .Star: return self.checked(op, of, left, right);
-		case .Slash, .Percent:     return self.divided(op, of, left, right);
-		case .Plus_Wrap:           return self.operation(left.shape, "add", left, right);
-		case .Minus_Wrap:          return self.operation(left.shape, "sub", left, right);
-		case .Star_Wrap:           return self.operation(left.shape, "mul", left, right);
-		case .Amp:                 return self.operation(left.shape, "and", left, right);
-		case .Pipe:                return self.operation(left.shape, "or", left, right);
-		case .Tilde:               return self.operation(left.shape, "xor", left, right);
-		case .Amp_Tilde:
-			kept := self.operation(right.shape, "xor", right, {right.shape, "-1"});
-			return self.operation(left.shape, "and", left, kept);
-		case:
-			self.lacks("this operator");
-			return left;
-		}
-	}
-
-	is_signed :: proc(self: ^, of: program.Type_Id) -> bool {
-		if (case .basic(basic) = self.program.type(of)) { return basic.signed; }
-		return false;
-	}
-
-	// Panics where the result is no value of the type.
-	@(private)
-	checked :: proc(self: inout, op: syntax.Kind, of: program.Type_Id, left, right: Value) -> Value {
-		signed := self.is_signed(of);
-		name := "add" if op == .Plus else "sub" if op == .Minus else "mul";
-		callee := source.say("@llvm.", "s" if signed else "u", name, ".with.overflow.", left.shape.name);
-		both := Shape{source.say("{ ", left.shape.name, ", i1 }"), 2 * left.shape.size};
-		self.needs(callee, both.name, source.say(left.shape.name, ", ", left.shape.name));
-		pair := self.call(both, callee, left, right);
-		result := self.extract(pair, 0, left.shape);
-		overflows := self.extract(pair, 1, I1);
-		self.panic_if(overflows, "int.overflow", overflow_message(signed));
-		return result;
-	}
-
-	// Declares what `lokec` declares only where it is used.
-	needs :: proc(self: inout, callee, gives, parameters: string_view) {
-		if (callee in self.present) { return; }
-		self.present[callee.copy()] = true;
-		self.tail.append(source.say("declare ", gives, " ", callee, "(", parameters, ")\n"));
-	}
-
-	@(private)
-	divided :: proc(self: inout, op: syntax.Kind, of: program.Type_Id, left, right: Value) -> Value {
-		by_zero := self.is_zero(right);
-		self.panic_if(by_zero, "div.zero", "integer division by zero");
-		if (!self.is_signed(of)) { return self.operation(left.shape, "udiv" if op == .Slash else "urem", left, right); }
-		// The least value divided by -1 is one more than the greatest.
-		least := self.operation(I1, "icmp eq", left, {left.shape, least_of(left.shape)});
-		by_minus_one := self.operation(I1, "icmp eq", right, {right.shape, "-1"});
-		overflows := self.operation(I1, "and", least, by_minus_one);
-		if (op == .Slash) {
-			self.panic_if(overflows, "int.overflow", overflow_message(true));
-			return self.operation(left.shape, "sdiv", left, right);
-		}
-		divisor := self.made(right.shape, "select i1 ", overflows.text, ", ", right.shape.name, " 1, ", right.shape.name, " ", right.text);
-		return self.operation(left.shape, "srem", left, divisor);
-	}
-
-	@(private)
-	logical :: proc(self: inout, op: syntax.Kind, left, right: program.Node_Id) -> Value {
-		first := self.value(left);
-		before := self.here.block;
-		rest, done := self.label("sc.rhs"), self.label("sc.done");
-		if (op == .And_And) { self.branch_if(first, rest, done); } else { self.branch_if(first, done, rest); }
-		self.place(rest);
-		self.here.conditional += 1;
-		second := self.value(right);
-		self.here.conditional -= 1;
-		after := self.here.block;
-		self.place(done);
-		decided := "false" if op == .And_And else "true";
-		return self.made(I1, "phi i1 [ ", decided, ", %", before, " ], [ ", second.text, ", %", after, " ]");
-	}
-
-	// ------------------------------------------------------------ text --
-
-	/// Where the text of the operand `id` is, and its length.
-	text_of :: proc(self: inout, id: program.Node_Id) -> Text {
-		text := self.borrowed(id);
-		data, length := self.view_parts(text);
-		return {data, length};
-	}
-
-	// Every text that `id` adds up, at once.
-	@(private)
-	joined :: proc(self: inout, id: program.Node_Id) -> Value {
-		operands: [dynamic]program.Node_Id = {};
-		self.gather(id, inout operands);
-		parts: [dynamic]Text = {};
-		foreach (operand in operands) { parts.append(self.text_of(operand)); }
-		array := Shape{source.say("[", parts.len(), " x { ptr, i64 }]"), u64(parts.len()) * 16};
-		slot := self.alloca(array);
-		foreach (part, at in parts.indexed()) {
-			data := self.computed("getelementptr inbounds ", array.name, ", ptr ", slot, ", i64 0, i64 ", source.say(at), ", i32 0");
-			length := self.computed("getelementptr inbounds ", array.name, ", ptr ", slot, ", i64 0, i64 ", source.say(at), ", i32 1");
-			self.put(part.data, data);
-			self.put(part.length, length);
-		}
-		provider := self.selected_allocator();
-		return self.new_text("@loke_rt_v1_string_concat", address(slot), number(parts.len()), provider);
-	}
-
-	@(private)
-	gather :: proc(self: ^, id: program.Node_Id, operands: inout [dynamic]program.Node_Id) {
-		if (case .binary(op, _, left, right) = self.node(self.body().bare(id)).form) {
-			if (op == .Plus && self.node(id).value == program.Value_Id(0)) {
-				self.gather(left, inout operands);
-				self.gather(right, inout operands);
-				return;
-			}
-		}
-		operands.append(id);
-	}
-
-	@(private)
-	copy_of_text :: proc(self: inout, of: program.Node_Id) -> Value {
-		text := self.text_of(of);
-		provider := self.selected_allocator();
-		return self.new_text("@loke_rt_v1_string_clone", text.data, text.length, provider);
-	}
-
-	// The `string` that `callee` makes of its arguments.
-	@(private)
-	new_text :: proc(self: inout, callee: string_view, from, count, provider: Value) -> Value {
-		slot := self.alloca(STRING);
-		status := self.call(I32, callee, address(slot), from, count, provider);
-		failed := self.is_zero(status);
-		goes_on := self.enter_if(failed, "text.failed", "ok");
-		self.allocation_failed(provider);
-		self.place(goes_on);
-		return self.load(STRING, slot);
-	}
-}
-
-@(private)
-overflow_message :: proc(signed: bool) -> string { return "signed integer overflow" if signed else "unsigned integer overflow"; }
-
-@(private)
-least_of :: proc(shape: Shape) -> string {
-	switch (shape.size) {
-	case 1:  return "-128";
-	case 2:  return "-32768";
-	case 4:  return "-2147483648";
-	case 8:  return "-9223372036854775808";
-	case:    return "-170141183460469231731687303715884105728";
 	}
 }

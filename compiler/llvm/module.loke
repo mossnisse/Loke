@@ -30,6 +30,10 @@ Item :: struct {
 	text:     string,
 }
 
+/// A named constant, and what it is stored as where its own type says too little.
+@(private)
+Stored_Key :: struct { symbol: program.Symbol_Id, type: program.Type_Id }
+
 @(private)
 Emitter :: struct {
 	program:  ^program.Program,
@@ -44,12 +48,19 @@ Emitter :: struct {
 
 	/// Of each type.
 	shapes:   [dynamic]Shape,
-	/// The type that stands for all borrowed values of an interface.
-	carriers: map[program.Symbol_Id]program.Type_Id,
-	/// The slice that a pack of values of a type is.
-	packs:    map[program.Type_Id]program.Type_Id,
+	/// The type that stands for all that are laid out alike, by what tells them from others.
+	alike:    map[string]program.Type_Id,
 	/// The name of each text.
 	literals: map[string]string,
+	/// Of each private global that all with one definition share, and of the constants that are
+	/// stored, as the type that they are.
+	shared:   map[string]string,
+	stored:   map[Stored_Key]string,
+	/// The constants that something takes the address of (design.md "Materialization").
+	materialized: map[Stored_Key]bool,
+	zeros:    map[program.Type_Id]string,
+	/// Of each type that was asked for, whether it may hold an address.
+	addressed: map[program.Type_Id]bool,
 	names:    map[string]bool,
 	suffixes: map[string]int,
 	/// The variables at file scope.
@@ -76,6 +87,7 @@ Emitter :: struct {
 emit :: proc(known: ^program.Program, target: source.Target, unwinds := true) -> Result(string, string) {
 	emitter := Emitter{program = known, target = target, unwinds = unwinds};
 	emitter.settle_shapes();
+	emitter.find_materialized();
 	order := known.order();
 	bodies: map[program.Symbol_Id]int = {};
 	foreach (body, at in known.bodies.indexed()) { bodies[body.owner] = at; }
@@ -96,7 +108,7 @@ emit :: proc(known: ^program.Program, target: source.Target, unwinds := true) ->
 	module.append(entries);
 	tail := module.len();
 	foreach (text in emitter.tail) { module.append(text); }
-	return emitter.numbered_names(reachable(module.view(), tail));
+	return .ok(emitter.numbered_names(reachable(module.view(), tail)));
 }
 
 impl Emitter {
@@ -209,9 +221,7 @@ impl Emitter {
 				held := self.program.symbol(symbol).meaning.as(.variable) or_else continue;
 				body := &self.program.bodies[(bodies.find(symbol) or_else continue)^];
 				name := self.claimed(source.say(prefix, self.program.name_of(symbol)));
-				constant := self.constant(body.node(body.value).value, held);
-				value := self.as_stored(constant);
-				out.append(source.say(name, " = internal global ", value.shape.name, " ", value.text, "\n"));
+				out.append(source.say(name, " = internal global ", self.initializer(body.node(body.value).value, held), "\n"));
 				self.variables[symbol] = name;
 			}
 			if (out.len() > before) { out.append("\n"); }

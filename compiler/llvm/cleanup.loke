@@ -39,7 +39,7 @@ Cleanup :: struct {
 Open :: struct { statements, held: int }
 
 @(private)
-Scope :: struct { from: int, outer: Open }
+Scope :: struct { from: int, outer: Open, large: int }
 
 /// The code of one cleanup that exits share, with what those behind it run after it, and what
 /// it has to find in the function's result.
@@ -52,7 +52,7 @@ OWN_EXIT_CLEANUPS :: 8;
 
 /// What was open before an operand.
 @(private)
-Before :: struct { temporaries, owed, held, action: int }
+Before :: struct { temporaries, owed, held, action, large, lent: int }
 
 impl Cleanup {
 	is_plain :: proc(self: ^) -> bool { return self.kind == .Temporary && self.flag.len() == 0; }
@@ -87,7 +87,7 @@ impl Emitter {
 
 	hold :: proc(self: inout, of: program.Type_Id, value: Value) -> Cleanup {
 		if (!self.program.is_managed(of)) { return {}; }
-		place := self.spill(value);
+		place := self.owned_place(value);
 		return self.hold_at(of, place);
 	}
 
@@ -133,23 +133,33 @@ impl Emitter {
 	}
 
 	begin_operand :: proc(self: ^) -> Before {
-		return {self.here.temporaries.len(), self.here.owed.len(), self.here.held.len(), self.here.frame.next_action()};
+		return {self.here.temporaries.len(), self.here.owed.len(), self.here.held.len(), self.here.frame.next_action(), self.here.large.taken.len(), self.here.lent};
 	}
 
-	/// The next operand may use the actions of this one again, if that left nothing open.
-	end_operand :: proc(self: inout, before: Before) {
+	/// The next operand may use the actions of this one again, if that left nothing open, and its large
+	/// temporaries if nothing can name them: neither its value, of the types `of`, nor a call that it made.
+	end_operand :: proc(self: inout, before: Before, of: ..program.Type_Id) {
 		now := self.begin_operand();
-		if (now.temporaries == before.temporaries && now.owed == before.owed && now.held == before.held) { self.here.frame.rewind(before.action); }
+		if (now.temporaries != before.temporaries || now.owed != before.owed || now.held != before.held) { return; }
+		self.here.frame.rewind(before.action);
+		if (now.lent != before.lent) { return; }
+		foreach (one in of) { if (self.holds_address(one)) { return; } }
+		self.free_from(before.large);
 	}
 
 	// ------------------------------------------------------ statements --
 
-	begin_statement :: proc(self: inout) { self.here.statements.append(self.here.temporaries.len()); }
+	begin_statement :: proc(self: inout) {
+		self.here.statements.append(self.here.temporaries.len());
+		self.here.large.marks.append(self.here.large.taken.len());
+	}
 
 	end_statement :: proc(self: inout) {
 		if (!self.here.terminated) { self.drain({self.here.statements.len() - 1, self.here.held.len()}, self.open_now()); }
 		from := self.here.statements.pop() or_else 0;
 		self.here.temporaries.resize(from);
+		taken := self.here.large.marks.pop() or_else 0;
+		self.free_from(taken);
 	}
 
 	/// Drops the values that were left open since `from`, newest first. All are open again
@@ -174,12 +184,13 @@ impl Emitter {
 
 	// ---------------------------------------------------------- scopes --
 
-	enter :: proc(self: inout) { self.here.scopes.append({self.here.owed.len(), self.open_now()}); }
+	enter :: proc(self: inout) { self.here.scopes.append({self.here.owed.len(), self.open_now(), self.here.large.locals.len()}); }
 
 	leave :: proc(self: inout) {
 		from := self.here.scopes[self.here.scopes.len() - 1].from;
 		if (!self.here.terminated) { for (at := self.here.owed.len() - 1; at >= from; at -= 1) { self.run(at); } }
-		_ = self.here.scopes.pop();
+		ended := self.here.scopes.pop() or_else Scope{};
+		self.end_locals(ended.large);
 		self.here.owed.resize(from);
 	}
 

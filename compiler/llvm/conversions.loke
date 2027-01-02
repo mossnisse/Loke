@@ -1,0 +1,218 @@
+@(public)
+package llvm;
+
+import "../number";
+import "../program";
+import "../source";
+
+impl Emitter {
+	// --------------------------------------- what nobody has written --
+
+	/// What `id` gives, as the other type `into` that it takes of itself (design.md "Implicit type
+	/// conversions").
+	@(private)
+	converted :: proc(self: inout, id: program.Node_Id, into: program.Type_Id) -> Value {
+		from := self.node(id).type;
+		if (self.program.widens(from, into)) {
+			value := self.value(id);
+			return self.widened(value, from, into);
+		}
+		switch (self.program.type(into)) {
+		case .dyn: return self.viewed(id, from, into);
+		case .simd:
+			value := self.value(id);
+			return self.repeated(value, into);
+		case:
+		}
+		if (self.program.views_as(self.program.underlying(from), self.program.underlying(into))) {
+			// An owner without a name lives as long as the view.
+			place := self.address_of(id);
+			return self.view_of(place, from, into);
+		}
+		self.lacks("this conversion");
+		return zero_of(self.shape(into));
+	}
+
+	// A borrowed interface value of what `id` is, with the table of its type.
+	@(private)
+	viewed :: proc(self: inout, id: program.Node_Id, from, into: program.Type_Id) -> Value {
+		if (case .dyn = self.program.type(from)) {
+			self.lacks("a borrowed interface value as another");
+			return zero_of(self.shape(into));
+		}
+		place := self.viewed_place(id, from);
+		table := self.witness_of(from, into);
+		return self.built(self.shape(into), address(place), address(table));
+	}
+
+	// Where that value is, which whoever calls through the view reads as aligned as its type is.
+	@(private)
+	viewed_place :: proc(self: inout, id: program.Node_Id, from: program.Type_Id) -> string {
+		if (self.is_somewhere(id)) {
+			place := self.address_of(id);
+			return self.as_aligned(from, place);
+		}
+		value := self.value(id);
+		slot := self.temporary(self.shape(from));
+		self.store(value, slot);
+		if (self.node(id).value == program.Value_Id(0) && !self.is_place(id)) { self.owe(from, slot); }
+		return slot;
+	}
+
+	@(private)
+	witness_of :: proc(self: inout, of, view: program.Type_Id) -> string {
+		_, viewed := self.program.type(view).as(.dyn) or_else return "null";
+		if (self.program.name_of(viewed) != "Formattable") { self.lacks("a borrowed value of this interface"); }
+		return self.item(.Witness, u32(of));
+	}
+
+	/// `place`, or where that is less aligned than its type asks, an aligned copy.
+	as_aligned :: proc(self: inout, of: program.Type_Id, place: string) -> string {
+		if (self.alignment(place, self.shape(of)).len() == 0) { return place; }
+		shape := self.shape(of);
+		copy := self.temporary(shape);
+		self.copy_bytes(copy, place, shape.size);
+		return copy;
+	}
+
+	/// The owner at `place`, lent as the view `into`.
+	@(private)
+	view_of :: proc(self: inout, place: string, from, into: program.Type_Id) -> Value {
+		own := self.program.underlying(from);
+		shape := self.shape(into);
+		switch (self.program.type(own)) {
+		case .array(_, count): return self.built(shape, address(place), {I64, source.say(count)});
+		case .box:
+			held := self.load(PTR, place);
+			return address(self.payload_of(own, held.text));
+		case .dynamic_array:
+			header := self.load(self.shape(own), place);
+			data, length := self.view_parts(header);
+			return self.built(shape, data, length);
+		case:
+			text := self.load(self.shape(own), place);
+			data, length := self.view_parts(text);
+			return self.built(shape, data, length);
+		}
+	}
+
+	/// Where the payload of the box `held` of the type `of` is, behind the allocator that it is from.
+	payload_of :: proc(self: inout, of: program.Type_Id, held: string) -> string {
+		carried := self.program.type(of).as(.box) or_else return held.copy();
+		align := self.shape(carried).align;
+		return self.computed("getelementptr inbounds i8, ptr ", held, ", i64 ", source.say(align if align > 8 else 8));
+	}
+
+	/// The vector of the type `of` with `value` in each lane.
+	repeated :: proc(self: inout, value: Value, of: program.Type_Id) -> Value {
+		shape := self.shape(of);
+		_, count := self.program.type(self.program.underlying(of)).as(.simd) or_else return value;
+		stored := self.as_stored(value);
+		one := self.made(shape, "insertelement ", shape.name, " poison, ", stored.shape.name, " ", stored.text, ", i32 0");
+		return self.made(shape, "shufflevector ", shape.name, " ", one.text, ", ", shape.name, " poison, <", source.say(count), " x i32> zeroinitializer");
+	}
+
+	// --------------------------------------------------- what is written --
+
+	/// `value` as the type `into`, by `T(value)`, which has to keep it and is `checked` for that, or by
+	/// `math.wrap`, which keeps its low bits.
+	number_as :: proc(self: inout, value: Value, from, into: program.Type_Id, checked: bool) -> Value {
+		if (self.program.widens(from, into)) { return self.widened(value, from, into); }
+		old, new := self.form_of(from), self.form_of(into);
+		if (checked) {
+			self.guard_integer(value, &old, &new);
+			self.guard_reference(value, from, into);
+		}
+		if (old.shape.name == new.shape.name) { return {new.shape, value.text}; }
+		if (old.count != new.count) { return {new.shape, value.text}; }
+		name := "";
+		if (old.is_float && new.is_float) { name = "fptrunc" if old.bits > new.bits else "fpext"; }
+		else if (old.is_float) {
+			name = "fptosi" if new.signed else "fptoui";
+			self.guard_float(value, &old, &new);
+		} else if (new.is_float) { name = "sitofp" if old.signed else "uitofp"; }
+		else if (old.bits > new.bits) { name = "trunc"; }
+		else if (old.bits < new.bits) { name = "sext" if old.signed else "zext"; }
+		else { return {new.shape, value.text}; }
+		return self.made(new.shape, name, " ", old.shape.name, " ", value.text, " to ", new.shape.name);
+	}
+
+	@(private)
+	is_whole :: proc(self: ^, form: ^Form) -> bool {
+		if (case .enum = self.program.type(form.lane)) { return true; }
+		return self.program.is_class(form.lane, .Integer) || self.program.is_class(form.lane, .Rune);
+	}
+
+	// An integer has to be a value of the other type (design.md "Type conversion"). Only a bound that it can
+	// pass is asked for.
+	@(private)
+	guard_integer :: proc(self: inout, value: Value, old, new: ^Form) {
+		if (!self.is_whole(old) || !self.is_whole(new)) { return; }
+		room := new.bits - (1 if new.signed else 0);
+		tests_high := room < old.bits - (1 if old.signed else 0);
+		tests_low := old.signed && (!new.signed || new.bits < old.bits);
+		if (!tests_high && !tests_low) { return; }
+		bad := Value{};
+		if (tests_high) {
+			most := number.Integer.power_of_two(room) - number.Integer.from_u64(1);
+			bad = self.operation(old.mask(), "icmp sgt" if old.signed else "icmp ugt", value, old.constant(most.to_text()));
+		}
+		if (tests_low) {
+			least := "0";
+			if (new.signed) { least = least_of(new.bits); }
+			under := self.operation(old.mask(), "icmp slt", value, old.constant(least));
+			bad = under if bad.text.len() == 0 else self.operation(old.mask(), "or", bad, under);
+		}
+		fails := self.any_of(old, bad);
+		self.panic_if(fails, "cast.int", "an integer outside the destination type's range; `math.wrap` keeps the low bits");
+	}
+
+	/// No reference is null, so that nothing that uses one has to ask (design.md "The `unsafe` package").
+	guard_reference :: proc(self: inout, value: Value, from, into: program.Type_Id) {
+		old, new := self.program.underlying(from), self.program.underlying(into);
+		if (!self.program.takes_nil(old)) { return; }
+		if (self.program.type(new).as(.pointer) == .none && !self.program.is_class(new, .Cstring_View)) { return; }
+		missing := self.is_null(value.text);
+		self.panic_if(missing, "cast.null", "a null address converted to a reference");
+	}
+
+	// LLVM says nothing of a float that the integer type has no value for.
+	@(private)
+	guard_float :: proc(self: inout, value: Value, old, new: ^Form) {
+		magnitude := new.bits - (1 if new.signed else 0);
+		high := number.Float.of_integer(number.Integer.power_of_two(magnitude)) or_else {};
+		low := number.Float.of_integer(-number.Integer.power_of_two(magnitude) if new.signed else {}) or_else {};
+		// Past the exponents of its own type the bound is an infinity, which alone is out of range then.
+		widest := 15 if old.bits == 16 else 127 if old.bits == 32 else 1023;
+		below := "fcmp ule" if new.signed && magnitude > widest else "fcmp ult";
+		under := self.operation(old.mask(), below, value, old.constant(spelled_float(&low, old.bits)));
+		over := self.operation(old.mask(), "fcmp uge", value, old.constant(spelled_float(&high, old.bits)));
+		bad := self.operation(old.mask(), "or", under, over);
+		fails := self.any_of(old, bad);
+		self.panic_if(fails, "cast.range", "a float outside the destination integer type's range");
+	}
+
+	/// The member of the enum `owner` with the representation `of`, where there is one. It is compared as
+	/// wide as the operand is, in which a member that does not fit is never met.
+	@(private)
+	member_with :: proc(self: inout, owner: program.Type_Id, of: program.Node_Id, into: program.Type_Id) -> Value {
+		from := self.form_of(self.node(of).type);
+		value := self.value(of);
+		present := truth(false);
+		own := self.program.underlying(owner);
+		foreach (at in 0 ..< self.program.members(own).len()) {
+			known := self.representation(self.program.members(own)[at]) or_else continue;
+			if (!known.fits(from.bits, from.signed)) { continue; }
+			matches := self.operation(I1, "icmp eq", value, {value.shape, known.to_text()});
+			present = matches if present.text == "false" else self.either(present, matches);
+		}
+		member := self.resized(value, self.shape(own), from.signed);
+		return self.optional(into, present, member);
+	}
+
+	@(private)
+	representation :: proc(self: ^, member: program.Symbol_Id) -> Option(number.Integer) {
+		known := self.program.symbol(member).meaning.as(.constant) or_return;
+		return .some((self.program.value(known.value)^.as(.integer) or_return).clone());
+	}
+}

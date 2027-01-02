@@ -1,0 +1,163 @@
+@(public)
+package llvm;
+
+import "../program";
+import "../source";
+
+// Records and sequences that a program writes out.
+
+/// A designated range of more elements is filled by a loop.
+@(private)
+RANGE_UNROLLED :: 16;
+
+impl Emitter {
+	/// Puts what `elements` say at `place`, as a record, an array, or a vector. Each part is dropped if a later
+	/// one panics or leaves.
+	construct :: proc(self: inout, elements: program.Range, of: program.Type_Id, place: string) {
+		own := self.program.underlying(of);
+		shape := self.shape(of);
+		is_record := self.program.type(own).as(.struct) != .none;
+		// A field that is left out has its zero.
+		if (!is_record || int(elements.count) < self.program.fields(own).len()) { self.store({shape, ZERO}, place); }
+		guards: [dynamic]Cleanup = {};
+		foreach (at in 0 ..< int(elements.count)) {
+			element := self.body().elements[int(elements.from) + at];
+			held := self.program.part_type(own, int(element.field));
+			count := 1 if is_record else int(element.count);
+			before := self.begin_operand();
+			// The first of several that are copies of a place is a copy too.
+			given := self.copied_by(element.value) if count > 1 else program.Node_Id(0);
+			value := self.value(given) if given != program.Node_Id(0) else self.stored_value(element.value);
+			if (count > RANGE_UNROLLED) {
+				first := self.built_part(own, place, int(element.field));
+				guards.append(self.fill_range(held, first, value, count, given != program.Node_Id(0)));
+				continue;
+			}
+			foreach (step in 0 ..< count) {
+				stored := self.copy_of(held, value, {}) if given != program.Node_Id(0) || step > 0 else value;
+				index := int(element.field) + step;
+				written := self.built_part(own, place, index);
+				self.store(stored, written);
+				if (count == 1) { self.end_operand(before, held); }
+				if (!self.program.is_managed(held)) { continue; }
+				// What drops the field of a record finds it anew.
+				part := self.part_at(own, place, index) if is_record else written;
+				guards.append(self.hold_at(held, part));
+			}
+		}
+		self.finish_parts(inout guards);
+	}
+
+	// The place that the `copy` node `id` clones, or zero.
+	@(private)
+	copied_by :: proc(self: ^, id: program.Node_Id) -> program.Node_Id {
+		copied := self.node(id).form.as(.copy) or_else return program.Node_Id(0);
+		return copied.of if copied.clones else program.Node_Id(0);
+	}
+
+	/// The value `id` for storage that nothing else names. A large one that is only read from a place stays
+	/// there until it is stored.
+	stored_value :: proc(self: inout, id: program.Node_Id) -> Value {
+		shape := self.shape(self.node(id).type);
+		if (shape.large) {
+			of := id;
+			if (case .copy(copied) = self.node(id).form) { if (!copied.clones) { of = copied.of; } }
+			if (self.node(of).form.as(.convert) == .none && self.is_place(of)) { return {shape, self.address_of(of)}; }
+		}
+		return self.value(id);
+	}
+
+	@(private)
+	built_part :: proc(self: inout, of: program.Type_Id, place: string, index: int) -> string {
+		found := self.field_at(self.shape(of), place, index);
+		self.align_part(of, place, found, self.program.part_type(of, index));
+		return found;
+	}
+
+	// The finished whole owns its parts now.
+	@(private)
+	finish_parts :: proc(self: inout, guards: inout [dynamic]Cleanup) {
+		self.here.frame.reusing = false;
+		for (at := guards.len() - 1; at >= 0; at -= 1) { self.release(&guards[at]); }
+	}
+
+	// Puts `value` into `count` elements from `place` on, each but the first as a copy.
+	@(private)
+	fill_range :: proc(self: inout, of: program.Type_Id, place: string, value: Value, count: int, copies_first: bool) -> Cleanup {
+		cursor := self.counter();
+		if (self.program.is_managed(of)) { self.lacks("a range of elements that own something"); }
+		if (!copies_first) {
+			self.store(value, place);
+			self.put(word(1), cursor);
+		}
+		loop := self.open_counted(cursor, "range.fill", source.say(count), "slt");
+		copy := self.copy_of(of, value, {});
+		at := self.element_at(self.shape(of), place, loop.index.text);
+		self.store(copy, at);
+		self.close_counted(&loop);
+		return {};
+	}
+
+	// An array, a vector, a slice of a hidden array, or a dynamic array.
+	@(private)
+	sequence :: proc(self: inout, elements: program.Range, of: program.Type_Id) -> Value {
+		own := self.program.underlying(of);
+		shape := self.shape(of);
+		switch (self.program.type(own)) {
+		case .slice(_, held): return self.slice_literal(elements, held, shape);
+		case .dynamic_array: self.lacks("a dynamic array of such elements");
+		case:
+		}
+		slot := self.temporary(shape);
+		self.construct(elements, of, slot);
+		return self.held(shape, slot);
+	}
+
+	// The array belongs to the block around it (design.md "Slice literals").
+	@(private)
+	slice_literal :: proc(self: inout, elements: program.Range, held: program.Type_Id, shape: Shape) -> Value {
+		element := self.shape(held);
+		array := array_of(int(elements.count), element);
+		root := self.alloca(array);
+		if (self.program.is_managed(held)) { self.lacks("a slice of elements that own something"); }
+		foreach (at in 0 ..< int(elements.count)) {
+			written := self.body().elements[int(elements.from) + at];
+			slot := self.computed("getelementptr inbounds ", array.name, ", ptr ", root, ", i64 0, i64 ", source.say(at));
+			before := self.begin_operand();
+			value := self.value(written.value);
+			self.store(value, slot);
+			self.end_operand(before, held);
+		}
+		self.here.frame.reusing = false;
+		return self.built(shape, address(root), word(int(elements.count)));
+	}
+
+	/// Whether a value of the type `of` may have an address in it, so that it may name a temporary.
+	holds_address :: proc(self: inout, of: program.Type_Id) -> bool {
+		if (case .some(known) = self.addressed.find(of)) { return known^; }
+		seen: map[program.Type_Id]bool = {};
+		holds := self.finds_address(of, inout seen);
+		self.addressed[of] = holds;
+		return holds;
+	}
+
+	@(private)
+	finds_address :: proc(self: ^, of: program.Type_Id, seen: inout map[program.Type_Id]bool) -> bool {
+		own := self.program.underlying(of);
+		if (self.program.carries_borrow(own)) { return true; }
+		if (own in seen) { return false; }
+		seen[own] = true;
+		switch (self.program.type(own)) {
+		case .c_pointer, .procedure, .interface: return true;
+		case .basic(basic):      return basic.class == .Raw_Pointer;
+		case .array(held, count): return count > 0 && self.finds_address(held, inout seen);
+		case .dynamic_array(held): return self.finds_address(held, inout seen);
+		case .box(held):         return self.finds_address(held, inout seen);
+		case .map(key, held):    return self.finds_address(key, inout seen) || self.finds_address(held, inout seen);
+		case .struct, .union, .range:
+			foreach (part in self.program.members_or_fields(own)) { if (self.finds_address(self.program.type_of(part), inout seen)) { return true; } }
+			return false;
+		case: return false;
+		}
+	}
+}

@@ -1,0 +1,67 @@
+@(public)
+package llvm;
+
+import "../program";
+import "../syntax";
+
+// Which named constants have storage (design.md "Materialization"): those that something borrows, and then
+// each use that asks where the constant is has that place.
+
+impl Emitter {
+	stored_key :: proc(self: ^, symbol: program.Symbol_Id, as: program.Type_Id) -> Stored_Key {
+		known := self.program.symbol(symbol).meaning.as(.constant) or_else {};
+		return {symbol, as if self.program.is_unfixed(known.type) else program.Type_Id(0)};
+	}
+
+	@(private)
+	find_materialized :: proc(self: inout) {
+		foreach (at in 0 ..< self.program.bodies.len()) {
+			foreach (index in 0 ..< self.program.bodies[at].nodes.len()) {
+				lent := self.borrowed_by(at, index);
+				if (lent != program.Node_Id(0)) { self.materialize(at, lent); }
+			}
+			foreach (statement in self.program.bodies[at].statements.clone()) {
+				switch (statement) {
+				case .foreach(known): if (case .array = self.program.type(self.program.bodies[at].node(known.over).type)) { self.materialize(at, known.over); }
+				case .switch(_, subject, cases, _):
+					binds := false;
+					foreach (one in syntax.part(self.program.bodies[at].cases[:], cases)) { binds = binds || one.locals.count > 0; }
+					if (binds) { self.materialize(at, subject); }
+				case:
+				}
+			}
+		}
+	}
+
+	// What the node `index` of a body takes the address of.
+	@(private)
+	borrowed_by :: proc(self: ^, at, index: int) -> program.Node_Id {
+		body := &self.program.bodies[at];
+		of := program.Node_Id(0);
+		switch (body.nodes[index].form) {
+		case .borrow(lent):     return lent.of;
+		case .address(_, lent): return lent;
+		case .lent(lent):       return lent;
+		case .convert(held):    of = held;
+		case .slice(_, held, _, _): of = held;
+		case .element(held, at_index): if (body.node(at_index).value == program.Value_Id(0)) { of = held; }
+		case:
+		}
+		return of if self.program.type(self.program.underlying(body.node(of).type)).as(.array) != .none else program.Node_Id(0);
+	}
+
+	// Gives storage to the named constant that `id` is or is a part of.
+	@(private)
+	materialize :: proc(self: inout, at: int, id: program.Node_Id) {
+		node := self.program.bodies[at].node(id);
+		if (node.value == program.Value_Id(0)) { return; }
+		switch (node.form) {
+		case .symbol(symbol):
+			if (self.program.symbol(symbol).meaning.as(.constant) != .none) { self.materialized[self.stored_key(symbol, node.type)] = true; }
+		case .field(selected):  self.materialize(at, selected.of);
+		case .element(held, _): self.materialize(at, held);
+		case .weaken(of):       self.materialize(at, of);
+		case:
+		}
+	}
+}

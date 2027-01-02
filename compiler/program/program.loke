@@ -475,13 +475,15 @@ impl Program {
 	/// convention, for an argument for each parameter, resets no allocator, hands nothing to another
 	/// thread, and runs what a program declares or such a `len`.
 	is_called_simply :: proc(self: ^, id: Symbol_Id) -> bool {
-		symbol := self.symbol(id);
-		known := symbol.meaning.as(.procedure) or_else return false;
+		known := self.symbol(id).meaning.as(.procedure) or_else return false;
 		signature := self.type(known.type).as(.procedure) or_else return false;
 		if (signature.inout || signature.convention != Name_Id(0) || signature.c_variadic || known.diverges) { return false; }
 		foreach (parameter in self.parameters_of(known.type)) { if (parameter.resets || parameter.crossing != .None) { return false; } }
-		return symbol.place.as(.provided) == .none || self.is_length(id);
+		return self.is_written(id);
 	}
+
+	/// Whether the procedure `id` is one that a program declares, or the `len` of a map.
+	is_written :: proc(self: ^, id: Symbol_Id) -> bool { return self.symbol(id).place.as(.provided) == .none || self.is_length(id); }
 
 	/// Whether a body declares `id`.
 	is_local :: proc(self: ^, id: Symbol_Id) -> bool {

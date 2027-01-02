@@ -100,21 +100,6 @@ a_borrow_that_is_not_ported_is_said :: proc() {
 	}
 }
 
-// The module of a type that is not ported is not written, though only the definition of
-// another names it, or it is what an attempt to copy gives.
-@(test)
-a_module_lacks_what_its_types_do :: proc() {
-	_ = fs.create_directories("tests/tmp/session-package");
-	foreach (fields in []string_view{"a: f64", "a, b, c, d: map[int]int"}) {
-		file := "tests/tmp/session-package/lacking.loke";
-		_ = fs.write_text(file, source.say("package main; R :: struct { ", fields, " } main :: proc() { x := R{}; y := x; _ = x; _ = y; }"));
-		lacking := checked(file, runs = true);
-		assert(lacking.reports.missing == .none && !lacking.reports.failed());
-		target := source.host();
-		assert(lacking.emit(&target) == .none && lacking.reports.missing != .none, "a module is written of", fields);
-	}
-}
-
 // `lokec` has the same digest (`root_relative_key`), so that a symbol is called the same.
 @(test)
 a_package_on_another_drive_has_a_name :: proc() {

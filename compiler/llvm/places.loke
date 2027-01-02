@@ -1,0 +1,296 @@
+@(public)
+package llvm;
+
+import "../program";
+import "../source";
+import "../syntax";
+
+/// An index that was worked out and is not checked yet. Of a `sum` of two that has still to be added both
+/// are there, as one check is then enough for it and for the bounds.
+@(private)
+Index :: struct { type: program.Type_Id, sum: Option(syntax.Kind), left, right: Value }
+
+impl Emitter {
+	/// Where `id` is. What has no place gets one until the end of the statement.
+	address_of :: proc(self: inout, id: program.Node_Id) -> string {
+		node := self.node(id);
+		switch (node.form) {
+		case .symbol(symbol):
+			if (node.value != program.Value_Id(0)) { return self.constant_place(id, symbol); }
+			if (self.program.symbol(symbol).meaning.as(.procedure) == .none) { return self.place_of(symbol); }
+		case .field(selected):
+			base := self.address_of(selected.of);
+			field := self.program.symbol(selected.field).meaning.as(.field) or_else return base;
+			return self.part_at(self.node(selected.of).type, base, int(field.index));
+		case .element(found): return self.element_of(found.of, found.index);
+		case .dereference(reached):
+			of := self.program.underlying(self.node(reached.of).type);
+			if (case .box = self.program.type(of)) {
+				held := self.borrowed(reached.of);
+				return self.payload_of(of, held.text);
+			}
+			return self.value(reached.of).text;
+		case .entry(found): return self.entry_of(found.of, found.key);
+		case .call(called): if (self.is_place(id)) { return self.called(called.procedure, called.arguments, called.order).text; }
+		case .invoke(called):
+			if (self.is_place(id)) {
+				callee := self.value(called.callee);
+				return self.call_of(self.node(called.callee).type, callee.text, called.arguments, called.order).text;
+			}
+		case .weaken(of): if (self.is_somewhere(of)) { return self.address_of(of); }
+		case .record(elements):
+			slot := self.temporary(self.shape(node.type));
+			self.construct(elements, node.type, slot);
+			self.owe(node.type, slot);
+			return slot;
+		case:
+		}
+		value := self.value(id);
+		// What a call has written its result to is a place that nothing else has.
+		slot := value.text;
+		if (slot != self.here.written) {
+			slot = self.temporary(value.shape);
+			self.store(value, slot);
+		}
+		self.owe(node.type, slot);
+		return slot;
+	}
+
+	// Where the constant `id`, which is named `symbol`, is: in its storage if it has some, and a copy if not.
+	@(private)
+	constant_place :: proc(self: inout, id: program.Node_Id, symbol: program.Symbol_Id) -> string {
+		node := self.node(id);
+		key := self.stored_key(symbol, node.type);
+		if (key in self.materialized) { return self.stored_global(symbol, node.type); }
+		value := self.constant(node.value, node.type);
+		return self.placed(value);
+	}
+
+	/// Whether `id` has a place without being given one.
+	is_somewhere :: proc(self: ^, id: program.Node_Id) -> bool {
+		node := self.node(id);
+		switch (node.form) {
+		case .symbol(symbol): return node.value == program.Value_Id(0) && self.program.symbol(symbol).meaning.as(.procedure) == .none;
+		case .field(selected): return self.is_somewhere(selected.of);
+		case .weaken(of):      return self.is_somewhere(of);
+		case .entry, .element, .dereference, .record: return true;
+		case: return false;
+		}
+	}
+
+	// ------------------------------------------------------------ index --
+
+	@(private)
+	element_of :: proc(self: inout, of, index: program.Node_Id) -> string {
+		own := self.program.underlying(self.node(of).type);
+		switch (self.program.type(own)) {
+		case .slice(_, held):
+			data, length := self.sequence_parts(of);
+			at := self.index_value(index);
+			checked := self.index_below(&at, length.text);
+			return self.element_at(self.shape(held), data.text, checked.text);
+		case .dynamic_array(held):
+			// The index may make it grow.
+			header := self.address_of(of);
+			at := self.index_value(index);
+			data, length := self.header_parts(own, header);
+			checked := self.index_below(&at, length.text);
+			return self.element_at(self.shape(held), data.text, checked.text);
+		case .c_pointer(held):
+			data := self.value(of);
+			at := self.value(index);
+			wide := self.resized(at, I64, self.is_signed(self.node(index).type));
+			return self.element_at(self.shape(held), data.text, wide.text);
+		case:
+			base := self.address_of(of);
+			at := self.index_value(index);
+			checked := self.index_below(&at, source.say(self.program.count_of_parts(own)));
+			found := self.computed("getelementptr inbounds ", self.shape(own).name, ", ptr ", base, ", i64 0, i64 ", checked.text);
+			self.align_part(own, base, found, self.program.part_type(own, 0));
+			return found;
+		}
+	}
+
+	/// Where the elements of the slice or of the text `id` are, and how many.
+	sequence_parts :: proc(self: inout, id: program.Node_Id) -> (data, length: Value) {
+		value := self.value(id);
+		data := self.extract(value, DATA, PTR);
+		return {data, self.extract(value, LENGTH, I64)};
+	}
+
+	// The same of the dynamic array at `header`, as it is now.
+	@(private)
+	header_parts :: proc(self: inout, of: program.Type_Id, header: string) -> (data, length: Value) {
+		data_at := self.field_at(CONTAINER, header, DATA);
+		self.align_as(data_at, header);
+		data := self.load(PTR, data_at);
+		length_at := self.field_at(CONTAINER, header, LENGTH);
+		self.align_as(length_at, header);
+		return {data, self.load(I64, length_at)};
+	}
+
+	@(private)
+	index_value :: proc(self: inout, id: program.Node_Id) -> Index {
+		node := self.node(id);
+		if (node.value == program.Value_Id(0)) {
+			if (case .binary(op, _, left, right) = node.form) {
+				if ((op == .Plus || op == .Minus) && self.program.is_class(self.program.underlying(node.type), .Integer) && self.is_signed(node.type)) {
+					a := self.value(left);
+					return {node.type, .some(op), a, self.value(right)};
+				}
+			}
+		}
+		return {type = node.type, sum = .none, left = self.value(id)};
+	}
+
+	// The index as 64 bits that are below `length`. Of a sum one branch does for both checks: a result that
+	// is past the greatest value is negative and so out of bounds, and one below the least comes of two that
+	// are negative, and is negative itself. Which of the two it is, is found out where it has failed.
+	@(private)
+	index_below :: proc(self: inout, index: ^Index, length: string) -> Value {
+		op := index.sum or_else return self.single_below(index, length);
+		shape := index.left.shape;
+		sum := self.operation(shape, "add" if op == .Plus else "sub", index.left, index.right);
+		added := index.right;
+		if (op == .Minus) { added = self.operation(shape, "xor", index.right, {shape, "-1"}); }
+		signs := self.operation(shape, "and", index.left, added);
+		negative := self.operation(I1, "icmp slt", signs, {shape, "0"});
+		checked := self.as_index(sum, index.type);
+		outside := self.operation(I1, "icmp uge", checked, {I64, length});
+		fails, goes_on := self.label("bounds"), self.label("ok");
+		either := self.either(negative, outside);
+		self.branch_if(either, fails, goes_on, rarely = true);
+		self.place(fails);
+		form := self.form_of(index.type);
+		_ = self.checked(op, &form, index.left, index.right);
+		self.panic("index out of range");
+		self.place(goes_on);
+		return checked;
+	}
+
+	@(private)
+	single_below :: proc(self: inout, index: ^Index, length: string) -> Value {
+		checked := self.as_index(index.left, index.type);
+		self.in_bounds(checked, length, "index out of range");
+		return checked;
+	}
+
+	/// An index, a bound, or a length as 64 bits. One of a wider type that is more than they hold is all
+	/// ones, which is out of any bounds.
+	as_index :: proc(self: inout, value: Value, of: program.Type_Id) -> Value {
+		if (value.shape.size <= 8) { return self.resized(value, I64, self.is_signed(of)); }
+		oversized := self.operation(I1, "icmp ugt", value, {value.shape, "18446744073709551615"});
+		low := self.made(I64, "trunc ", value.shape.name, " ", value.text, " to i64");
+		return self.made(I64, "select i1 ", oversized.text, ", i64 -1, i64 ", low.text);
+	}
+
+	in_bounds :: proc(self: inout, index: Value, count: string, message: string_view, inclusive := false) {
+		outside := self.operation(I1, "icmp ugt" if inclusive else "icmp uge", index, {I64, count});
+		self.panic_if(outside, "bounds", message);
+	}
+
+	// ----------------------------------------------------------- slices --
+
+	// `of[low:high]`, where an end that is not written is that of the whole.
+	@(private)
+	subrange :: proc(self: inout, of, low, high: program.Node_Id, into: program.Type_Id) -> Value {
+		own := self.program.underlying(self.node(of).type);
+		shape := self.shape(into);
+		data, length := Value{}, Value{};
+		from, to := Value{}, Value{};
+		held := I8;
+		switch (self.program.type(own)) {
+		case .basic: return self.text_subrange(of, low, high, own);
+		case .c_pointer(element):
+			held = self.shape(element);
+			data = self.value(of);
+			from, to = self.bounds(low, high);
+			// Without an end it stays as it was, and nothing says how much there is.
+			if (high == program.Node_Id(0)) { return address(self.element_at(held, data.text, from.text)); }
+		case .slice(_, element):
+			held = self.shape(element);
+			data, length = self.sequence_parts(of);
+			from, to = self.bounds(low, high);
+		case .dynamic_array(element):
+			held = self.shape(element);
+			header := self.address_of(of);
+			from, to = self.bounds(low, high);
+			data, length = self.header_parts(own, header);
+		case:
+			held = self.shape(self.program.part_type(own, 0));
+			data = address(self.address_of(of));
+			length = word(self.program.count_of_parts(own));
+			from, to = self.bounds(low, high);
+		}
+		end := self.checked_bounds(from, to, length, "slice bounds out of range");
+		return self.part_of_sequence(shape, held, data, from, end);
+	}
+
+	// The end is an empty text where none is written.
+	@(private)
+	bounds :: proc(self: inout, low, high: program.Node_Id) -> (from, to: Value) {
+		from, to := word(0), Value{};
+		if (low != program.Node_Id(0)) {
+			given := self.value(low);
+			from = self.as_index(given, self.node(low).type);
+		}
+		if (high != program.Node_Id(0)) {
+			given := self.value(high);
+			to = self.as_index(given, self.node(high).type);
+		}
+		return {from, to};
+	}
+
+	// Gives the end. A C pointer has no `length`, and then that is only not to be negative.
+	@(private)
+	checked_bounds :: proc(self: inout, from, to, length: Value, message: string_view) -> Value {
+		end := to if to.text.len() > 0 else length;
+		reversed := self.operation(I1, "icmp ugt", from, end);
+		past := self.operation(I1, "icmp slt", end, word(0)) if length.text.len() == 0 else self.operation(I1, "icmp ugt", end, length);
+		outside := self.either(reversed, past);
+		self.panic_if(outside, "slice.bounds", message);
+		return end;
+	}
+
+	@(private)
+	part_of_sequence :: proc(self: inout, shape, element: Shape, data, from, to: Value) -> Value {
+		start := self.element_at(element, data.text, from.text);
+		count := self.operation(I64, "sub", to, from);
+		return self.built(shape, address(start), count);
+	}
+
+	// A part of text is counted in bytes, and may not split a code point (design.md "String views").
+	@(private)
+	text_subrange :: proc(self: inout, of, low, high: program.Node_Id, own: program.Type_Id) -> Value {
+		text := Text{};
+		from, to := Value{}, Value{};
+		if (self.program.is_class(own, .String) && self.is_place(of) && self.node(of).value == program.Value_Id(0)) {
+			// The bounds may change it.
+			header := self.address_of(of);
+			from, to = self.bounds(low, high);
+			now := self.load(STRING, header);
+			data, length := self.view_parts(now);
+			text = {data, length};
+		} else {
+			text = self.text_of(of);
+			from, to = self.bounds(low, high);
+		}
+		end := self.checked_bounds(from, to, text.length, "string slice bounds out of range");
+		if (low != program.Node_Id(0)) { self.begins_sequence(&text, from); }
+		if (high != program.Node_Id(0)) { self.begins_sequence(&text, end); }
+		return self.part_of_sequence(STRING_VIEW, I8, text.data, from, end);
+	}
+
+	// What begins one is no byte of the form `10xxxxxx`.
+	@(private)
+	begins_sequence :: proc(self: inout, text: ^Text, bound: Value) {
+		inside := self.operation(I1, "icmp ult", bound, text.length);
+		done := self.enter_if(inside, "slice.lead", "slice.checked");
+		at := self.element_at(I8, text.data.text, bound.text);
+		lead := self.load(I8, at);
+		masked := self.operation(I8, "and", lead, {I8, "-64"});
+		continues := self.operation(I1, "icmp eq", masked, {I8, "-128"});
+		self.panic_if(continues, "slice.utf8", "string slice bounds split a code point");
+		self.place(done);
+	}
+}

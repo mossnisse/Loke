@@ -6,16 +6,7 @@ import "../source";
 import "../syntax";
 import "core:strings";
 
-// How LLVM spells the types and the constants of the program.
-
-/// A value larger than this is kept in memory only (compiler-architecture.md "Core
-/// representations and ownership"), which is not here yet.
-@(private)
-LARGEST :: 128;
-
-/// The name of a type whose values are not ported. A module that has it is refused.
-@(private)
-NOT_PORTED :: "%loke.not_ported";
+// How LLVM spells the types of the program.
 
 /// Before the id of a type in a name, which `numbered_names` puts a number for: two types may be
 /// spelled alike, and an id follows the order in which checking met them. No other name has
@@ -41,80 +32,125 @@ impl Emitter {
 
 	@(private)
 	shape_of :: proc(self: inout, id: program.Type_Id) -> Shape {
-		size := self.program.layout(id).size;
-		switch (self.program.type(id)) {
-		case .missing: return VOID;
-		case .basic(basic):
-			switch (basic.class) {
-			case .Void:            return VOID;
-			case .Bool:            return I1;
-			case .Integer:         return {source.say("i", basic.bits), size} if basic.bits > 0 else I64;
-			case .Rune:            return I32;
-			case .String:          return STRING;
-			case .String_View:     return STRING_VIEW;
-			case .Typeid, .Allocator_Error: return I64;
-			case .Raw_Pointer, .Allocator, .Cstring_View: return PTR;
-			case .Float, .Type, .Nil: return {NOT_PORTED, size};
-			}
-		case .pointer, .procedure: return PTR;
-		case .map: return CONTAINER;
-		case .slice(_, element):
-			self.packs[element] = id;
-			return {tagged("%struct.anon", id), size};
+		own := self.program.underlying(id);
+		layout := self.program.layout(own);
+		name := "void";
+		switch (self.program.type(own)) {
+		case .missing, .interface, .distinct:
+		case .basic(basic): name = basic_name(basic.class, basic.bits);
+		case .enum(known):  name = self.shape_of(known.element).name;
+		case .pointer, .c_pointer, .box, .procedure: name = "ptr";
+		case .map, .dynamic_array: name = CONTAINER.name;
+		case .array(of, count): name = source.say("[", count, " x ", self.shape_of(of).stored(), "]");
+		case .simd(of, count):  name = source.say("<", count, " x ", self.shape_of(of).stored(), ">");
+		case .slice(_, element): name = tagged("%struct.anon", self.first_like(source.say("slice ", u32(element)), own));
 		case .dyn(_, viewed):
-			// One that may be written is laid out as one that is only read.
-			first := id;
-			if (case .some(known) = self.carriers.find(viewed)) { first = known^; } else { self.carriers[viewed] = id; }
-			name := source.say("dyn.", escaped(source.say("dyn ", self.program.name_of(viewed)), dots = true));
-			return {tagged(source.say("%struct.", name), first), size};
+			name = source.say("%struct.dyn.", escaped(source.say("dyn ", self.program.name_of(viewed)), dots = true));
+			name = tagged(name, self.first_like(source.say("dyn ", u32(viewed)), own));
+		case .range: name = tagged(source.say("%struct.", self.spelling(own)), own);
+		case .union(known): name = tagged(source.say("%union.", self.spelling(own) if known.symbol != program.Symbol_Id(0) else self.members_spelling(own)), own);
 		case .struct(known):
-			// Padding of its own, or none.
-			if (size > LARGEST || known.traits.packed || known.traits.align > 0) { return {NOT_PORTED, size}; }
-			return {tagged(source.say("%struct.", self.spelling(id)), id), size};
-		case: return {NOT_PORTED, size};
+			if (known.symbol != program.Symbol_Id(0)) { name = tagged(source.say("%struct.", self.spelling(own)), own); } else {
+				// The names of its fields say nothing of how it lies in memory.
+				fields := "record";
+				foreach (field in self.program.fields(own)) { fields = source.say(fields, " ", u32(self.program.type_of(field))); }
+				like := self.first_like(move(fields), own);
+				name = tagged(source.say("%struct.", self.members_spelling(like)), like);
+			}
 		}
+		return {name, layout.size, layout.align, layout.size > LARGE_VALUE};
+	}
+
+	// An anonymous type by what it is made of: a record by the places of its fields, and a union by its labels.
+	@(private)
+	members_spelling :: proc(self: ^, id: program.Type_Id) -> string {
+		keys := program.Keys{program = self.program};
+		is_union := self.program.type(id).as(.union) != .none;
+		members := "";
+		foreach (member, at in self.program.members(id).indexed()) {
+			held := self.program.type_of(member);
+			label := self.program.name_of(member).copy() if is_union else source.say(at);
+			members = source.say(members, ".", label, ".", "void" if held == program.VOID else keys.type(held));
+		}
+		if (members.len() > program.KEY_LIMIT) { members = source.say(".", program.bounded_key(members)); }
+		return escaped(source.say("anon_union" if is_union else "anon", members), dots = true);
+	}
+
+	// The type that stands for all that are laid out as `key` says, which is the first of them.
+	@(private)
+	first_like :: proc(self: inout, key: string, id: program.Type_Id) -> program.Type_Id {
+		if (case .some(known) = self.alike.find(key)) { return known^; }
+		self.alike[key] = id;
+		return id;
 	}
 
 	/// The definition of a type that has a name of its own.
 	definition :: proc(self: ^, id: program.Type_Id) -> string {
-		out: strings.String_Builder = {};
 		if (int(id) >= self.shapes.len()) {
-			// The outcome of a copy that may fail: the copy, or a word that says why.
 			copied := program.Type_Id(int(id) - self.shapes.len());
-			words := self.program.layout(copied).size / 8;
-			return source.say(self.outcome(copied).name, " = type { i64, [", words - 1, " x i64], i8 }\n");
+			return source.say(self.outcome(copied).name, " = type ", self.outcome_storage(copied).definition(), "\n");
 		}
-		out.append(self.shape(id).name);
+		body := "";
 		switch (self.program.type(id)) {
-		case .slice: out.append(" = type { ptr, i64 }\n");
-		case .dyn:   out.append(" = type { ptr, ptr }\n");
-		case:
-			out.append(" = type {");
-			foreach (field, at in self.program.fields(id).indexed()) {
-				out.append(", " if at > 0 else " ");
-				out.append(self.shape(self.program.type_of(field)).stored());
-			}
-			out.append(" }\n");
+		case .slice: body = "{ ptr, i64 }";
+		case .dyn:   body = "{ ptr, ptr }";
+		case .union: body = self.storage(id).definition();
+		case:        body = self.record_definition(id);
 		}
+		return source.say(self.shape(id).name, " = type ", body, "\n");
+	}
+
+	// A record that is `@(packed)` or `@(align=N)` is spelled so that LLVM lays it out as the checker did.
+	@(private)
+	record_definition :: proc(self: ^, id: program.Type_Id) -> string {
+		out: strings.String_Builder = {};
+		form := self.record_form(id);
+		out.append(form.opens());
+		foreach (field, at in self.program.fields(id).indexed()) {
+			shape := self.shape(self.program.type_of(field));
+			out.append(", " if at > 0 else " ");
+			out.append(source.say("[", shape.size, " x i8]") if form.bytes else shape.stored().copy());
+		}
+		if (form.raised > 0) { out.append(source.say("," if self.program.fields(id).len() > 0 else "", " [0 x i", form.raised * 8, "]")); }
+		out.append(form.closes());
 		return out.finish();
+	}
+
+	/// How the record `id` is spelled.
+	record_form :: proc(self: ^, id: program.Type_Id) -> Record_Form {
+		known := self.program.nominal(id) or_else return {};
+		if (!known.traits.packed && known.traits.align == 0) { return {}; }
+		natural: u64 = 1;
+		if (!known.traits.packed) {
+			foreach (field in self.program.fields(id)) {
+				align := self.shape(self.program.type_of(field)).align;
+				if (align > natural) { natural = align; }
+			}
+		}
+		raised := known.layout.align if known.layout.align > natural else 0;
+		return {packed = known.traits.packed, bytes = known.traits.packed && raised > 0, raised = raised};
 	}
 
 	/// `Result(T, Allocator_Error)`, which no type of the program stands for: its tag has an id
 	/// past them all.
 	outcome :: proc(self: ^, of: program.Type_Id) -> Shape {
-		layout := self.program.layout(of);
-		// The tag has a word of its own.
-		size := layout.size + 8;
-		if (layout.align > 8 || size > LARGEST) { return {NOT_PORTED, size}; }
+		storage := self.outcome_storage(of);
 		name := source.say("%union.Result.", escaped(self.program.type_name(of), dots = false), ".Allocator_Error");
-		return {tagged(name, program.Type_Id(self.shapes.len() + int(of))), size};
+		return {tagged(name, program.Type_Id(self.shapes.len() + int(of))), storage.size, storage.align, storage.size > LARGE_VALUE};
+	}
+
+	@(private)
+	outcome_storage :: proc(self: ^, of: program.Type_Id) -> Storage {
+		layout := self.program.layout(of);
+		align := layout.align if layout.align > 8 else 8;
+		payload := (layout.size + align - 1) / align * align;
+		return {size = payload + align, align = align, payload = payload, tag = 1, niche = false};
 	}
 
 	/// A type in the name of something: `Table.string.int` for an instance.
 	spelling :: proc(self: ^, id: program.Type_Id) -> string {
-		if (case .struct(known) = self.program.type(id)) {
-			if (known.template != program.Symbol_Id(0)) { return self.applied(known.template, known.arguments); }
-		}
+		known := self.program.nominal(id) or_else {};
+		if (known.template != program.Symbol_Id(0)) { return self.applied(known.template, known.arguments); }
 		return escaped(self.program.type_name(id), dots = true);
 	}
 
@@ -127,70 +163,31 @@ impl Emitter {
 		}
 		return name;
 	}
+}
 
-	// ------------------------------------------------------- constants --
+/// Whether a record is `packed`, whether its members are `bytes` because its alignment is given as
+/// well, and the alignment that its end carries where its fields have less.
+@(private)
+Record_Form :: struct { packed, bytes: bool, raised: u64 }
 
-	constant :: proc(self: inout, id: program.Value_Id, of: program.Type_Id) -> Value {
-		shape := self.shape(of);
-		switch (self.program.values[int(id)]) {
-		case .boolean(known): return {shape, "true" if known else "false"};
-		case .integer(known): return {shape, known.to_text()};
-		case .text(known):
-			if (known.len() == 0) { return {shape, ZERO}; }
-			owner := ", i64 1 }" if shape.name == STRING.name else " }";
-			return {shape, source.say("{ ptr ", self.literal(known), ", i64 ", known.len(), owner)};
-		case .aggregate(parts):
-			if (self.is_zero_constant(id)) { return {shape, ZERO}; }
-			out: strings.String_Builder = {};
-			foreach (field, at in self.program.fields(of).indexed()) {
-				held := self.constant(syntax.part(self.program.value_lists[:], parts)[at], self.program.type_of(field));
-				stored := self.as_stored(held);
-				out.append(source.say("{ " if at == 0 else ", ", stored.shape.name, " ", stored.text));
-			}
-			out.append(" }");
-			return {shape, out.finish()};
-		case .float, .bytes, .nil, .variant, .procedure, .forged, .address:
-			self.lacks("a constant of this kind");
-			return self.zero(of);
-		case .missing, .zero, .refused, .computed, .computed_apart, .located, .unknown, .type: return self.zero(of);
-		}
-	}
+impl Record_Form {
+	opens :: proc(self) -> string { return "<{" if self.packed && !self.bytes else "{"; }
 
-	is_zero_constant :: proc(self: ^, id: program.Value_Id) -> bool {
-		switch (self.program.values[int(id)]) {
-		case .boolean(known): return !known;
-		case .integer(known): return known.is_zero();
-		case .text(known):    return known.len() == 0;
-		case .aggregate(parts):
-			foreach (part in syntax.part(self.program.value_lists[:], parts)) { if (!self.is_zero_constant(part)) { return false; } }
-			return true;
-		case .float, .bytes, .variant, .procedure, .forged, .address: return false;
-		case .missing, .zero, .nil, .refused, .computed, .computed_apart, .located, .unknown, .type: return true;
-		}
-	}
+	closes :: proc(self) -> string { return " }>" if self.packed && !self.bytes else " }"; }
+}
 
-	/// What storage of the type is cleared to, whether or not the language calls that a value
-	/// (design.md "Types with no zero value").
-	zero :: proc(self: ^, of: program.Type_Id) -> Value {
-		shape := self.shape(of);
-		if (shape.is_aggregate()) { return {shape, ZERO}; }
-		return {shape, "false" if shape.name == "i1" else "null" if shape.name == "ptr" else "0"};
-	}
-
-	/// The name of the bytes of `text`, which end in a zero, each text once.
-	literal :: proc(self: inout, text: string_view) -> string {
-		if (case .some(known) = self.literals.find(text)) { return known^; }
-		name := self.constant_named("@.str.", source.say("[", text.len() + 1, " x i8] c\"", quotable(text), "\\00\""));
-		self.literals[text.copy()] = name;
-		return name;
-	}
-
-	/// The name, `prefix` and a number, of a new constant with the type and value `definition`.
-	constant_named :: proc(self: inout, prefix: string_view, definition: string) -> string {
-		self.numbers += 1;
-		name := source.say(prefix, CONSTANT_TAG, self.numbers);
-		self.tail.append(source.say(name, " = private unnamed_addr constant ", definition, "\n"));
-		return name;
+@(private)
+basic_name :: proc(class: program.Class, bits: u32) -> string {
+	switch (class) {
+	case .Void:            return "void";
+	case .Bool:            return "i1";
+	case .Integer:         return source.say("i", bits) if bits > 0 else "i64";
+	case .Float:           return "half" if bits == 16 else "float" if bits == 32 else "double";
+	case .Rune:            return "i32";
+	case .String:          return STRING.name;
+	case .String_View:     return STRING_VIEW.name;
+	case .Typeid, .Type, .Allocator_Error: return "i64";
+	case .Raw_Pointer, .Allocator, .Cstring_View, .Nil: return "ptr";
 	}
 }
 
@@ -219,11 +216,11 @@ escaped :: proc(name: string_view, dots: bool) -> string {
 	return out.finish();
 }
 
-/// `text` as it stands between the quotes of a constant.
+/// `bytes` as they stand between the quotes of a constant.
 @(private)
-quotable :: proc(text: string_view) -> string {
+quotable :: proc(bytes: []u8) -> string {
 	out: strings.String_Builder = {};
-	foreach (byte in text.bytes()) {
+	foreach (byte in bytes) {
 		if (byte < 0x20 || byte >= 0x7f || byte == '"' || byte == '\\') {
 			out.append("\\");
 			append_byte(inout out, byte, UPPER);

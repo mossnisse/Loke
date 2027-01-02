@@ -1,0 +1,176 @@
+@(public)
+package llvm;
+
+import "../program";
+import "../source";
+
+/// Where text is, and how many bytes.
+@(private)
+Text :: struct { data, length: Value }
+
+impl Emitter {
+	/// The same of the operand `id`.
+	text_of :: proc(self: inout, id: program.Node_Id) -> Text {
+		text := self.borrowed(id);
+		if (self.program.is_class(self.program.underlying(self.node(id).type), .Cstring_View)) {
+			// A zero byte ends it.
+			return {text, self.call(I64, "@loke_rt_v1_cstring_len", text)};
+		}
+		data, length := self.view_parts(text);
+		return {data, length};
+	}
+
+	view :: proc(self: inout, shape: Shape, text: ^Text) -> Value { return self.built(shape, text.data, text.length); }
+
+	@(private)
+	text_operation :: proc(self: inout, op: program.Text_Op, of: program.Node_Id, into: program.Type_Id) -> Value {
+		text := Text{};
+		switch (op) {
+		case .String_From_Bytes, .String_From_Runes, .View_From_Bytes, .Prefix_From_Bytes, .C_View_From_Bytes:
+			data, length := self.sequence_parts(of);
+			text = {data, length};
+		case: text = self.text_of(of);
+		}
+		shape := self.shape(into);
+		switch (op) {
+		case .Byte_Len:     return text.length;
+		case .Rune_Count:   return self.call(I64, "@loke_rt_v1_rune_count", text.data, text.length);
+		case .Bytes:        return self.view(shape, &text);
+		case .Runes:        return self.view(STRING_VIEW, &text);
+		case .Rune_Offsets:
+			viewed := self.view(STRING_VIEW, &text);
+			return self.built(shape, viewed);
+		case .Copy:
+			provider := self.selected_allocator();
+			return self.new_text("@loke_rt_v1_string_clone", text.data, text.length, provider);
+		case .To_C_View:
+			// Every `string` is followed by a zero byte, but the empty one may have no buffer.
+			missing := self.is_null(text.data.text);
+			empty := self.literal("");
+			return self.made(PTR, "select i1 ", missing.text, ", ptr ", empty, ", ptr ", text.data.text);
+		case .To_Runes:
+			operations := self.operations(into);
+			slot := self.alloca(CONTAINER);
+			provider := self.selected_allocator();
+			status := self.call(I32, "@loke_rt_v1_string_to_runes", address(slot), address(operations), text.data, text.length, provider);
+			self.had_memory(status, provider);
+			return self.load(CONTAINER, slot);
+		case .String_From_Bytes, .String_From_C_View: return self.optional_text(into, "@loke_rt_v1_string_from_bytes", &text);
+		case .String_From_Runes: return self.optional_text(into, "@loke_rt_v1_string_from_runes", &text);
+		case .View_From_Bytes:   return self.checked_view(into, &text);
+		case .Prefix_From_Bytes:
+			valid := self.valid_prefix(&text);
+			return self.built(STRING_VIEW, text.data, valid);
+		case .C_View_From_Bytes: return self.c_view(into, &text);
+		}
+	}
+
+	// How many bytes of it are valid from its beginning on.
+	@(private)
+	valid_prefix :: proc(self: inout, text: ^Text) -> Value { return self.call(I64, "@loke_rt_v1_utf8_prefix", text.data, text.length); }
+
+	/// The bytes as a view, if all are valid.
+	checked_view :: proc(self: inout, into: program.Type_Id, text: ^Text) -> Value {
+		valid := self.valid_prefix(text);
+		whole := self.operation(I1, "icmp eq", valid, text.length);
+		viewed := self.view(STRING_VIEW, text);
+		return self.optional(into, whole, viewed);
+	}
+
+	// What ends in a zero byte, so that C reads no further.
+	@(private)
+	c_view :: proc(self: inout, into: program.Type_Id, text: ^Text) -> Value {
+		ended := self.alloca(I1);
+		self.put(truth(false), ended);
+		some := self.operation(I1, "icmp sgt", text.length, word(0));
+		done := self.enter_if(some, "cview.check", "cview.done");
+		last := self.operation(I64, "sub", text.length, word(1));
+		at := self.element_at(I8, text.data.text, last.text);
+		byte := self.load(I8, at);
+		is_zero := self.is_zero(byte);
+		self.put(is_zero, ended);
+		self.place(done);
+		holds := self.load(I1, ended);
+		viewed := self.made(PTR, "select i1 ", holds.text, ", ptr ", text.data.text, ", ptr null");
+		return self.optional(into, holds, viewed);
+	}
+
+	// ------------------------------------------------- what makes text --
+
+	// Every text that `id` adds up, at once.
+	@(private)
+	joined :: proc(self: inout, id: program.Node_Id) -> Value {
+		operands: [dynamic]program.Node_Id = {};
+		self.gather(id, inout operands);
+		parts: [dynamic]Text = {};
+		foreach (operand in operands) { parts.append(self.text_of(operand)); }
+		return self.joined_parts(parts[:]);
+	}
+
+	// What is at `place` and the text `value` after it, of which that at `place` is read last.
+	@(private)
+	added_text :: proc(self: inout, of: program.Type_Id, place: string, value: program.Node_Id) -> Value {
+		operands: [dynamic]program.Node_Id = {};
+		self.gather(value, inout operands);
+		parts: [dynamic]Text = {{}};
+		foreach (operand in operands) { parts.append(self.text_of(operand)); }
+		now := self.load(self.shape(of), place);
+		data, length := self.view_parts(now);
+		parts[0] = {data, length};
+		return self.joined_parts(parts[:]);
+	}
+
+	joined_parts :: proc(self: inout, parts: []Text) -> Value {
+		array := Shape{source.say("[", parts.len(), " x { ptr, i64 }]"), u64(parts.len()) * 16, 8, false};
+		slot := self.alloca(array);
+		foreach (part, at in parts.indexed()) {
+			data := self.computed("getelementptr inbounds ", array.name, ", ptr ", slot, ", i64 0, i64 ", source.say(at), ", i32 0");
+			length := self.computed("getelementptr inbounds ", array.name, ", ptr ", slot, ", i64 0, i64 ", source.say(at), ", i32 1");
+			self.put(part.data, data);
+			self.put(part.length, length);
+		}
+		provider := self.selected_allocator();
+		return self.new_text("@loke_rt_v1_string_concat", address(slot), word(parts.len()), provider);
+	}
+
+	/// The operands of the sums of text that `id` is made of.
+	gather :: proc(self: ^, id: program.Node_Id, operands: inout [dynamic]program.Node_Id) {
+		if (case .binary(op, _, left, right) = self.node(self.body().bare(id)).form) {
+			if (op == .Plus && self.node(id).value == program.Value_Id(0)) {
+				self.gather(left, inout operands);
+				self.gather(right, inout operands);
+				return;
+			}
+		}
+		operands.append(id);
+	}
+
+	// The `string` that `callee` makes of its arguments.
+	@(private)
+	new_text :: proc(self: inout, callee: string_view, from, count, provider: Value) -> Value {
+		slot := self.alloca(STRING);
+		status := self.call(I32, callee, address(slot), from, count, provider);
+		self.had_memory(status, provider);
+		return self.load(STRING, slot);
+	}
+
+	// What makes one has nowhere to say that there was no memory, so the program ends.
+	@(private)
+	had_memory :: proc(self: inout, status, provider: Value) {
+		failed := self.is_zero(status);
+		goes_on := self.enter_if(failed, "text.failed", "ok");
+		self.allocation_failed(provider);
+		self.place(goes_on);
+	}
+
+	// The same, as an option, which has none where the units are no text.
+	@(private)
+	optional_text :: proc(self: inout, into: program.Type_Id, callee: string_view, text: ^Text) -> Value {
+		provider := self.selected_allocator();
+		slot := self.alloca(STRING);
+		status := self.call(I32, callee, address(slot), text.data, text.length, provider);
+		made := self.load(STRING, slot);
+		holds := self.operation(I1, "icmp ne", status, {I32, "0"});
+		return self.optional(into, holds, made);
+	}
+}

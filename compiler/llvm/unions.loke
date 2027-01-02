@@ -1,0 +1,233 @@
+@(public)
+package llvm;
+
+import "../program";
+import "../source";
+
+// How a union lies in memory: the payload, whose first member carries the alignment, and behind it the tag
+// (compiler-architecture.md "Union layout").
+
+/// The widest member that is spelled as an integer. LLVM aligns none past this, and a vector of bytes to its
+/// size.
+@(private)
+WIDEST_INTEGER :: 16;
+
+/// In bytes. One with a `niche` has no tag, as its payload says whether there is one, and `tag` is how wide
+/// the one worked out of that is.
+@(private)
+Storage :: struct { size, align, payload, tag: u64, niche: bool }
+
+impl Storage {
+	/// The member that carries the alignment, and the payload behind it.
+	head :: proc(self) -> u64 { return self.align if self.payload > 0 else 0; }
+
+	padding :: proc(self) -> u64 { return self.payload - self.align if self.payload > 0 else 0; }
+
+	/// Without a payload, whether an empty member carries the alignment.
+	has_aligner :: proc(self) -> bool { return self.payload == 0 && self.align > self.tag; }
+
+	padding_type :: proc(self) -> string { return source.say("[", self.padding() / self.head(), " x ", head_type(self.head()), "]"); }
+
+	tag_type :: proc(self) -> string { return source.say("i", self.tag * 8); }
+
+	head_shape :: proc(self) -> Shape { return {head_type(self.head()), self.head(), self.head(), false}; }
+
+	tag_shape :: proc(self) -> Shape { return {self.tag_type(), self.tag, self.tag, false}; }
+
+	/// Which member the tag is.
+	tag_member :: proc(self) -> int { return (1 if self.head() > 0 || self.has_aligner() else 0) + (1 if self.padding() > 0 else 0); }
+
+	definition :: proc(self) -> string {
+		members := "";
+		if (self.head() > 0) { members = head_type(self.head()); }
+		if (self.padding() > 0) { members = source.say(members, ", ", self.padding_type()); }
+		if (self.has_aligner()) { members = source.say("[0 x ", head_type(self.align), "]"); }
+		if (!self.niche) { members = source.say(members, ", " if members.len() > 0 else "", self.tag_type()); }
+		return source.say("{ ", members, " }");
+	}
+}
+
+@(private)
+head_type :: proc(size: u64) -> string { return source.say("<", size, " x i8>") if size > u64(WIDEST_INTEGER) else source.say("i", size * 8); }
+
+impl Emitter {
+	storage :: proc(self: ^, of: program.Type_Id) -> Storage {
+		own := self.program.underlying(of);
+		layout := self.program.layout(own);
+		count := self.program.members(own).len();
+		niche := self.program.has_niche(own);
+		return {
+			size = layout.size, align = layout.align, payload = layout.size if niche else layout.size - layout.align,
+			tag = 1 if count <= 256 else 2 if count <= 65536 else 4, niche = niche,
+		};
+	}
+
+	// ------------------------------------------------------------ tags --
+
+	/// Which variant `value` of the union `of` is.
+	tag_of :: proc(self: inout, of: program.Type_Id, value: Value) -> Value {
+		if (value.shape.large) { return self.tag_at(of, value.text); }
+		storage := self.storage(of);
+		if (!storage.niche) { return self.extract(value, storage.tag_member(), storage.tag_shape()); }
+		head := self.extract(value, 0, storage.head_shape());
+		return self.niche_tag(of, head);
+	}
+
+	/// The same of the one at `place`.
+	tag_at :: proc(self: inout, of: program.Type_Id, place: string) -> Value {
+		storage, shape := self.storage(of), self.shape(of);
+		if (storage.niche) {
+			head := self.load(storage.head_shape(), place);
+			return self.niche_tag(of, head);
+		}
+		member := self.field_at(shape, place, storage.tag_member());
+		self.align_as(member, place);
+		return self.load(storage.tag_shape(), member);
+	}
+
+	// Its first word is zero only where there is no payload.
+	@(private)
+	niche_tag :: proc(self: inout, of: program.Type_Id, head: Value) -> Value {
+		carries := self.program.niche_variant(self.program.underlying(of)) or_else 0;
+		present := self.operation(I1, "icmp ne", head, {head.shape, "0"});
+		return self.made(I8, "select i1 ", present.text, ", i8 ", source.say(carries), ", i8 ", source.say(1 - carries));
+	}
+
+	is_variant :: proc(self: inout, of: program.Type_Id, value: Value, index: int) -> Value {
+		tag := self.tag_of(of, value);
+		return self.operation(I1, "icmp eq", tag, {tag.shape, source.say(index)});
+	}
+
+	/// What the variant `index` has, which is `VOID` for nothing.
+	carried :: proc(self: ^, of: program.Type_Id, index: int) -> program.Type_Id { return self.program.payload_type(of, u32(index)); }
+
+	/// The index of the variant `name`.
+	variant :: proc(self: ^, of: program.Type_Id, name: string_view) -> int {
+		own := self.program.underlying(of);
+		foreach (member, at in self.program.members(own).indexed()) { if (self.program.name_of(member) == name) { return at; } }
+		return 0;
+	}
+
+	// ------------------------------------------------ making variants --
+
+	/// The variant `index` with `payload`, whose text is empty where there is none.
+	construct_variant :: proc(self: inout, of: program.Type_Id, index: int, payload: Value) -> Value {
+		shape := self.shape(of);
+		slot := self.zeroed(shape);
+		self.write_variant(of, slot, index, payload);
+		return self.held(shape, slot);
+	}
+
+	/// The same at `place`, which is zero.
+	write_variant :: proc(self: inout, of: program.Type_Id, place: string, index: int, payload: Value) {
+		if (payload.text.len() > 0 && self.carried(of, index) != program.VOID) { self.store(payload, place); }
+		storage := self.storage(of);
+		if (storage.niche) { return; }
+		member := self.field_at(self.shape(of), place, storage.tag_member());
+		self.put({storage.tag_shape(), source.say(index)}, member);
+	}
+
+	/// `.some(payload)` where it is `present`, and `.none`.
+	optional :: proc(self: inout, of: program.Type_Id, present, payload: Value) -> Value {
+		return self.either_variant(of, present, self.variant(of, "some"), payload, self.variant(of, "none"), {});
+	}
+
+	/// The variant `yes` where `condition` holds, or the variant `no`. Of each payload only that which is so
+	/// is written.
+	either_variant :: proc(self: inout, of: program.Type_Id, condition: Value, yes: int, payload: Value, no: int, other: Value) -> Value {
+		shape := self.shape(of);
+		slot := self.zeroed(shape);
+		then, otherwise, done := self.label("variant.yes"), self.label("variant.no"), self.label("variant.done");
+		self.branch_if(condition, then, otherwise);
+		self.place(then);
+		self.write_variant(of, slot, yes, payload);
+		self.branch(done);
+		self.place(otherwise);
+		self.write_variant(of, slot, no, other);
+		self.place(done);
+		return self.held(shape, slot);
+	}
+
+	/// `value` as the wider union `to`, where the alternative it is has another tag (design.md "Widening by
+	/// label").
+	widened :: proc(self: inout, value: Value, from, to: program.Type_Id) -> Value {
+		shape := self.shape(to);
+		slot := self.zeroed(shape);
+		place := self.placed(value);
+		tag := self.tag_of(from, value);
+		done := self.label("widen.done");
+		hits := self.variant_labels(from, "widen.hit", .All);
+		self.switch_on(tag, hits[:], "");
+		own := self.program.underlying(from);
+		foreach (hit, at in hits.indexed()) {
+			self.place(hit);
+			held := self.carried(from, at);
+			payload := Value{};
+			if (held != program.VOID) { payload = self.held(self.shape(held), place); }
+			self.write_variant(to, slot, self.program.widened(own, self.program.underlying(to), at) or_else 0, payload);
+			self.branch(done);
+		}
+		self.place(done);
+		return self.held(shape, slot);
+	}
+
+	/// A copy of what `of` carries where that is the variant `index`, as an option (design.md "Variant
+	/// extraction").
+	@(private)
+	as_variant :: proc(self: inout, of: program.Node_Id, index: int, into: program.Type_Id) -> Value {
+		subject := self.program.underlying(self.node(of).type);
+		value := self.borrowed(of);
+		matched := self.is_variant(subject, value, index);
+		shape := self.shape(into);
+		slot := self.zeroed(shape);
+		self.write_variant(into, slot, self.variant(into, "none"), {});
+		done := self.enter_if(matched, "unionas.match", "unionas.done");
+		payload := Value{};
+		if (self.carried(subject, index) != program.VOID) {
+			held := self.carried(into, self.variant(into, "some"));
+			place := self.placed(value);
+			read := self.held(self.shape(held), place);
+			payload = self.copy_of(held, read, {});
+		}
+		self.write_variant(into, slot, self.variant(into, "some"), payload);
+		self.place(done);
+		return self.held(shape, slot);
+	}
+
+	// --------------------------------------------------------- dispatch --
+
+	/// A label for each variant that is of `which`, and "" for the others.
+	variant_labels :: proc(self: inout, of: program.Type_Id, prefix: string_view, which: Which) -> [dynamic]string {
+		labels: [dynamic]string = {};
+		own := self.program.underlying(of);
+		foreach (at in 0 ..< self.program.members(own).len()) {
+			held := self.carried(of, at);
+			wanted := which == .All || held != program.VOID && (which == .Payload || self.program.is_managed(held));
+			labels.append(self.label(prefix) if wanted else "");
+		}
+		return labels;
+	}
+
+	/// Goes to the one of `targets` that is for `tag`, or to `rest` where that is "". Without a `rest` there
+	/// is no such tag.
+	switch_on :: proc(self: inout, tag: Value, targets: []string, rest: string) {
+		if (self.here.terminated) { return; }
+		cases := "";
+		foreach (target, at in targets.indexed()) { if (target.len() > 0) { cases = source.say(cases, " ", tag.shape.name, " ", at, ", label %", target); } }
+		if (rest.len() > 0 && cases.len() == 0) {
+			self.branch(rest);
+			return;
+		}
+		otherwise := rest if rest.len() > 0 else self.label("union.none");
+		self.emit("  switch ", tag.shape.name, " ", tag.text, ", label %", otherwise, " [", cases, " ]\n");
+		self.here.terminated = true;
+		if (rest.len() == 0) {
+			self.place(otherwise);
+			self.unreachable();
+		}
+	}
+}
+
+/// Every variant of a union, those with a payload, or those whose payload owns something.
+@(private)
+Which :: enum { All, Payload, Managed }

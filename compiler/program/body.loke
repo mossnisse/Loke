@@ -336,6 +336,18 @@ impl Body {
 		cut(inout self.steps, mark.steps);
 	}
 
+	/// Whether to evaluate `id` may leave it for elsewhere in the procedure, by an `or_return` or the exit of an
+	/// `or_else`.
+	may_leave :: proc(self: ^, id: Node_Id) -> bool {
+		switch (self.nodes[int(id)].form) {
+		case .or_return: return true;
+		case .or_else(_, _, _, exit): if (exit != Statement_Id(0)) { return true; }
+		case:
+		}
+		foreach (operand in self.operands(id)) { if (operand != Node_Id(0) && self.may_leave(operand)) { return true; } }
+		return false;
+	}
+
 	/// What the node `id` is made of, in written order, without what a program does not write.
 	operands :: proc(self: ^, id: Node_Id) -> [dynamic]Node_Id {
 		made: [dynamic]Node_Id = {};
@@ -392,6 +404,9 @@ impl Body {
 		if (case .construct(held) = self.nodes[int(self.returned_by(exit))].form) { return held.payload; }
 		return Node_Id(0);
 	}
+
+	/// Whether the `exit` of an `or_return` makes another failure of the one there is.
+	maps_its_failure :: proc(self: ^, exit: Statement_Id) -> bool { return exit != Statement_Id(0) && self.maps_failure(self.returned_by(exit)); }
 
 	// Whether `id` makes one failure of another, as a call or as a variant that wraps it.
 	@(private)

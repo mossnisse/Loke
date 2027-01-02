@@ -138,15 +138,14 @@ line_at :: proc(text: string_view, at: int) -> string_view {
 }
 
 /// The numbers that the types and the constants have, each in the order in which the text names
-/// them, and the types that it names as such and so has to define. `lacking` is that it names
-/// one that is not ported.
+/// them, and the types that it names as such and so has to define.
 @(private)
-Numbers :: struct { types, constants: map[int]int, defined: [dynamic]int, listed: map[int]bool, lacking: bool }
+Numbers :: struct { types, constants: map[int]int, defined: [dynamic]int, listed: map[int]bool }
 
 impl Emitter {
 	/// The whole module of `code`: what is the same in each, the types that it names, and it,
-	/// with a number for the id of each type and constant. Or what is not ported of the types.
-	numbered_names :: proc(self: ^, code: string_view) -> Result(string, string) {
+	/// with a number for the id of each type and constant.
+	numbered_names :: proc(self: ^, code: string_view) -> string {
 		numbers := Numbers{};
 		numbered := numbers.write(code);
 		types: strings.String_Builder = {};
@@ -154,11 +153,10 @@ impl Emitter {
 			definition := self.definition(program.Type_Id(numbers.defined[at]));
 			types.append(numbers.write(definition));
 		}
-		if (numbers.lacking) { return .err("a float, or a value of more than 128 bytes, or aligned by more than 8, in what runs"); }
-		return .ok(source.say(
+		return source.say(
 			"target datalayout = \"", self.target.data_layout, "\"\ntarget triple = \"", self.target.triple, "\"\n\n",
 			declarations(self.target.cpu), "\n", types.view(), "\n", numbered,
-		));
+		);
 	}
 }
 
@@ -177,7 +175,6 @@ impl Numbers {
 				for (at < bytes.len() && bytes[at] != '"') { at += 1; }
 			case '%', '@':
 				sigil = bytes[at];
-				self.lacking = self.lacking || strings.starts_with(text[at:], NOT_PORTED);
 			case '$':
 				is_type := strings.starts_with(text[at:], TYPE_TAG);
 				if (!is_type && !strings.starts_with(text[at:], CONSTANT_TAG)) { continue; }

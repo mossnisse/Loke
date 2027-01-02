@@ -3,7 +3,6 @@ package llvm;
 
 import "../program";
 import "../source";
-import "../syntax";
 
 /// Where a key is, and what drops it, if it is no place of the program's.
 @(private)
@@ -30,7 +29,7 @@ impl Emitter {
 			// It finds an entry without a `string` being made.
 			data, length := self.view_parts(value);
 			slot := self.alloca(STRING);
-			foreach (part, at in []Value{data, length, number(1)}.indexed()) {
+			foreach (part, at in []Value{data, length, word(1)}.indexed()) {
 				member := self.field_at(STRING, slot, at);
 				self.put(part, member);
 			}
@@ -149,75 +148,5 @@ impl Emitter {
 	@(private)
 	thunk_or_null :: proc(self: inout, kind: Thunk_Kind, of: program.Type_Id) -> string {
 		return self.thunk(kind, of) if self.program.is_managed(of) else "null";
-	}
-
-	// The hash of a key, begun with `%seed`.
-	@(private)
-	hashed :: proc(self: inout, of: program.Type_Id, value: Value) -> Value {
-		seed := Value{I64, "%seed"};
-		switch (self.program.class_of(of) or_else .Void) {
-		case .String, .String_View:
-			data, length := self.view_parts(value);
-			return self.call(I64, "@loke_rt_v1_hash_bytes", data, length, seed);
-		case .Raw_Pointer:
-			bits := self.made(I64, "ptrtoint ptr ", value.text, " to i64");
-			return self.mixed(seed, bits);
-		case:
-		}
-		low := self.resized(value, I64, value.shape.size <= 8 && self.is_signed(of));
-		if (value.shape.size <= 8) { return self.mixed(seed, low); }
-		shifted := self.operation(value.shape, "lshr", value, {value.shape, "64"});
-		high := self.resized(shifted, I64, false);
-		half := self.mixed(seed, low);
-		return self.mixed(half, high);
-	}
-
-	@(private)
-	mixed :: proc(self: inout, seed, bits: Value) -> Value {
-		met := self.operation(I64, "xor", seed, bits);
-		return self.operation(I64, "mul", met, {I64, "1099511628211"});
-	}
-
-	/// `left op right` for two values of a type that has it built in.
-	compared :: proc(self: inout, op: syntax.Kind, of: program.Type_Id, left, right: Value) -> Value {
-		if (!left.shape.is_aggregate()) { return self.operation(I1, source.say("icmp ", relation(op, self.is_signed(of))), left, right); }
-		a, a_length := self.view_parts(left);
-		b, b_length := self.view_parts(right);
-		if (op == .Eq_Eq || op == .Not_Eq) {
-			equal := self.equal_text({a, a_length}, {b, b_length});
-			return equal if op == .Eq_Eq else self.negated(equal);
-		}
-		order := self.call(I32, "@loke_rt_v1_bytes_compare", a, a_length, b, b_length);
-		return self.operation(I1, source.say("icmp ", relation(op, true)), order, {I32, "0"});
-	}
-
-	@(private)
-	equal_text :: proc(self: inout, left, right: Text) -> Value {
-		self.needs("@memcmp", "i32", "ptr, ptr, i64");
-		alike := self.operation(I1, "icmp eq", left.length, right.length);
-		before := self.here.block;
-		empty, bytes, done := self.label("teq.empty"), self.label("teq.bytes"), self.label("teq.done");
-		self.branch_if(alike, empty, done);
-		self.place(empty);
-		is_empty := self.is_zero(left.length);
-		self.branch_if(is_empty, done, bytes);
-		self.place(bytes);
-		order := self.call(I32, "@memcmp", left.data, right.data, left.length);
-		same := self.is_zero(order);
-		self.place(done);
-		return self.made(I1, "phi i1 [ false, %", before, " ], [ true, %", empty, " ], [ ", same.text, ", %", bytes, " ]");
-	}
-}
-
-// How LLVM calls the comparison `op`.
-@(private)
-relation :: proc(op: syntax.Kind, signed: bool) -> string {
-	switch (op) {
-	case .Eq_Eq:  return "eq";
-	case .Not_Eq: return "ne";
-	case .Lt:     return "slt" if signed else "ult";
-	case .Lt_Eq:  return "sle" if signed else "ule";
-	case .Gt:     return "sgt" if signed else "ugt";
-	case:         return "sge" if signed else "uge";
 	}
 }

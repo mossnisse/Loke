@@ -36,10 +36,15 @@ Function :: struct {
 	flags:      [dynamic](symbol: program.Symbol_Id, place: string),
 	result:     program.Type_Id,
 	result_at:  string,
+	/// The result is a place, of which that has the address.
+	gives_place: bool,
 	loop:       Loop,
 	loaded:     Loaded,
 	/// The loaded values that were copied from where they were.
 	copied:     [dynamic]string,
+	/// How aligned what is at an address is, where that is less than its type asks.
+	aligned:    map[string]u64,
+	large:      Large,
 
 	// What is owed at the ends of scopes and statements, in the order it was registered.
 	owed:       [dynamic]Cleanup,
@@ -47,6 +52,12 @@ Function :: struct {
 	temporaries: [dynamic]Cleanup,
 	/// Where in `temporaries` each open statement begins.
 	statements: [dynamic]int,
+	/// How many calls were given an address that they may keep.
+	lent:       int,
+	/// What a call has written its large result to, which is a temporary that nothing else has.
+	written:    string,
+	/// The failures that an `or_return` makes another of, innermost last.
+	failures:   [dynamic]Failure,
 	/// Values made and not yet handed over.
 	held:       [dynamic]Cleanup,
 	/// In how many operands that may not run it is.
@@ -76,7 +87,8 @@ impl Emitter {
 		self.emit("}\n" if last else "}\n\n");
 		self.close_frame(defers);
 		done := exchange(inout self.here, self.around.pop() or_else panic("a function is finished that was not begun"));
-		return source.say(done.head, done.prologue.view(), without_unused_loads(done.text.view(), done.copied[:]));
+		text := with_ends_at_returns(done.text.view(), done.large.every[:]);
+		return source.say(done.head, done.prologue.view(), without_unused_loads(text, done.copied[:]));
 	}
 
 	returns :: proc(self: inout, value: Value) {
@@ -137,24 +149,21 @@ impl Emitter {
 		symbol := self.program.symbol(body.owner);
 		known := symbol.meaning.as(.procedure) or_else return "";
 		result := self.program.type(known.type).as(.procedure) or_else return "";
+		gives := PTR if result.inout else self.shape(result.result);
 		parameters: strings.String_Builder = {};
+		if (gives.large) { parameters.append("ptr noalias %sret"); }
 		foreach (parameter, at in self.program.parameters_of(known.type).indexed()) {
 			shape := self.passed_shape(parameter);
-			nonnull := by_address(parameter.mode);
-			switch (self.program.type(parameter.type)) {
-			case .pointer, .procedure: nonnull = true;
-			case .basic(basic): nonnull = nonnull || basic.class == .Cstring_View;
-			case:
-			}
-			parameters.append(source.say(", " if at > 0 else "", shape.name, " nonnull" if nonnull else "", " %arg", at));
+			nonnull := by_address(parameter.mode) || parameter.mode != .Variadic && (self.shape(parameter.type).large || self.is_reference(parameter.type));
+			parameters.append(source.say(", " if at > 0 || gives.large else "", shape.name, " nonnull" if nonnull else "", " %arg", at));
 		}
-		self.begin("define internal ", self.shape(result.result).name, " ", name, "(", parameters.view(), ")");
+		self.begin("define internal ", "void" if gives.large else gives.name, " ", name, "(", parameters.view(), ")");
 		self.here.body = which;
 		self.open_frame(name);
 		foreach (parameter, at in self.program.parameters_of(known.type).indexed()) {
 			place := source.say("%arg", at);
-			if (!by_address(parameter.mode)) {
-				shape := self.passed_shape(parameter);
+			shape := self.passed_shape(parameter);
+			if (!by_address(parameter.mode) && (parameter.mode == .Variadic || !self.shape(parameter.type).large)) {
 				slot := self.label(source.say("%p", at));
 				self.alloca_named(slot, shape.name);
 				self.store({shape, place}, slot);
@@ -163,11 +172,14 @@ impl Emitter {
 			self.bind(self.program.symbol_lists[int(known.parameters.from) + at], place);
 		}
 		self.here.result = result.result;
+		self.here.gives_place = result.inout;
 		if (result.result != program.Type_Id(0)) {
-			shape := self.shape(result.result);
-			place := self.label("%r0");
-			self.alloca_named(place, shape.name);
-			self.store(self.zero(result.result), place);
+			place := "%sret";
+			if (!gives.large) {
+				place = self.label("%r0");
+				self.alloca_named(place, gives.name);
+			}
+			if (result.inout) { self.put({PTR, "null"}, place); } else { self.store(self.zero(result.result), place); }
 			self.here.result_at = place;
 		}
 		self.open_flags("%dropflag");
@@ -179,12 +191,23 @@ impl Emitter {
 		return self.finish(defers = true);
 	}
 
+	// Whether a value of the type `of` is one address, which is never null.
+	@(private)
+	is_reference :: proc(self: ^, of: program.Type_Id) -> bool {
+		switch (self.program.type(self.program.underlying(of))) {
+		case .pointer, .procedure, .box: return true;
+		case .basic(basic):              return basic.class == .Cstring_View;
+		case:                            return false;
+		}
+	}
+
 	/// How an argument for `parameter` is passed.
 	passed_shape :: proc(self: ^, parameter: program.Parameter_Type) -> Shape {
 		if (by_address(parameter.mode)) { return PTR; }
-		if (parameter.mode != .Variadic) { return self.shape(parameter.type); }
+		shape := self.shape(parameter.type);
+		if (parameter.mode != .Variadic) { return PTR if shape.large else shape; }
 		// Only a procedure that something calls is written, and each call has the slice.
-		slice := self.packs.find(parameter.type) or_else panic("a pack whose slice no call has");
+		slice := self.alike.find(source.say("slice ", u32(parameter.type))) or_else panic("a pack whose slice no call has");
 		return self.shape(slice^);
 	}
 
@@ -192,7 +215,7 @@ impl Emitter {
 	leave_function :: proc(self: inout) {
 		result := Cleanup{};
 		// It is this function's to drop until it is returned, if a panic may still come.
-		if (self.program.is_managed(self.here.result) && (self.shares_exits(0, {}) || self.exits_may_panic())) {
+		if (!self.here.gives_place && self.program.is_managed(self.here.result) && (self.shares_exits(0, {}) || self.exits_may_panic())) {
 			place := self.here.result_at;
 			result = self.guard(self.here.result, place);
 		}
@@ -205,7 +228,13 @@ impl Emitter {
 		// The frame ends before the value is read.
 		self.pop_frame();
 		place := self.here.result_at;
-		value := self.load(self.shape(self.here.result), place);
+		shape := PTR if self.here.gives_place else self.shape(self.here.result);
+		if (shape.large) {
+			self.emit("  ret void\n");
+			self.here.terminated = true;
+			return;
+		}
+		value := self.load(shape, place);
 		self.emit("  ret ", value.shape.name, " ", value.text, "\n");
 		self.here.terminated = true;
 	}

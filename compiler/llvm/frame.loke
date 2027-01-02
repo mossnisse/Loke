@@ -266,6 +266,6 @@ impl Emitter {
 		}
 		table := self.constant_named("@.loke.drops.", source.say("[", count, " x { ptr, i64 }] [", rows.view(), "]"));
 		live := self.live_at(first + 1);
-		_ = self.call(VOID, "@loke_rt_v1_replay_drops", address(live), address(environment), address(table), number(count));
+		_ = self.call(VOID, "@loke_rt_v1_replay_drops", address(live), address(environment), address(table), word(count));
 	}
 }

@@ -1,0 +1,134 @@
+@(public)
+package llvm;
+
+import "../program";
+
+/// What the failure is that an `or_return` is after, for what makes another of it, and what drops it until
+/// then.
+@(private)
+Failure :: struct { value: Value, guard: Cleanup }
+
+impl Emitter {
+	// What the union `of` carries where that is no failure, or what `fallback` gives. Where a place has it
+	// that keeps its own.
+	@(private)
+	success_or :: proc(self: inout, of: program.Node_Id, copied: program.Copied, fallback: program.Node_Id, exit: program.Statement_Id) -> Value {
+		own := self.program.underlying(self.node(of).type);
+		failure := self.failing_variant(own);
+		carried := self.payload_shape(self.carried(own, 1 - failure));
+		value := self.value(of);
+		slot := self.placed(value);
+		failed := self.is_variant(own, value, failure);
+		joined := self.temporary(carried);
+		holds, falls_back, done := self.label("orelse.success"), self.label("orelse.fallback"), self.label("orelse.done");
+		self.branch_if(failed, falls_back, holds);
+
+		self.place(holds);
+		taken := Value{carried, ZERO};
+		success := self.carried(own, 1 - failure);
+		if (success != program.VOID) { taken = self.held(carried, slot); }
+		if (copied != .No) { taken = self.copy_of(success, taken, {}); }
+		self.store(taken, joined);
+		self.branch(done);
+
+		self.place(falls_back);
+		if (copied == .No) { self.drop(self.carried(own, failure), slot); }
+		if (exit != program.Statement_Id(0)) { self.leave_by(exit); } else {
+			self.here.conditional += 1;
+			other := self.value(fallback);
+			self.here.conditional -= 1;
+			self.store(other, joined);
+			self.branch(done);
+		}
+		self.place(done);
+		return self.held(carried, joined);
+	}
+
+	/// Which variant is the failure of the union `of`, which is one of two.
+	failing_variant :: proc(self: ^, of: program.Type_Id) -> int {
+		known := self.program.type(self.program.underlying(of)).as(.union) or_else return 1;
+		return int(known.traits.failure or_else 1);
+	}
+
+	// A variant that carries nothing gives a `Unit`.
+	@(private)
+	payload_shape :: proc(self: ^, of: program.Type_Id) -> Shape { return self.shape(self.program.unit() if of == program.VOID else of); }
+
+	// A statement that runs only in a failure, and leaves.
+	@(private)
+	leave_by :: proc(self: inout, exit: program.Statement_Id) {
+		self.here.conditional += 1;
+		self.statement(exit);
+		self.here.conditional -= 1;
+		if (!self.here.terminated) { self.unreachable(); }
+	}
+
+	// The same of `or_return`, which leaves with the failure as that of the result, or by `exit`.
+	@(private)
+	success_of :: proc(self: inout, of: program.Node_Id, copied: program.Copied, exit: program.Statement_Id) -> Value {
+		own := self.program.underlying(self.node(of).type);
+		failure := self.failing_variant(own);
+		shape := self.shape(own);
+		place := "";
+		value := Value{};
+		if (copied != .No) {
+			place = self.address_of(of);
+			value = self.load(shape, place);
+		} else { value = self.value(of); }
+		slot := self.placed(value);
+		failed := self.is_variant(own, value, failure);
+		goes_on := self.enter_if(failed, "orreturn.fail", "orreturn.ok");
+		why := self.carried(own, failure);
+		if (exit != program.Statement_Id(0)) {
+			if (self.body().maps_its_failure(exit)) {
+				error := self.load(self.shape(why), slot);
+				if (copied != .No) { error = self.copy_of(why, error, {}); }
+				// Its own until the one that makes another of it has it.
+				guard := self.hold(why, error);
+				self.here.failures.append({error, guard});
+				self.leave_by(exit);
+				_ = self.here.failures.pop();
+			} else {
+				if (copied == .No) { self.drop(why, slot); }
+				self.leave_by(exit);
+			}
+		} else {
+			self.return_failure(why, place if copied != .No else slot, copied != .No, slot);
+		}
+		self.place(goes_on);
+		success := self.carried(own, 1 - failure);
+		if (success == program.VOID) { return {self.payload_shape(success), ZERO}; }
+		out := self.held(self.shape(success), slot);
+		return self.copy_of(success, out, {}) if copied != .No else out;
+	}
+
+	// The failure at `slot`, of the type `of`, as that of the result. `place` is where whoever keeps it has it.
+	@(private)
+	return_failure :: proc(self: inout, of: program.Type_Id, place: string, keeps: bool, slot: string) {
+		result := self.here.result;
+		index := self.failing_variant(result);
+		error := Value{};
+		if (of != program.VOID) {
+			into := self.carried(result, index);
+			error = self.load(self.shape(of), slot);
+			views := self.program.views_as(of, into);
+			if (keeps && !views) { error = self.copy_of(of, error, {}); }
+			if (views) { error = self.view_of(place, of, into); } else {
+				if (case .dyn = self.program.type(into)) { if (of != into) { self.lacks("a failure that is borrowed as an interface value"); } }
+				error = self.number_as(error, of, into, false) if self.program.widens(of, into) else error;
+			}
+		}
+		wrapped := self.construct_variant(result, index, error);
+		at := self.here.result_at;
+		self.store(wrapped, at);
+		self.leave_function();
+	}
+
+	// That of the `or_return` around it.
+	@(private)
+	failure :: proc(self: inout) -> Value {
+		known := self.here.failures[self.here.failures.len() - 1];
+		self.release(&known.guard);
+		return known.value;
+	}
+}

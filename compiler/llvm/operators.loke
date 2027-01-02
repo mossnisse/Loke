@@ -1,0 +1,263 @@
+@(public)
+package llvm;
+
+import "../number";
+import "../program";
+import "../source";
+import "../syntax";
+
+/// What an operation is over: one number of the type `lane`, or `count` of them in the lanes of a vector,
+/// of which one that fails is the failure of the whole (design.md "Lane-wise operators").
+@(private)
+Form :: struct { shape: Shape, lane: program.Type_Id, element: string, count: u64, bits: int, signed, is_float: bool }
+
+impl Form {
+	/// What a comparison gives.
+	mask :: proc(self) -> Shape { return I1 if self.count == 0 else {source.say("<", self.count, " x i1>"), self.count, self.count, false}; }
+
+	zero :: proc(self) -> Value { return {self.shape, "0" if self.count == 0 else ZERO}; }
+
+	/// The number `text`, in each lane.
+	constant :: proc(self, text: string_view) -> Value {
+		if (self.count == 0) { return {self.shape, text.copy()}; }
+		every := "";
+		foreach (at in 0 ..< self.count) { every = source.say(every, ", " if at > 0 else "", self.element, " ", text); }
+		return {self.shape, source.say("<", every, ">")};
+	}
+}
+
+impl Emitter {
+	form_of :: proc(self: ^, of: program.Type_Id) -> Form {
+		own := self.program.underlying(of);
+		lane, count := own, u64(0);
+		if (case .simd(element, lanes) = self.program.type(own)) { lane, count = self.program.underlying(element), lanes; }
+		bits, signed := self.program.bits_of(lane);
+		return {shape = self.shape(own), lane = lane, element = self.shape(lane).stored(), count = count, bits = bits, signed = signed, is_float = self.program.is_class(lane, .Float)};
+	}
+
+	is_signed :: proc(self: ^, of: program.Type_Id) -> bool { return self.program.bits_of(of).signed; }
+
+	/// Whether any lane of `mask` holds.
+	any_of :: proc(self: inout, form: ^Form, mask: Value) -> Value {
+		return mask if form.count == 0 else self.reduced("or", I1, form.count, mask, "");
+	}
+
+	/// What the lanes of `value` are folded to by `name`, from `start` on where that is an operand.
+	reduced :: proc(self: inout, name: string_view, lane: Shape, count: u64, value: Value, start: string_view) -> Value {
+		callee := source.say("@llvm.vector.reduce.", name, ".v", count, intrinsic_suffix(lane.name));
+		first := source.say(lane.name, ", ") if start.len() > 0 else "";
+		self.needs(callee, lane.name, source.say(first, "<", count, " x ", lane.name, ">"));
+		return self.made(lane, "call ", lane.name, " ", callee, "(", start, "<", source.say(count), " x ", lane.name, "> ", value.text, ")");
+	}
+
+	@(private)
+	selected :: proc(self: inout, form: ^Form, condition, yes, no: Value) -> Value {
+		shape := form.shape.name;
+		return self.made(form.shape, "select ", form.mask().name, " ", condition.text, ", ", shape, " ", yes.text, ", ", shape, " ", no.text);
+	}
+
+	either :: proc(self: inout, left, right: Value) -> Value { return self.operation(left.shape, "or", left, right); }
+
+	// ------------------------------------------------------- operators --
+
+	@(private)
+	unary :: proc(self: inout, op: syntax.Kind, of: program.Type_Id, operand: program.Node_Id) -> Value {
+		value := self.value(operand);
+		return self.operated(op, of, value);
+	}
+
+	/// `op value`, of the type `of`.
+	operated :: proc(self: inout, op: syntax.Kind, of: program.Type_Id, value: Value) -> Value {
+		form := self.form_of(of);
+		switch (op) {
+		case .Minus:
+			if (form.is_float) { return self.made(form.shape, "fneg ", form.shape.name, " ", value.text); }
+			zero := form.zero();
+			return self.checked(.Minus, &form, zero, value);
+		case .Tilde: return self.complement(&form, value);
+		case .Not:   return self.negated(value);
+		case:        return value;
+		}
+	}
+
+	// Every bit the other way, though the lanes of a mask stay 0 or 1.
+	@(private)
+	complement :: proc(self: inout, form: ^Form, value: Value) -> Value {
+		ones := form.constant("1" if self.program.is_class(form.lane, .Bool) else "-1");
+		return self.operation(form.shape, "xor", value, ones);
+	}
+
+	/// `left op right`, of numbers of the type `of` or of vectors of them, where the count of a shift has a
+	/// type of its own.
+	calculated :: proc(self: inout, op: syntax.Kind, of: program.Type_Id, left, right: Value, count_of := program.Type_Id(0)) -> Value {
+		form := self.form_of(of);
+		if (form.is_float) { return self.operation(form.shape, "fadd" if op == .Plus else "fsub" if op == .Minus else "fmul" if op == .Star else "fdiv", left, right); }
+		switch (op) {
+		case .Plus, .Minus, .Star: return self.checked(op, &form, left, right);
+		case .Slash, .Percent:     return self.divided(op, &form, left, right);
+		case .Shl, .Shr:
+			counts := self.form_of(count_of);
+			return self.shifted(op, &form, &counts, left, right);
+		case .Plus_Wrap:  return self.operation(form.shape, "add", left, right);
+		case .Minus_Wrap: return self.operation(form.shape, "sub", left, right);
+		case .Star_Wrap:  return self.operation(form.shape, "mul", left, right);
+		case .Amp:        return self.operation(form.shape, "and", left, right);
+		case .Pipe:       return self.operation(form.shape, "or", left, right);
+		case .Tilde:      return self.operation(form.shape, "xor", left, right);
+		case .Amp_Tilde:
+			kept := self.complement(&form, right);
+			return self.operation(form.shape, "and", left, kept);
+		case: return left;
+		}
+	}
+
+	// Panics where the result is no value of the type (design.md "Integer overflow").
+	@(private)
+	checked :: proc(self: inout, op: syntax.Kind, form: ^Form, left, right: Value) -> Value {
+		name := "add" if op == .Plus else "sub" if op == .Minus else "mul";
+		suffix := form.shape.name.copy() if form.count == 0 else source.say("v", form.count, "i", form.bits);
+		callee := source.say("@llvm.", "s" if form.signed else "u", name, ".with.overflow.", suffix);
+		mask := form.mask();
+		both := Shape{source.say("{ ", form.shape.name, ", ", mask.name, " }"), 2 * form.shape.size, form.shape.align, false};
+		self.needs(callee, both.name, source.say(form.shape.name, ", ", form.shape.name));
+		pair := self.call(both, callee, left, right);
+		result := self.extract(pair, 0, form.shape);
+		wrapped := self.extract(pair, 1, mask);
+		overflows := self.any_of(form, wrapped);
+		self.panic_if(overflows, "int.overflow", overflow_message(form.signed));
+		return result;
+	}
+
+	/// Declares what is only declared where it is used.
+	needs :: proc(self: inout, callee, gives, parameters: string_view) {
+		if (callee in self.present) { return; }
+		self.present[callee.copy()] = true;
+		self.tail.append(source.say("declare ", gives, " ", callee, "(", parameters, ")\n"));
+	}
+
+	@(private)
+	divided :: proc(self: inout, op: syntax.Kind, form: ^Form, left, right: Value) -> Value {
+		mask := form.mask();
+		zeros := self.operation(mask, "icmp eq", right, form.zero());
+		by_zero := self.any_of(form, zeros);
+		self.panic_if(by_zero, "div.zero", "integer division by zero");
+		if (!form.signed) { return self.operation(form.shape, "udiv" if op == .Slash else "urem", left, right); }
+		// The least value divided by -1 is one more than the greatest, and its rest is 0, which that by 1 is.
+		least := self.operation(mask, "icmp eq", left, form.constant(least_of(form.bits)));
+		by_minus_one := self.operation(mask, "icmp eq", right, form.constant("-1"));
+		both := self.operation(mask, "and", least, by_minus_one);
+		if (op == .Slash) {
+			overflows := self.any_of(form, both);
+			self.panic_if(overflows, "int.overflow", overflow_message(true));
+			return self.operation(form.shape, "sdiv", left, right);
+		}
+		divisor := self.selected(form, both, form.constant("1"), right);
+		return self.operation(form.shape, "srem", left, divisor);
+	}
+
+	// A count that is negative panics, and one past the width shifts everything out (design.md "Arithmetic
+	// operators"), which LLVM does not say of its own.
+	@(private)
+	shifted :: proc(self: inout, op: syntax.Kind, form, counts: ^Form, left, right: Value) -> Value {
+		if (counts.signed) {
+			below := self.operation(counts.mask(), "icmp slt", right, counts.zero());
+			negative := self.any_of(counts, below);
+			self.panic_if(negative, "shift.negative", "negative shift count");
+		}
+		// In the width of the count, which may be more than the other has.
+		past := self.operation(counts.mask(), "icmp uge", right, counts.constant(source.say(form.bits)));
+		count := right;
+		if (counts.bits != form.bits) { count = self.made(form.shape, "trunc " if counts.bits > form.bits else "zext ", counts.shape.name, " ", right.text, " to ", form.shape.name); }
+		if (op == .Shr && form.signed) {
+			clamped := self.selected(form, past, form.constant(source.say(form.bits - 1)), count);
+			return self.operation(form.shape, "ashr", left, clamped);
+		}
+		safe := self.selected(form, past, form.zero(), count);
+		moved := self.operation(form.shape, "shl" if op == .Shl else "lshr", left, safe);
+		return self.selected(form, past, form.zero(), moved);
+	}
+
+	/// The same of vectors, lane by lane, which gives a mask of bytes.
+	compared_lanes :: proc(self: inout, op: syntax.Kind, of: program.Type_Id, left, right: Value) -> Value {
+		form := self.form_of(of);
+		bits := self.operation(form.mask(), self.comparison(op, form.lane), left, right);
+		bytes := Shape{source.say("<", form.count, " x i8>"), form.count, form.count, false};
+		return self.made(bytes, "zext ", bits.shape.name, " ", bits.text, " to ", bytes.name);
+	}
+
+	// Whether the number `left` is in the range `right` (design.md "Ranges").
+	@(private)
+	within :: proc(self: inout, left, right: program.Node_Id) -> Value {
+		of := self.node(left).type;
+		value := self.value(left);
+		range := self.value(right);
+		low := self.extract(range, 0, value.shape);
+		high := self.extract(range, 1, value.shape);
+		closed := self.extract(range, 2, I1);
+		above := self.compared(.Lt_Eq, of, low, value);
+		below := self.compared(.Lt, of, value, high);
+		last := self.compared(.Eq_Eq, of, value, high);
+		includes := self.operation(I1, "and", closed, last);
+		inside := self.either(below, includes);
+		return self.operation(I1, "and", above, inside);
+	}
+
+	// ------------------------------------------------- what may not run --
+
+	@(private)
+	logical :: proc(self: inout, op: syntax.Kind, left, right: program.Node_Id) -> Value {
+		first := self.value(left);
+		before := self.current("sc.entry");
+		rest, done := self.label("sc.rhs"), self.label("sc.done");
+		if (op == .And_And) { self.branch_if(first, rest, done); } else { self.branch_if(first, done, rest); }
+		self.place(rest);
+		self.here.conditional += 1;
+		second := self.value(right);
+		self.here.conditional -= 1;
+		after := self.current("sc.rhs.exit");
+		self.place(done);
+		decided := "false" if op == .And_And else "true";
+		return self.made(I1, "phi i1 [ ", decided, ", %", before, " ], [ ", second.text, ", %", after, " ]");
+	}
+
+	@(private)
+	chosen :: proc(self: inout, condition, then, otherwise: program.Node_Id, of: program.Type_Id) -> Value {
+		holds := self.value(condition);
+		shape := self.shape(of);
+		// A large one is no operand of a `phi`, so both are written to one place.
+		joined := "";
+		if (shape.large) { joined = self.temporary(shape); }
+		yes, no, done := self.label("cond.then"), self.label("cond.else"), self.label("cond.done");
+		self.branch_if(holds, yes, no);
+		first, after_first := self.arm(yes, "cond.then.exit", then, joined, done);
+		second, after_second := self.arm(no, "cond.else.exit", otherwise, joined, done);
+		self.place(done);
+		if (shape.large) { return {shape, joined}; }
+		return self.made(shape, "phi ", shape.name, " [ ", first.text, ", %", after_first, " ], [ ", second.text, ", %", after_second, " ]");
+	}
+
+	// One side of that, and the block that it ends in.
+	@(private)
+	arm :: proc(self: inout, label: string, prefix: string_view, of: program.Node_Id, joined: string, done: string_view) -> (value: Value, block: string) {
+		self.place(label);
+		self.here.conditional += 1;
+		value := self.value(of);
+		self.here.conditional -= 1;
+		block := "";
+		if (joined.len() > 0) { self.store(value, joined); } else { block = self.current(prefix); }
+		self.branch(done);
+		return {value, block};
+	}
+}
+
+@(private)
+overflow_message :: proc(signed: bool) -> string { return "signed integer overflow" if signed else "unsigned integer overflow"; }
+
+@(private)
+least_of :: proc(bits: int) -> string { return (-number.Integer.power_of_two(bits - 1)).to_text(); }
+
+/// The name of the type `spelled` at the end of that of an intrinsic.
+@(private)
+intrinsic_suffix :: proc(spelled: string_view) -> string {
+	return "f16" if spelled == "half" else "f32" if spelled == "float" else "f64" if spelled == "double" else spelled.copy();
+}

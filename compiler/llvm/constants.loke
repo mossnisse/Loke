@@ -1,0 +1,491 @@
+@(public)
+package llvm;
+
+import "../number";
+import "../program";
+import "../source";
+import "../syntax";
+import "core:strings";
+
+// How LLVM spells the constants of the program, and the private globals that hold what has to be in
+// memory.
+
+/// An address in the bytes of a constant, and where there.
+@(private)
+Pointer_At :: struct { at: int, target: string }
+
+/// A constant as it lies in memory. What nothing is written for is zero.
+@(private)
+Image :: struct { bytes: [dynamic]u8, pointers: [dynamic]Pointer_At }
+
+/// What the name of a zero that is kept in memory only begins with.
+@(private)
+ZERO_PREFIX :: "@.zero.";
+
+/// So many zero bytes in a row are a member of their own in an image, as what is unused of a union
+/// may be long.
+@(private)
+ZERO_RUN :: 16;
+
+impl Emitter {
+	/// The constant as an operand. One that is kept in memory, or that only its bytes can spell, is in a
+	/// global.
+	constant :: proc(self: inout, id: program.Value_Id, of: program.Type_Id) -> Value {
+		shape := self.shape(of);
+		if (!shape.large && !self.needs_image(id, of, false)) { return {shape, self.spelled(id, of)}; }
+		name := "";
+		if (self.reads_as_zero(id, of)) { name = self.zero_global(of); } else {
+			definition := self.initializer(id, of);
+			name = self.shared_constant("@.value.", definition);
+		}
+		return {shape, name} if shape.large else self.load(shape, name);
+	}
+
+	/// The type and the value of a global that holds the constant, and the alignment that its bytes need.
+	initializer :: proc(self: inout, id: program.Value_Id, of: program.Type_Id) -> string {
+		if (!self.needs_image(id, of, false)) { return source.say(self.shape(of).stored(), " ", self.stored_constant(id, of)); }
+		image := Image{};
+		self.fill(inout image, 0, id, of);
+		return source.say(image.spelled(self.shape(of).size), ", align ", self.shape(of).align);
+	}
+
+	// The constant as a member of another has it.
+	@(private)
+	stored_constant :: proc(self: inout, id: program.Value_Id, of: program.Type_Id) -> string {
+		text := self.spelled(id, of);
+		return "1" if text == "true" else "0" if text == "false" else text;
+	}
+
+	@(private)
+	spelled :: proc(self: inout, id: program.Value_Id, of: program.Type_Id) -> string {
+		own := self.program.underlying(of);
+		if (self.reads_as_zero(id, own)) { return self.zero(own).text; }
+		switch (self.program.values[int(id)]) {
+		case .boolean: return "true";
+		case .integer(known):
+			bits, signed := self.program.bits_of(own);
+			return known.wrap(bits, signed).to_text();
+		case .float(known): return spelled_float(&known, int(self.shape(own).size) * 8);
+		case .text(known):
+			data := self.literal(known);
+			return self.spelled_text(data, known.len(), own);
+		case .bytes:
+			bytes := self.program.value(id)^.to_bytes() or_else {};
+			definition := source.say("[", bytes.len() + 1, " x i8] c\"", quotable(bytes[:]), "\\00\"");
+			data := self.shared_constant("@.str.", definition);
+			return self.spelled_text(data, bytes.len(), own);
+		case .forged(known):     return source.say(known);
+		case .procedure(symbol): return self.global(symbol);
+		case .address:           return self.constant_address(id);
+		case .variant(index, payload): return self.spelled_union(index, payload, own);
+		case .aggregate(parts):
+			switch (self.program.type(own)) {
+			case .slice(_, element):
+				return source.say("{ ptr ", self.slice_storage(id, own), ", i64 ", parts.count, " }");
+			case .array(element, _): return self.spelled_sequence(parts, element, "[", " ]");
+			case .simd(element, _):  return self.spelled_sequence(parts, element, "<", " >");
+			case:                    return self.spelled_record(parts, own);
+			}
+		case .type:
+			self.lacks("the number of a `typeid`");
+			return "0";
+		case .missing, .zero, .nil, .refused, .computed, .computed_apart, .located, .unknown: return self.zero(own).text;
+		}
+	}
+
+	@(private)
+	spelled_text :: proc(self: ^, at: string, length: int, of: program.Type_Id) -> string {
+		switch (self.program.class_of(of) or_else .Void) {
+		case .Cstring_View: return at;
+		// Nothing owns the bytes of a literal, which an owner of 1 says.
+		case .String:       return source.say("{ ptr ", at, ", i64 ", length, ", i64 1 }");
+		case:               return source.say("{ ptr ", at, ", i64 ", length, " }");
+		}
+	}
+
+	@(private)
+	spelled_record :: proc(self: inout, parts: program.Range, of: program.Type_Id) -> string {
+		form := self.record_form(of);
+		out: strings.String_Builder = {};
+		out.append(form.opens());
+		foreach (at in 0 ..< self.program.fields(of).len()) {
+			held := self.program.part_type(of, at);
+			part := self.part_of(parts, at);
+			out.append(", " if at > 0 else " ");
+			if (form.bytes) {
+				image := Image{};
+				self.fill(inout image, 0, part, held);
+				size := int(self.shape(held).size);
+				image.reach(size);
+				out.append(source.say("[", size, " x i8] ", spelled_bytes(image.bytes[:])));
+			} else {
+				out.append(source.say(self.shape(held).stored(), " ", self.stored_constant(part, held)));
+			}
+		}
+		if (form.raised > 0) { out.append(source.say(", [0 x i", form.raised * 8, "] zeroinitializer")); }
+		out.append(form.closes());
+		return out.finish();
+	}
+
+	// Elements between `opens` and `closes`. An array of bytes is one text of them.
+	@(private)
+	spelled_sequence :: proc(self: inout, parts: program.Range, element: program.Type_Id, opens, closes: string_view) -> string {
+		shape := self.shape(element);
+		if (shape.stored() == "i8" && opens == "[") {
+			image := Image{};
+			foreach (at in 0 ..< int(parts.count)) { self.fill(inout image, at, self.part_of(parts, at), element); }
+			image.reach(int(parts.count));
+			return spelled_bytes(image.bytes[:]);
+		}
+		out: strings.String_Builder = {};
+		out.append(opens);
+		foreach (at in 0 ..< int(parts.count)) {
+			out.append(source.say(", " if at > 0 else " ", shape.stored(), " ", self.stored_constant(self.part_of(parts, at), element)));
+		}
+		out.append(closes);
+		return out.finish();
+	}
+
+	// A union is the bytes of its payload, over the members of its storage, and its tag.
+	@(private)
+	spelled_union :: proc(self: inout, index: u32, payload: program.Value_Id, of: program.Type_Id) -> string {
+		storage := self.storage(of);
+		image := Image{};
+		if (payload != program.Value_Id(0)) { self.fill(inout image, 0, payload, self.program.payload_type(of, index)); }
+		image.reach(int(storage.payload));
+		out: strings.String_Builder = {};
+		out.append("{ ");
+		head, rest := int(storage.head()), int(storage.padding());
+		if (head > 0) { out.append(spelled_head(image.bytes[0:head])); }
+		if (rest > 0) {
+			out.append(source.say(", ", storage.padding_type()));
+			if (are_zero(image.bytes[head:])) { out.append(" zeroinitializer"); } else {
+				for (at := 0; at < rest; at += head) { out.append(source.say(" [" if at == 0 else ", ", spelled_head(image.bytes[head + at:head + at + head]))); }
+				out.append("]");
+			}
+		}
+		if (storage.has_aligner()) { out.append(source.say("[0 x ", head_type(storage.align), "] zeroinitializer")); }
+		if (!storage.niche) { out.append(source.say(", " if head > 0 || storage.has_aligner() else "", storage.tag_type(), " ", index)); }
+		out.append(" }");
+		return out.finish();
+	}
+
+	// An element of a constant, which is zero where there is none.
+	@(private)
+	part_of :: proc(self: ^, parts: program.Range, at: int) -> program.Value_Id {
+		return self.program.value_lists[int(parts.from) + at] if at < int(parts.count) else program.Value_Id(0);
+	}
+
+	// ------------------------------------------------------------ zero --
+
+	// Whether the constant is spelled as the zero of its type. `lokec` spells out a first variant that carries
+	// nothing.
+	@(private)
+	reads_as_zero :: proc(self: ^, id: program.Value_Id, of: program.Type_Id) -> bool {
+		if (case .variant(index, payload) = self.program.values[int(id)]) {
+			if (index == 0 && (payload == program.Value_Id(0) || self.shape(self.program.payload_type(of, index)).size == 0)) { return false; }
+		}
+		return self.is_zero_constant(id, of);
+	}
+
+	/// Whether the constant is zero bytes only.
+	is_zero_constant :: proc(self: ^, id: program.Value_Id, of: program.Type_Id) -> bool {
+		own := self.program.underlying(of);
+		switch (self.program.values[int(id)]) {
+		case .boolean(known):  return !known;
+		case .integer(known):  return known.is_zero();
+		case .float(known):    return known.pattern_at(int(self.shape(own).size) * 8) == 0;
+		case .forged(known):   return known == 0;
+		// An empty C string is the address of its end.
+		case .text(known):     return known.len() == 0 && !self.program.is_class(own, .Cstring_View);
+		case .variant(index, payload):
+			return index == 0 && (payload == program.Value_Id(0) || self.is_zero_constant(payload, self.program.payload_type(own, index)));
+		case .aggregate(parts):
+			if (case .slice = self.program.type(own)) { return parts.count == 0; }
+			foreach (part, at in syntax.part(self.program.value_lists[:], parts).indexed()) {
+				if (!self.is_zero_constant(part, self.program.part_type(own, at))) { return false; }
+			}
+			return true;
+		case .bytes, .procedure, .address, .type: return false;
+		case .missing, .zero, .nil, .refused, .computed, .computed_apart, .located, .unknown: return true;
+		}
+	}
+
+	/// What storage of the type is cleared to, whether or not the language calls that a value
+	/// (design.md "Types with no zero value").
+	zero :: proc(self: ^, of: program.Type_Id) -> Value { return zero_of(self.shape(of)); }
+
+	// Where a zero that is kept in memory only is, which a write clears its place for instead.
+	@(private)
+	zero_global :: proc(self: inout, of: program.Type_Id) -> string {
+		if (case .some(known) = self.zeros.find(of)) { return known^; }
+		name := self.private_global(ZERO_PREFIX, source.say("private unnamed_addr global ", self.shape(of).name, " zeroinitializer"));
+		self.zeros[of] = name;
+		return name;
+	}
+
+	// --------------------------------------------------------- storage --
+
+	// Whether a part of the constant is an address that LLVM would have to take for a number, as it is in
+	// bytes: in the payload of a union, or in a record of bytes.
+	@(private)
+	needs_image :: proc(self: ^, id: program.Value_Id, of: program.Type_Id, in_bytes: bool) -> bool {
+		own := self.program.underlying(of);
+		switch (self.program.values[int(id)]) {
+		case .text, .bytes:        return in_bytes && !self.is_zero_constant(id, own);
+		case .procedure, .address: return in_bytes;
+		case .variant(index, payload): return payload != program.Value_Id(0) && self.needs_image(payload, self.program.payload_type(own, index), true);
+		case .aggregate(parts):
+			if (case .slice = self.program.type(own)) { return in_bytes && parts.count > 0; }
+			nested := in_bytes || self.record_form(own).bytes;
+			foreach (part, at in syntax.part(self.program.value_lists[:], parts).indexed()) {
+				if (self.needs_image(part, self.program.part_type(own, at), nested)) { return true; }
+			}
+			return false;
+		case: return false;
+		}
+	}
+
+	// Writes the constant into `image` from the byte `at` on.
+	@(private)
+	fill :: proc(self: inout, image: inout Image, at: int, id: program.Value_Id, of: program.Type_Id) {
+		own := self.program.underlying(of);
+		size := int(self.shape(own).size);
+		switch (self.program.values[int(id)]) {
+		case .boolean(known): image.put(at, 1, 1 if known else 0);
+		case .integer(known): image.put(at, size, known.pattern(size * 8));
+		case .float(known):   image.put(at, size, u128(known.pattern_at(size * 8)));
+		case .forged(known):  image.put(at, size, u128(known));
+		case .text, .bytes:
+			if (self.is_zero_constant(id, own)) { return; }
+			length := (self.program.value(id)^.to_bytes() or_else {}).len();
+			image.pointers.append({at, self.text_storage(id)});
+			if (size > 8) { image.put(at + 8, 8, u128(length)); }
+			if (size > 16) { image.put(at + 16, 8, 1); }
+		case .procedure(symbol): image.pointers.append({at, self.global(symbol)});
+		case .address:           image.pointers.append({at, self.constant_address(id)});
+		case .variant(index, payload):
+			storage := self.storage(own);
+			if (payload != program.Value_Id(0)) { self.fill(inout image, at, payload, self.program.payload_type(own, index)); }
+			if (!storage.niche) { image.put(at + int(storage.payload), int(storage.tag), u128(index)); }
+		case .aggregate(parts):
+			if (case .slice = self.program.type(own)) {
+				if (parts.count == 0) { return; }
+				image.pointers.append({at, self.slice_storage(id, own)});
+				image.put(at + 8, 8, u128(parts.count));
+				return;
+			}
+			offsets := self.program.layout_of_fields(own).offsets;
+			foreach (index in 0 ..< int(parts.count)) {
+				held := self.program.part_type(own, index);
+				from := int(offsets[index]) if offsets.len() > 0 else index * int(self.shape(held).size);
+				self.fill(inout image, at + from, self.part_of(parts, index), held);
+			}
+		case .type: self.lacks("the number of a `typeid`");
+		case .missing, .zero, .nil, .refused, .computed, .computed_apart, .located, .unknown:
+		}
+	}
+
+	@(private)
+	text_storage :: proc(self: inout, id: program.Value_Id) -> string {
+		if (case .text(known) = self.program.values[int(id)]) { return self.literal(known); }
+		bytes := self.program.value(id)^.to_bytes() or_else {};
+		return self.shared_constant("@.str.", source.say("[", bytes.len() + 1, " x i8] c\"", quotable(bytes[:]), "\\00\""));
+	}
+
+	// The array of the elements of a slice literal. One that may be written through is each literal's own.
+	@(private)
+	slice_storage :: proc(self: inout, id: program.Value_Id, of: program.Type_Id) -> string {
+		mutable, element := self.program.type(of).as(.slice) or_else return "null";
+		parts := self.program.values[int(id)].as(.aggregate) or_else return "null";
+		shape := self.shape(element);
+		in_bytes := false;
+		foreach (part in syntax.part(self.program.value_lists[:], parts)) { in_bytes = in_bytes || self.needs_image(part, element, false); }
+		contents := "";
+		if (in_bytes) {
+			image := Image{};
+			foreach (at in 0 ..< int(parts.count)) { self.fill(inout image, at * int(shape.size), self.part_of(parts, at), element); }
+			contents = source.say(image.spelled(shape.size * u64(parts.count)), ", align ", shape.align);
+		} else {
+			zero := true;
+			foreach (part in syntax.part(self.program.value_lists[:], parts)) { zero = zero && self.is_zero_constant(part, element); }
+			contents = source.say("[", parts.count, " x ", shape.stored(), "] ", ZERO.copy() if zero else self.spelled_sequence(parts, element, "[", " ]"));
+		}
+		return self.private_global("@.slice.", source.say("private global ", contents)) if mutable else self.shared_constant("@.value.", contents);
+	}
+
+	// Where the constant that `id` is the address of is stored, which each use of one shares (design.md
+	// "Materialization").
+	@(private)
+	constant_address :: proc(self: inout, id: program.Value_Id) -> string {
+		held := self.program.values[int(id)].as(.address) or_else return "null";
+		stored := held.as if held.as != program.Type_Id(0) else self.program.type_of(held.of);
+		name := self.stored_global(held.of, stored);
+		offset: u64 = 0;
+		at := stored;
+		foreach (index in syntax.part(self.program.paths[:], held.path)) {
+			own := self.program.underlying(at);
+			offsets := self.program.layout_of_fields(own).offsets;
+			part := self.program.part_type(own, int(index));
+			offset += offsets[int(index)] if offsets.len() > 0 else u64(index) * self.shape(part).size;
+			at = part;
+		}
+		return name if offset == 0 else source.say("getelementptr (i8, ptr ", name, ", i64 ", offset, ")");
+	}
+
+	/// The global that holds the named constant `symbol` as the type `of`.
+	stored_global :: proc(self: inout, symbol: program.Symbol_Id, of: program.Type_Id) -> string {
+		key := self.stored_key(symbol, of);
+		if (case .some(known) = self.stored.find(key)) { return known^; }
+		known := self.program.symbol(symbol).meaning.as(.constant) or_else return "null";
+		self.numbers += 1;
+		name := source.say("@.const.", self.program.name_of(symbol), ".", CONSTANT_TAG, self.numbers);
+		// It may hold the address of one that holds its own.
+		self.stored[key] = name;
+		definition := self.initializer(known.value, of);
+		self.tail.append(source.say(name, " = private constant ", definition, "\n"));
+		return name;
+	}
+
+	/// The name of the bytes of `text`, which end in a zero, each text once.
+	literal :: proc(self: inout, text: string_view) -> string {
+		if (case .some(known) = self.literals.find(text)) { return known^; }
+		name := self.constant_named("@.str.", source.say("[", text.len() + 1, " x i8] c\"", quotable(text.bytes()), "\\00\""));
+		self.literals[text.copy()] = name;
+		return name;
+	}
+
+	/// The name, `prefix` and a number, of a new constant with the type and value `definition`.
+	constant_named :: proc(self: inout, prefix: string_view, definition: string) -> string {
+		return self.private_global(prefix, source.say("private unnamed_addr constant ", definition));
+	}
+
+	/// The same, which all with one definition share.
+	shared_constant :: proc(self: inout, prefix: string_view, definition: string) -> string {
+		return self.shared_global(prefix, source.say("private unnamed_addr constant ", definition));
+	}
+
+	@(private)
+	shared_global :: proc(self: inout, prefix: string_view, definition: string) -> string {
+		key := source.say(prefix, " ", definition);
+		if (case .some(known) = self.shared.find(key)) { return known^; }
+		name := self.private_global(prefix, definition);
+		self.shared[key] = name;
+		return name;
+	}
+
+	// A new global, where `definition` is all that follows its name.
+	@(private)
+	private_global :: proc(self: inout, prefix: string_view, definition: string) -> string {
+		self.numbers += 1;
+		name := source.say(prefix, CONSTANT_TAG, self.numbers);
+		self.tail.append(source.say(name, " = ", definition, "\n"));
+		return name;
+	}
+}
+
+impl Image {
+	// Makes it `length` bytes at least.
+	@(private)
+	reach :: proc(self: inout, length: int) { if (self.bytes.len() < length) { self.bytes.resize(length); } }
+
+	// The `size` low bytes of `pattern`, the lowest first.
+	@(private)
+	put :: proc(self: inout, at, size: int, pattern: u128) {
+		self.reach(at + size);
+		foreach (index in 0 ..< size) { self.bytes[at + index] = u8(pattern >> uint(index * 8) & 0xff); }
+	}
+
+	/// Its type and its value, as a packed record of runs of bytes and of addresses.
+	@(private)
+	spelled :: proc(self: inout, size: u64) -> string {
+		self.reach(int(size));
+		types, parts: strings.String_Builder = {}, {};
+		cursor := 0;
+		foreach (pointer in self.pointers) {
+			self.runs(cursor, pointer.at, inout types, inout parts);
+			add_member(inout types, inout parts, "ptr", pointer.target);
+			cursor = pointer.at + 8;
+		}
+		self.runs(cursor, self.bytes.len(), inout types, inout parts);
+		return source.say("<{ ", types.view(), " }> <{ ", parts.view(), " }>");
+	}
+
+	// The bytes from `from` to `to`, where a long run of zeros is a member of its own.
+	@(private)
+	runs :: proc(self: ^, from, to: int, types, parts: inout strings.String_Builder) {
+		for (start := from; start < to;) {
+			end, zeros := start, 0;
+			for (end < to && zeros < ZERO_RUN) {
+				zeros = zeros + 1 if self.bytes[end] == 0 else 0;
+				end += 1;
+			}
+			if (zeros == ZERO_RUN) { end -= zeros; }
+			if (end == start) { for (end < to && self.bytes[end] == 0) { end += 1; } }
+			add_member(inout types, inout parts, source.say("[", end - start, " x i8]"), spelled_bytes(self.bytes[start:end]));
+			start = end;
+		}
+	}
+}
+
+@(private)
+add_member :: proc(types, parts: inout strings.String_Builder, kind, value: string_view) {
+	between := ", " if types.len() > 0 else "";
+	types.append(between);
+	types.append(kind);
+	parts.append(between);
+	parts.append(kind);
+	parts.append(" ");
+	parts.append(value);
+}
+
+@(private)
+are_zero :: proc(bytes: []u8) -> bool {
+	foreach (byte in bytes) { if (byte != 0) { return false; } }
+	return true;
+}
+
+// The value of an array of these bytes.
+@(private)
+spelled_bytes :: proc(bytes: []u8) -> string {
+	return ZERO.copy() if are_zero(bytes) else source.say("c\"", quotable(bytes), "\"");
+}
+
+// The bytes as the first member of a union's storage, with its type.
+@(private)
+spelled_head :: proc(bytes: []u8) -> string {
+	out: strings.String_Builder = {};
+	out.append(head_type(u64(bytes.len())));
+	if (bytes.len() > WIDEST_INTEGER) {
+		foreach (byte, at in bytes.indexed()) { out.append(source.say(" <" if at == 0 else ", ", "i8 ", byte)); }
+		out.append(">");
+		return out.finish();
+	}
+	bits: u128 = 0;
+	foreach (byte, at in bytes.indexed()) { bits |= u128(byte) << uint(at * 8); }
+	out.append(source.say(" ", bits));
+	return out.finish();
+}
+
+// A float is its bits, as decimals read back exactly only for some. That of 32 is spelled as the one of 64
+// with the same value, where the bits of no number are kept.
+@(private)
+spelled_float :: proc(value: ^number.Float, bits: int) -> string {
+	pattern := value.pattern_at(bits);
+	if (bits == 16) { return source.say("0xH", upper_digits(pattern, 4)); }
+	if (bits == 32) {
+		if (pattern & 0x7f80_0000 == 0x7f80_0000) {
+			pattern = pattern >> 31 << 63 | 0x7ff0_0000_0000_0000 | (pattern & 0x7f_ffff) << 29;
+		} else {
+			pattern = number.Float.stored(pattern, 32).pattern_at(64);
+		}
+	}
+	return source.say("0x", upper_digits(pattern, 16));
+}
+
+@(private)
+upper_digits :: proc(value: u64, count: int) -> string {
+	out: strings.String_Builder = {};
+	for (at := count - 1; at >= 0; at -= 1) { out.append_byte_ascii(UPPER.bytes()[int(value >> uint(at * 4) & 15)]); }
+	return out.finish();
+}

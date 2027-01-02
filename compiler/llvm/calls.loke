@@ -9,12 +9,30 @@ impl Emitter {
 	// parameter.
 	@(private)
 	called :: proc(self: inout, procedure: program.Symbol_Id, arguments, order: program.Range) -> Value {
-		signature := self.program.type(self.program.type_of(procedure)).as(.procedure) or_else return {VOID, "0"};
-		if (!self.program.is_called_simply(procedure)) {
-			self.lacks("a call of such a procedure");
-			return {self.shape(signature.result), ZERO};
-		}
+		known := self.program.symbol(procedure).meaning.as(.procedure) or_else {};
+		if (!self.program.is_written(procedure)) { self.lacks("a call of such a procedure"); }
 		callee := self.global(procedure);
+		result := self.call_of(known.type, callee, arguments, order);
+		if (!known.diverges) { return result; }
+		self.unreachable();
+		return self.after_leaving(result.shape);
+	}
+
+	// Nothing gets to what is after a call that never returns, but what is there may ask for a value.
+	@(private)
+	after_leaving :: proc(self: inout, shape: Shape) -> Value {
+		if (shape.name == "void") { return {shape, "0"}; }
+		label := self.label("unreachable");
+		self.place(label);
+		return {shape, "undef"};
+	}
+
+	/// A call of `callee`, a procedure of the type `of`. Where the result is a place that is its address.
+	call_of :: proc(self: inout, of: program.Type_Id, callee: string, arguments, order: program.Range) -> Value {
+		signature := self.program.type(self.program.underlying(of)).as(.procedure) or_else return {VOID, "0"};
+		if (signature.convention != program.Name_Id(0)) { self.lacks("a call by another convention"); }
+		self.here.written = "";
+		if (self.lends(&signature)) { self.here.lent += 1; }
 		values: [dynamic]Value = {};
 		values.resize(int(arguments.count));
 		// What the callee takes over, and what is dropped after the call.
@@ -26,26 +44,65 @@ impl Emitter {
 			parameter := self.program.parameter_types[int(signature.parameters.from) + index];
 			value := self.value(argument);
 			values[index] = value;
-			if (by_address(parameter.mode) || !self.program.is_managed(parameter.type) || parameter.mode == .Variadic) { continue; }
-			if (parameter.mode != .Move && self.is_place(argument)) { continue; }
-			slot := self.spill(value);
-			if (parameter.mode != .Move && borrows) {
+			if (by_address(parameter.mode) || parameter.mode == .Variadic) { continue; }
+			if (parameter.mode == .Move) {
+				held := self.hold(parameter.type, value);
+				// The callee has it where it is passed, so nothing else may.
+				if (value.shape.large) { values[index].text = held.place if held.place.len() > 0 else self.load(value.shape, value.text).text; }
+				handed.append(held);
+				continue;
+			}
+			if (!self.program.is_managed(parameter.type) || self.is_place(argument)) { continue; }
+			if (borrows) {
 				// The result may borrow from it, so it stays until the end of the statement.
+				slot := self.spill(value);
 				self.owe(parameter.type, slot);
 				continue;
 			}
-			held := self.hold_at(parameter.type, slot);
-			if (parameter.mode == .Move) { handed.append(held); } else { lent.append(held); }
+			lent.append(self.hold(parameter.type, value));
 		}
 		foreach (&mut cleanup in handed[mut :]) { self.release(&cleanup); }
-		gives := self.shape(signature.result);
-		result := self.call(gives, callee, ..values[:]);
+		gives := PTR if signature.inout else self.shape(signature.result);
+		if (gives.large) { self.here.written = self.temporary(gives); }
+		written := self.here.written.copy();
+		foreach (&mut value in values[mut :]) { if (value.shape.large) { value = address(self.passed_place(value)); } }
+		result := self.call_into(gives, written, callee, values[:]);
 		if (lent.len() > 0) {
-			guard := self.hold(signature.result, result);
+			guard := Cleanup{} if signature.inout else self.hold(signature.result, result);
 			for (at := lent.len() - 1; at >= 0; at -= 1) { self.drop_held(&lent[at]); }
 			self.release(&guard);
 		}
+		self.here.written = written;
 		return result;
+	}
+
+	// Whether a call hands over an address that its callee may keep.
+	@(private)
+	lends :: proc(self: inout, signature: ^program.Signature) -> bool {
+		foreach (at in 0 ..< int(signature.parameters.count)) {
+			parameter := self.program.parameter_types[int(signature.parameters.from) + at];
+			if (by_address(parameter.mode) || parameter.mode == .Variadic || self.holds_address(parameter.type)) { return true; }
+		}
+		return false;
+	}
+
+	// Where the large `value` is, which a constant may not be anywhere.
+	@(private)
+	passed_place :: proc(self: inout, value: Value) -> string {
+		first := value.text.bytes()[0];
+		if (first == '%' || first == '@') { return value.text; }
+		slot := self.temporary(value.shape);
+		self.store(value, slot);
+		return slot;
+	}
+
+	/// The same call, which writes what is large to `written`.
+	call_into :: proc(self: inout, gives: Shape, written: string, callee: string_view, values: []Value) -> Value {
+		if (!gives.large) { return self.call(gives, callee, ..values); }
+		given: [dynamic]Value = {address(written)};
+		given.append(..values);
+		_ = self.call(VOID, callee, ..given[:]);
+		return {gives, written};
 	}
 
 	// A call of the procedure in the slot `index` of what `view` borrows, which takes that by
@@ -71,15 +128,14 @@ impl Emitter {
 		_, held := self.program.type(of).as(.slice) or_else {false, program.Type_Id(0)};
 		if (self.program.is_managed(held)) { self.lacks("a variadic argument that is copied"); }
 		element := self.shape(held);
-		array := Shape{source.say("[", values.count, " x ", element.name, "]"), u64(values.count) * element.size};
-		if (array.size > LARGEST) { self.lacks("a call with more than 8 variadic arguments"); }
-		slot := self.alloca(array);
+		array := array_of(int(values.count), element);
+		slot := self.storage_for(array.name, array.size);
 		foreach (value, at in self.body().nodes_in(values).indexed()) {
 			made := self.value(value);
 			place := self.element_at(element, slot, source.say(at));
 			self.store(made, place);
 		}
-		return self.built(shape, address(slot), number(int(values.count)));
+		return self.built(shape, address(slot), word(int(values.count)));
 	}
 
 	@(private)

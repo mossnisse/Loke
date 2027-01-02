@@ -357,12 +357,15 @@ impl Program {
 
 	/// Whether the union `id` is its payload alone, as an `Option(^T)` is one address, so that the
 	/// null one is the variant without a payload.
-	has_niche :: proc(self: ^, id: Type_Id) -> bool {
+	has_niche :: proc(self: ^, id: Type_Id) -> bool { return self.niche_variant(id) != .none; }
+
+	/// Which variant has the payload of such a union.
+	niche_variant :: proc(self: ^, id: Type_Id) -> Option(int) {
 		variants := self.members(id);
-		if (variants.len() != 2) { return false; }
+		if (variants.len() != 2) { return .none; }
 		foreach (variant, at in variants.indexed()) {
-			if (self.is_empty(self.type_of(variants[1 - at])) && self.is_non_null(self.type_of(variant))) { return true; }
+			if (self.is_empty(self.type_of(variants[1 - at])) && self.is_non_null(self.type_of(variant))) { return .some(at); }
 		}
-		return false;
+		return .none;
 	}
 }

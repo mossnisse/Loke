@@ -1,0 +1,143 @@
+@(public)
+package llvm;
+
+import "../source";
+import "core:strings";
+
+// Storage of values that are too large to be in registers. One that statements are done with is for
+// others to take, and markers tell LLVM when each has a value, so that what never has one at once shares
+// a place in the frame (compiler-architecture.md "LLVM and toolchain").
+
+/// What is larger never becomes an LLVM value (`LARGE_VALUE_BYTES` in src/emit_llvm_place.odin has the
+/// reasons).
+@(private)
+LARGE_VALUE :: 128;
+
+/// A variable of the entry block: what it was made as, its name, and whether it held a value before.
+@(private)
+Large_Slot :: struct { spelled, name: string, size: u64, reused: bool }
+
+@(private)
+Large :: struct {
+	/// Those that the open statements took, where each statement began, and those that nothing has.
+	taken: [dynamic]Large_Slot,
+	marks: [dynamic]int,
+	free:  [dynamic]Large_Slot,
+	/// Those of the locals of the open scopes, and all there are.
+	locals: [dynamic]Large_Slot,
+	every:  [dynamic]Large_Slot,
+}
+
+impl Emitter {
+	/// Storage for one value within the current statement.
+	temporary :: proc(self: inout, shape: Shape) -> string { return self.storage_for(shape.name, shape.size); }
+
+	/// The same, for what LLVM spells `spelled`, which may ask for its own alignment.
+	storage_for :: proc(self: inout, spelled: string, size: u64) -> string {
+		if (size <= LARGE_VALUE) {
+			name := self.numbered("%t");
+			self.alloca_named(name, spelled);
+			return name;
+		}
+		slot := Large_Slot{spelled = spelled, size = size};
+		foreach (free, at in self.here.large.free.indexed()) {
+			if (free.spelled != spelled) { continue; }
+			slot.name = free.name;
+			slot.reused = true;
+			// The last takes its place, as in `lokec`, so that both take the same one next.
+			last := self.here.large.free.pop() or_else Large_Slot{};
+			if (at < self.here.large.free.len()) { self.here.large.free[at] = last; }
+			break;
+		}
+		if (slot.name.len() == 0) {
+			slot.name = self.numbered("%t");
+			self.alloca_named(slot.name, spelled);
+			self.here.large.every.append(slot);
+		}
+		self.here.large.taken.append(slot);
+		self.begin_lifetime(slot.name, size);
+		return slot.name;
+	}
+
+	/// New storage within the current statement that holds zero.
+	zeroed :: proc(self: inout, shape: Shape) -> string {
+		// One that is shared may be what was loaded from.
+		held := self.loaded_is_newest() && !shape.large;
+		slot := self.temporary(shape);
+		self.store(zero_of(shape), slot);
+		if (held) { self.here.loaded.end = self.here.text.len(); }
+		return slot;
+	}
+
+	/// The variable `name` of the function, until its scope ends.
+	local :: proc(self: inout, name: string, shape: Shape) {
+		self.alloca_named(name, shape.name);
+		if (!shape.large) { return; }
+		slot := Large_Slot{shape.name, name, shape.size, false};
+		self.here.large.every.append(slot);
+		self.here.large.locals.append(slot);
+		self.begin_lifetime(name, shape.size);
+	}
+
+	/// Keeps what the current statement took at `place` until the scope ends, for a local that is there,
+	/// and says whether it can: a cleanup that exits share may write what was used before.
+	keep_temporary :: proc(self: inout, place: string) -> bool {
+		marks := &self.here.large.marks;
+		from := marks^[marks^.len() - 1] if marks^.len() > 0 else 0;
+		for (at := self.here.large.taken.len() - 1; at >= from; at -= 1) {
+			if (self.here.large.taken[at].name != place) { continue; }
+			if (self.here.large.taken[at].reused) { return false; }
+			self.here.large.locals.append(self.here.large.taken.remove(at));
+			return true;
+		}
+		return false;
+	}
+
+	/// What was taken since there were `from` is for others to take.
+	free_from :: proc(self: inout, from: int) {
+		self.end_lifetimes(ends_of(self.here.large.taken[from:]));
+		for (at := from; at < self.here.large.taken.len(); at += 1) { self.here.large.free.append(self.here.large.taken[at].clone()); }
+		self.here.large.taken.resize(from);
+	}
+
+	/// The locals of the scope that had `from` before it are gone.
+	end_locals :: proc(self: inout, from: int) {
+		self.end_lifetimes(ends_of(self.here.large.locals[from:]));
+		self.here.large.locals.resize(from);
+	}
+
+	@(private)
+	begin_lifetime :: proc(self: inout, name: string_view, size: u64) { self.emit("  call void @llvm.lifetime.start.p0(i64 ", source.say(size), ", ptr ", name, ")\n"); }
+
+	/// Writes the `ends_of` slots where the program gets there.
+	end_lifetimes :: proc(self: inout, ends: string) { if (!self.here.terminated) { self.here.text.append(ends); } }
+}
+
+/// What ends each of `slots`, newest first.
+@(private)
+ends_of :: proc(slots: []Large_Slot) -> string {
+	out: strings.String_Builder = {};
+	for (at := slots.len() - 1; at >= 0; at -= 1) {
+		out.append(source.say("  call void @llvm.lifetime.end.p0(i64 ", slots[at].size, ", ptr ", slots[at].name, ")\n"));
+	}
+	return out.finish();
+}
+
+/// `text` with every slot ended ahead of each `ret`, where the inliner looks for that. To end one that has
+/// not begun does nothing.
+@(private)
+with_ends_at_returns :: proc(text: string_view, slots: []Large_Slot) -> string {
+	if (slots.len() == 0) { return text.copy(); }
+	ends := ends_of(slots);
+	out: strings.String_Builder = {};
+	rest := text;
+	for (;;) {
+		at := strings.index(rest, "\n  ret ") or_else break;
+		out.append(rest[:at + 1]);
+		out.append(ends);
+		out.append("  ret ");
+		rest = rest[at + 7:];
+	}
+	out.append(rest);
+	return out.finish();
+}

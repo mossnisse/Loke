@@ -45,7 +45,7 @@ impl Emitter {
 			self.returns_flag(made);
 		case .Hash:
 			key := self.load(shape, "%p");
-			hash := self.hashed(of, key);
+			hash := self.hashed(of, key, {I64, "%seed"});
 			self.returns(hash);
 		case .Equal:
 			left := self.load(shape, "%a");

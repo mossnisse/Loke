@@ -1,38 +1,41 @@
 @(public)
 package llvm;
 
+import "../program";
 import "../source";
+import "core:strings";
 
 // The instructions, each written at the end of the function being made. What takes a value
 // takes its type with it, so that no call spells one beside the other.
 
-/// A type as LLVM spells it, and its bytes in memory.
+/// A type as LLVM spells it, and how it lies in memory. What is `large` never becomes a value: where others
+/// have one, it has the address of storage that nothing else writes.
 @(private)
-Shape :: struct { name: string, size: u64 }
+Shape :: struct { name: string, size, align: u64, large: bool }
 
 /// A temporary, an address, or a constant.
 @(private)
 Value :: struct { shape: Shape, text: string }
 
 @(private)
-VOID :: Shape{"void", 0};
+VOID :: Shape{"void", 0, 1, false};
 @(private)
-PTR :: Shape{"ptr", 8};
+PTR :: Shape{"ptr", 8, 8, false};
 @(private)
-I1 :: Shape{"i1", 1};
+I1 :: Shape{"i1", 1, 1, false};
 @(private)
-I8 :: Shape{"i8", 1};
+I8 :: Shape{"i8", 1, 1, false};
 @(private)
-I32 :: Shape{"i32", 4};
+I32 :: Shape{"i32", 4, 4, false};
 @(private)
-I64 :: Shape{"i64", 8};
+I64 :: Shape{"i64", 8, 8, false};
 @(private)
-STRING :: Shape{"%loke.string", 24};
+STRING :: Shape{"%loke.string", 24, 8, false};
 @(private)
-STRING_VIEW :: Shape{"%loke.string_view", 16};
-/// The header that a map is.
+STRING_VIEW :: Shape{"%loke.string_view", 16, 8, false};
+/// The header that a map or a dynamic array is.
 @(private)
-CONTAINER :: Shape{"%loke.container", 32};
+CONTAINER :: Shape{"%loke.container", 32, 8, false};
 @(private)
 ZERO :: "zeroinitializer";
 
@@ -62,7 +65,24 @@ impl Shape {
 address :: proc(text: string) -> Value { return {PTR, text}; }
 
 @(private)
-number :: proc(value: int) -> Value { return {I64, source.say(value)}; }
+word :: proc(value: int) -> Value { return {I64, source.say(value)}; }
+
+/// What storage of the shape is cleared to.
+@(private)
+zero_of :: proc(shape: Shape) -> Value {
+	first := shape.name.bytes()[0];
+	if (shape.is_aggregate() || first == '<') { return {shape, ZERO}; }
+	if (shape.name == "half") { return {shape, "0xH0000"}; }
+	if (first == 'f' || first == 'd') { return {shape, "0x0000000000000000"}; }
+	return {shape, "false" if shape.name == "i1" else "null" if shape.name == "ptr" else "0"};
+}
+
+/// `count` of `element` in a row.
+@(private)
+array_of :: proc(count: int, element: Shape) -> Shape {
+	size := u64(count) * element.size;
+	return {source.say("[", count, " x ", element.stored(), "]"), size, element.align, false};
+}
 
 @(private)
 truth :: proc(value: bool) -> Value { return {I1, "true" if value else "false"}; }
@@ -106,12 +126,29 @@ impl Emitter {
 		foreach (part in []string_view{"  ", name, " = alloca ", "i8" if spelled == "i1" else spelled, "\n"}) { self.here.prologue.append(part); }
 	}
 
+	/// The value at `from`, and of a large one the address of a copy.
 	load :: proc(self: inout, shape: Shape, from: string) -> Value {
+		if (shape.large) {
+			copy := self.temporary(shape);
+			self.copy_bytes(copy, from, shape.size);
+			return {shape, copy};
+		}
 		range := ", !range !{i8 0, i8 2}" if shape.name == "i1" else "";
-		loaded := self.made(shape, "load ", shape.stored(), ", ptr ", from, range);
+		loaded := self.made(shape, "load ", shape.stored(), ", ptr ", from, self.alignment(from, shape), range);
 		if (shape.name == "i1") { loaded = self.made(shape, "trunc i8 ", loaded.text, " to i1"); }
 		self.here.loaded = {loaded.text, from, self.here.text.len()};
 		return loaded;
+	}
+
+	/// The value at `place`, which nothing else writes, so that a large one stays there.
+	held :: proc(self: inout, shape: Shape, place: string) -> Value { return {shape, place} if shape.large else self.load(shape, place); }
+
+	// What follows the address `at` of a value that is less aligned there than others like it.
+	@(private)
+	alignment :: proc(self: ^, at: string_view, shape: Shape) -> string {
+		if (self.here.aligned.len() == 0) { return ""; }
+		known := (self.here.aligned.find(at) or_else return "")^;
+		return source.say(", align ", known) if known < shape.align else "";
 	}
 
 	/// Whether nothing was written since the value loaded last.
@@ -120,6 +157,10 @@ impl Emitter {
 	/// Puts `value` in memory. One that was only just loaded is copied from there instead, and
 	/// its load is dropped at the end if nothing else took it.
 	store :: proc(self: inout, value: Value, to: string_view) {
+		if (value.shape.large && value.text != ZERO) {
+			if (strings.starts_with(value.text, ZERO_PREFIX)) { self.zero_bytes(to, value.shape.size); } else { self.copy_bytes(to, value.text, value.shape.size); }
+			return;
+		}
 		if (value.shape.is_aggregate()) {
 			if (value.text == ZERO) {
 				self.zero_bytes(to, value.shape.size);
@@ -138,7 +179,7 @@ impl Emitter {
 	/// Puts `value` in memory by a `store`.
 	put :: proc(self: inout, value: Value, to: string_view) {
 		stored := self.as_stored(value);
-		self.emit("  store ", stored.shape.name, " ", stored.text, ", ptr ", to, "\n");
+		self.emit("  store ", stored.shape.name, " ", stored.text, ", ptr ", to, self.alignment(to, value.shape), "\n");
 	}
 
 	as_stored :: proc(self: inout, value: Value) -> Value {
@@ -163,17 +204,23 @@ impl Emitter {
 		return slot;
 	}
 
+	/// Where `value` is, in memory that only it is in.
+	placed :: proc(self: inout, value: Value) -> string { return value.text if value.shape.large else self.spill(value); }
+
 	// ------------------------------------------------ parts of a value --
 
+	/// A member of `from`, whose `bool`s are bytes, but for what an operation with overflow gives.
 	extract :: proc(self: inout, from: Value, index: int, part: Shape) -> Value {
-		return self.made(part, "extractvalue ", from.shape.name, " ", from.text, ", ", source.say(index));
+		member := self.made(part, "extractvalue ", from.shape.name, " ", from.text, ", ", source.say(index));
+		return self.made(part, "trunc i8 ", member.text, " to i1") if part.name == "i1" && from.shape.name.bytes()[0] != '{' else member;
 	}
 
 	/// The aggregate of `parts`, in the order of its members.
 	built :: proc(self: inout, shape: Shape, parts: ..Value) -> Value {
 		whole := Value{shape, "undef"};
 		foreach (part, at in parts.indexed()) {
-			whole = self.made(shape, "insertvalue ", shape.name, " ", whole.text, ", ", part.shape.name, " ", part.text, ", ", source.say(at));
+			stored := self.as_stored(part);
+			whole = self.made(shape, "insertvalue ", shape.name, " ", whole.text, ", ", stored.shape.name, " ", stored.text, ", ", source.say(at));
 		}
 		return whole;
 	}
@@ -197,7 +244,41 @@ impl Emitter {
 	}
 
 	element_at :: proc(self: inout, element: Shape, base, index: string_view) -> string {
-		return self.computed("getelementptr inbounds ", element.stored(), ", ptr ", base, ", i64 ", index);
+		found := self.computed("getelementptr inbounds ", element.stored(), ", ptr ", base, ", i64 ", index);
+		self.align_as(found, base);
+		return found;
+	}
+
+	/// The part `index` of the record or the array of the type `of` at `base`.
+	part_at :: proc(self: inout, of: program.Type_Id, base: string_view, index: int) -> string {
+		own := self.program.underlying(of);
+		if (self.program.type(own).as(.array) != .none) {
+			found := self.computed("getelementptr inbounds ", self.shape(own).name, ", ptr ", base, ", i64 0, i64 ", source.say(index));
+			self.align_as(found, base);
+			return found;
+		}
+		found := self.field_at(self.shape(own), base, index);
+		self.align_part(own, base, found, self.program.part_type(own, index));
+		return found;
+	}
+
+	/// Notes that the part `found` of the value of the type `of` at `base` is less aligned than its type
+	/// has it, where it is (design.md "`@(packed)`").
+	align_part :: proc(self: inout, of: program.Type_Id, base: string_view, found: string, part: program.Type_Id) {
+		packed := (self.program.nominal(of) or_else {}).traits.packed;
+		if (!packed && self.here.aligned.len() == 0) { return; }
+		align, natural := self.shape(of).align, self.shape(part).align;
+		if (case .some(known) = self.here.aligned.find(base)) { align = known^; }
+		if (packed) { align = 1; }
+		if (align < natural) { self.here.aligned[found] = align; }
+	}
+
+	// `found` is as aligned as what it is in.
+	@(private)
+	align_as :: proc(self: inout, found: string, base: string_view) {
+		if (self.here.aligned.len() == 0) { return; }
+		known := (self.here.aligned.find(base) or_else return)^;
+		self.here.aligned[found] = known;
 	}
 
 	// ------------------------------------------------------- operations --
@@ -251,6 +332,15 @@ impl Emitter {
 		self.here.terminated = true;
 	}
 
+	/// The block that what comes now is in, which is a new one where control has left.
+	current :: proc(self: inout, prefix: string_view) -> string {
+		if (self.here.terminated) {
+			opened := self.label(prefix);
+			self.place(opened);
+		}
+		return self.here.block;
+	}
+
 	/// `rarely` is that a program that goes on never takes the first.
 	branch_if :: proc(self: inout, condition: Value, then, otherwise: string_view, rarely := false) {
 		if (self.here.terminated) { return; }
@@ -281,10 +371,14 @@ impl Emitter {
 		goes_on := self.label("ok");
 		self.branch_if(condition, fails, goes_on, rarely = true);
 		self.place(fails);
+		self.panic(message);
+		self.place(goes_on);
+	}
+
+	panic :: proc(self: inout, message: string_view) {
 		said := self.literal(message);
 		_ = self.call(VOID, "@loke_rt_v1_panic", address(said));
 		self.unreachable();
-		self.place(goes_on);
 	}
 
 	allocation_failed :: proc(self: inout, provider: Value) {
