@@ -1435,6 +1435,20 @@ checklist.
 
 ### Fixed
 
+- The body of a procedure is checked whether or not a type that its signature names has an error of its own. It
+  was left out where that signature was the first to ask for the type, so that fixing the type brought up more.
+- What is wrong with the type of a parameter that has a default is said once, as the `L0324` of
+  `f :: proc(items: [f]int = {1})`. It was said again as another error, an `L0344` or an `L0432`.
+- `offset_of([]int, len)` is an `L0363`, that the type has no such field, as it is for a name that means nothing.
+  For what a slice, a container, or a `dyn` view is made of it was an `L0472`, that the field is not public.
+- `{}` is the zero value of a union whose `@(zero)` variant is larger than a constant may be, as `[1000000]u8`. It
+  was an `L0376`, that the union is not made by a literal in braces.
+- `type_of(nil)` is an `L0386`, as `size_of(nil)` is, since `nil` has no type of its own. It was accepted, and
+  gave a type that is none.
+- An argument of another type than its parameter's, which is an `L0310`, no longer has an `L0507` as well that it
+  copies the bytes of a value of the parameter's type.
+- `_ = move(held);` no longer counts as a statement that may panic once `held` is moved. Where a deferred
+  statement around it uses `held`, and nothing else there could panic, it was an `L0500`.
 - A declaration of several names with `---`, as `first, second: int = ---;`, is the `L0308` that it has too few
   initialisers. It made the compiler, and the language server, crash.
 - What is wrong with a by-reference `foreach` whose binding has no name, as in `foreach (&mut , i in

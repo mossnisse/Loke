@@ -94,8 +94,12 @@ check_composite :: proc(k: ^Checker, v: ^Expr_Composite, expected: Type_Id) {
 				v.type = INVALID_TYPE
 				return
 			}
-			if zero, ok := zero_const(k.c, target); ok {
+			zero, built := zero_const(k.c, target)
+			if built {
 				v.const_value = zero
+			}
+			// That of a union with a large first variant is made where it is used.
+			if built || info.kind == .Union {
 				return
 			}
 		}

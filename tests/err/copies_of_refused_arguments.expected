@@ -1,0 +1,34 @@
+L0310
+@13:7
+cannot pass `int` as `[600]u8`
+warning[L0507]: this argument copies 600 bytes from `array`
+@14:7
+take a pointer or `Shared(T)` if the two names should share one value
+L0310
+@14:14
+a `string` constant is not a value of `int`
+L0322
+@15:2
+missing an argument for `count`
+L0322
+@16:2
+this procedure takes 2 arguments, found 3
+L0371
+@17:14
+no parameter named `of`
+it takes `value`, `count`
+warning[L0507]: this argument copies 600 bytes from `array`
+@18:26
+take a pointer or `Shared(T)` if the two names should share one value
+L0310
+@24:39
+a `string` constant is not a value of `int`
+L0503
+@25:42
+`Ticket` is move-only, so this insertion cannot copy it; write `move(ticket)` to transfer ownership instead
+L0310
+@27:36
+a `string` constant is not a value of `int`
+warning[L0507]: this insertion copies 600 bytes from `big`
+@28:39
+take a pointer or `Shared(T)` if the two names should share one value

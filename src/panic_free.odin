@@ -153,7 +153,8 @@ expr_may_panic_itself :: proc(c: ^Compiler, e: Expr) -> bool {
 	case ^Expr_Composite:
 		return type_is_container(c, base.type) || composite_copies_managed_element(c, v)
 	case ^Expr_Ident, ^Expr_Selector:
-		return type_is_managed(c, base.type)
+		// The `_` of `_ = value` reads nothing.
+		return !is_discard(e) && type_is_managed(c, base.type)
 	case ^Expr_Postfix:
 		return v.boxed || type_is_managed(c, base.type)
 	case ^Expr_Unary, ^Expr_Binary:

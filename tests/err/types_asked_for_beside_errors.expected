@@ -1,0 +1,24 @@
+L0315
+@10:37
+unknown name `missing`
+L0310
+@11:29
+cannot initialise `int` with `Point`
+L0451
+@12:16
+`typeid_of` needs a type
+L0713
+@13:6
+the handle type is spelled `Box(...)`, not `box(...)`
+L0315
+@14:18
+unknown name `missing`
+L0453
+@15:6
+`type` exists only during compilation, so this expression must be a constant
+L0453
+@16:14
+`type` exists only during compilation, so this expression must be a constant
+L0453
+@17:12
+`type` exists only during compilation, so this expression must be a constant

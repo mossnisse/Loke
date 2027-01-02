@@ -1,0 +1,19 @@
+L0384
+@10:14
+an array length must be a constant integer
+L0384
+@11:11
+an array length must be a constant integer
+L0384
+@12:12
+an array length must be a constant integer
+a map is written `map[Key]Value`
+L0456
+@13:18
+`int` is a type, so it is not iterable
+L0386
+@14:14
+`type_of` needs a typed value, found `untyped nil`
+L0358
+@15:2
+a constant cannot be an assignment destination

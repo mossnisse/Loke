@@ -1,0 +1,18 @@
+package main;
+
+// design.md "`type` and `typeid`": a type is known while compiling or is none. What is wrong with a value
+// that is asked for its type is said once, and a `type_of` is a type wherever the name of one is.
+Point :: struct { x: int }
+
+main :: proc() {
+	count, ready := 1, true;
+	point := Point{1};
+	_ = typeid_of(map[string]int{"a" = missing});
+	_ = typeid_of([dynamic]int{point});
+	_ = typeid_of([dynamic]int{count});
+	_ = box(type_of(count));
+	_ = box(type_of(missing));
+	_ = type_of(count) if ready else string;
+	_ = size_of(int if count == 1 else Point);
+	chosen := int if ready else string;
+}

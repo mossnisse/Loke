@@ -1,0 +1,31 @@
+package main;
+
+// compiler-guide.md "Copy-cost diagnostics": an argument of another type than its parameter's is
+// refused, and is no copy. One that is right is a copy whatever is wrong with the others, as long as
+// each parameter has something, and what a container is given is one only in a call that is right.
+Big :: struct { b: [600]u8 }
+@(move_only)
+Ticket :: struct { id: int }
+
+take :: proc(value: [600]u8, count: int) {}
+
+wrong :: proc(number: int, array: [600]u8) {
+	take(number, 1);
+	take(array, "s");
+	take(array);
+	take(array, 1, 2);
+	take(array, of = 2);
+	take(count = 1, value = array);
+}
+
+inserted :: proc(big: Big) {
+	ticket := Ticket{1};
+	list: [dynamic]Ticket = {};
+	([dynamic]Ticket).insert(inout list, "s", ticket);
+	([dynamic]Ticket).insert(inout list, 0, ticket);
+	bigs: [dynamic]Big = {};
+	([dynamic]Big).insert(inout bigs, "s", big);
+	([dynamic]Big).insert(inout bigs, 0, big);
+}
+
+main :: proc() {}

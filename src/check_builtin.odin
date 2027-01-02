@@ -625,8 +625,9 @@ check_layout_builtin :: proc(k: ^Checker, v: ^Expr_Call, ident: ^Expr_Ident, kin
 			return
 		}
 		field := field_named(k.c, operand, intern_identifier(k.c, name.name))
-		// An enum's members share its `fields` list but have no storage.
-		if member := symbol_of(k.c, field); member != nil && member.kind != .Field {
+		// An enum's members share its `fields` list but have no storage, and what a
+		// container is made of is no field that a program can name.
+		if underlying_kind(k.c, operand) != .Struct {
 			field = INVALID_SYMBOL
 		}
 		if field == INVALID_SYMBOL {
