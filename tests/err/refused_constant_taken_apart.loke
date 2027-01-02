@@ -1,0 +1,10 @@
+package main;
+
+Pair :: struct { first: int, second: int }
+
+LOST : Pair : 1;
+
+// The constant has an error of its own, and no fields to count.
+one, two, three := LOST;
+
+main :: proc() {}

@@ -234,21 +234,29 @@ impl Checker {
 			self.program.leave_lifecycle(owner, "a type that threads matter to");
 		}
 		if (case .some(aligned) = self.tree().attribute(self.sources, attributes, "align")) {
-			if (aligned.value == syntax.Expr_Id(0)) { return .err(self.refuse(aligned.span, "L0423", "`@(align=N)` needs a value")); }
-			node := self.expression(aligned.value, program.INT) or_return;
-			if (self.here.body.node(node).value == program.Value_Id(0)) { self.here.body.nodes[int(node)].value = self.computed(node, "an alignment") or_return; }
-			switch (self.program.values[int(self.here.body.node(node).value)]) {
-			case .integer(number):
-				wide := number.to_i64() or_else 0;
-				if (wide <= 0 || wide > LARGEST_ALIGNMENT || wide & (wide - 1) != 0) {
-					_ = self.refuse(aligned.span, "L0423", source.say("`@(align=", number.to_text(), ")` must be a power of two between 1 and ", LARGEST_ALIGNMENT));
-				} else { traits.align = u32(wide); }
-			case .refused:
-			case: _ = self.refuse(aligned.span, "L0423", "`@(align=N)` needs a constant integer");
+			switch (self.alignment(&aligned)) {
+			case .ok(bytes):    traits.align = bytes;
+			case .err(refused): if (self.lacking != program.Name_Id(0)) { return .err(refused); }
 			}
 		}
 		self.program.note_traits(owner, traits);
 		return;
+	}
+
+	// What `@(align=N)` says, where it is written so.
+	@(private)
+	alignment :: proc(self: inout, written: ^syntax.Attribute) -> Checked(u32) {
+		if (written.value == syntax.Expr_Id(0)) { return .err(self.refuse(written.span, "L0423", "`@(align=N)` needs a value")); }
+		node := self.expression(written.value, program.INT) or_return;
+		if (self.here.body.node(node).value == program.Value_Id(0)) { self.here.body.nodes[int(node)].value = self.computed(node, "an alignment") or_return; }
+		switch (self.program.values[int(self.here.body.node(node).value)]) {
+		case .integer(number):
+			wide := number.to_i64() or_else 0;
+			if (wide > 0 && wide <= LARGEST_ALIGNMENT && wide & (wide - 1) == 0) { return u32(wide); }
+			return .err(self.refuse(written.span, "L0423", source.say("`@(align=", number.to_text(), ")` must be a power of two between 1 and ", LARGEST_ALIGNMENT)));
+		case .refused: return .err({});
+		case:          return .err(self.refuse(written.span, "L0423", "`@(align=N)` needs a constant integer"));
+		}
 	}
 
 	// The attributes of the declaration that the type `owner` is of, or is an instance of.

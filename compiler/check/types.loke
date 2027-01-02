@@ -116,7 +116,7 @@ impl Checker {
 			around := exchange(inout self.here.written, {});
 			counted := self.count(length, "an array length", "L0384");
 			self.here.written = around;
-			if (counted.as(.err) != .none && self.has_reported(reported) && self.reports.entries[reported].span == at && self.names_type(length)) {
+			if (counted.as(.err) != .none && self.has_reported(reported) && self.reports.entries[self.reports.entries.len() - 1].span == at && (self.names_type(length) || self.names_distinct(length))) {
 				self.reports.note({}, "a map is written `map[Key]Value`");
 			}
 			count := counted or_return;
@@ -162,14 +162,22 @@ impl Checker {
 			if (held == program.Type_Id(0)) { return .err(self.refuse(span, "L0437", source.say("`$", self.text(name), "` is not bound here"))); }
 			return held;
 		case .call(callee, arguments):
-			if (case .some(name) = self.builtin_type(callee)) { return self.applied_builtin(span, name, arguments); }
 			if (self.tree().is_mistaken(id)) { return .err(self.lacks(span, CALLED)); }
+			if (case .some(name) = self.builtin_type(callee)) { return self.applied_builtin(span, name, arguments); }
 			return self.applied_type(span, callee, arguments);
 		case .struct, .union, .enum, .interface: return .err(self.lacks(span, "a declaration of a type in place"));
 		// The parser said what is wrong.
 		case .error, .missing: return .err({});
 		case: return .err(self.lacks(span, "this kind of type"));
 		}
+	}
+
+	// Whether `id` names what is declared as a distinct type, which is one for `lokec` with an error in it too.
+	@(private)
+	names_distinct :: proc(self: inout, id: syntax.Expr_Id) -> bool {
+		named := self.named(id) or_else return false;
+		site := self.site(named) or_else return false;
+		return self.declared_value(&site).as(.distinct) != .none;
 	}
 
 	// The type that `symbol` stands for where it is written at `span`.

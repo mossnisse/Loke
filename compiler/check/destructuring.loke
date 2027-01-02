@@ -30,7 +30,10 @@ impl Checker {
 		if (declaration.type != syntax.Expr_Id(0)) {
 			return .err(self.refuse_written_parts(span));
 		}
-		if (what != "") { self.fold(value, what) or_return; }
+		if (what != "") {
+			self.fold(value, what) or_return;
+			if (self.is_refused(self.here.body.node(value).value)) { return .err({}); }
+		}
 		fields := self.fields_taken(value, symbols.len(), "L0308", "bound by a destructuring declaration") or_return;
 		foreach (symbol, at in symbols.indexed()) { if (symbol != program.Symbol_Id(0)) { self.program.settle(symbol, .variable(self.program.type_of(fields[at]))); } }
 		if (what != "") { return value; }
