@@ -13,6 +13,8 @@ import "core:thread";
 /// As documented for the compiler; past one is an error.
 MAX_STEPS :: 1_000_000;
 MAX_CALLS :: 256;
+/// How deeply a result may nest, as what the source writes may.
+MAX_NESTING :: 2048;
 
 /// As much text as one step stands for in an operation on all of it.
 @(private)
@@ -99,6 +101,8 @@ Machine :: struct {
 	locals:   [dynamic]Local,
 	deferred: [dynamic](statement: program.Statement_Id, on_failure: bool),
 	steps:    int,
+	/// How many values hold the one that `escapes` looks at.
+	nesting:  int,
 	failure:  Option(Failure),
 }
 
@@ -363,6 +367,7 @@ impl Machine {
 		if (node.value != program.Value_Id(0)) {
 			self.step(node.span) or_return;
 			value = self.constant(node) or_return;
+			self.storage.spend_copy(value);
 		} else { value = self.owned(self.body().value) or_return; }
 		_ = self.frames.pop();
 		program.cut(inout self.locals, called.locals);
@@ -373,6 +378,7 @@ impl Machine {
 
 	// Whether the program can hold `held` (design.md "Materialization").
 	escapes :: proc(self: inout, held: Held) -> Status(Stopped) {
+		if (self.nesting == MAX_NESTING) { return .err(self.fail(self.origin, "L0342", source.say("compile-time evaluation made a value that nests deeper than ", MAX_NESTING))); }
 		own := self.shape(held.type);
 		if (own.as(.box) != .none || held.is.as(.contents) != .none && held.row().len() > 0) {
 			name := self.known().type_name(held.type);
@@ -405,7 +411,9 @@ impl Machine {
 
 	@(private)
 	each_escapes :: proc(self: inout, row: Row) -> Status(Stopped) {
+		self.nesting += 1;
 		foreach (index in 0 ..< row.len()) { self.escapes(self.storage.at(row.at(index))) or_return; }
+		self.nesting -= 1;
 		return;
 	}
 }

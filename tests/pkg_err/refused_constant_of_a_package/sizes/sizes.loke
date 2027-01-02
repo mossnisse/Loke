@@ -1,0 +1,8 @@
+@(public)
+package sizes;
+
+COUNT :: counted(3);
+counted :: proc(n: int) -> int { return n + absent; }
+
+Table :: struct { first: int }
+impl Table { COUNT :: counted(4); }

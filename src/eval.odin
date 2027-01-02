@@ -12,6 +12,9 @@ import "core:unicode/utf8"
 EVAL_MAX_STEPS  :: 1_000_000
 EVAL_MAX_DEPTH  :: 256
 EVAL_MAX_MEMORY :: 64 * 1024 * 1024
+// How deeply a result may nest, as what the source writes may: every later phase
+// walks it recursively, and slices nest without a limit of their own.
+EVAL_MAX_NEST   :: MAX_NEST
 
 // What one step covers of an operation that walks its operand on the host.
 EVAL_TEXT_PER_STEP     :: 4096
@@ -80,6 +83,8 @@ Evaluator :: struct {
 	// What `freeze` made for the program, and each text among it, which the values
 	// that shared it while evaluation ran still share.
 	frozen_bytes: int,
+	// How many values hold the one `freeze` is at.
+	freezing:     int,
 	frozen_text:  map[Text_Key]string,
 	// design.md "Materialization": the one backing object of each named constant
 	// a place was taken in, which every such use shares. In the arena.
@@ -101,7 +106,7 @@ require_const :: proc(k: ^Checker, e: Expr, what: string, code := "L0340") -> (o
 	ev := Evaluator{k = k, origin = expr_span(e), what = what}
 	defer eval_storage_destroy(&ev.storage)
 	value := eval_root(&ev, e, code, "%s must be a compile-time constant") or_return
-	frozen := freeze_result(&ev, value) or_return
+	frozen := freeze(&ev, value) or_return
 	base.const_value = frozen
 	return frozen, true
 }
@@ -119,7 +124,7 @@ evaluate_static_elements :: proc(k: ^Checker, e: Expr, what: string) -> (out: []
 	value := eval_root(&ev, e, "L0454", "%s must be compile-time evaluable") or_return
 	out = make([]Const_Value, len(value.elements), k.c.semantic_allocator)
 	for element, index in value.elements {
-		out[index] = freeze_result(&ev, element) or_return
+		out[index] = freeze(&ev, element) or_return
 	}
 	return out, true
 }
@@ -448,33 +453,6 @@ eval_operand :: proc(ev: ^Evaluator, e: Expr, later: []Expr) -> (out: Eval_Value
 	return eval_owned(ev, e, prov_indices_may_write(ev.k.c, later))
 }
 
-// What evaluation hands the program. design.md "Compile-time procedure
-// evaluation": a capture literal's record is used only while evaluation runs,
-// so neither it nor a value holding one is a result.
-@(private = "file")
-freeze_result :: proc(ev: ^Evaluator, v: Eval_Value) -> (Const_Value, bool) {
-	if eval_holds_capture(ev.k.c, v) {
-		return {}, eval_fail(
-			ev, ev.origin, "L0341",
-			"a capture literal is a runtime value: it may be made and called during compile-time evaluation, but cannot be its result",
-		)
-	}
-	return freeze(ev, v)
-}
-
-@(private = "file")
-eval_holds_capture :: proc(c: ^Compiler, v: Eval_Value) -> bool {
-	if type_is_capture_record(c, type_underlying(c, v.type)) {
-		return true
-	}
-	for element in v.elements {
-		if eval_holds_capture(c, element) {
-			return true
-		}
-	}
-	return false
-}
-
 // `text` in storage the program keeps, once however many values share it.
 @(private = "file")
 freeze_text :: proc(ev: ^Evaluator, text: string) -> (out: string, success: bool) {
@@ -546,12 +524,25 @@ eval_path_to :: proc(c: ^Compiler, slot, target: ^Eval_Value, path: ^[dynamic]in
 	return false
 }
 
-// Into immutable compilation storage, or `allocator`'s; of the pointers, one to
-// a named constant can make the trip.
+// What evaluation hands the program, in immutable compilation storage, or else a
+// value in `allocator`'s. Of the pointers, one to a named constant can make the trip.
 @(private = "file")
 freeze :: proc(ev: ^Evaluator, v: Eval_Value, allocator: mem.Allocator = {}) -> (out: Const_Value, success: bool) {
 	storage := value_allocator(ev.k.c, allocator)
 	kept := allocator.procedure == nil
+	ev.freezing += 1
+	defer ev.freezing -= 1
+	if ev.freezing > EVAL_MAX_NEST {
+		return {}, eval_fail(ev, ev.origin, "L0342", "compile-time evaluation made a value that nests deeper than %d", EVAL_MAX_NEST)
+	}
+	// design.md "Compile-time procedure evaluation": a capture literal's record is
+	// used only while evaluation runs, so neither it nor a value holding one is a result.
+	if kept && type_is_capture_record(ev.k.c, type_underlying(ev.k.c, v.type)) {
+		return {}, eval_fail(
+			ev, ev.origin, "L0341",
+			"a capture literal is a runtime value: it may be made and called during compile-time evaluation, but cannot be its result",
+		)
+	}
 	if v.kind == .Procedure && kept {
 		return keep_procedure_const(ev.k.c, v.procedure), true
 	}
@@ -932,6 +923,17 @@ eval_value_unviewed :: proc(ev: ^Evaluator, e: Expr) -> (out: Eval_Value, succes
 	return {}, eval_fail(ev, expr_span(e), "L0341", "this expression has no compile-time meaning")
 }
 
+// Whether `symbol` is a constant with no value for an error of its own, which is
+// reported, and is why nothing that names it has one. The evaluation then fails.
+@(private = "file")
+constant_is_refused :: proc(ev: ^Evaluator, symbol: ^Symbol) -> bool {
+	if symbol.kind != .Const && symbol.kind != .Enum_Member || symbol.const_value.kind != .Invalid || !any_error_reported(ev.k.c) {
+		return false
+	}
+	ev.failed = true
+	return true
+}
+
 @(private = "file")
 eval_selector :: proc(ev: ^Evaluator, v: ^Expr_Selector) -> (out: Eval_Value, success: bool) {
 	// The parser reported the missing name, and `check_selector` let `.` pass for what is expected.
@@ -940,8 +942,13 @@ eval_selector :: proc(ev: ^Evaluator, v: ^Expr_Selector) -> (out: Eval_Value, su
 		return
 	}
 	// `Type.method` or `U.name` naming a procedure, as a value.
-	if sym := symbol_of(ev.k.c, v.resolution.symbol); v.resolution.kind == .Value && sym != nil && sym.kind == .Proc {
-		return Eval_Value{constant = procedure_const(v.resolution.symbol), type = unconverted_type(v)}, true
+	if sym := symbol_of(ev.k.c, v.resolution.symbol); v.resolution.kind == .Value && sym != nil {
+		if sym.kind == .Proc {
+			return Eval_Value{constant = procedure_const(v.resolution.symbol), type = unconverted_type(v)}, true
+		}
+		if constant_is_refused(ev, sym) {
+			return
+		}
 	}
 	if table := eval_folded_table(ev, v.operand); table != nil {
 		at := eval_field_index(ev, v, len(table.elements)) or_return
@@ -1095,9 +1102,7 @@ eval_ident :: proc(ev: ^Evaluator, v: ^Expr_Ident) -> (Eval_Value, bool) {
 	}
 	#partial switch symbol.kind {
 	case .Const, .Enum_Member:
-		if symbol.const_value.kind == .Invalid && any_error_reported(ev.k.c) {
-			// Its own error is reported, and is why nothing here has a value.
-			ev.failed = true
+		if constant_is_refused(ev, symbol) {
 			return {}, false
 		}
 		return value_from_const(ev, symbol.const_value, unconverted_type(v))

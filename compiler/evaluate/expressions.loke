@@ -125,8 +125,9 @@ impl Machine {
 	// The value of `id` in storage that nothing else names.
 	owned :: proc(self: inout, id: program.Node_Id) -> Run(Held) {
 		value := self.value(id) or_return;
-		if (self.is_new(id)) { return .ok(value); }
-		return self.storage.copied(value);
+		if (!self.is_new(id)) { return self.storage.copied(value); }
+		if (!self.is_copied(id)) { self.storage.spend_copy(value); }
+		return .ok(value);
 	}
 
 	// Whether the value of `id` is its own already, and not that of a place.
@@ -138,6 +139,19 @@ impl Machine {
 		case .copy, .move, .binary, .record, .sequence, .entries, .construct, .call, .invoke, .builtin, .text, .from_int, .as: return true;
 		case .convert(of): return self.is_new(of);
 		case .weaken(of):  return self.is_new(of);
+		case:              return false;
+		}
+	}
+
+	// Whether that is so as the value of `id` is a copy.
+	@(private)
+	is_copied :: proc(self: ^, id: program.Node_Id) -> bool {
+		node := self.node(id);
+		switch (node.form) {
+		case .copy:        return node.value == program.Value_Id(0);
+		case .move(moved): return moved.by == .Last_Use || moved.by == .Return;
+		case .convert(of): return self.is_copied(of);
+		case .weaken(of):  return self.is_copied(of);
 		case:              return false;
 		}
 	}
@@ -184,7 +198,7 @@ impl Machine {
 		return .ok({of, .variant({self.success_of(of), cell})});
 	}
 
-	failed :: proc(self: ^, of: program.Type_Id) -> Held { return {of, .variant({self.failure_of(of) or_else 0, Cell(0)})}; }
+	failed :: proc(self: inout, of: program.Type_Id) -> Held { return self.storage.bare_variant(of, self.failure_of(of) or_else 0); }
 
 	// What the success `value` carries, which is the one value of its type where that says nothing.
 	@(private)

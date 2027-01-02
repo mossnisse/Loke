@@ -164,7 +164,10 @@ impl Machine {
 		path.append(..syntax.part(self.body().orders[:], leaf.path));
 		numbers, at := step.numbers, 0;
 		for (numbers > 0 && at < path.len()) {
-			if (path[at] == 1) { return self.held({program.INT, .integer(i64(step.index))}); }
+			if (path[at] == 1) {
+				number := self.storage.small_of(program.INT, i64(step.index));
+				return self.held(number);
+			}
 			numbers -= 1;
 			at += 1;
 		}
@@ -190,7 +193,8 @@ impl Machine {
 			first = {held, .pointer(step.element)};
 		} else { first = self.storage.copied(self.storage.at(step.element)) or_return; }
 		self.storage.put(made.at(0), first);
-		self.storage.put(made.at(1), {program.INT, .integer(i64(step.index))});
+		number := self.storage.small_of(program.INT, i64(step.index));
+		self.storage.put(made.at(1), number);
 		return .ok({of, .parts(made)});
 	}
 }

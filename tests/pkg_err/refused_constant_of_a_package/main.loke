@@ -1,0 +1,11 @@
+package main;
+import "sizes";
+
+// The error is where the constant is, and nothing more is said of what names it.
+when (sizes.COUNT > 0) { KNOWN :: true; }
+NEXT :: sizes.COUNT + 1;
+Row :: struct { cells: [sizes.COUNT]int }
+read :: proc() -> int { return sizes.Table.COUNT; }
+READ :: read();
+
+main :: proc() {}

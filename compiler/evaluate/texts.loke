@@ -12,21 +12,27 @@ impl Machine {
 	text :: proc(self: inout, node: program.Node, op: program.Text_Op, of: program.Node_Id) -> Run(Held) {
 		given := self.value(of) or_return;
 		switch (op) {
-		case .Byte_Len: return .ok({node.type, .integer(i64(self.storage.text(given).len()))});
+		case .Byte_Len: return .ok(self.storage.small_of(node.type, i64(self.storage.text(given).len())));
 		case .Runes, .Copy, .To_C_View: return .ok({node.type, given.is});
 		case .Rune_Count:
 			self.steps_over(node.span, self.storage.text(given).len()) or_return;
-			return .ok({node.type, .integer(i64(runes_in(self.storage.text(given)).len()))});
+			return .ok(self.storage.small_of(node.type, i64(runes_in(self.storage.text(given)).len())));
 		case .Bytes:
 			bytes := joined(self.storage.text(given), {});
 			made := self.storage.reserve(bytes.len()) or_return;
-			foreach (byte, at in bytes.indexed()) { self.storage.put(made.at(at), {program.U8, .integer(i64(byte))}); }
+			foreach (byte, at in bytes.indexed()) {
+				number := self.storage.small_of(program.U8, i64(byte));
+				self.storage.put(made.at(at), number);
+			}
 			return .ok({node.type, .view(made)});
 		case .To_Runes:
 			self.steps_over(node.span, self.storage.text(given).len()) or_return;
 			runes := runes_in(self.storage.text(given));
 			made := self.storage.reserve(runes.len()) or_return;
-			foreach (r, at in runes.indexed()) { self.storage.put(made.at(at), {program.RUNE, .integer(i64(r))}); }
+			foreach (r, at in runes.indexed()) {
+				number := self.storage.small_of(program.RUNE, i64(r));
+				self.storage.put(made.at(at), number);
+			}
 			return .ok({node.type, .contents(made)});
 		case .String_From_C_View: return self.up_to_zero(node, given);
 		case .String_From_Bytes, .View_From_Bytes, .Prefix_From_Bytes, .C_View_From_Bytes, .String_From_Runes:

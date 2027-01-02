@@ -16,7 +16,7 @@ impl Machine {
 		if (name == "len") {
 			subject := self.storage.at(cell);
 			count := self.storage.text(subject).len() if subject.is.as(.text) != .none else subject.row().len();
-			return .ok({program.INT, .integer(i64(count / 2 if self.shape(subject.type).as(.map) != .none else count))});
+			return .ok(self.storage.small_of(program.INT, i64(count / 2 if self.shape(subject.type).as(.map) != .none else count)));
 		}
 		if (name == "cap") {
 			return .err(self.fail(node.span, "L0595", "`cap` has no compile-time meaning: a capacity is a property of an allocation, and there is none here"));
