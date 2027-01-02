@@ -16,7 +16,7 @@ impl Machine {
 		if (name == "len") {
 			subject := self.storage.at(cell);
 			count := self.storage.text(subject).len() if subject.is.as(.text) != .none else subject.row().len();
-			return .ok({program.INT, .integer(i64(count / 2 if self.shape(subject.type).as(.map) != .none else count))});
+			return .ok(self.storage.small_of(program.INT, i64(count / 2 if self.shape(subject.type).as(.map) != .none else count)));
 		}
 		if (name == "cap") {
 			return .err(self.fail(node.span, "L0595", "`cap` has no compile-time meaning: a capacity is a property of an allocation, and there is none here"));
@@ -62,10 +62,9 @@ impl Machine {
 		switch (name) {
 		case "allocator": return self.storage.zero(self.known(), program.ALLOCATOR);
 		case "append", "try_append":
-			added := self.packed(given[1]) or_return;
-			elements: [dynamic]Held = {};
-			foreach (at in 0 ..< added.len()) { elements.append(self.storage.at(added.at(at))); }
-			self.splice(cell, row.len(), 0, elements[:]) or_return;
+			added := self.listed(given[1]) or_return;
+			self.storage.spend(cost_of(added.len() * HELD_SIZE));
+			self.splice(cell, row.len(), 0, added[:]) or_return;
 		case "insert", "try_insert":
 			at := self.count(first, self.node(given[1]).span) or_return;
 			if (at > row.len()) { return .err(self.out_of_range(node.span, at)); }

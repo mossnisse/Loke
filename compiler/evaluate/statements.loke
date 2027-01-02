@@ -151,6 +151,11 @@ impl Machine {
 	// The values, then where each goes, and then the writes (design.md "Evaluation order").
 	@(private)
 	assign :: proc(self: inout, targets, values: program.Range) -> Status(Stopped) {
+		if (values.count == 1) {
+			value := self.owned(self.body().nodes_in(values)[0]) or_return;
+			destination := self.destination(self.body().nodes_in(targets)[0]) or_return;
+			return self.put(destination, value);
+		}
 		made: [dynamic]Held = {};
 		foreach (at in 0 ..< int(values.count)) {
 			value := self.owned(self.body().nodes_in(values)[at]) or_return;
@@ -168,11 +173,17 @@ impl Machine {
 			destinations.append(destination);
 		}
 		foreach (destination, at in destinations.indexed()) {
-			cell := destination.cell;
-			if (destination.inserts) { cell = self.entry_for(cell, destination.key) or_return; }
-			held := self.storage.at(cell).type;
-			self.storage.store(cell, {held if held != program.Type_Id(0) else made[at].type, made[at].is});
+			self.put(destination, made[at]) or_return;
 		}
+		return;
+	}
+
+	@(private)
+	put :: proc(self: inout, destination: Destination, made: Held) -> Status(Stopped) {
+		cell := destination.cell;
+		if (destination.inserts) { cell = self.entry_for(cell, destination.key) or_return; }
+		held := self.storage.at(cell).type;
+		self.storage.store(cell, {held if held != program.Type_Id(0) else made.type, made.is});
 		return;
 	}
 

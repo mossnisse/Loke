@@ -1,0 +1,12 @@
+L0344
+@4:10
+`counted` cannot be called at compile time: its body has errors
+a constant initialiser is required at compile time
+L0315
+@5:45
+unknown name `absent`
+did you mean `assert`?
+L0344
+@8:23
+`counted` cannot be called at compile time: its body has errors
+a constant initialiser is required at compile time

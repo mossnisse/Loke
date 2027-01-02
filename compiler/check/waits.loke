@@ -196,7 +196,8 @@ impl Search {
 		self.home, self.tree = known.package, site.tree;
 		self.owner = known.place.as(.member) or_else program.Type_Id(0);
 		self.following, self.visible = true, bound;
-		self.statement(site.statement) or_return;
+		// Its own name is of the package there, or of the type that has it.
+		self.declared(self.here().stmt(site.statement).as(.declaration) or_else {constant = true}) or_return;
 		program.cut(inout self.bound, bound);
 		self.home, self.tree, self.owner, self.following, self.visible = home, tree, owner, following, visible;
 		return;

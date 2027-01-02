@@ -58,8 +58,6 @@ impl Machine {
 		}
 	}
 
-	is_vector :: proc(self: ^, of: program.Type_Id) -> bool { return self.shape(of).as(.simd) != .none; }
-
 	is_view :: proc(self: ^, of: program.Type_Id) -> bool { return self.shape(of).as(.slice) != .none; }
 
 	is_box :: proc(self: ^, of: program.Type_Id) -> bool { return self.shape(of).as(.box) != .none; }

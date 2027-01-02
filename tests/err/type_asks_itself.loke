@@ -1,0 +1,20 @@
+package main;
+
+// An alignment may ask what the fields are, and not how the type is laid out.
+@(align=Sized{1}.value)
+Sized :: struct { value: int }
+
+@(align=Calling{1}.missing())
+Calling :: struct { value: int }
+
+@(align=held())
+Held :: struct { value: int }
+held :: proc() -> int { value := Held{1}; return value.value; }
+
+Cell :: struct { cells: [Cell.COUNT]u8 }
+impl Cell { COUNT :: size_of(Cell); }
+
+Clash :: struct { COUNT: [Clash.COUNT]u8 }
+impl Clash { COUNT :: 3; }
+
+main :: proc() {}

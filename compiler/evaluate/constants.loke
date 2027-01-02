@@ -51,6 +51,45 @@ calculated :: proc(known: ^program.Program, op: syntax.Kind, left, right: number
 	}
 }
 
+/// The same of two of 64 bits, where the result is another that the type `of` holds. `calculated` is for the rest.
+calculated_small :: proc(known: ^program.Program, op: syntax.Kind, left, right: i64, of: program.Type_Id) -> Option(i64) {
+	bits, signed := known.bits_of(of);
+	if (bits == 0 || bits > 64) { return .none; }
+	made: i64 = 0;
+	switch (op) {
+	case .Plus:       made = math.checked_add(left, right) or_return;
+	case .Minus:      made = math.checked_sub(left, right) or_return;
+	case .Star:       made = math.checked_mul(left, right) or_return;
+	case .Slash, .Percent:
+		if (right == 0 || right == -1) { return .none; }
+		made = left / right if op == .Slash else left % right;
+	case .Plus_Wrap:  made = low_bits_of(math.wrapping_add(left, right), bits, signed);
+	case .Minus_Wrap: made = low_bits_of(math.wrapping_sub(left, right), bits, signed);
+	case .Star_Wrap:  made = low_bits_of(math.wrapping_mul(left, right), bits, signed);
+	case .Amp:        made = left & right;
+	case .Pipe:       made = left | right;
+	case .Tilde:      made = left ~ right;
+	case .Amp_Tilde:  made = left & ~right;
+	case .Shl, .Shr:
+		if (right < 0 || right >= i64(bits)) { return .none; }
+		made = left >> right if op == .Shr else low_bits_of(left << right, bits, signed);
+	case: return .none;
+	}
+	return .some(made) if fits(made, bits, signed) else .none;
+}
+
+/// Whether an integer type of `bits` holds `value`.
+fits :: proc(value: i64, bits: int, signed: bool) -> bool {
+	if (signed) { return bits >= 64 || value >> (bits - 1) == value >> 63; }
+	return value >= 0 && (bits >= 63 || value >> bits == 0);
+}
+
+// Of all 64, those of a type without a sign are as one with a sign has them.
+@(private)
+low_bits_of :: proc(value: i64, bits: int, signed: bool) -> i64 {
+	return value << (64 - bits) >> (64 - bits) if signed || bits == 64 else value & ((1 << bits) - 1);
+}
+
 // A longer count is as the longest that changes anything (design.md "Integer operators"), and only a
 // constant without a type grows.
 @(private)
@@ -138,9 +177,14 @@ holds :: proc(op: syntax.Kind, order: int) -> bool {
 	}
 }
 
-order_of_text :: proc(left, right: string_view) -> int { return 0 if left == right else -1 if left < right else 1; }
+is_comparison :: proc(op: syntax.Kind) -> bool {
+	switch (op) {
+	case .Eq_Eq, .Not_Eq, .Lt, .Lt_Eq, .Gt, .Gt_Eq: return true;
+	case:                                           return false;
+	}
+}
 
-/// The same of text that need not be UTF-8.
+/// How two texts are ordered, as `holds` takes it. They need not be UTF-8.
 order_of_bytes :: proc(left, right: []u8) -> int {
 	foreach (at in 0 ..< math.min(left.len(), right.len())) { if (left[at] != right[at]) { return -1 if left[at] < right[at] else 1; } }
 	return left.len() - right.len();

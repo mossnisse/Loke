@@ -83,7 +83,10 @@ impl Checker {
 	@(private)
 	local_values :: proc(self: inout, span: source.Span, declaration: syntax.Declaration, symbols: []program.Symbol_Id, mistaken: bool) -> Checked(program.Statement) {
 		wanted := program.Type_Id(0);
-		if (declaration.type != syntax.Expr_Id(0)) { wanted = self.written_with(&declaration, span) or_return; }
+		if (declaration.type != syntax.Expr_Id(0)) {
+			wanted = self.written_with(&declaration, span) or_return;
+			_ = self.can_be_measured(wanted, span) or_return;
+		}
 		via := program.Node_Id(0);
 		if (declaration.via != syntax.Expr_Id(0)) { via = self.selected(declaration, wanted) or_return; }
 		count, given := int(declaration.names.count), int(declaration.values.count);

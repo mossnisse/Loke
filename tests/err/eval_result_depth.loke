@@ -1,0 +1,21 @@
+package main;
+
+Tree :: struct { value: int, below: []Tree }
+
+// A result may nest no deeper than what the source writes.
+chain :: proc(count: int) -> Tree {
+	tree := Tree{};
+	for (i := 0; i < count; i += 1) { tree = Tree{i, []Tree{tree}}; }
+	return tree;
+}
+DEEP :: chain(3000);
+
+// What is shared is as many values in the program as there are ways to it.
+doubled :: proc(count: int) -> Tree {
+	tree := Tree{};
+	for (i := 0; i < count; i += 1) { tree = Tree{i, []Tree{tree, tree}}; }
+	return tree;
+}
+WIDE :: doubled(60);
+
+main :: proc() {}

@@ -413,7 +413,7 @@ impl Checker {
 			if (called) { return self.is_generic(&named.site); }
 			declaration := self.trees[int(named.site.tree)].stmt(named.site.statement).as(.declaration) or_else return false;
 			if (!declaration.constant || declaration.names.count != 1 || declaration.type != syntax.Expr_Id(0) || declaration.values.count != 1) { return false; }
-			home, tree = named.package, named.site.tree;
+			home, tree = self.program.symbol(named.id).package, named.site.tree;
 			at = self.trees[int(tree)].expr_list(declaration.values)[0];
 		}
 		return false;
@@ -421,7 +421,7 @@ impl Checker {
 
 	// Where what `id` names in the package `at` is declared, which another package has to export.
 	@(private)
-	site_named :: proc(self: inout, at: program.Package_Id, tree: ^syntax.Tree, id: syntax.Expr_Id) -> Option((package: program.Package_Id, site: Site)) {
+	site_named :: proc(self: inout, at: program.Package_Id, tree: ^syntax.Tree, id: syntax.Expr_Id) -> Option((id: program.Symbol_Id, site: Site)) {
 		home, from := at, tree.expr_span(id);
 		if (case .selector(operand, member) = tree.expr(id)) {
 			if (tree.expr(operand).as(.name) == .none) { return .none; }
@@ -433,7 +433,7 @@ impl Checker {
 		found := self.program.declared(home, name);
 		if (found == program.Symbol_Id(0) && home == at) { found = self.program.declared(program.Package_Id(0), name); }
 		site := self.site(found) or_return;
-		return .some({self.program.symbol(found).package, site}) if home == at || site.public else .none;
+		return .some({found, site}) if home == at || site.public else .none;
 	}
 
 	// ----------------------------------------------------------- bodies --

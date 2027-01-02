@@ -1,0 +1,25 @@
+package main; import "core:fmt";
+
+// The first condition has `measured` checked, and the second asks again what it reads.
+// That may not take back what the check made of an operand, such as a `string` that is
+// compared as a `string_view`.
+owned := "abcd";
+viewed: string_view = "abcd";
+small: u8 = 3;
+HALVES :: 2.5;
+
+measured :: proc(runs: bool) -> int {
+	if (!runs) { return 1; }
+	total := 0;
+	if (owned == viewed) { total += 1; }
+	if (f32(small) + HALVES == 5.5) { total += 2; }
+	if (owned[0:3] != viewed) { total += 4; }
+	return total;
+}
+
+when (measured(false) == 1) { FIRST :: 1; }
+when (measured(false) == 1) { SECOND :: 2; }
+
+main :: proc() {
+	fmt.println(measured(true), FIRST, SECOND);
+}

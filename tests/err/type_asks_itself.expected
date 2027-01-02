@@ -1,0 +1,22 @@
+L0364
+@5:1
+the layout of `Sized` is written in terms of its own layout
+L0363
+@7:9
+`Calling` has no field or member `missing`
+L0364
+@8:1
+the layout of `Calling` is written in terms of its own layout
+L0344
+@10:9
+`held` cannot be called at compile time: its body has errors
+an alignment is required at compile time
+L0364
+@11:1
+the layout of `Held` is written in terms of its own layout
+L0364
+@14:1
+the layout of `Cell` is written in terms of its own layout
+L0409
+@18:14
+`Clash` already has a field `COUNT`

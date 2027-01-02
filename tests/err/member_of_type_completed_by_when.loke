@@ -1,13 +1,13 @@
 package main;
 when (true) { impl R { m :: proc(self: ^) -> int { return 1; } } }
-// Its type is complete in the round after, where the blocks are in the order of the file.
+// The block outside a `when` is first, also where a branch completes the type.
 impl R { m :: proc(self: ^) -> int { return self.x; } }
 impl S { m :: proc(self: ^) -> int { return self.x; } }
 when (true) { impl S { m :: proc(self: ^) -> int { return 1; } } }
 when (true) { A :: int; }
 R :: struct { x: A }
 S :: struct { x: A }
-// Of a complete one the block outside a `when` is first.
+// A type that is complete before is no different.
 when (true) { impl T { m :: proc(self: ^) -> int { return 1; } } }
 impl T { m :: proc(self: ^) -> int { return self.x; } }
 T :: struct { x: int }

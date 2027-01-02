@@ -60,6 +60,8 @@ HELD_SIZE :: 112;
 KEPT_SIZE :: 64;
 @(private)
 NUMBER_COST :: 96;
+@(private)
+SMALL_COST :: 48;
 /// More than the calls that may be in each other take there.
 @(private)
 CALLS_COST :: 1024 * 1024;
@@ -175,6 +177,32 @@ impl Storage {
 		return row.first;
 	}
 
+	// The variant at `index` of the union `of`, which carries nothing.
+	@(private)
+	bare_variant :: proc(self: inout, of: program.Type_Id, index: u32) -> Held {
+		made := Held{of, .variant({index, Cell(0)})};
+		self.spend_copy(made);
+		return made;
+	}
+
+	// Counts what one more `held` takes, which the Odin compiler makes of a value that is handed over here.
+	@(private)
+	spend_copy :: proc(self: inout, held: Held) {
+		if (self.room != .Enough) { return; }
+		switch (held.is) {
+		case .parts(row):    self.spend_row(row);
+		case .contents(row): self.spend_row(row);
+		case .variant(_, payload): self.spend_row({payload, 1, 1});
+		case:
+		}
+	}
+
+	@(private)
+	spend_row :: proc(self: inout, row: Row) {
+		self.spend(cost_of(row.len() * HELD_SIZE));
+		foreach (index in 0 ..< row.len()) { self.spend_copy(self.at(row.at(index))); }
+	}
+
 	// `held` with everything in it once more, but for what a slice views, which a copy of it does too.
 	@(private)
 	copied :: proc(self: inout, held: Held) -> Run(Held) {
@@ -183,7 +211,7 @@ impl Storage {
 		case .parts(row):    made.is = .parts(self.copied_row(row) or_return);
 		case .contents(row): made.is = .contents(self.copied_row(row) or_return);
 		case .variant(index, payload):
-			if (payload != Cell(0)) {
+			if (payload == Cell(0)) { self.spend_copy(held); } else {
 				carried := self.copied(self.at(payload)) or_return;
 				made.is = .variant({index, self.hold(carried) or_return});
 			}
@@ -245,11 +273,30 @@ impl Storage {
 	@(private)
 	small :: proc(self: ^, held: Held) -> Option(i64) { return self.integer(held).to_i64() if held.is.as(.large) != .none else .some(held.is.as(.integer) or_else 0); }
 
+	small_of :: proc(self: inout, of: program.Type_Id, value: i64) -> Held {
+		self.spend(SMALL_COST);
+		return {of, .integer(value)};
+	}
+
+	// An integer that an operation made.
+	@(private)
+	made_integer :: proc(self: inout, of: program.Type_Id, value: i64) -> Held {
+		self.spend(NUMBER_COST + 64 / 4);
+		return {of, .integer(value)};
+	}
+
 	integer_of :: proc(self: inout, of: program.Type_Id, value: number.Integer) -> Held {
+		if (case .some(small) = value.to_i64()) { return self.made_integer(of, small); }
 		self.spend(NUMBER_COST + value.bit_width() / 4);
-		if (case .some(small) = value.to_i64()) { return {of, .integer(small)}; }
 		self.integers.append(value.clone());
 		return {of, .large(u32(self.integers.len() - 1))};
+	}
+
+	// The integer `held` and `by` more.
+	@(private)
+	moved :: proc(self: inout, held: Held, by: i64) -> Held {
+		if (case .integer(known) = held.is) { if (case .some(sum) = math.checked_add(known, by)) { return self.made_integer(held.type, sum); } }
+		return self.integer_of(held.type, self.integer(held) + number.Integer.from_i64(by));
 	}
 
 	float :: proc(self: ^, held: Held) -> number.Float {
@@ -372,7 +419,7 @@ impl Storage {
 			}
 			return {of, .view(made) if known.type(known.underlying(of)).as(.slice) != .none else .parts(made)};
 		case .variant(held):
-			if (held.payload == program.Value_Id(0)) { return {of, .variant({held.index, Cell(0)})}; }
+			if (held.payload == program.Value_Id(0)) { return self.bare_variant(of, held.index); }
 			carried := self.constant(known, held.payload, known.payload_type(of, held.index)) or_return;
 			return {of, .variant({held.index, self.hold(carried) or_return})};
 		case .missing, .refused, .computed, .computed_apart, .located, .unknown: return {type = of};
@@ -388,14 +435,14 @@ impl Storage {
 		case .basic(basic):
 			switch (basic.class) {
 			case .Bool:                 return {of, .boolean(false)};
-			case .Integer, .Rune:       return {of, .integer(0)};
+			case .Integer, .Rune:       return self.small_of(of, 0);
 			case .Float:                return {of, .float({0, basic.bits})};
 			case .String, .String_View: return {of, .text({})};
 			case .Typeid:               return {of, .type(program.Type_Id(0))};
 			case .Type, .Void:          return {type = of};
 			case:                       return {of, .nil};
 			}
-		case .enum:                return {of, .integer(0)};
+		case .enum:                return self.small_of(of, 0);
 		case .map, .dynamic_array: return {of, .contents({})};
 		case .box:                 return {type = of};
 		case .array(held, count):  return self.zeros(known, of, held, count);
@@ -411,7 +458,7 @@ impl Storage {
 		case .union(named):
 			if (!named.traits.zero) { return {of, .nil}; }
 			held := known.payload_type(own, 0);
-			if (held == program.VOID) { return {of, .variant({0, Cell(0)})}; }
+			if (held == program.VOID) { return self.bare_variant(of, 0); }
 			carried := self.zero(known, held) or_return;
 			return {of, .variant({0, self.hold(carried) or_return})};
 		case: return {of, .nil};

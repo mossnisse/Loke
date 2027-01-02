@@ -30,15 +30,12 @@ impl Checker {
 		}
 	}
 
-	@(private)
-	is_vector :: proc(self: ^, held: program.Type_Id) -> bool { return self.program.type(self.program.underlying(held)).as(.simd) != .none; }
-
 	// A value of an integer type, as the argument of `name`.
 	@(private)
 	integer_operand :: proc(self: inout, id: syntax.Expr_Id, name: string) -> Checked(program.Node_Id) {
 		node := self.defaulted(id) or_return;
 		held := self.here.body.node(node).type;
-		if (self.is_vector(held)) { return .err(self.lacks(self.tree().expr_span(id), "the bits of a vector")); }
+		if (self.program.is_vector(held)) { return .err(self.lacks(self.tree().expr_span(id), "the bits of a vector")); }
 		if (self.program.is_integer(held)) { return node; }
 		return .err(self.refuse(self.tree().expr_span(id), "L0738", source.say("`", name, "` takes a value of an integer type; found `", self.program.type_name(held), "`")));
 	}
@@ -139,7 +136,7 @@ impl Checker {
 		target := self.destination_type(written[0].value, "L0712", "math.wrap") or_return;
 		of := self.defaulted(written[1].value) or_return;
 		given := self.here.body.node(of).type;
-		if (self.is_vector(target) || self.is_vector(given)) { return .err(self.lacks(call.node.span, "a conversion of a vector")); }
+		if (self.program.is_vector(target) || self.program.is_vector(given)) { return .err(self.lacks(call.node.span, "a conversion of a vector")); }
 		if (!self.is_countable(given) && !self.program.is_enum(given) || !self.is_countable(target)) {
 			return .err(self.refuse(call.node.span, "L0712", source.say(
 				"`math.wrap` converts an integer to an integer type; found `", self.program.type_name(given), "` to `", self.program.type_name(target), "`",

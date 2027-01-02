@@ -46,6 +46,13 @@ impl Checker {
 	note_impls :: proc(self: inout, made: program.Type_Id, declared: program.Symbol_Id) {
 		if (self.hooked.find(declared) != .none) { self.program.leave_lifecycle(made, HOOKED); }
 		if (self.operated.find(declared) != .none) { self.program.note_traits(made, {operated = true}); }
+		foreach (member in self.awaited.remove(declared) or_else return) {
+			name := self.program.symbol(member).name;
+			if ({made, program.Package_Id(0), name} in self.program.given) { continue; }
+			self.program.given[{made, program.Package_Id(0), name}] = member;
+			self.program.symbols[int(member)].place = .member(made);
+			self.early[member] = true;
+		}
 	}
 
 	// What is known already of what the declaration of `owner` says.
@@ -64,9 +71,10 @@ impl Checker {
 			waits = !(self.can_hold(variant.type) or_return) || waits;
 			members.append(self.program.add_symbol({name = variant.name, span = names[at], package = self.here.package, meaning = .field({variant.type, u32(at), false, true})}));
 		}
+		self.program.list_members(owner, members[:]);
+		self.note_alignment(owner) or_return;
 		// One that was refused may be the one that is named.
 		if (!refused) { self.note_designated(owner, variants[:]) or_return; }
-		self.program.list_members(owner, members[:]);
 		self.complete(owner, waits);
 		if (refused) { self.program.reject_members(owner); }
 		return .err({}) if refused else .ok;
@@ -106,6 +114,7 @@ impl Checker {
 		if (refused && self.lacking != program.Name_Id(0)) { return .err({}); }
 		self.program.has_broken = self.program.has_broken || refused;
 		self.program.list_members(owner, fields[:]);
+		self.note_alignment(owner) or_return;
 		self.complete(owner, waits);
 		return .err({}) if refused else .ok;
 	}
@@ -233,13 +242,21 @@ impl Checker {
 		if (tree.has_attribute(self.sources, attributes, "thread_affine") || tree.has_attribute(self.sources, attributes, "wakes_on_drop")) {
 			self.program.leave_lifecycle(owner, "a type that threads matter to");
 		}
-		if (case .some(aligned) = self.tree().attribute(self.sources, attributes, "align")) {
-			switch (self.alignment(&aligned)) {
-			case .ok(bytes):    traits.align = bytes;
-			case .err(refused): if (self.lacking != program.Name_Id(0)) { return .err(refused); }
-			}
-		}
 		self.program.note_traits(owner, traits);
+		return;
+	}
+
+	// Notes what `@(align=N)` says of `owner`, which may ask what the fields of it are.
+	@(private)
+	note_alignment :: proc(self: inout, owner: program.Type_Id) -> Status(Refused) {
+		written := self.tree().attribute(self.sources, self.attributes_of(owner), "align") or_else return;
+		switch (self.alignment(&written)) {
+		case .ok(bytes):
+			traits := self.traits_of(owner);
+			traits.align = bytes;
+			self.program.note_traits(owner, traits);
+		case .err(refused): if (self.lacking != program.Name_Id(0)) { return .err(refused); }
+		}
 		return;
 	}
 

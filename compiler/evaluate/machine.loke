@@ -13,6 +13,8 @@ import "core:thread";
 /// As documented for the compiler; past one is an error.
 MAX_STEPS :: 1_000_000;
 MAX_CALLS :: 256;
+/// How deeply a result may nest, as what the source writes may.
+MAX_NESTING :: 2048;
 
 /// As much text as one step stands for in an operation on all of it.
 @(private)
@@ -22,8 +24,8 @@ TEXT_PER_STEP :: 4096;
 @(private)
 NAMED_CALLS :: 4;
 
-/// What must be left of the stack, on which each call and each expression around another is.
-@(private)
+/// What must be left of the stack, on which each call and each expression around another is, as is each
+/// declaration that asks for another.
 STACK_MARGIN :: 256 * 1024;
 
 /// What a procedure's body is when a call is to run it.
@@ -99,6 +101,8 @@ Machine :: struct {
 	locals:   [dynamic]Local,
 	deferred: [dynamic](statement: program.Statement_Id, on_failure: bool),
 	steps:    int,
+	/// How many values hold the one that `escapes` looks at.
+	nesting:  int,
 	failure:  Option(Failure),
 }
 
@@ -277,8 +281,16 @@ impl Machine {
 		return self.held({self.node(id).type, .view(made)});
 	}
 
-	// The elements that the argument `id` for a variadic parameter is of, each a copy.
+	@(private)
 	packed :: proc(self: inout, id: program.Node_Id) -> Run(Row) {
+		all := self.listed(id) or_return;
+		made := self.storage.reserve(all.len()) or_return;
+		foreach (element, at in all.indexed()) { self.storage.put(made.at(at), element); }
+		return .ok(made);
+	}
+
+	// The elements that the argument `id` for a variadic parameter is of, each a copy.
+	listed :: proc(self: inout, id: program.Node_Id) -> Run([dynamic]Held) {
 		all: [dynamic]Held = {};
 		node := self.node(id);
 		if (case .pack(values) = node.form) {
@@ -288,9 +300,7 @@ impl Machine {
 				all.append(element);
 			}
 		} else { self.spread(id, node.type, inout all) or_return; }
-		made := self.storage.reserve(all.len()) or_return;
-		foreach (element, at in all.indexed()) { self.storage.put(made.at(at), element); }
-		return .ok(made);
+		return .ok(move(all));
 	}
 
 	@(private)
@@ -309,13 +319,13 @@ impl Machine {
 	// Where the body of `procedure` is among the program's, which the call at `span` is to run.
 	callable :: proc(self: inout, span: source.Span, procedure: program.Symbol_Id) -> Run(int) {
 		answer := self.bodies.body(procedure);
+		if (case .ready(index) = answer) { if (self.frames.len() <= MAX_CALLS) { return .ok(index); } }
 		name := self.name(procedure);
 		if (answer == .unfinished) {
 			return .err(self.fail(span, "L0344", source.say("`", name, "` cannot be called at compile time: its body is still being checked")));
 		}
 		if (case .not_ported(what) = answer) { return .err(self.lacks(span, what)); }
 		if (self.frames.len() > MAX_CALLS) { return .err(self.fail(span, "L0342", source.say("compile-time evaluation exceeded a call depth of ", MAX_CALLS))); }
-		if (case .ready(index) = answer) { return .ok(index); }
 		return .err(self.fail(span, "L0344", source.say("`", name, "` cannot be called at compile time: its body has errors")));
 	}
 
@@ -363,6 +373,7 @@ impl Machine {
 		if (node.value != program.Value_Id(0)) {
 			self.step(node.span) or_return;
 			value = self.constant(node) or_return;
+			self.storage.spend_copy(value);
 		} else { value = self.owned(self.body().value) or_return; }
 		_ = self.frames.pop();
 		program.cut(inout self.locals, called.locals);
@@ -373,6 +384,7 @@ impl Machine {
 
 	// Whether the program can hold `held` (design.md "Materialization").
 	escapes :: proc(self: inout, held: Held) -> Status(Stopped) {
+		if (self.nesting == MAX_NESTING) { return .err(self.fail(self.origin, "L0342", source.say("compile-time evaluation made a value that nests deeper than ", MAX_NESTING))); }
 		own := self.shape(held.type);
 		if (own.as(.box) != .none || held.is.as(.contents) != .none && held.row().len() > 0) {
 			name := self.known().type_name(held.type);
@@ -405,7 +417,9 @@ impl Machine {
 
 	@(private)
 	each_escapes :: proc(self: inout, row: Row) -> Status(Stopped) {
+		self.nesting += 1;
 		foreach (index in 0 ..< row.len()) { self.escapes(self.storage.at(row.at(index))) or_return; }
+		self.nesting -= 1;
 		return;
 	}
 }

@@ -592,6 +592,10 @@ When_Walk :: struct {
 	// Inside a body the condition runs, whose copies and drops are decided when it is
 	// checked, and it is checked once.
 	in_body:   bool,
+	// In a declaration that is checked, as one is that an earlier condition ran. Its nodes
+	// say what they are, and no probe may find that anew: it would leave them as they
+	// were before the conversions that the check made.
+	checked:   bool,
 	// The package whose imports bound which pending `impl` blocks it waits on.
 	origin:    Package_Id,
 }
@@ -1075,6 +1079,15 @@ settled_in_member :: proc(w: ^When_Walk, v: ^Expr_Selector) -> bool {
 		return true
 	}
 	name := intern_identifier(k.c, v.name.text)
+	// A type may ask for a member of its own in its definition, as `[Buffer.SIZE]u8`
+	// does, and then has none of its fields before that is settled.
+	if !reads_bound_name(w, v.operand) {
+		if shell := resolve_type_shell(k, v.operand); shell != INVALID_TYPE {
+			if member := declared_member(k, shell, name); member != INVALID_SYMBOL {
+				return settled_in_symbol(w, member)
+			}
+		}
+	}
 	if receiver, is_value, typed := receiver_type(w, v.operand); typed {
 		if is_value && selects_field(k, receiver, name) {
 			return true
@@ -1099,13 +1112,17 @@ receiver_type :: proc(w: ^When_Walk, operand: Expr) -> (type: Type_Id, is_value:
 	if reads_bound_name(w, operand) {
 		return
 	}
-	probe := begin_probe(k.c)
-	checked := check_single_expr(k, operand)
-	end_probe(k.c, probe)
+	base := expr_base(operand)
+	checked := w.checked ? base.type : INVALID_TYPE
+	if checked == INVALID_TYPE {
+		probe := begin_probe(k.c)
+		checked = check_single_expr(k, operand)
+		end_probe(k.c, probe)
+	}
 	if checked == INVALID_TYPE {
 		return
 	}
-	if base := expr_base(operand); base.value_category == .Type {
+	if base.value_category == .Type {
 		return base.denoted_type, false, true
 	}
 	return checked, true, true
@@ -1183,19 +1200,21 @@ settled_in_symbol :: proc(w: ^When_Walk, id: Symbol_Id) -> bool {
 		return true
 	}
 	w.seen[id] = true
-	saved, following, bound, visible, group_owner := k.location, w.following, len(w.bound), w.visible, w.group_owner
+	saved, following, bound, visible, group_owner, checked := k.location, w.following, len(w.bound), w.visible, w.group_owner, w.checked
 	defer {
 		k.location = saved
 		w.following = following
 		resize(&w.bound, bound)
 		w.visible = visible
 		w.group_owner = group_owner
+		w.checked = checked
 	}
 	enter_symbol_location(k, symbol)
 	w.following = true
 	w.visible = bound
 	w.group_owner = symbol.owner_type
-	return settled_in_stmt(w, symbol.decl)
+	w.checked = decl_proc_literal(symbol.decl) == nil ? symbol.decl.sig_state == .Checked : symbol.decl.check_state == .Checked
+	return settled_in_declared(w, symbol.decl)
 }
 
 // Whether `d` declares a type a lifecycle hook can belong to: a record, a union that may
@@ -1334,6 +1353,30 @@ bind_foreach :: proc(w: ^When_Walk, bindings: []Foreach_Binding) {
 	}
 }
 
+// The names a case's `.variant(a, &mut b)` or `$variant(payload)` gives to what the
+// subject holds, as it is written: the check takes them out of the value.
+@(private = "file")
+bind_case_names :: proc(w: ^When_Walk, value: Expr) {
+	call, is_call := value.(^Expr_Call)
+	if !is_call {
+		return
+	}
+	selector, is_selector := call.callee.(^Expr_Selector)
+	_, expanded := call.callee.(^Type_Poly)
+	if !expanded && (!is_selector || selector.operand != nil) {
+		return
+	}
+	for argument in call.args {
+		written := argument.value
+		if place, is_unary := written.(^Expr_Unary); is_unary && place.op == .Amp {
+			written = place.operand
+		}
+		if name, is_name := written.(^Expr_Ident); is_name {
+			append(&w.bound, name.name)
+		}
+	}
+}
+
 @(private = "file")
 settled_in_stmts :: proc(w: ^When_Walk, stmts: ..Stmt) -> bool {
 	for stmt in stmts {
@@ -1357,18 +1400,26 @@ settled_in_stmt :: proc(w: ^When_Walk, stmt: Stmt) -> bool {
 	return is_settled
 }
 
+// The type and the values of `d`, which see its own names where it is at file scope
+// or in an `impl` block: as what else these name there.
+@(private = "file")
+settled_in_declared :: proc(w: ^When_Walk, d: ^Decl) -> bool {
+	all_settled(w, d.declared_type, d.via) or_return
+	// A literal written without a type takes the declared one.
+	declared := Written_Type{d.declared_type, w.k.location}
+	for value in d.values {
+		settled_in_value(w, value, declared) or_return
+	}
+	return true
+}
+
 @(private = "file")
 settled_in_form :: proc(w: ^When_Walk, stmt: Stmt) -> bool {
 	switch v in stmt {
 	case ^Decl:
 		first := len(w.bound)
 		bind_names(w, v.names)
-		all_settled(w, v.declared_type, v.via) or_return
-		// A literal written without a type takes the declared one.
-		declared := Written_Type{v.declared_type, w.k.location}
-		for value in v.values {
-			settled_in_value(w, value, declared) or_return
-		}
+		settled_in_declared(w, v) or_return
 		if v.kind == .Var {
 			// In a scope of its own, `x := x` reads the outer `x`, but the names are
 			// bound above already, so what is known of them is set last.
@@ -1418,16 +1469,21 @@ settled_in_form :: proc(w: ^When_Walk, stmt: Stmt) -> bool {
 	case ^Stmt_Switch:
 		settled_in_stmt(w, v.init) or_return
 		settled(w, v.subject) or_return
+		// Only the check makes one over a union a `.Pattern`.
+		compares := v.kind == .Value && v.subject != nil && underlying_kind(w.k.c, operand_of(w, v.subject).type) != .Union
 		for entry in v.cases {
 			case_bound := len(w.bound)
 			defer resize(&w.bound, case_bound)
+			for value in entry.values {
+				bind_case_names(w, value)
+			}
 			append(&w.bound, entry.binding.text)
 			append(&w.bound, entry.expanded.text)
 			for field in entry.fields {
 				append(&w.bound, field.name.text)
 			}
 			all_settled(w, ..entry.values) or_return
-			if v.kind == .Value && v.subject != nil {
+			if compares {
 				for value in entry.values {
 					settled_in_operation(w, {"==", "<"}, v.subject, value) or_return
 				}
@@ -1504,6 +1560,9 @@ known_condition :: proc(w: ^When_Walk, cond: Expr) -> (value: bool, known: bool)
 	k := w.k
 	if cond == nil || reads_bound_name(w, cond) {
 		return
+	}
+	if folded := expr_base(cond).const_value; w.checked && folded.kind == .Boolean {
+		return folded.boolean, true
 	}
 	probe := begin_probe(k.c)
 	defer end_probe(k.c, probe)

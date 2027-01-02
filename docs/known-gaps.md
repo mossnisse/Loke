@@ -58,6 +58,23 @@ by evaluating a nested expansion once into a local of its own ahead of the switc
 switch has no place for one, and each phase that reads an expansion would need to know of
 it. That is more than the problem is worth until a program nests more than a few levels.
 
+### A chain of some tens of thousands of declarations overflows the stack
+
+design.md "Constant declarations" lets one name another that is written later, so a constant is checked while
+the one that asks for it is. Of 30,000 such, the compiler stops without a word:
+
+```loke
+K0 :: K1 + 1;
+K1 :: K2 + 1;
+// ... and so on, up to
+K30000 :: 0;
+main :: proc() {}
+```
+
+Written the other way round, or with 20,000 of them, they compile. Evaluation and the parser ask how much of the
+stack is left (`stack_remaining`) and report an error, which checking a declaration could do too. The
+compiler in Loke does, and says of a chain of more than some 3,000 that it is not ported.
+
 ### Rotating many pointers in one assignment takes superlinear time to check
 
 `p0, p1, ... = p1, p2, ...` over n mutable pointers takes 0.3 seconds at 120 and 1.8 at

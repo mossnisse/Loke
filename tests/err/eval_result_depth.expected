@@ -1,0 +1,24 @@
+L0513
+@9:9
+this slice is used after this slice literal has ended
+this slice literal is declared here and ends with its scope
+the slice is created here
+L0526
+@9:9
+this slice cannot be returned: the slice literal it borrows ends when this procedure returns
+L0342
+@11:9
+compile-time evaluation made a value that nests deeper than 2048
+a constant initialiser is required at compile time
+L0513
+@17:9
+this slice is used after this slice literal has ended
+this slice literal is declared here and ends with its scope
+the slice is created here
+L0526
+@17:9
+this slice cannot be returned: the slice literal it borrows ends when this procedure returns
+L0342
+@19:9
+compile-time evaluation exceeded 67108864 bytes of scratch memory
+a constant initialiser is required at compile time

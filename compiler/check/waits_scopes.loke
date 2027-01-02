@@ -179,7 +179,10 @@ impl Search {
 		case .switch(initial, subject, cases):
 			self.statement(initial) or_return;
 			self.settled(subject) or_return;
-			foreach (at in 0 ..< int(cases.count)) { self.arm(subject, syntax.part(self.here().cases[:], cases)[at]) or_return; }
+			over := self.operand(subject) or_return;
+			known := &self.checker.program;
+			compared := subject if known.type(known.underlying(over.type)).as(.union) == .none else syntax.Expr_Id(0);
+			foreach (at in 0 ..< int(cases.count)) { self.arm(compared, syntax.part(self.here().cases[:], cases)[at]) or_return; }
 		case .defer(_, deferred): self.statement(deferred) or_return;
 		case .return(_, value):   self.settled(value) or_return;
 		case .parallel(executor, body):
@@ -206,12 +209,9 @@ impl Search {
 		first := self.bound.len();
 		names := int(declared.names.count);
 		foreach (at in 0 ..< names) { self.bind(self.here().names(declared.names)[at], .some({})); }
-		self.settled(declared.type) or_return;
-		self.settled(declared.via) or_return;
-		given := Type_At{declared.type, self.home, self.tree};
-		values := self.expressions(declared.values);
-		foreach (value in values) { self.value(value, given) or_return; }
+		self.declared(declared) or_return;
 		if (declared.constant) { return; }
+		values := self.expressions(declared.values);
 		// In a scope of its own `x := x` reads the outer `x`, but that is bound above already, so what is known
 		// of the new one comes last.
 		of_all := self.operand_of_type(declared.type) or_return;
@@ -220,6 +220,16 @@ impl Search {
 			if (declared.type == syntax.Expr_Id(0) && values.len() == names) { operand = self.operand(values[at]) or_return; }
 			self.bound[first + at].operand = .some(operand);
 		}
+		return;
+	}
+
+	// The type and the values that are written in a declaration.
+	@(private)
+	declared :: proc(self: inout, declared: syntax.Declaration) -> Status(Wait) {
+		self.settled(declared.type) or_return;
+		self.settled(declared.via) or_return;
+		given := Type_At{declared.type, self.home, self.tree};
+		foreach (value in self.expressions(declared.values)) { self.value(value, given) or_return; }
 		return;
 	}
 
@@ -243,18 +253,35 @@ impl Search {
 		}
 	}
 
-	// An arm of a `switch`, whose values may be compared with the subject.
+	// An arm of a `switch`, whose values are compared with what is `compared`, which is nothing for a union.
 	@(private)
-	arm :: proc(self: inout, subject: syntax.Expr_Id, arm: syntax.Case) -> Status(Wait) {
+	arm :: proc(self: inout, compared: syntax.Expr_Id, arm: syntax.Case) -> Status(Wait) {
 		bound := self.bound.len();
 		values := self.expressions(arm.values);
+		foreach (value in values) { self.bind_case_names(value); }
 		self.all_settled(values[:]) or_return;
-		if (subject != syntax.Expr_Id(0)) {
-			foreach (value in values) { self.operation([2]syntax.Kind{.Eq_Eq, .Lt}[:], [2]syntax.Expr_Id{subject, value}[:]) or_return; }
+		if (compared != syntax.Expr_Id(0)) {
+			foreach (value in values) { self.operation([2]syntax.Kind{.Eq_Eq, .Lt}[:], [2]syntax.Expr_Id{compared, value}[:]) or_return; }
 		}
 		self.statements(arm.statements) or_return;
 		program.cut(inout self.bound, bound);
 		return;
+	}
+
+	// The names that `.variant(a, &mut b)` or `$variant(payload)` gives to what the subject holds.
+	@(private)
+	bind_case_names :: proc(self: inout, value: syntax.Expr_Id) {
+		callee, arguments := self.here().expr(value).as(.call) or_else return;
+		switch (self.here().expr(callee)) {
+		case .generic:
+		case .selector(operand, _): if (operand != syntax.Expr_Id(0)) { return; }
+		case: return;
+		}
+		foreach (at in 0 ..< int(arguments.count)) {
+			written := syntax.part(self.here().arguments[:], arguments)[at].value;
+			if (case .unary(op, _, operand) = self.here().expr(written)) { if (op == .Amp) { written = operand; } }
+			if (self.here().expr(written).as(.name) != .none) { self.bind(self.here().expr_span(written)); }
+		}
 	}
 
 	// A `when` in a body, where only the branch that is chosen is checked, whose names stay. Where its

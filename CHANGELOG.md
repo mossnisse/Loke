@@ -1451,7 +1451,21 @@ checklist.
   `-copy-cost=18446744073709551616` warned of every copy. They take decimal digits alone, and no longer `0x200`,
   `+5`, or `_`, which no document mentioned.
 - A constant that was refused is not reported again (`L0341`) wherever its value is read, where the condition
-  of a `when` at file scope asked for it, or where a `foreach` that runs at compile time goes over it.
+  of a `when` at file scope asked for it, where it is named through its package or its type, as `sizes.COUNT`, or
+  where a `foreach` that runs at compile time goes over it.
+- A program whose file-scope `when`s ask twice for a body that compares a `string` with a `string_view`, both global,
+  builds. Its LLVM IR had one where the other belongs.
+- A type whose definition asks for a member of its own, as `Buffer :: struct { data: [Buffer.SIZE]u8 }`, may be what the
+  condition of a `when` asks for, and its member may read what a branch declares. Either was reported as a name
+  that is not declared (`L0315`, `L0408`). A condition also waits for a constant of the package that has the name of the
+  member that reads it, as in `impl Buffer { SIZE :: SIZE; }`.
+- The condition of a `when` at file scope may run a body where a `case` binds a name that a branch declares, or that
+  switches over a union while a branch may declare an `==`. Either was `L0389`.
+- A `static_assert` in a procedure that runs at compile time is what it is in any other. It was an `L0341` that it has no
+  compile-time meaning.
+- A value that a procedure makes at compile time nests at most 2048 deep, as a source does, and one that nests deeper
+  is an `L0342`. It made the compiler crash. One whose slices share their elements many times over, as a tree with the
+  same branch twice at each of 60 levels, is soon the `L0342` of too much memory, and no longer hangs.
 - A constant may name a procedure whose body asks for that constant, as [Constant declarations](docs/design.md#constant-declarations)
   says that they may be in any order. With `later :: down;`, a `down` that calls `later` was `L0344` where it came first, and
   `L0324` where `later` did.

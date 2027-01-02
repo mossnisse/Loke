@@ -20,6 +20,8 @@ impl Machine {
 			if (condition.truth()) { return .ok({type = program.VOID}); }
 			said := self.message(given[1:]);
 			return .err(self.fail(node.span, "L0343", source.say("compile-time assertion failed", said)));
+		// Checking answered it.
+		case .Static_Assert: return .ok({type = program.VOID});
 		case .Panic:
 			said := self.message(given[:]);
 			return .err(self.fail(node.span, "L0343", source.say("compile-time panic", said)));
@@ -171,7 +173,7 @@ impl Machine {
 	// The bits of an integer of type `of`, or of each lane of a vector of those.
 	@(private)
 	bits_of :: proc(self: inout, node: program.Node, which: program.Builtin, value, count: Held, of: program.Type_Id) -> Run(Held) {
-		if (!self.is_vector(of)) {
+		if (!self.known().is_vector(of)) {
 			made := of_bits(self.known(), which, self.storage.integer(value), self.storage.integer(count), of);
 			return .ok(self.storage.integer_of(node.type, made));
 		}
@@ -188,7 +190,7 @@ impl Machine {
 	// `math.wrap`: the low bits that the type `of` has.
 	@(private)
 	low_bits :: proc(self: inout, of: program.Type_Id, value: Held) -> Run(Held) {
-		if (!self.is_vector(of)) {
+		if (!self.known().is_vector(of)) {
 			made := wrapped(self.known(), self.storage.integer(value), self.known().underlying(of));
 			return .ok(self.storage.integer_of(of, made));
 		}

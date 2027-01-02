@@ -26,7 +26,6 @@ import "core:strings"
 // embeds the compiler may parse on a small one. `nest_limit` lowers the limit
 // only where half of `COMPILER_STACK` is not left, so that how deep the parser
 // was called never changes which programs an ordinary run accepts.
-@(private = "file")
 MAX_NEST :: COMPILER_STACK / (32 * 1024)
 
 @(private = "file")

@@ -1,6 +1,7 @@
 @(public)
 package check;
 
+import "../evaluate";
 import "../program";
 import "../source";
 import "../syntax";
@@ -325,12 +326,7 @@ wider :: proc(x, y: program.Type_Id) -> Option(program.Type_Id) {
 }
 
 @(private)
-is_comparison :: proc(op: syntax.Kind) -> bool {
-	switch (op) {
-	case .Eq_Eq, .Not_Eq, .Lt, .Lt_Eq, .Gt, .Gt_Eq: return true;
-	case:                                           return false;
-	}
-}
+is_comparison :: evaluate.is_comparison;
 
 // What stands for `op` among those that a package declares, where one comparison may stand for
 // another (design.md "Operator declarations").
