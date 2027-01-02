@@ -91,7 +91,8 @@ impl Checker {
 				written = or_refused(found, inout taken.refused);
 				if (written == program.Type_Id(0)) {
 					if (parameter.default != syntax.Expr_Id(0)) { fallback = self.default_expected(&parameter); }
-					self.note_default(&parameter, written, first, inout taken);
+					// One of a type that is not ported has errors of its own.
+					if (self.lacking == program.Name_Id(0)) { self.note_default(&parameter, written, first, inout taken); }
 					self.take_refused(&parameter, first, fallback, inout taken) or_return;
 					continue;
 				}

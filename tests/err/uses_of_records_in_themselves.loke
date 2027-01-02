@@ -1,0 +1,30 @@
+package main;
+
+// A record that holds itself is refused once, and is a type like others for all else that is asked of it.
+Plain :: struct { a: int, next: Plain }
+plain: Plain;
+COPIED :: plain;
+ZERO :: Plain{};
+plain_keys :: proc(found: map[Plain]int) { }
+plain_same :: proc(a, b: Plain) -> bool { return a == b; }
+
+// What it holds beside itself may keep it from being a key, or from being compared.
+Measured :: struct { around: Around, by: f32 }
+Around :: struct { of: Measured }
+measured_keys :: proc(found: map[Around]int) { }
+measured_same :: proc(a, b: Around) -> bool { return a == b; }
+
+Viewed :: union { text: cstring_view, next: Viewed }
+viewed_same :: proc(a, b: Viewed) -> bool { return a == b; }
+
+Packed_Wrap :: distinct [2]Packed;
+@(packed)
+Packed :: struct { a: u8, next: Packed_Wrap }
+packed_keys :: proc(found: map[Packed_Wrap]int) { }
+
+again :: proc(t: Plain) -> Plain {
+	N :: again(t);
+	return t;
+}
+
+main :: proc() { }

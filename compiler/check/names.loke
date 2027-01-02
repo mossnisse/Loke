@@ -89,7 +89,8 @@ impl Checker {
 
 	// The node for what `symbol`, whose name is at `name`, is as a value.
 	named_value :: proc(self: inout, node: program.Node, symbol: program.Symbol_Id, name: source.Span, expected: program.Type_Id) -> Checked(program.Node_Id) {
-		switch (self.known(symbol, node.span) or_return) {
+		meaning := self.known(symbol, node.span) or_return;
+		switch (meaning) {
 		case .variable(known): return self.add(node, known, .symbol(symbol));
 		case .binding(known):  return self.add(node, known.type, .symbol(symbol));
 		case .parameter(known):
@@ -98,7 +99,9 @@ impl Checker {
 			if (known.mode == .Variadic) { held = self.program.shaped(.slice({false, held})); }
 			return self.add(node, held, .symbol(symbol));
 		case .constant(known):
-			if (known.type == program.TYPE) { return self.type_value(node); }
+			if (self.denoted(meaning) != program.Type_Id(0)) { return self.type_value(node); }
+			// One of a `type` whose value is refused is none while compiling.
+			if (known.type == program.TYPE) { return self.add(node, known.type, .symbol(symbol)); }
 			return self.add(node, known.type, .symbol(symbol), known.value);
 		case .refused:
 			// Its error is reported once, so it passes for a value of what is asked for.

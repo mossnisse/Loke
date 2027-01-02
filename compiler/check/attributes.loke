@@ -310,7 +310,7 @@ impl Checker {
 		reason := "";
 		if (has_generic_parameter(self.tree(), literal.signature)) {
 			reason = "a generic procedure";
-		} else if (convention != "" && convention != "loke") { reason = "a procedure with a foreign calling convention"; }
+		} else if (convention == "c" || convention == "stdcall") { reason = "a procedure with a foreign calling convention"; }
 		if (reason != "") {
 			_ = self.refuse(attribute.span, "L0739", source.say("`@(cpu_dispatch)` cannot mark ", reason));
 			return;

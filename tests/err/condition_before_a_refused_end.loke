@@ -1,0 +1,19 @@
+package main;
+
+// design.md "Basic `for` loop": a body that ends in `for (true)` is told of `for (;;)`, and one
+// that has a statement after that is not, whether or not that one has an error.
+ends_in_loop :: proc() -> int {
+	for (true) { }
+}
+
+ends_in_error :: proc() -> int {
+	for (true) { }
+	missing = 1;
+}
+
+ends_in_wrong_loop :: proc() -> int {
+	for (true) { }
+	for (missing) { }
+}
+
+main :: proc() {}

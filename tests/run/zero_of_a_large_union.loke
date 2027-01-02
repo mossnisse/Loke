@@ -1,0 +1,15 @@
+package main;
+
+import "core:fmt";
+
+// More elements than a constant may have, and less than the stack of a thread.
+@(zero=bytes)
+Large :: union { bytes: [600000]u8, count: int }
+
+main :: proc() {
+	held: Large = {};
+	switch (held) {
+		case .bytes: fmt.println("bytes");
+		case .count: fmt.println("count");
+	}
+}

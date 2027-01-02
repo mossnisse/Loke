@@ -1,0 +1,16 @@
+package main;
+
+// design.md "Fixed arrays": a length is an integer, which a character is not. What a `type_of` gives is a type as
+// much as its name is, and `nil` has none. The member of an enum is a constant that no `::` declares.
+Shade :: enum { Dark, Light }
+
+main :: proc() {
+	count := 1;
+	_ = type_of(count);
+	by_letter: ['a']int = {};
+	by_sum: [1 + 'a']int = {};
+	by_type: [type_of(count)]int = {};
+	foreach (one in type_of(count)) {}
+	_ = type_of(nil);
+	Shade.Dark = Shade.Light;
+}

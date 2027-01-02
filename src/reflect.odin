@@ -232,8 +232,13 @@ check_reflection_builtin :: proc(k: ^Checker, v: ^Expr_Call, ident: ^Expr_Ident,
 		if type == INVALID_TYPE {
 			return
 		}
+		typed := default_type(k.c, type)
+		if typed == INVALID_TYPE {
+			errorf(k.c, expr_span(operand), "L0386", "`%s` needs a typed value, found `%s`", ident.name, type_name(k.c, type))
+			return
+		}
 		v.type = TYPE_TYPE
-		v.const_value = type_const(default_type(k.c, type))
+		v.const_value = type_const(typed)
 		v.denoted_type = v.const_value.type_value
 		v.value_category = .Type
 		return

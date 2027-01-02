@@ -10,7 +10,7 @@ import "../syntax";
 
 impl Checker {
 	written_conversion :: proc(self: inout, node: program.Node, callee: syntax.Expr_Id, arguments: syntax.Range) -> Checked(program.Node_Id) {
-		found := self.named_type(callee);
+		found := self.leading_type(callee);
 		target := found or_else program.Type_Id(0);
 		// Nothing is converted to a procedure type whose result is refused either.
 		returns := self.program.type(self.program.underlying(target)).as(.procedure) or_else {};

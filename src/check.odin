@@ -1369,7 +1369,7 @@ resolve_proc_signature :: proc(k: ^Checker, literal: ^Expr_Proc, symbol_id: Symb
 	outer := enter_own_bounds(k, literal.where_clauses)
 	defer k.body.grants = outer
 
-	reported := k.c.error_count
+	mark := len(k.c.diagnostics)
 	// `intern_proc_type` keeps its own copies; the symbol keeps these three.
 	builder := Signature_Builder {
 		params        = make([dynamic]Type_Id, 0, 4, k.c.semantic_allocator),
@@ -1423,7 +1423,7 @@ resolve_proc_signature :: proc(k: ^Checker, literal: ^Expr_Proc, symbol_id: Symb
 	symbol.param_symbols = builder.param_symbols[:]
 	symbol.param_defaults = builder.defaults[:]
 	symbol.proc_type = proc_type
-	symbol.signature_error = k.c.error_count > reported
+	symbol.signature_error = own_errors_since(k.c, mark)
 	// design.md "Receiver forms": `self: ^T` is a receiver taken by address;
 	// `self: ^mut T` is an ordinary first parameter.
 	symbol.has_receiver = builder.has_receiver
@@ -1556,8 +1556,12 @@ check_param_defaults :: proc(k: ^Checker, literal: ^Expr_Proc, symbol_id: Symbol
 			if k.impl_type != INVALID_TYPE && parameter_splits_receiver(parameter, position) {
 				install_symbols(k.scope, k.c, parameter.symbols[:1])
 			}
+			// What is wrong with the type was said with the signature.
+			mark := len(k.c.diagnostics)
+			expected := resolve_type_syntax(k, parameter.type)
+			truncate_diagnostics(k.c, mark)
 			append(&k.c.pending_defaults, parameter.default)
-			check_value_expr(k, parameter.default, resolve_type_syntax(k, parameter.type), .Pass)
+			check_value_expr(k, parameter.default, expected, .Pass)
 			pop(&k.c.pending_defaults)
 		}
 		install_symbols(k.scope, k.c, parameter.symbols)

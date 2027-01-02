@@ -259,7 +259,8 @@ impl Program {
 				if (case .integer(number) = self.values[int(value.value)]) { if (number.sign() == 0) { return true; } }
 			}
 			return false;
-		case .distinct(known): return self.has_zero(known.element);
+		// Nothing that it holds keeps one that wraps itself from having one.
+		case .distinct(known): return known.element == Type_Id(0) || self.has_zero(known.element);
 		case: return false;
 		}
 	}
@@ -317,8 +318,7 @@ impl Program {
 	/// Whether a call may not pass over a result of the type `id`, or of one that holds such a value
 	/// (design.md "`@(require_results)`").
 	must_be_used :: proc(self: ^, id: Type_Id) -> bool {
-		if ((self.nominal(id) or_else {}).traits.required) { return true; }
-		if (self.is_endless(id)) { return false; }
+		if (case .some(known) = self.nominal(id)) { if (known.traits.required || known.settled) { return known.traits.required || known.used; } }
 		if (case .array(of, _) = self.type(id)) { return self.must_be_used(of); }
 		foreach (held in self.parts(id)) { if (self.must_be_used(held)) { return true; } }
 		return false;

@@ -269,8 +269,9 @@ impl Checker {
 
 	// ---------------------------------------------------- the end --
 
-	// Says that control gets to the end of the body here, where that is wrong.
-	refuse_end :: proc(self: inout) {
+	// Says that control gets to the end of the body here, which is the `block` that is written, where that is
+	// wrong.
+	refuse_end :: proc(self: inout, block: syntax.Stmt_Id) {
 		// What is not ported may be what never ends.
 		if (self.lacking != program.Name_Id(0)) { return; }
 		span := self.here.body.span;
@@ -280,15 +281,18 @@ impl Checker {
 		}
 		if (self.here.result == program.Type_Id(0)) { return; }
 		_ = self.refuse(span, "L0365", "this procedure can end without returning a value");
-		if (case .some(condition) = self.always_loops()) { self.reports.note(condition, "a loop with a condition may end; one that never does is written `for (;;)`"); }
+		if (case .some(condition) = self.always_loops(block)) { self.reports.note(condition, "a loop with a condition may end; one that never does is written `for (;;)`"); }
 	}
 
-	// Where the condition is of the loop that the body ends in, if that is always true.
+	// Where the condition is of the loop that the `block` of the body ends in, if that is always true.
 	@(private)
-	always_loops :: proc(self: ^) -> Option(source.Span) {
+	always_loops :: proc(self: ^, block: syntax.Stmt_Id) -> Option(source.Span) {
+		written := self.tree().stmt_list(self.tree().stmt(block).as(.block) or_return);
 		statements := self.here.body.statements[int(self.here.body.root)].as(.block) or_return;
-		if (statements.count == 0) { return .none; }
+		if (statements.count == 0 || written.len() == 0) { return .none; }
 		last := syntax.part(self.here.body.statement_lists[:], statements)[int(statements.count) - 1];
+		// One that was refused is not there.
+		if (self.here.body.statement_spans[int(last)] != self.tree().stmt_span(written[written.len() - 1])) { return .none; }
 		loop := self.here.body.statements[int(last)].as(.for) or_return;
 		condition := self.here.body.node(loop.condition);
 		return .some(condition.span) if self.program.value(condition.value)^ == .boolean(true) else .none;

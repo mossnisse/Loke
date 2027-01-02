@@ -70,9 +70,10 @@ impl Checker {
 		left := self.statement(exit, inout flow);
 		self.here.returned, self.here.constructs, self.here.returned_as = returned, constructs, returned_as;
 		self.here.broken = self.here.broken || flow.breaks;
-		if (self.has_reported(reported)) { return .err({}); }
+		// What a syntax error leaves of a `return` does not change what a success is.
+		if (self.has_reported(reported) || self.lacking != program.Name_Id(0)) { return .err({}); }
 		if (copied != .No) { self.note_cost(program.Node_Id(0), of, held, .Or_Else); }
-		return self.add(node, held, .or_else({of, copied, program.Node_Id(0), left or_return}));
+		return self.add(node, held, .or_else({of, copied, program.Node_Id(0), left or_else program.Statement_Id(0)}));
 	}
 
 	// Whether a `return` or a branch here leaves the deferred statement it is in.

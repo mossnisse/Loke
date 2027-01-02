@@ -37,14 +37,15 @@ impl Checker {
 		if (id == syntax.Expr_Id(0)) { return 0; }
 		if (self.is_named(id, name)) { return 1; }
 		count := 0;
-		if (case .composite(_, elements) = self.tree().expr(id)) {
+		if (case .composite(written, elements) = self.tree().expr(id)) {
+			count = self.names_in(written, name, inout keys);
 			foreach (element in syntax.part(self.tree().elements[:], elements)) {
 				if (self.is_named(element.key, name)) { keys += 1; } else { count += self.names_in(element.key, name, inout keys); }
 				count += self.names_in(element.value, name, inout keys);
 			}
 			return count;
 		}
-		foreach (child in values_in(self.tree(), id)) { count += self.names_in(child, name, inout keys); }
+		foreach (child in self.tree().children(id)) { count += self.names_in(child, name, inout keys); }
 		return count;
 	}
 
@@ -69,7 +70,7 @@ impl Checker {
 		case:
 		}
 		use := Key_Use.Field;
-		foreach (child in values_in(self.tree(), id)) { use = larger(use, self.key_use(child, name, program.Type_Id(0))); }
+		foreach (child in self.tree().children(id)) { use = larger(use, self.key_use(child, name, program.Type_Id(0))); }
 		return use;
 	}
 
@@ -78,7 +79,7 @@ impl Checker {
 	key_use_in :: proc(self: inout, written: syntax.Expr_Id, elements: syntax.Range, name: string_view, expected: program.Type_Id) -> Key_Use {
 		of := expected;
 		if (written != syntax.Expr_Id(0)) { of = self.named_type(written) or_else program.Type_Id(0); }
-		use, as_key := Key_Use.Field, Key_Use.Value;
+		use, as_key := self.key_use(written, name, program.Type_Id(0)), Key_Use.Value;
 		keys, values := program.Type_Id(0), program.Type_Id(0);
 		switch (self.program.type(self.program.underlying(of))) {
 		case .struct:             as_key = .Field;
@@ -121,32 +122,3 @@ impl Checker {
 
 @(private)
 larger :: proc(a, b: Key_Use) -> Key_Use { return a if int(a) > int(b) else b; }
-
-// The expressions that the value `id` is made of, but for a literal in braces.
-@(private)
-values_in :: proc(tree: ^syntax.Tree, id: syntax.Expr_Id) -> [dynamic]syntax.Expr_Id {
-	switch (tree.expr(id)) {
-	case .selector(operand, _):       return {operand};
-	case .slice(_, operand, low, high): return {operand, low, high};
-	case .dereference(operand, _):    return {operand};
-	case .or_return(operand, _, failure): return {operand, failure};
-	case .unary(_, _, operand):       return {operand};
-	case .binary(_, _, left, right):  return {left, right};
-	case .range(_, _, low, high):     return {low, high};
-	case .or_else(value, fallback):   return {value, fallback};
-	case .or_else_exit(value, exit):
-		returned := tree.stmt(exit).as(.return) or_else return {value};
-		return {value, returned.value};
-	case .conditional(then, condition, otherwise): return {then, condition, otherwise};
-	case .move(operand): return {operand};
-	case .index(operand, indices):
-		parts := [dynamic]syntax.Expr_Id{operand};
-		foreach (index in tree.expr_list(indices)) { parts.append(index); }
-		return parts;
-	case .call(callee, arguments):
-		parts := [dynamic]syntax.Expr_Id{callee};
-		foreach (argument in syntax.part(tree.arguments[:], arguments)) { parts.append(argument.value); }
-		return parts;
-	case: return {};
-	}
-}

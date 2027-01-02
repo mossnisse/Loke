@@ -206,13 +206,13 @@ impl Checker {
 		return self.instance(self.program.declared(program.Package_Id(0), name), []program.Type_Id{of, program.ALLOCATOR_ERROR}, span);
 	}
 
-	/// Which argument a call of `id` puts in a container as it is, or zero (design.md "Container
+	/// Which argument a call of `id` puts in a container as it is, or none (design.md "Container
 	/// insertion").
-	inserted_by :: proc(self: ^, id: program.Symbol_Id) -> int {
+	inserted_by :: proc(self: ^, id: program.Symbol_Id) -> Option(int) {
 		symbol := self.program.symbol(id);
-		owner := symbol.place.as(.provided) or_else return 0;
-		member := self.supplied_as(owner, self.program.names.text(symbol.name)) or_else return 0;
-		return 2 if member.second.part == .Element else 0;
+		owner := symbol.place.as(.provided) or_return;
+		member := self.supplied_as(owner, self.program.names.text(symbol.name)) or_return;
+		return .some(2) if member.second.part == .Element else .none;
 	}
 
 	/// What the call `made` of the supplied member `id` asks of what the container holds.

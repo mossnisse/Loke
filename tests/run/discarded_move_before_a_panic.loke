@@ -1,0 +1,17 @@
+package main;
+
+import "core:fmt";
+
+// `_ = move(held)` cannot panic once `held` is moved, so the deferred statement finds it there.
+length :: proc(name: string_view) -> Option(int) {
+	{
+		held: string = name.copy();
+		errdefer { fmt.println("lost ", held.len()); }
+		_ = move(held);
+	}
+	return .some(name.len());
+}
+
+main :: proc() {
+	fmt.println(length("four") or_else 0);
+}

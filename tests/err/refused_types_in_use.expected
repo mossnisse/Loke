@@ -1,0 +1,63 @@
+L0306
+@4:24
+unknown type `Nothing`
+L0306
+@5:21
+unknown type `Nothing`
+L0380
+@8:19
+an enum's backing type must be an integer type
+L0380
+@9:21
+an enum's backing type must be an integer type
+L0306
+@10:20
+unknown type `Nothing`
+L0376
+@13:16
+`type` is not made by a literal in braces
+L0352
+@14:14
+1 is not a value of `type`
+L0324
+@17:24
+the signature of `length` depends on itself
+L0376
+@17:37
+nothing here says what type this literal has; write it first, as in `Point{1, 2}`
+L0324
+@18:25
+the signature of `boxed` depends on itself
+L0310
+@21:61
+cannot return `distinct int` as `distinct int`
+L0453
+@24:6
+`type` exists only during compilation, so this expression must be a constant
+L0453
+@25:6
+`type` exists only during compilation, so this expression must be a constant
+L0306
+@26:9
+`One` is a constant, not a type
+L0304
+@28:15
+`a` is already a field of this record
+L0304
+@29:15
+`a` is already a field of this record
+L0304
+@30:20
+`a` is already a field of this record
+L0363
+@33:24
+`^Point` has no field `z`
+L0363
+@34:24
+`^Point` has no field `xx`
+L0363
+@35:23
+`[]int` has no field `len`
+L0363
+@36:30
+`[dynamic]int` has no field `allocator`

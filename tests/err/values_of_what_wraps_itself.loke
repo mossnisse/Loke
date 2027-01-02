@@ -1,0 +1,14 @@
+package main;
+
+// A distinct type that wraps itself is refused once. It has a zero value, and nothing to compare.
+Itself :: distinct Itself;
+kept: Itself;
+pair: [2]Itself;
+Point :: struct { x: int }
+sized: Point = align_of(Itself);
+
+same :: proc(a: Itself) -> bool { return a == a; }
+pairs :: proc(a: [2]Itself) -> bool { return a == a; }
+keyed :: proc(a: Itself) { found: map[Itself]int; }
+
+main :: proc() { }

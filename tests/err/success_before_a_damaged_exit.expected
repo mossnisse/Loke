@@ -1,0 +1,8 @@
+L0310
+@6:17
+cannot initialise `string` with `int`
+`core:fmt` writes a value as text: `fmt.to_string(allocator, value)`
+L0220
+@6:38
+expected an expression
+a procedure without a name is written `proc(x: int) -> int { return x; }`

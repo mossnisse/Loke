@@ -1,0 +1,17 @@
+L0365
+@5:17
+this procedure can end without returning a value
+a loop with a condition may end; one that never does is written `for (;;)`
+L0365
+@9:18
+this procedure can end without returning a value
+L0315
+@11:2
+unknown name `missing`
+a variable is declared by `missing := value;`
+L0365
+@14:23
+this procedure can end without returning a value
+L0315
+@16:7
+unknown name `missing`

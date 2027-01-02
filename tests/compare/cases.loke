@@ -33,7 +33,8 @@ list :: proc(directory: string_view) -> Result(Listing, io.Error) {
 	}
 }
 
-// `tests/tmp` is what earlier test runs left, and no input.
+// `tests/tmp` is what earlier test runs left, and no input. Nor is `runtime/prebuilt`, in which
+// every link may put a set of objects together and then rename its directory.
 copy_tree :: proc(from: string_view, to: string_view) -> Status(io.Error) {
 	found := list(from) or_return;
 	fs.create_directories(to) or_return;
@@ -43,7 +44,7 @@ copy_tree :: proc(from: string_view, to: string_view) -> Status(io.Error) {
 		fs.write_bytes(path.join([]string_view{to, name}), bytes[:]) or_return;
 	}
 	foreach (name in found.directories) {
-		if (from == "tests" && name == "tmp") { continue; }
+		if (from == "tests" && name == "tmp" || from == "runtime" && name == "prebuilt") { continue; }
 		copy_tree(path.join([]string_view{from, name}), path.join([]string_view{to, name})) or_return;
 	}
 	return .ok;

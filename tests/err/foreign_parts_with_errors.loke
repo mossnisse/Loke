@@ -1,0 +1,15 @@
+package main;
+
+// A record that holds itself is refused once, and asked for no layout by what C is given.
+Loop :: struct { next: Loop }
+Holder :: struct { loops: [2]Loop, name: string }
+Lacking :: struct { a: Nothing, name: string }
+
+takes_loop :: proc "c" (loop: Loop, loops: ^Loop) -> Loop { return loop; }
+takes_holder :: proc "c" (holder: Holder, lacking: Lacking) { }
+
+// A convention that C has none of is no convention of Loke's either, and is part of the type's name.
+Callback :: proc "pascal" (a: int);
+takes_callback :: proc "c" (call: Callback, other: proc "pascal" (a: int)) { }
+
+main :: proc() { }

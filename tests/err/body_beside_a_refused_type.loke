@@ -1,0 +1,14 @@
+package main;
+
+// What is wrong with a type is its own, and says nothing of the body whose signature is the first to ask for it.
+level :: proc(at: Level) -> int { }
+Level :: enum u8 { Low = -1, High }
+
+first :: proc(of: Pair) { return of; }
+Pair :: struct { x: int, x: int }
+
+// A variant that was refused may be the one that is asked for, and is then no other mistake.
+Shape :: union { side: Nothing, none }
+offset :: proc() -> int { return offset_of(Shape, side); }
+
+main :: proc() { }

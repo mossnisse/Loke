@@ -1,0 +1,15 @@
+L0365
+@4:10
+this procedure can end without returning a value
+L0352
+@5:26
+-1 is not representable by `u8`
+L0326
+@7:27
+this procedure returns nothing
+L0304
+@8:26
+`x` is already a field of this record
+L0306
+@11:24
+unknown type `Nothing`

@@ -68,8 +68,8 @@ Nominal :: struct {
 	traits:    Traits,
 	layout:    Layout,
 	/// See `is_managed`, `clone_may_allocate`, `is_only_moved`, `carries_borrow`, `has_zero`, `is_key`,
-	/// `is_comparable`, and `is_operated`.
-	managed, allocates, only_moved, borrows, zeroed, keyed, comparable, operated: bool,
+	/// `is_comparable`, `is_operated`, `must_be_used`, `holds_type`, and `synchronized_field`.
+	managed, allocates, only_moved, borrows, zeroed, keyed, comparable, operated, used, typed, synchronized: bool,
 }
 
 /// What the declaration of a type says beside its members, mostly by attributes.
@@ -303,7 +303,10 @@ impl Program {
 	/// Completes the type `id`, which holds itself, as one of no size that lacks nothing. That it does was said.
 	complete_endless :: proc(self: inout, id: Type_Id) {
 		known := self.nominal(id) or_else return;
-		known.endless, known.settled, known.zeroed, known.keyed, known.comparable = true, true, true, true, true;
+		known.endless, known.settled, known.zeroed = true, true, true;
+		// One that wraps only itself has nothing to compare.
+		known.comparable = self.type(self.underlying(id)) != .missing && !self.is_uninit(id);
+		known.keyed = known.comparable && !known.traits.operated && !known.traits.packed;
 		known.layout = Layout{size = 0, align = 1};
 		known.only_moved = known.traits.only_moved;
 		foreach (held in self.parts(id)) {
@@ -314,15 +317,20 @@ impl Program {
 		self.replace(id, known);
 	}
 
-	/// Settles which of the types `ids`, which hold themselves and are completed so, have no zero value. That one
-	/// holds itself does not keep it from having one.
-	settle_zeros :: proc(self: inout, ids: []Type_Id) {
+	/// Settles which of the types `ids`, which hold themselves and are completed so, have no zero value, are not
+	/// compared, and are no keys. That one holds itself does not keep it from any of these.
+	settle_endless :: proc(self: inout, ids: []Type_Id) {
 		for (changed := true; changed;) {
 			changed = false;
 			foreach (id in ids) {
 				known := self.nominal(id) or_else continue;
-				if (!known.zeroed || self.may_be_zeros(id)) { continue; }
-				known.zeroed, changed = false, true;
+				zeroed, keyed, comparable := known.zeroed && self.may_be_zeros(id), known.keyed, known.comparable;
+				foreach (held in self.parts(id)) {
+					keyed = keyed && (held == VOID || self.is_key(held));
+					comparable = comparable && self.is_comparable(held);
+				}
+				if (zeroed == known.zeroed && keyed == known.keyed && comparable == known.comparable) { continue; }
+				known.zeroed, known.keyed, known.comparable, changed = zeroed, keyed, comparable, true;
 				self.replace(id, known);
 			}
 		}
@@ -331,13 +339,15 @@ impl Program {
 	/// Makes what there is to know of the type `id` of its members, which are complete themselves.
 	complete :: proc(self: inout, id: Type_Id) {
 		settled := self.nominal(id) or_else return;
-		settled.settled = true;
+		// There may be a synchronized field until none is found.
+		settled.settled, settled.synchronized = true, true;
 		self.replace(id, settled);
 		settled.layout = self.layout_of_members(id);
 		settled.zeroed = self.may_be_zeros(id);
 		settled.keyed = !settled.traits.operated && !settled.traits.packed && !self.is_uninit(id);
 		settled.comparable, settled.operated = !self.is_uninit(id), settled.traits.operated;
 		settled.only_moved = settled.traits.only_moved;
+		settled.synchronized = self.synchronized_field(id) != Symbol_Id(0);
 		waits := false;
 		foreach (held in self.parts(id)) {
 			settled.managed = settled.managed || self.is_managed(held);
@@ -347,6 +357,8 @@ impl Program {
 			settled.keyed = settled.keyed && (held == VOID || self.is_key(held));
 			settled.comparable = settled.comparable && self.is_comparable(held);
 			settled.operated = settled.operated || self.is_operated(held);
+			settled.used = settled.used || self.must_be_used(held);
+			settled.typed = settled.typed || self.holds_type(held);
 			if (settled.unhandled == Name_Id(0)) { settled.unhandled = self.gap_in(held); }
 			waits = waits || self.waits(held);
 		}

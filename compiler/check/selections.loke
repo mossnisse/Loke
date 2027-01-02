@@ -130,9 +130,13 @@ impl Checker {
 	/// `written`, or else every one where they are few.
 	note_near_member :: proc(self: inout, held: program.Type_Id, written: source.Span) {
 		own := self.program.underlying(held);
-		if (case .pointer(_, to) = self.program.type(own)) { own = self.program.underlying(to); }
 		near := source.near_name(self.text(written));
 		hidden := false;
+		if (case .pointer(_, to) = self.program.type(own)) {
+			own = self.program.underlying(to);
+			// A pointer has none of its own to list.
+			hidden = true;
+		}
 		names := "";
 		members: [dynamic]program.Symbol_Id = {};
 		foreach (member in self.program.members_or_fields(own)) { members.append(member); }

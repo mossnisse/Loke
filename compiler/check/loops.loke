@@ -60,7 +60,7 @@ impl Checker {
 		// Of every other container the elements are storage of their own.
 		if (self.program.type(subject).as(.array) != .none) { yield.packed = self.packed_field(header.over); }
 		if (self.program.type(subject).as(.array) != .none) { _ = self.lends_constant(header.over); }
-		element := self.traversed(subject, header.over) or_return;
+		element := self.traversed(subject);
 		if (case .some(at) = by_reference) {
 			self.can_be_written(header, element, at, self.tree().expr_span(iterable)) or_return;
 			yield.mode = .Mutable;
@@ -112,7 +112,7 @@ impl Checker {
 			at = named.operand;
 		}
 		wraps := reversals + ordinals > 0;
-		if (!wraps && self.names_type(at)) { return .err(self.refuse_type_iterable(at, "L0456")); }
+		if (!wraps && (self.names_type(at) || self.asks_type(at))) { return .err(self.refuse_type_iterable(at, "L0456")); }
 		over := self.expression(at) or_return;
 		if (wraps && self.refuse_packed(over, self.here.body.node(over).span, "borrow")) { return .err({}); }
 		if (self.here.body.node(over).type == program.UNFIXED_STRING) { over = self.materialized(over, program.STRING_VIEW) or_return; }
@@ -133,7 +133,11 @@ impl Checker {
 
 	@(private)
 	refuse_type_iterable :: proc(self: inout, id: syntax.Expr_Id, code: string) -> Refused {
-		named := self.named_type(id) or_else return {};
+		named := program.Type_Id(0);
+		switch (self.type_or_value(id) or_else return {}) {
+		case .type(known): named = known;
+		case .value:       return {};
+		}
 		is_enum := self.program.type(self.program.underlying(named)).as(.enum) != .none;
 		return self.refuse(self.tree().expr_span(id), code, source.say(
 			"`", self.program.type_name(named), "` is a type, so it is not iterable", "; write `.values()` for its members" if is_enum else "",
@@ -199,12 +203,11 @@ impl Checker {
 		return refused;
 	}
 
-	// What the traversal of `over`, which is a `subject`, yields at each step.
+	// What the traversal of a `subject` yields at each step.
 	@(private)
-	traversed :: proc(self: inout, subject: program.Type_Id, over: program.Node_Id) -> Checked(program.Type_Id) {
+	traversed :: proc(self: inout, subject: program.Type_Id) -> program.Type_Id {
 		switch (self.program.type(subject)) {
-		case .array(of, _):
-			return of;
+		case .array(of, _):      return of;
 		case .slice(_, of):      return of;
 		case .dynamic_array(of): return of;
 		case .range(of):         return of;

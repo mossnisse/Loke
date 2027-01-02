@@ -697,7 +697,8 @@ record_argument_copies :: proc(k: ^Checker, proc_type: Type_Id, bound: []Expr, s
 		if mode != .Value || type_is_managed(k.c, type) || !type_is_aggregate(k.c, type) {
 			continue
 		}
-		if expression_is_borrowed_place(argument) {
+		// One of another type was refused, and is no copy.
+		if expression_is_borrowed_place(argument) && expr_base(argument).type == type {
 			record_copy(k, site, expr_span(argument), argument, type)
 		}
 	}

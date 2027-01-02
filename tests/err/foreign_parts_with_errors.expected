@@ -1,0 +1,22 @@
+L0364
+@4:1
+`Loop` contains itself by value: Loop -> Loop
+an owned value of its own type is held through a box, as in `Option(Box(Loop))`
+L0306
+@6:24
+unknown type `Nothing`
+L0619
+@9:17
+a foreign parameter is not ABI-safe: member `name` of `Holder` is a managed `string`
+L0619
+@9:17
+a foreign parameter is not ABI-safe: member `name` of `Lacking` is a managed `string`
+L0618
+@12:13
+unknown calling convention `pascal`; the accepted conventions are `c` and `stdcall`
+L0619
+@13:19
+a foreign parameter is not ABI-safe: `proc "pascal"(int)` is a `loke`-convention procedure pointer
+L0618
+@13:52
+unknown calling convention `pascal`; the accepted conventions are `c` and `stdcall`

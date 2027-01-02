@@ -1,0 +1,36 @@
+L0364
+@4:1
+`Plain` contains itself by value: Plain -> Plain
+an owned value of its own type is held through a box, as in `Option(Box(Plain))`
+L0341
+@6:11
+`plain` is a mutable variable and cannot be read at compile time
+a constant initialiser is required at compile time
+L0364
+@12:1
+`Measured` contains itself by value: Measured -> Around -> Measured
+an owned value of its own type is held through a box, as in `Option(Box(Measured))`
+L0586
+@14:18
+`Around` cannot be a map key: it has `of: Measured`, which is not hashable, so it needs an inherent `==` and `value.hash(seed: uint) -> uint` pair in its own package
+an extension block does not qualify; wrap the key in a local `distinct` type with its own inherent operations
+L0364
+@17:1
+`Viewed` contains itself by value: Viewed -> Viewed
+an owned value of its own type is held through a box, as in `Option(Box(Viewed))`
+L0355
+@18:54
+`Viewed` is not comparable
+an `impl Viewed` block can declare it: `name :: operator(==) proc(left, right: Viewed) -> bool { ... }`
+L0364
+@20:1
+`Packed_Wrap` contains itself by value: Packed_Wrap -> [2]Packed -> Packed -> Packed_Wrap
+an owned value of its own type is held through a box, as in `Option(Box(Packed_Wrap))`
+L0586
+@23:16
+`Packed_Wrap` cannot be a map key: it needs an inherent `==` and `value.hash(seed: uint) -> uint` pair in its own package
+an extension block does not qualify; wrap the key in a local `distinct` type with its own inherent operations
+L0344
+@26:7
+`again` cannot be called at compile time: its body is still being checked
+a constant initialiser is required at compile time

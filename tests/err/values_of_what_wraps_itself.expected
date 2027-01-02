@@ -1,0 +1,17 @@
+L0364
+@4:1
+`Itself` contains itself by value: Itself -> Itself
+an owned value of its own type is held through a box, as in `Option(Box(Itself))`
+L0310
+@8:16
+cannot initialise `Point` with `int`
+L0355
+@10:44
+`Itself` is not comparable
+L0355
+@11:48
+`[2]Itself` is not comparable
+L0586
+@12:28
+`Itself` cannot be a map key: it needs an inherent `==` and `value.hash(seed: uint) -> uint` pair in its own package
+an extension block does not qualify; wrap the key in a local `distinct` type with its own inherent operations

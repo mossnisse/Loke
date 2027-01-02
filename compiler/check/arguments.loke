@@ -47,7 +47,10 @@ impl Checker {
 			case .err:      given.refused = true;
 			}
 		}
+		// Each parameter has something by now, so that these are copies whatever is wrong with others.
+		foreach (at in 0 ..< count) { if (called.inserted != .some(at)) { given.slots[at] = self.copied_for(self.parameter(&called, at), given.slots[at]); } }
 		if (given.refused) { return .err({}); }
+		if (case .some(at) = called.inserted) { given.slots[at] = self.taken(given.slots[at], .Insertion); }
 		foreach (slot, at in given.slots.indexed()) { if (self.parameter(&called, at).mode == .Move) { self.require_transfer(&called, slot, at); } }
 		sorted := true;
 		foreach (slot, at in given.order.indexed()) { sorted = sorted && int(slot) == at; }
@@ -138,7 +141,7 @@ impl Checker {
 	give :: proc(self: inout, called: ^Called, argument: Written, slot: int, given: inout Given) {
 		given.order.append(u32(slot));
 		given.filled[slot] = true;
-		switch (self.passed(argument, self.parameter(called, slot), .Insertion if slot == called.inserted && slot > 0 else .Argument)) {
+		switch (self.accepted(argument, self.parameter(called, slot))) {
 		case .ok(node):
 			given.slots[slot] = node;
 			// With one that has no type, neither has the call.
@@ -228,8 +231,22 @@ impl Checker {
 
 	// ------------------------------------------------------- arguments --
 
-	// The argument as what `parameter` takes, which is a copy for an `.Insertion`.
-	passed :: proc(self: inout, argument: Written, parameter: program.Parameter_Type, site: Copy_Site = .Argument) -> Checked(program.Node_Id) {
+	// The argument as what `parameter` receives.
+	passed :: proc(self: inout, argument: Written, parameter: program.Parameter_Type) -> Checked(program.Node_Id) {
+		value := self.accepted(argument, parameter) or_return;
+		return self.copied_for(parameter, value);
+	}
+
+	// The value `id` that `parameter` takes, or a copy of it. What owns something is lent for the call, and a
+	// scalar is no copy worth the name.
+	@(private)
+	copied_for :: proc(self: inout, parameter: program.Parameter_Type, id: program.Node_Id) -> program.Node_Id {
+		return self.taken(id, .Argument) if parameter.mode == .Value && self.program.is_aggregate(parameter.type) && !self.program.is_managed(parameter.type) else id;
+	}
+
+	// The argument as a value that `parameter` takes.
+	@(private)
+	accepted :: proc(self: inout, argument: Written, parameter: program.Parameter_Type) -> Checked(program.Node_Id) {
 		if (argument.refused) { return .err({}); }
 		if (!argument.receives && (parameter.mode == .Inout) != (argument.mode == .Inout)) { return .err(self.refuse_mode(argument, parameter)); }
 		if (self.is_for_refused(argument, parameter.type)) { return .err({}); }
@@ -250,11 +267,7 @@ impl Checker {
 			return self.here.body.wrap(node, parameter.type, .borrow({false, node}));
 		case .Value, .Move, .Variadic:
 		}
-		value := self.value_into(node, parameter.type, .Pass) or_return;
-		if (parameter.mode == .Move) { return value; }
-		// What owns something is lent for the call, and a scalar is no copy worth the name.
-		if (site == .Argument && (!self.program.is_aggregate(parameter.type) || self.program.is_managed(parameter.type))) { return value; }
-		return self.taken(value, site);
+		return self.value_into(node, parameter.type, .Pass);
 	}
 
 	// Whether the argument is for a parameter of a type `wanted` that was refused where it is written, so

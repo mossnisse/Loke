@@ -53,8 +53,8 @@ impl Checker {
 	/// What a run at compile time makes of the node `id` of the body here.
 	computed :: proc(self: inout, id: program.Node_Id, purpose: evaluate.Purpose) -> Checked(program.Value_Id) {
 		node := self.here.body.node(id);
-		// It has no value, which its declaration says.
-		if (self.program.is_endless(node.type)) { return .err({}); }
+		// It has no value, which its declaration says. What a variable or a call has is none whatever its type is.
+		if (self.program.is_endless(node.type) && node.form.as(.symbol) == .none && node.form.as(.call) == .none) { return .err({}); }
 		if (node.type == program.VOID) { return .err(self.lacks(node.span, "a call without a result as a value")); }
 		// Bodies are checked while it runs, each in the place of this one, which may be for another run.
 		around := exchange(inout self.program.bodies[0], exchange(inout self.here.body, {}));

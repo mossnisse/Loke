@@ -49,9 +49,8 @@ impl Checker {
 	named_type :: proc(self: inout, id: syntax.Expr_Id) -> Checked(program.Type_Id) {
 		if (self.here.written.is_read) {
 			inner := self.formed_type(id);
-			// One of these is a type for `lokec` with an error in it too, and what is around it has one.
-			stands := self.tree().expr(id).as(.signature) != .none || self.tree().expr(id).as(.distinct) != .none;
-			if (stands && inner.as(.err) != .none) { _ = self.lacks(self.tree().expr_span(id), UNORDERED); }
+			// What is around one of these has an error.
+			if (self.stands_refused(id) && inner.as(.err) != .none) { _ = self.lacks(self.tree().expr_span(id), UNORDERED); }
 			return inner;
 		}
 		self.here.written = {is_read = true, mistaken = self.tree().is_mistaken(id)};
@@ -62,6 +61,21 @@ impl Checker {
 		// A syntax error in the type is one that it met.
 		if ((written.gives_twice || written.mistaken) && self.has_reported(reported)) { _ = self.lacks(self.tree().expr_span(id), UNORDERED); }
 		return found;
+	}
+
+	// Whether the syntax `id` is a type for `lokec` with an error in it too.
+	@(private)
+	stands_refused :: proc(self: ^, id: syntax.Expr_Id) -> bool {
+		written := self.tree().expr(id);
+		return written.as(.signature) != .none || written.as(.distinct) != .none;
+	}
+
+	// The type `id` that an expression begins with, which is refused for any error in it, though there may be
+	// a type all the same.
+	leading_type :: proc(self: inout, id: syntax.Expr_Id) -> Checked(program.Type_Id) {
+		reported := self.reports.entries.len();
+		found := self.named_type(id);
+		return .err({}) if self.has_reported(reported) else found;
 	}
 
 	// Whether what is being settled has an error that was not among the first `count` reports.
@@ -117,7 +131,7 @@ impl Checker {
 			around := exchange(inout self.here.written, {});
 			counted := self.count(length, "an array length", "L0384");
 			self.here.written = around;
-			if (counted.as(.err) != .none && self.has_reported(reported) && self.reports.entries[self.reports.entries.len() - 1].span == at && (self.names_type(length) || self.names_distinct(length))) {
+			if (counted.as(.err) != .none && self.has_reported(reported) && self.reports.entries[self.reports.entries.len() - 1].span == at && (self.names_type(length) || self.names_distinct(length) || self.asks_type(length))) {
 				self.reports.note({}, "a map is written `map[Key]Value`");
 			}
 			count := counted or_return;
@@ -179,6 +193,13 @@ impl Checker {
 		named := self.named(id) or_else return false;
 		site := self.site(named) or_else return false;
 		return self.declared_value(&site).as(.distinct) != .none;
+	}
+
+	// Whether `id` is a `type_of(value)`.
+	asks_type :: proc(self: inout, id: syntax.Expr_Id) -> bool {
+		callee, _ := self.tree().expr(id).as(.call) or_else return false;
+		symbol := self.named(callee) or_else return false;
+		return (self.program.symbol(symbol).meaning.as(.builtin) or_else return false).which == .Type_Of;
 	}
 
 	// The type that `symbol` stands for where it is written at `span`.
@@ -260,8 +281,8 @@ impl Checker {
 		self.here.body.keep_aside(node);
 		switch (self.program.values[int(known.value)]) {
 		case .integer(value):
-			// An enum is closed, so its constant is no count.
-			if (self.program.type(self.program.underlying(known.type)).as(.enum) == .none) {
+			// An enum is closed, so its constant is no count, as a character is none.
+			if (!self.program.is_enum(known.type) && !self.program.is_rune(known.type)) {
 				wide := value.to_i64() or_else -1;
 				if (wide < 0) { return .err(self.refuse(span, code, source.say(what, " must be a non-negative constant"))); }
 				return u64(wide);
@@ -328,7 +349,9 @@ impl Checker {
 			held := self.inner_type(group.type) or_else program.Type_Id(0);
 			if (held == program.Type_Id(0)) {
 				// `(a, b)` written for a value is a record type of two types.
-				if (!refused && group.names.count == 0 && self.reports.last_is_in(span)) {
+				if (self.stands_refused(group.type)) {
+					_ = self.lacks(span, UNORDERED);
+				} else if (!refused && group.names.count == 0 && self.reports.last_is_in(span)) {
 					self.reports.note(span, "parentheses around a comma list describe a record type; a record value is written `{...}`");
 				}
 				refused = true;

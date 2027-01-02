@@ -69,7 +69,7 @@ impl Program {
 
 	/// Whether a value of `id` is a type, or has one in it.
 	holds_type :: proc(self: ^, id: Type_Id) -> bool {
-		if (self.is_endless(id)) { return false; }
+		if (case .some(known) = self.nominal(id)) { if (known.settled) { return known.typed; } }
 		if (case .array(of, _) = self.type(id)) { return self.holds_type(of); }
 		foreach (held in self.parts(id)) { if (self.holds_type(held)) { return true; } }
 		return self.is_class(id, .Type);
@@ -78,7 +78,7 @@ impl Program {
 	/// The first field in the storage of a value of `id` that changes through a `^`, or zero
 	/// (design.md "`@(synchronized)`").
 	synchronized_field :: proc(self: ^, id: Type_Id) -> Symbol_Id {
-		if (self.is_endless(id)) { return Symbol_Id(0); }
+		if (case .some(known) = self.nominal(id)) { if (known.settled && !known.synchronized) { return Symbol_Id(0); } }
 		switch (self.type(id)) {
 		case .array(of, count): return self.synchronized_field(of) if count > 0 else Symbol_Id(0);
 		case .distinct(known):  return self.synchronized_field(known.element);
@@ -391,7 +391,7 @@ impl Program {
 		case .array(of, _):    return self.is_comparable(of);
 		case .struct(known):   return known.comparable;
 		case .union(known):    return known.comparable;
-		case .distinct(known): return known.endless || self.is_comparable(known.element);
+		case .distinct(known): return known.comparable if known.endless else self.is_comparable(known.element);
 		case:                  return false;
 		}
 	}
@@ -450,8 +450,11 @@ impl Program {
 		if (id in seen) { return false; }
 		seen[id] = true;
 		if (id == Type_Id(0)) { return true; }
-		// What one is made of is not known while it is read.
-		if (case .some(known) = self.nominal(id)) { if (!known.settled) { return false; } }
+		// What one is made of is not known while it is read, nor of one that is not ported. That one holds
+		// itself was said of it.
+		if (case .some(known) = self.nominal(id)) {
+			if (!known.settled || known.unported != Name_Id(0) || known.endless && self.is_distinct(id)) { return false; }
+		}
 		foreach (held in self.named_in(id)) { if (self.leads_to_broken(held, inout seen)) { return true; } }
 		return false;
 	}
