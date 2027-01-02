@@ -169,3 +169,16 @@ a_partial_program_keeps_its_diagnostics :: proc() {
 	assert(missing_report(all, "error[L0001]: three\nerror[L0304]: one\n  --> a.loke:1:1\n") != .none);
 	assert(missing_report("", "error[L0304]: one\n") != .none);
 }
+
+@(test)
+what_is_lacking_of_borrows_is_told_apart :: proc() {
+	all :: "error[L0304]: one\n  --> a.loke:1:1\nerror[L0511]: two\n  note: why\n";
+	one :: "error[L0304]: one\n  --> a.loke:1:1\n";
+	lacking, other := lacks_borrows(all, one);
+	assert(lacking && other == .none);
+	both, rest := lacks_borrows(all, all);
+	assert(!both && rest == .none);
+	// What else is wrong has to be said all the same, and nothing but that.
+	assert(lacks_borrows(all, "").difference != .none && lacks_borrows(all, "error[L0305]: one\n").difference != .none);
+	assert(lacks_borrows(one, all).difference != .none);
+}

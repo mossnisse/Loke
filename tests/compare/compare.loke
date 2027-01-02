@@ -26,6 +26,8 @@ import "core:time";
 // compared, and is a difference only where `PORTED` says that it has the part. A checked dump
 // has a mark for each declaration and body that it lacks (dump.loke): the rest is compared, and
 // those are counted. The run counts as not ported where the program's own diagnostics may lack some.
+// It does not check borrows yet and says so (reports.loke): what the first refuses for one is counted,
+// and only what else is wrong with the program is compared.
 //
 // Usage: compare <compiler> <other compiler> <scratch directory>
 //                [-phases=syntax,format,check,emit,settings,api] [-only=<text>]
@@ -103,6 +105,8 @@ Board :: struct {
 	// of a package that comes with the compiler is in many dumps, and counted once.
 	entries:     int,
 	lacking:     int,
+	// The runs that the first compiler refuses for a borrow, which the other does not check.
+	kept:        int,
 	unsettled:   map[string]bool,
 	differences: [dynamic]Difference,
 }
@@ -143,6 +147,7 @@ main :: proc() -> Status(io.Error) {
 
 	guard := board.get().lock();
 	entries, lacking := guard.get().entries, guard.get().lacking + guard.get().unsettled.len();
+	kept := guard.get().kept;
 	runs, not_ported := 0, 0;
 	tallies := exchange(inout guard.get().tallies, {});
 	slice.sort_by(tallies[mut :], proc(a, b: Tally) -> bool { return a.name < b.name; });
@@ -154,6 +159,7 @@ main :: proc() -> Status(io.Error) {
 		not_ported += tally.not_ported;
 		if (tally.not_ported > 0) { fmt.println(strings.join([]string_view{tally.name, ":"}, ""), tally.not_ported, "of", tally.runs, "not ported"); }
 	}
+	if (kept > 0) { fmt.println("refused for a borrow by the first alone:", kept, "runs"); }
 	if (lacking > 0) { fmt.println("checked dumps:", lacking, "of", entries, "entries not ported"); }
 	fmt.println(cases.get().len(), "cases,", runs, "runs of each compiler,", not_ported, "not ported,", differences.len(), "differences");
 	fmt.eprintln("took", started.elapsed());

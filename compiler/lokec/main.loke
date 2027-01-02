@@ -20,6 +20,10 @@ NOT_PORTED :: 3;
 // is right (compiler-guide.md "Inspecting a compilation").
 NOT_BUILT :: 2;
 
+// Until the analysis is ported (self-hosting.md "Emission and the first self-build"). The comparison
+// driver knows it by heart.
+UNCHECKED_BORROWS :: "warning: this compiler does not check borrows yet";
+
 main :: proc() -> i32 {
 	options: Options = {};
 	switch (read_options()) {
@@ -60,6 +64,7 @@ main :: proc() -> i32 {
 		fmt.eprintln("not ported in part:" if compilation.outcome == .Checked else "not ported:", missing.message);
 		return NOT_PORTED;
 	}
+	if (compilation.outcome == .Checked && (options.makes() || options.action == .Check)) { fmt.eprintln(UNCHECKED_BORROWS); }
 	return status;
 }
 

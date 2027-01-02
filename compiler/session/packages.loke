@@ -1,7 +1,6 @@
 @(public)
 package session;
 
-import "../borrow";
 import "../check";
 import "../program";
 import "../source";
@@ -35,7 +34,7 @@ Loaded :: struct {
 impl Session {
 	/// Loads the program that `input`, a file or a directory, is the root of, with every package it
 	/// imports, and settles all of it, or where it `runs` the program's own packages, all that
-	/// they call, and what every body borrows.
+	/// they call. What a body borrows is not asked (self-hosting.md "Emission and the first self-build").
 	check :: proc(self: inout, input: string_view, runs: bool) {
 		if (self.reports.failed() || !self.register_project(input)) { return; }
 		// Its types are there before any other package asks for them.
@@ -47,7 +46,6 @@ impl Session {
 		check.check_program(&self.sources, self.trees[:], inout self.program, inout self.reports, runs, {root = self.collection("core") or_else "", read = .some(libraries)});
 		foreach (tree in self.trees) { syntax.check_doc_comments(self.sources.get(tree.file), &tree, inout self.reports); }
 		if (runs) { if (case .some(found) = self.program.unbuilt()) { self.reports.not_ported(found.span, found.message.clone()); } }
-		if (runs && self.reports.missing == .none) { borrow.check_borrows(&self.program, inout self.reports); }
 		if (runs && !self.reports.failed()) { check.check_links(inout self.program, inout self.reports); }
 		self.outcome = .Checked;
 	}

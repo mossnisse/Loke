@@ -12,14 +12,14 @@ import "core:strings";
 @(test)
 the_thin_slice_is_ported :: proc() {
 	foreach (name in []string_view{"thin_slice", "thin_slice_borrows", "thin_slice_deep_instances", "thin_slice_emission", "thin_slice_evaluation", "thin_slice_ownership", "thin_slice_rollback"}) {
-		accepted := checked(source.say("tests/run/", name, ".loke"), runs = true);
+		accepted := judged(source.say("tests/run/", name, ".loke"));
 		target := source.host();
 		_ = accepted.emit(&target);
 		assert(accepted.reports.missing == .none && !accepted.reports.failed(), "a program of the slice is not as expected:", name);
 		if (name == "thin_slice") { assert(strings.contains(program.dump(&accepted.program), "\nbody :sum_to\n")); }
 	}
 	foreach (name in []string_view{"thin_slice_borrows", "thin_slice_evaluation", "thin_slice_generics", "thin_slice_refusals", "thin_slice_replaced_destination", "thin_slice_rollback", "thin_slice_types", "thin_slice_use_after_move"}) {
-		refused := checked(source.say("tests/err/", name, ".loke"), runs = true);
+		refused := judged(source.say("tests/err/", name, ".loke"));
 		assert(refused.reports.missing == .none && refused.reports.failed(), "a program of the slice is not as expected:", name);
 	}
 }
@@ -60,14 +60,14 @@ bodies_are_judged_the_same_on_every_thread :: proc() {
 	_ = fs.create_directories("tests/tmp/session-package");
 	file := "tests/tmp/session-package/bodies.loke";
 	_ = fs.write_text(file, text);
-	judged := checked(file, runs = true);
-	assert(judged.reports.missing == .none && judged.reports.entries.len() == WRONG_IN_ALL);
+	wrong := judged(file);
+	assert(wrong.reports.missing == .none && wrong.reports.entries.len() == WRONG_IN_ALL);
 	foreach (threads in []int{1, 2, 3, 8}) {
 		again := source.Diagnostics{};
-		borrow.check_borrows_on(&judged.program, threads, inout again);
+		borrow.check_borrows_on(&wrong.program, threads, inout again);
 		assert(again.missing == .none && again.entries.len() == WRONG_IN_ALL);
 		foreach (entry, at in again.entries.indexed()) {
-			before := &judged.reports.entries[at];
+			before := &wrong.reports.entries[at];
 			same := entry.severity == before.severity && entry.code == before.code && entry.span == before.span;
 			said := entry.message == before.message && entry.label == before.label && slice.equal(entry.notes[:], before.notes[:]);
 			assert(same && said, "on", threads, "threads another report is", at);
@@ -95,7 +95,7 @@ a_borrow_that_is_not_ported_is_said :: proc() {
 	}) {
 		file := "tests/tmp/session-package/borrows.loke";
 		_ = fs.write_text(file, source.say("package main; ", declared, " main :: proc() { }"));
-		lacking := checked(file, runs = true);
+		lacking := judged(file);
 		assert(lacking.reports.missing != .none && !lacking.reports.failed(), "it is judged:", declared);
 	}
 }
@@ -120,6 +120,13 @@ a_module_lacks_what_its_types_do :: proc() {
 a_package_on_another_drive_has_a_name :: proc() {
 	assert(relative("C:/work/app", "C:/work/app") == "" && relative("C:/work/app", "C:/work/lib/a") == "../lib/a");
 	if (LOKE_OS == .Windows) { assert(relative("C:/work/app", "D:/Lib/a") == source.say("a.", source.hexadecimal(source.fnv_1a("d:/lib/a".bytes())))); }
+}
+
+// A program of which the borrows are checked as well, which no run of the compiler does yet.
+judged :: proc(input: string_view) -> Session {
+	compilation := checked(input, runs = true);
+	if (compilation.reports.missing == .none) { borrow.check_borrows(&compilation.program, inout compilation.reports); }
+	return compilation;
 }
 
 checked :: proc(input: string_view, runs: bool) -> Session {

@@ -1,0 +1,67 @@
+package main;
+
+import "core:strings";
+
+// The diagnostics that a run prints, each with its notes and the lines of source it shows.
+
+// Those that loading the packages and declaring what they have give, and nothing else does, so that
+// a compiler that got past that has them all.
+LOADING :: [?]string_view{
+	"L0001", "L0002", "L0004", "L0327", "L0328", "L0329", "L0330", "L0331", "L0333", "L0338", "L0398", "L0399", "L0613", "L0656", "L0657", "L0658", "L0719", "L0739", "L0753", "L0754",
+};
+
+// What is wrong with the diagnostics `right` of a program whose packages a compiler has loaded and
+// of which it lacks a part: each has to be among those of `left`, in the same order, with all of
+// `LOADING`.
+missing_report :: proc(left, right: string_view) -> Option(string) {
+	ours, theirs := reports_in(left), reports_in(right);
+	at := 0;
+	foreach (report in ours) {
+		if (at < theirs.len() && theirs[at] == report) { at += 1; } else if (has_code(report, LOADING[:])) { return .some(differs(report, "")); }
+	}
+	return .some(differs("", theirs[at])) if at < theirs.len() else .none;
+}
+
+reports_in :: proc(text: string_view) -> [dynamic]string_view {
+	found: [dynamic]string_view = {};
+	from := 0;
+	for (at := 0; at < text.len();) {
+		end := at + (strings.index_byte(text[at:], '\n') or_else text.len() - at - 1) + 1;
+		if (end == text.len() || strings.starts_with(text[end:], "error[") || strings.starts_with(text[end:], "warning[") || strings.starts_with(text[end:], "not ported")) {
+			if (!strings.starts_with(text[from:], "not ported")) { found.append(strings.trim_space(text[from:end])); }
+			from = end;
+		}
+		at = end;
+	}
+	return found;
+}
+
+// ----------------------------------------------------------------- borrows --
+
+// What the compiler in Loke prints while it does not check borrows (self-hosting.md "Emission and the
+// first self-build").
+UNCHECKED_BORROWS :: "warning: this compiler does not check borrows yet\n";
+
+// What only the borrow analysis reports.
+BORROWS :: [?]string_view{
+	"L0511", "L0512", "L0513", "L0526", "L0536", "L0537", "L0538", "L0592", "L0641", "L0644", "L0645", "L0646", "L0647", "L0707", "L0711", "L0726", "L0730", "L0731", "L0732",
+	"L0733", "L0758",
+};
+
+// Whether `right` lacks a diagnostic of `left` that is one of those, and what else the two differ in.
+lacks_borrows :: proc(left, right: string_view) -> (borrows: bool, difference: Option(string)) {
+	ours, theirs := reports_in(left), reports_in(right);
+	borrows, at := false, 0;
+	foreach (report in ours) {
+		if (at < theirs.len() && theirs[at] == report) { at += 1; } else if (has_code(report, BORROWS[:])) { borrows = true; } else {
+			return {borrows, .some(differs(report, theirs[at] if at < theirs.len() else ""))};
+		}
+	}
+	return {borrows, .some(differs("", theirs[at])) if at < theirs.len() else .none};
+}
+
+has_code :: proc(report: string_view, codes: []string_view) -> bool {
+	said := strings.cut_prefix(report, "error[") or_else return false;
+	foreach (code in codes) { if (strings.starts_with(said, code)) { return true; } }
+	return false;
+}
