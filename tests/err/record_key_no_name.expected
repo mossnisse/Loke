@@ -1,0 +1,12 @@
+L0376
+@4:16
+a struct literal key must be a field name
+L0372
+@4:23
+a positional element cannot follow a named one
+L0376
+@5:20
+a struct literal key must be a field name
+L0376
+@6:16
+a struct literal key must be a field name

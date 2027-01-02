@@ -221,12 +221,12 @@ struct_literal_field :: proc(
 	k: ^Checker, element: Element, index: int, target: Type_Id, positional: []Symbol_Id, seen: []bool, named: ^bool,
 ) -> Symbol_Id {
 	if element.key != nil {
+		named^ = true
 		key, is_ident := element.key.(^Expr_Ident)
 		if !is_ident {
 			errorf(k.c, element.span, "L0376", "a struct literal key must be a field name")
 			return INVALID_SYMBOL
 		}
-		named^ = true
 		field := field_named(k.c, target, identifier_of(k.c, key))
 		switch {
 		case field == INVALID_SYMBOL && member_may_be_rejected(k.c, target):

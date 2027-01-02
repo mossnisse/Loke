@@ -1435,6 +1435,8 @@ checklist.
 
 ### Fixed
 
+- A positional element of a record literal after a key that is no name, as `7` in `Pair{1 = 6, 7}`, is the `L0372`
+  that it follows a keyed one. It said that `Pair` has 0 fields (`L0376`).
 - A declaration of several names with `---`, as `first, second: int = ---;`, is the `L0308` that it has too few
   initialisers. It made the compiler, and the language server, crash.
 - What is wrong with a by-reference `foreach` whose binding has no name, as in `foreach (&mut , i in

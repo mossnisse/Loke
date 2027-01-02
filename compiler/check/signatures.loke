@@ -212,7 +212,8 @@ impl Checker {
 	// `proc(int) -> bool` where a type is written, which is at `span`.
 	signature_type :: proc(self: inout, span: source.Span, signature: ^syntax.Signature) -> Checked(program.Type_Id) {
 		known := self.signature_start(signature, program.Name_Id(0), span);
-		refused := known.refused || signature.convention.is_some() && known.convention == program.Name_Id(0);
+		// The type is that of no result, once the error is reported.
+		refused := exchange(inout known.refused, false) && self.lacking != program.Name_Id(0) || signature.convention.is_some() && known.convention == program.Name_Id(0);
 		// What is wrong with it is said once. An instance has types of its own to look at.
 		first := self.trials > 0 || self.is_shared() || !(span in self.signed);
 		if (self.trials == 0) { self.signed[span] = true; }

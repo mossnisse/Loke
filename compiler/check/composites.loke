@@ -143,8 +143,8 @@ impl Checker {
 	field_for :: proc(self: inout, element: syntax.Element, index: int, target: program.Type_Id, made: []program.Element, named: inout bool) -> Checked(int) {
 		own := self.program.underlying(target);
 		if (element.key != syntax.Expr_Id(0)) {
-			if (self.tree().expr(element.key).as(.name) == .none) { return .err(self.refuse(element.span, "L0376", "a struct literal key must be a field name")); }
 			named = true;
+			if (self.tree().expr(element.key).as(.name) == .none) { return .err(self.refuse(element.span, "L0376", "a struct literal key must be a field name")); }
 			key := self.tree().expr_span(element.key);
 			name := self.name(key);
 			found := self.program.field_named(own, name);
