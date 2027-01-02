@@ -30,6 +30,19 @@ what_the_slice_lacks_is_said :: proc() {
 	assert(lacking.reports.missing != .none && !lacking.reports.failed());
 }
 
+// Each constant here asks for the next one.
+@(test)
+a_chain_of_declarations_ends_before_the_stack :: proc() {
+	LENGTH :: 30_000;
+	text := source.say("package main;\nK", LENGTH, " :: 0;\nmain :: proc() {}\n");
+	foreach (at in 0 ..< LENGTH) { text += source.say("K", at, " :: K", at + 1, " + 1;\n"); }
+	_ = fs.create_directories("tests/tmp/session-package");
+	file := "tests/tmp/session-package/chain.loke";
+	_ = fs.write_text(file, text);
+	long := checked(file, runs = false);
+	assert(long.reports.missing != .none && !long.reports.failed());
+}
+
 // What is wrong in many bodies, and is found on one thread or on several. `R` leads to the map
 // that others keep keys in, and which thread sees which first is chance.
 @(test)

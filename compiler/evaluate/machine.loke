@@ -24,8 +24,8 @@ TEXT_PER_STEP :: 4096;
 @(private)
 NAMED_CALLS :: 4;
 
-/// What must be left of the stack, on which each call and each expression around another is.
-@(private)
+/// What must be left of the stack, on which each call and each expression around another is, as is each
+/// declaration that asks for another.
 STACK_MARGIN :: 256 * 1024;
 
 /// What a procedure's body is when a call is to run it.

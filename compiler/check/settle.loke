@@ -6,6 +6,7 @@ import "../program";
 import "../source";
 import "../syntax";
 import "core:slice";
+import "core:thread";
 
 impl Checker {
 	// What `id`, which is used at `span`, is, and an error where it has one of its own.
@@ -33,6 +34,7 @@ impl Checker {
 			"`", self.program.name_of(id), "` cannot be used in the declaration that introduces it: it has no value yet",
 		)));
 		if (self.is_settling(id)) { return .err(self.refuse_cycle(id, &site, span)); }
+		if (thread.stack_remaining() < evaluate.STACK_MARGIN) { return .err(self.lacks(span, "a chain of declarations this long")); }
 		if (self.trials > 0) {
 			self.demands.append(.declaration({id, span}));
 			return .err({});
