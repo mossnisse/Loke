@@ -838,6 +838,9 @@ answered completely, and 58,293 of the 1,019,031 entries of the checked dumps ha
 - **Running a body uses the checked tree that there is.** Steps are counted as in `lokec`, so a limit is met at the same
   one. Values are held as plain numbers, and constants are folded by the same procedures in
   [evaluate](../compiler/evaluate/machine.loke) and in `check`.
+- **Whole numbers that fit 64 bits are not computed exactly.** Each operation allocated at first, and loops at
+  compile time took 2.3 to 6 times as long as in `lokec`. They take 0.2 to 1.4 times as long now. A unit test holds the
+  short way against the exact one.
 - **A body may be checked while another runs.** The one that is open is put aside, and is back when the run ends
   (`computed` in [evaluation.loke](../compiler/check/evaluation.loke)).
 - **What a use after a move prevents is tested.** `L0500` keeps a call from running at compile time
@@ -850,12 +853,14 @@ These still have a mark:
 - `dyn`, captures, the iteration protocol, formatting, and reflection, which are step 6;
 - a run over what has an error, a cycle that the condition of a `when` may have met first, and the limits of stack
   and storage where the count is unsure, as the order of what `lokec` says cannot be told there;
+- a chain of more than some 3,000 declarations that each name the next, which `lokec` has
+  [a limit for too](known-gaps.md#a-chain-of-some-tens-of-thousands-of-declarations-overflows-the-stack);
 - a constant that takes a record apart, and a `type` as part of another type;
 - a procedure whose own declaration has an error, where it is called or is one of several;
 - [defaults in a written procedure type](open-questions.md#a-default-in-a-written-procedure-type);
 - the value of `@(stack_size)`, the entry checks of `main`, and foreign and exported declarations in a build.
 
-Checking `check` costs `lokec` 41 µs a line, of the 60 allowed. It was 56 after step 2, and rose as the package grew.
+Checking `check` costs `lokec` 47 µs a line, of the 60 allowed, `evaluate` 30, and `program` 25. It was 56 after step 2, and rose as the package grew.
 What grew with the package was `lokec`'s borrow analysis: it settled mutually recursive bodies over and
 over, and searched each member table from its start. It settles such a group once now, before those that call it, so
 ten times as many methods cost no more a line. Each field of `Checker` that owns memory still adds about 0.07 µs to
