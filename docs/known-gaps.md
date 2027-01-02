@@ -58,6 +58,25 @@ by evaluating a nested expansion once into a local of its own ahead of the switc
 switch has no place for one, and each phase that reads an expansion would need to know of
 it. That is more than the problem is worth until a program nests more than a few levels.
 
+### Comparing records that hold another twice takes exponential time to compile
+
+A `==` between two records compares each field where it is written, and those of a field that is a
+record in the same place. So where each of n records holds the one before twice, comparing the last
+emits 2ⁿ comparisons. This is as much as the program compares, but ten levels are 0.4 MB of LLVM IR,
+twelve are 1.6, and fourteen are 6.4:
+
+```loke
+R0 :: struct { a: int }
+R1 :: struct { l, r: R0 }
+R2 :: struct { l, r: R1 }
+main :: proc() {
+	a, b: R2 = {}, {};
+	assert(a == b);
+}
+```
+
+One procedure for the comparison of each record would make the IR linear.
+
 ### Rotating many pointers in one assignment takes superlinear time to check
 
 `p0, p1, ... = p1, p2, ...` over n mutable pointers takes 0.3 seconds at 120 and 1.8 at
