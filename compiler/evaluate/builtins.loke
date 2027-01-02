@@ -20,6 +20,8 @@ impl Machine {
 			if (condition.truth()) { return .ok({type = program.VOID}); }
 			said := self.message(given[1:]);
 			return .err(self.fail(node.span, "L0343", source.say("compile-time assertion failed", said)));
+		// Checking answered it.
+		case .Static_Assert: return .ok({type = program.VOID});
 		case .Panic:
 			said := self.message(given[:]);
 			return .err(self.fail(node.span, "L0343", source.say("compile-time panic", said)));

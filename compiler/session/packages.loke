@@ -171,11 +171,14 @@ impl Session {
 		_ = self.bind_imports();
 		if (!self.is_acyclic()) { return false; }
 		if (self.has_all_packages()) {
-			// What a package imports is decided by then, and no branch brings more of that.
+			// What a package imports is decided by then, and no branch brings more of that. Where this compiler
+			// cannot tell of one, those that come later may wait for it.
+			unknown := false;
 			foreach (id in self.program.order()) {
 				self.round += 1;
 				for (self.choose([1]program.Package_Id{id}[:], last = false)) { self.round += 1; }
-				_ = self.choose([1]program.Package_Id{id}[:], last = true);
+				if (!unknown) { _ = self.choose([1]program.Package_Id{id}[:], last = true); }
+				unknown = unknown || self.undecided(id).len() > 0;
 			}
 			return true;
 		}

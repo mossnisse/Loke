@@ -1,0 +1,44 @@
+package main; import "core:fmt";
+
+// The definition of a type may ask for what an `impl` block gives the type, wherever
+// the block is: a length, an alignment, or the value of an enumerator.
+Buffer :: struct { data: [Buffer.SIZE]u8, tail: [Buffer.tail_length(3)]u8 }
+impl Buffer {
+	SIZE :: 16;
+	tail_length :: proc(n: int) -> int { return n * Buffer.TAIL; }
+	TAIL :: 2;
+}
+
+Left :: struct { data: [Right.COUNT]u8 }
+Right :: struct { data: [Left.COUNT]u8 }
+impl Left { COUNT :: 3; }
+impl Right { COUNT :: 4; }
+
+@(align=Wide.ALIGN)
+Wide :: struct { value: int }
+impl Wide { ALIGN :: 16; }
+
+Level :: enum { low = Level.START, high }
+impl Level { START :: 5; }
+
+Row :: distinct [Row.LENGTH]int;
+impl Row { LENGTH :: 7; }
+
+// Here by another name for the type, which is declared in terms of it in turn.
+Named :: Actual;
+Actual :: struct { data: [Named.length()]u8 }
+impl Named { length :: proc() -> int { return 9; } }
+
+// What the member reads may be in a branch, for which a condition that asks for the
+// type waits. A member's value sees the constant that has its name, and not itself.
+when (KIND == 1) { LENGTH :: 1; } else { LENGTH :: 2; }
+KIND :: 0;
+Chosen :: struct { data: [Chosen.LENGTH]u8 }
+impl Chosen { LENGTH :: LENGTH; }
+when (size_of(Chosen) == 2) { ANSWER :: "two"; } else { ANSWER :: "another"; }
+
+main :: proc() {
+	fmt.println(size_of(Buffer), size_of(Left), size_of(Right), align_of(Wide));
+	fmt.println(int(Level.high), size_of(Row) / size_of(int), size_of(Actual));
+	fmt.println(size_of(Chosen), ANSWER);
+}

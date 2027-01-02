@@ -196,6 +196,10 @@ Checker :: struct {
 	possible: map[Possible]bool,
 	/// What `impl` blocks give to types that are not ported.
 	unplaced: map[program.Name_Id]bool,
+	/// What the blocks of a package may give a type that it declares, by that declaration, and which of it is there
+	/// already as the definition of the type may ask for it, before the block has its turn.
+	awaited:  map[program.Symbol_Id][dynamic]program.Symbol_Id,
+	early:    map[program.Symbol_Id]bool,
 	/// What an `impl` block holds that is no member, which is an error where the block is of a type.
 	misplaced: [dynamic](package: program.Package_Id, tree: u32, block, item: syntax.Stmt_Id),
 	/// The types of the blocks with the declarations that they do not take, which are checked there.

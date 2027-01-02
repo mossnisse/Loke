@@ -211,7 +211,9 @@ prepare_package :: proc(k: ^Checker, package_id: Package_Id) {
 	// declare, as a condition asks (`first_unresolved_name`), since design.md "when
 	// statement" lets a condition reach the block. A subject package whose closure
 	// has no pending `when` is the cheap case of that, and reports a bad subject
-	// here. Any block left is declared by `resolve_impl_signatures`.
+	// here. So is the name of a type this package declares, as no branch declares
+	// that again, and the type's own fields may ask for what the block gives it, as
+	// in `[Buffer.SIZE]u8`. Any block left is declared by `resolve_impl_signatures`.
 	//
 	// Resolving a subject can instantiate a generic, whose bounds ask for the
 	// methods of its arguments, so the order blocks are declared in must not
@@ -236,7 +238,7 @@ prepare_package :: proc(k: ^Checker, package_id: Package_Id) {
 				waits = package_closure_has_pending_whens(k.c, subject)
 				pending[subject] = waits
 			}
-			if waits && first_unresolved_name(k, impl.type) != "" {
+			if waits && !names_own_type(k, impl.type) && first_unresolved_name(k, impl.type) != "" {
 				continue
 			}
 			declare_impl_block(k, impl, unresolved_only = true)
@@ -247,6 +249,17 @@ prepare_package :: proc(k: ^Checker, package_id: Package_Id) {
 	}
 	declare_queued_impl_blocks(k, resolved[:], quiet = true)
 	note_waiting_declarations(k, pkg)
+}
+
+// Whether `subject` is the name of a type that the package here declares, or an alias of it.
+@(private = "file")
+names_own_type :: proc(k: ^Checker, subject: Expr) -> bool {
+	ident, is_ident := subject.(^Expr_Ident)
+	if !is_ident {
+		return false
+	}
+	sym := symbol_of(k.c, shell_name_target(k, ident).nominal)
+	return sym != nil && sym.pkg == k.pkg
 }
 
 // The package whose scope an `impl` subject is written in, read off the syntax

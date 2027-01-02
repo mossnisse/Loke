@@ -16,6 +16,7 @@ impl Checker {
 	// Gives each member of an `impl` block in the package `id` the type that the block names, from
 	// where a use finds it. One whose block names none that is ported has a mark.
 	place_members :: proc(self: inout, id: program.Package_Id) {
+		self.await_members(id);
 		// Of two alike the one that was there in an earlier round stands.
 		items, last := self.program.package(id).items.clone(), u32(0);
 		foreach (item in items) { if (item.round > last) { last = item.round; } }
@@ -27,16 +28,76 @@ impl Checker {
 		foreach (round in 0 ..= last) { self.place_members_of(id, &blocks, round); }
 	}
 
+	// Notes what the blocks of the package `id` may give each type that it declares and has not settled, whose own
+	// definition may ask for that, as in `[Buffer.SIZE]u8`.
+	@(private)
+	await_members :: proc(self: inout, id: program.Package_Id) {
+		tree, block, of := u32(0), syntax.Stmt_Id(0), program.Symbol_Id(0);
+		foreach (member in self.program.package(id).declared.clone()) {
+			if (self.program.symbol(member).place.as(.member) == .none || self.program.symbol(member).meaning != .unsettled) { continue; }
+			site := self.site(member) or_else continue;
+			if (site.tree != tree || site.block != block) {
+				tree, block = site.tree, site.block;
+				self.here = {package = id, tree = tree};
+				of = self.type_declared((self.tree().stmt(block).as(.impl) or_else continue).subject) or_else program.Symbol_Id(0);
+			}
+			if (self.program.symbol(of).package != id || self.program.symbol(of).meaning != .unsettled) { continue; }
+			if (self.awaited.find(of) == .none) { self.awaited[of] = {}; }
+			self.awaited[of].append(member);
+		}
+	}
+
+	// The declaration of the type that `id` names, itself or by an alias. The type may ask for itself by that, so
+	// it is settled before the alias is.
+	@(private)
+	type_declared :: proc(self: inout, id: syntax.Expr_Id) -> Option(program.Symbol_Id) {
+		way := self.way_to_type(id);
+		return way.pop();
+	}
+
+	// Whether that is one of the package here, which an `impl` block of it then needs to know nothing more of.
+	@(private)
+	names_own_type :: proc(self: inout, id: syntax.Expr_Id) -> bool {
+		of := self.type_declared(id) or_else return false;
+		return self.program.symbol(of).package == self.here.package;
+	}
+
+	// The same after each alias that leads to it, or nothing where `id` names no such type.
+	@(private)
+	way_to_type :: proc(self: inout, id: syntax.Expr_Id) -> [dynamic]program.Symbol_Id {
+		way: [dynamic]program.Symbol_Id = {};
+		home, tree, at := self.here.package, self.here.tree, id;
+		for (way.len() < 64) {
+			named := self.site_named(home, &self.trees[int(tree)], at) or_else return {};
+			way.append(named.id);
+			home, tree = self.program.symbol(named.id).package, named.site.tree;
+			switch (self.declared_value(&named.site)) {
+			case .struct, .union, .enum, .distinct: return way;
+			case .name, .selector:
+				declaration := self.trees[int(tree)].stmt(named.site.statement).as(.declaration) or_else return {};
+				at = self.trees[int(tree)].expr_list(declaration.values)[int(named.site.name)];
+			case: return {};
+			}
+		}
+		return {};
+	}
+
 	// The round in which all was there that the subject of the `impl` block `item` of the package `id` names,
 	// before which it gave its type nothing.
 	@(private)
 	round_of_block :: proc(self: inout, id: program.Package_Id, item: program.Item) -> u32 {
 		pending, round := Pending{}, item.round;
 		subject := (self.trees[int(item.tree)].stmt(item.statement).as(.impl) or_else return round).subject;
-		walk := Search{checker = &mut self, pending = &pending, origin = id, home = id, tree = item.tree};
-		walk.bind_generics(subject);
-		_ = walk.settled(subject);
-		foreach (symbol, _ in exchange(inout walk.seen, {})) {
+		self.here = {package = id, tree = item.tree};
+		// A type that is declared here is known by its name alone.
+		named := self.way_to_type(subject);
+		if (!self.names_own_type(subject)) {
+			walk := Search{checker = &mut self, pending = &pending, origin = id, home = id, tree = item.tree};
+			walk.bind_generics(subject);
+			_ = walk.settled(subject);
+			foreach (symbol, _ in exchange(inout walk.seen, {})) { named.append(symbol); }
+		}
+		foreach (symbol in named) {
 			site := self.site(symbol) or_else continue;
 			foreach (one in self.program.package(self.program.symbol(symbol).package).items) {
 				if (one.tree == site.tree && one.statement == site.statement && one.round > round) { round = one.round; }
@@ -53,7 +114,7 @@ impl Checker {
 		// The names of fields that a member was refused for, which another of the name is said to be after.
 		given: [dynamic](owner: program.Type_Id, name: program.Name_Id) = {};
 		foreach (member, at in declared.indexed()) {
-			if (self.program.symbol(member).place.as(.member) == .none || self.program.symbol(member).meaning != .unsettled) { continue; }
+			if (self.program.symbol(member).place.as(.member) == .none || self.program.symbol(member).meaning != .unsettled && !(member in self.early)) { continue; }
 			site := self.site(member) or_else continue;
 			if ((blocks^.find({site.tree, site.block}) or_else continue)^ != round) { continue; }
 			if (site.tree != tree || site.block != block) {
@@ -137,6 +198,7 @@ impl Checker {
 
 	owner_of :: proc(self: inout, block: syntax.Stmt_Id) -> Checked(program.Type_Id) {
 		written := self.tree().stmt(block).as(.impl) or_else return .err({});
+		if (case .some(of) = self.type_declared(written.subject)) { _ = self.known(of, self.tree().expr_span(written.subject)); }
 		found := self.named_type(written.subject) or_else program.TYPE;
 		// `lokec` says that of all of it, but for some of what is wrong in a length.
 		if (found == program.TYPE) { return .err(self.lacks(self.tree().expr_span(written.subject), "a subject of an `impl` block that is no type")); }
@@ -149,6 +211,10 @@ impl Checker {
 		member := self.program.symbol(id);
 		is_own := (self.program.nominal(owner) or_else {}).symbol;
 		home := program.Package_Id(0) if is_own != program.Symbol_Id(0) && self.program.symbol(is_own).package == member.package else member.package;
+		// What is only there early gives way, and is placed in its turn.
+		placed := (self.program.given.find({owner, home, member.name}) or_else &id)^;
+		if (placed in self.early) { _ = self.program.given.remove({owner, home, member.name}); }
+		_ = self.early.remove(id);
 		clash := self.clash_of(owner, home, member.name);
 		if (clash == "field") {
 			if (slice.contains(given[:], {owner, member.name})) { clash = "member"; } else { given.append({owner, member.name}); }

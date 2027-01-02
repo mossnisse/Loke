@@ -1,0 +1,27 @@
+package main; import "core:fmt";
+
+// What a `case` binds is no name of the package, which a branch elsewhere may declare,
+// and the cases of a union compare nothing, so that no `==` of a branch is waited for.
+// A `static_assert` in a body that a condition runs was answered when that was checked.
+held :: proc(o: Option(int)) -> int {
+	static_assert(size_of(int) == 8);
+	switch (o) {
+	case .some(x): return x;
+	case .none:    return 0;
+	}
+}
+
+when (held(.some(3)) == 3) { y :: 1; } else { y :: 2; }
+when (y == 1) { x :: 9; }
+
+Point :: struct { at: int }
+when (Point{1}.at == 1) {
+	when (y == 1) {
+		same :: operator(==) proc(a, b: Point) -> bool { return a.at == b.at; }
+	}
+}
+when (held(.none) == 0) { z :: 5; }
+
+main :: proc() {
+	fmt.println(y, x, z, Point{2} == Point{2});
+}

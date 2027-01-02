@@ -1155,11 +1155,7 @@ expand_visible_members :: proc(k: ^Checker, subject: Type_Id, members: []Symbol_
 // One named member, without expanding a group: `Type.member`.
 find_member :: proc(k: ^Checker, type: Type_Id, name: Identifier_Id) -> Symbol_Id {
 	ensure_contributed_members(k, type, name)
-	pkg := lookup_package(k)
-	if found := visible_member_named(k, impl_member_table(k, .Impl, type, pkg), name); found != INVALID_SYMBOL {
-		return found
-	}
-	if found := visible_member_named(k, impl_member_table(k, .Extend, type, pkg), name); found != INVALID_SYMBOL {
+	if found := declared_member(k, type, name); found != INVALID_SYMBOL {
 		return found
 	}
 	// Same `where`-bound fallback as `member_candidates`, so `T.m(x)` finds what
@@ -1174,6 +1170,15 @@ find_member :: proc(k: ^Checker, type: Type_Id, name: Identifier_Id) -> Symbol_I
 		return required.conflicting == INVALID_SYMBOL ? required.found : INVALID_SYMBOL
 	}
 	return iteration_adapter_member(k, type, name)
+}
+
+// The same of the blocks declared so far alone, which resolves nothing.
+declared_member :: proc(k: ^Checker, type: Type_Id, name: Identifier_Id) -> Symbol_Id {
+	pkg := lookup_package(k)
+	if found := visible_member_named(k, impl_member_table(k, .Impl, type, pkg), name); found != INVALID_SYMBOL {
+		return found
+	}
+	return visible_member_named(k, impl_member_table(k, .Extend, type, pkg), name)
 }
 
 @(private = "file")

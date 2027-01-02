@@ -2465,6 +2465,10 @@ eval_builtin :: proc(ev: ^Evaluator, v: ^Expr_Call, symbol: ^Symbol) -> (out: Ev
 		}
 		return {}, eval_fail(ev, v.span, "L0343", "compile-time assertion failed%s", eval_message(ev, v, 1))
 
+	case .Static_Assert:
+		// The check answered it.
+		return eval_void(), true
+
 	case .Panic:
 		return {}, eval_fail(ev, v.span, "L0343", "compile-time panic%s", eval_message(ev, v, 0))
 
