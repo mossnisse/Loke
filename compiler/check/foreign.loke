@@ -14,6 +14,9 @@ import "core:strings";
 @(private)
 DAMAGED_BLOCK :: "what a syntax error leaves of a `foreign` block";
 
+@(private)
+C_HOLDS :: "whether C can hold a value of a type";
+
 impl Checker {
 	// What is wrong with the foreign imports and blocks of the package `id`.
 	check_foreign :: proc(self: inout, id: program.Package_Id) {
@@ -109,12 +112,11 @@ impl Checker {
 		return;
 	}
 
-	// The calling convention `text`, which is written at `span`, or zero where C has none of that name.
+	// The calling convention `text`, which is written at `span`, whether or not C has one of that name.
 	convention :: proc(self: inout, span: source.Span, text: string_view) -> program.Name_Id {
 		problem := self.foreign_convention(text);
-		if (problem == "") { return self.program.names.intern(text); }
-		_ = self.refuse(span, "L0618", problem);
-		return program.Name_Id(0);
+		if (problem != "") { _ = self.refuse(span, "L0618", problem); }
+		return self.program.names.intern(text);
 	}
 
 	// Why C has no calling convention `text` here, or "" (design.md "Calling conventions").
@@ -126,9 +128,10 @@ impl Checker {
 		return source.say("unknown calling convention `", text, "`; ", "the accepted conventions are `c` and `stdcall`" if self.program.build.windows else "the accepted convention is `c`");
 	}
 
-	// Asks whether C can be given and give what the signature at `span` says, whose convention is that
-	// of C (design.md "Parameter semantics and ABI lowering").
+	// Asks whether C can be given and give what the signature at `span` says, if its convention is one
+	// that the target has (design.md "Parameter semantics and ABI lowering").
 	check_foreign_signature :: proc(self: inout, span: source.Span, signature: program.Signature, parameters: []program.Parameter_Type) {
+		if (self.foreign_convention(self.program.names.text(signature.convention)) != "") { return; }
 		foreach (parameter in parameters) {
 			if (parameter.mode == .Move) {
 				_ = self.refuse(span, "L0621", "a foreign parameter cannot use `move`: a C call acquires no cleanup responsibility");
@@ -143,7 +146,7 @@ impl Checker {
 	// another has an error around it already.
 	fits_c :: proc(self: ^, id: program.Type_Id) -> bool {
 		signature := self.program.type(id).as(.procedure) or_else return true;
-		if (signature.convention == program.Name_Id(0)) { return true; }
+		if (!self.program.is_foreign(signature.convention)) { return true; }
 		foreach (parameter in self.program.parameters_of(id)) {
 			if (parameter.mode == .Move || parameter.mode == .Variadic) { return false; }
 			if (parameter.mode == .Value && !parameter.by_ptr && self.program.unsafe_in_c(parameter.type) != .none) { return false; }
@@ -153,16 +156,24 @@ impl Checker {
 
 	@(private)
 	foreign_part :: proc(self: inout, held: program.Type_Id, what: string, span: source.Span) {
-		if (held != program.Type_Id(0)) { self.ask_later(.foreign_part({held, what}), span); }
+		if (held == program.Type_Id(0)) {
+			self.leave_unchecked(C_HOLDS);
+		} else if (self.program.waits(held)) {
+			self.ask_later(.foreign_part({held, what}), span);
+		} else {
+			// What is refused now is no type for what names it.
+			self.check_foreign_part(held, what, span);
+		}
 	}
 
 	check_foreign_part :: proc(self: inout, held: program.Type_Id, what: string, span: source.Span) {
 		if (self.program.gap_in(held) != program.Name_Id(0)) {
-			self.leave_unchecked("whether C can hold a value of a type");
+			self.leave_unchecked(C_HOLDS);
 			return;
 		}
-		reason := self.program.unsafe_in_c(held) or_else return;
-		_ = self.refuse(span, "L0619", source.say("a foreign ", what, " is not ABI-safe: ", reason));
+		if (case .some(reason) = self.program.unsafe_in_c(held)) {
+			_ = self.refuse(span, "L0619", source.say("a foreign ", what, " is not ABI-safe: ", reason));
+		} else if (self.program.is_broken(held)) { self.leave_unchecked(C_HOLDS); }
 	}
 
 	// Notes the names that the linker sees of what the package `id` declares.
@@ -223,7 +234,7 @@ check_links :: proc(known: inout program.Program, reports: inout source.Diagnost
 		switch (symbol.meaning) {
 		case .procedure(procedure):
 			signature := known.type(procedure.type).as(.procedure) or_else continue;
-			if (signature.convention == program.Name_Id(0)) {
+			if (!known.is_foreign(signature.convention)) {
 				reports.error(symbol.span, "L0629", "an exported procedure must use a foreign calling convention: `proc \"c\" (...)`");
 				continue;
 			}

@@ -25,10 +25,10 @@ Written :: struct {
 }
 
 /// What a call is of: the procedure `symbol`, or where that is zero the value `callee`. Where the
-/// callee selects it, `member` is the name there. The argument `inserted`, if that is not zero, is put in
-/// a container.
+/// callee selects it, `member` is the name there. The argument at `inserted`, if there is one, is
+/// put in a container.
 @(private)
-Called :: struct { symbol: program.Symbol_Id, callee: program.Node_Id, type: program.Type_Id, parameters: syntax.Range, member: source.Span, inserted: int }
+Called :: struct { symbol: program.Symbol_Id, callee: program.Node_Id, type: program.Type_Id, parameters: syntax.Range, member: source.Span, inserted: Option(int) }
 
 /// Where a call names what it calls, and after which `.` that is written, if any. What
 /// it calls answers is for something of type `expected`, if that is not zero.
@@ -206,7 +206,7 @@ impl Checker {
 		if (held == program.TYPE) { return .err(self.lacks(at.span, "a conversion that is written")); }
 		own := self.program.underlying(held);
 		if (case .procedure(signature) = self.program.type(own)) {
-			return self.bound(node, {symbol = program.Symbol_Id(0), callee = of, type = own, parameters = {}, member = at.member, inserted = 0}, written[:]);
+			return self.bound(node, {symbol = program.Symbol_Id(0), callee = of, type = own, parameters = {}, member = at.member, inserted = .none}, written[:]);
 		}
 		// design.md "Calling a value".
 		name := self.program.names.intern("call");

@@ -1,0 +1,50 @@
+package main;
+
+// Each record holds the one before twice and has no size. What is asked of the last, as whether a result
+// of it has to be used, is not asked of each of the 2^36 in it.
+Record0 :: struct {}
+Record1 :: struct { left, right: Record0 }
+Record2 :: struct { left, right: Record1 }
+Record3 :: struct { left, right: Record2 }
+Record4 :: struct { left, right: Record3 }
+Record5 :: struct { left, right: Record4 }
+Record6 :: struct { left, right: Record5 }
+Record7 :: struct { left, right: Record6 }
+Record8 :: struct { left, right: Record7 }
+Record9 :: struct { left, right: Record8 }
+Record10 :: struct { left, right: Record9 }
+Record11 :: struct { left, right: Record10 }
+Record12 :: struct { left, right: Record11 }
+Record13 :: struct { left, right: Record12 }
+Record14 :: struct { left, right: Record13 }
+Record15 :: struct { left, right: Record14 }
+Record16 :: struct { left, right: Record15 }
+Record17 :: struct { left, right: Record16 }
+Record18 :: struct { left, right: Record17 }
+Record19 :: struct { left, right: Record18 }
+Record20 :: struct { left, right: Record19 }
+Record21 :: struct { left, right: Record20 }
+Record22 :: struct { left, right: Record21 }
+Record23 :: struct { left, right: Record22 }
+Record24 :: struct { left, right: Record23 }
+Record25 :: struct { left, right: Record24 }
+Record26 :: struct { left, right: Record25 }
+Record27 :: struct { left, right: Record26 }
+Record28 :: struct { left, right: Record27 }
+Record29 :: struct { left, right: Record28 }
+Record30 :: struct { left, right: Record29 }
+Record31 :: struct { left, right: Record30 }
+Record32 :: struct { left, right: Record31 }
+Record33 :: struct { left, right: Record32 }
+Record34 :: struct { left, right: Record33 }
+Record35 :: struct { left, right: Record34 }
+Record36 :: struct { left, right: Record35 }
+
+made :: proc() -> Record36 { return {}; }
+
+main :: proc() {
+	record := made();
+	made();
+	lent := &record;
+	size: string = size_of(lent^);
+}

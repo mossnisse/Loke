@@ -1,0 +1,4 @@
+L0310
+@49:17
+cannot initialise `string` with `int`
+`core:fmt` writes a value as text: `fmt.to_string(allocator, value)`

@@ -11,8 +11,8 @@ impl Checker {
 	/// The value of the node `id` of the body here, which `what` needs at compile time.
 	computed :: proc(self: inout, id: program.Node_Id, what: string) -> Checked(program.Value_Id) {
 		node := self.here.body.node(id);
-		// It has no value, which its declaration says.
-		if (self.program.is_endless(node.type)) { return .err({}); }
+		// It has no value, which its declaration says. What a variable or a call has is none whatever its type is.
+		if (self.program.is_endless(node.type) && node.form.as(.symbol) == .none && node.form.as(.call) == .none) { return .err({}); }
 		// Bodies are checked while it runs, each in the place of this one.
 		root := exchange(inout self.here.body, program.Body{});
 		outcome := evaluate.value_of((dyn mut evaluate.Bodies)(&mut self), &root, id, what);

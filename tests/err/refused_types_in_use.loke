@@ -1,0 +1,37 @@
+package main;
+
+Point :: struct { x: int, y: int }
+Lacking :: struct { a: Nothing }
+Wrapped :: distinct Nothing;
+
+// A declared type with an error in it is still a type, and no integer.
+Of_Record :: enum Lacking { A }
+Of_Distinct :: enum Wrapped { A }
+Of_Nothing :: enum Nothing { A }
+
+// Neither is a value of `type`.
+Empty : type : {};
+One : type : 1;
+
+// What is wrong with the type of a parameter is said once, whatever its default is.
+length :: proc(items: [length]int = {1}) { }
+boxed :: proc(item: Box(boxed) = nil) { }
+
+// Two types that are written alike in place have no declarations to tell apart.
+wraps :: proc(value: distinct int) -> distinct int { return value; }
+
+main :: proc() {
+	_ = Empty;
+	_ = One.size;
+	point: One;
+	// The name given twice is the one mistake.
+	_ = (a: int, a: int)(1);
+	_ = (a: int, a: int).b;
+	Twice :: (a: int, a: int);
+	_ = Twice(1);
+	// A pointer has no fields of its own, and what a container is made of is no field.
+	_ = offset_of(^Point, z);
+	_ = offset_of(^Point, xx);
+	_ = offset_of([]int, len);
+	_ = offset_of([dynamic]int, allocator);
+}

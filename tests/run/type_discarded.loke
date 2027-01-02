@@ -1,0 +1,11 @@
+package main;
+
+import "core:fmt";
+
+// A type is the value of an expression as any other is, and may be discarded.
+main :: proc() {
+	count := 1;
+	_ = int;
+	_ = type_of(count);
+	fmt.println(count);
+}

@@ -50,7 +50,7 @@ impl Checker {
 		case .missing:            return .err(self.lacks(node.span, "a literal of this type"));
 		case:
 		}
-		if (listed.len() == 0) {
+		if (listed.len() == 0 && target != program.TYPE) {
 			self.has_zero_value(target, node.span, "`{}`") or_return;
 			return self.zero_literal(node, target);
 		}

@@ -3,6 +3,7 @@ package check;
 
 import "../number";
 import "../program";
+import "../source";
 import "../syntax";
 
 /// What an expression is for. A map makes an entry only for `.Insert`, where a plain
@@ -22,7 +23,11 @@ impl Checker {
 	/// The node `made` of `id`, where a value is wanted.
 	valued :: proc(self: inout, made: program.Node_Id, id: syntax.Expr_Id, expected: program.Type_Id) -> Checked(program.Node_Id) {
 		node := self.here.body.node(made);
-		if (node.type != program.VOID) { return made; }
+		if (node.type != program.VOID) {
+			// design.md "`type` and `typeid`": a type is only ever a constant.
+			if (node.value != program.Value_Id(0) || self.element_of(node.type) != program.TYPE) { return made; }
+			return .err(self.refuse(node.span, "L0453", source.say("`", self.program.type_name(node.type), "` exists only during compilation, so this expression must be a constant")));
+		}
 		diverges := self.here.body.never_ends(&self.program, node);
 		if (diverges && expected != program.Type_Id(0) && expected != program.VOID && !self.program.is_unfixed(expected)) {
 			self.here.body.nodes[int(made)].type = expected;
@@ -59,7 +64,7 @@ impl Checker {
 			}
 			if (operand == syntax.Expr_Id(0)) { return self.contextual(node, member, expected); }
 			if (self.names_type(operand)) {
-				owner := self.named_type(operand) or_return;
+				owner := self.leading_type(operand) or_return;
 				if (case .some(made) = self.own_member(node, owner, member)) { return made; }
 				symbol := self.member_of_type(span, owner, member) or_return;
 				return self.named_value(node, symbol, member, expected);

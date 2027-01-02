@@ -132,7 +132,11 @@ impl Checker {
 		}
 		if (name != "weak" && !is_wanted) {
 			arguments := syntax.part(self.tree().arguments[:], written).clone();
-			if (arguments.len() != 1 || !is_plain(arguments[0]) || !self.names_type(arguments[0].value)) { return false; }
+			if (arguments.len() != 1 || !is_plain(arguments[0])) { return false; }
+			held := arguments[0].value;
+			if (!self.names_type(held) && !self.asks_type(held)) { return false; }
+			// What is wrong with the type is enough.
+			if (self.type_or_value(held).as(.err) != .none) { return true; }
 		}
 		_ = self.refuse(span, "L0713", source.say("the handle type is spelled `", meant, "(...)`, not `", name, "(...)`"));
 		return true;

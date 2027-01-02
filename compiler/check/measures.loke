@@ -36,7 +36,7 @@ impl Checker {
 			held := self.here.body.node(node).type;
 			if (!self.program.is_unfixed(held)) { return held; }
 			if (self.program.is_class(held, .Nil)) {
-				return .err(self.refuse(self.tree().expr_span(id), "L0386", source.say("`", name, "` needs a typed value, found `", self.program.type_name(held), "`")));
+				return .err(self.refuse_untyped_operand(id, name, held));
 			}
 			made := self.fixed(node) or_return;
 			return self.here.body.node(made).type;
@@ -49,6 +49,11 @@ impl Checker {
 		held := self.operand_type(id, name) or_return;
 		self.has_storage(held, self.tree().expr_span(id)) or_return;
 		return held;
+	}
+
+	@(private)
+	refuse_untyped_operand :: proc(self: inout, id: syntax.Expr_Id, name: string, held: program.Type_Id) -> Refused {
+		return self.refuse(self.tree().expr_span(id), "L0386", source.say("`", name, "` needs a typed value, found `", self.program.type_name(held), "`"));
 	}
 
 	// Refuses a type that exists only while compiling (design.md "`type` and `typeid`"), or that has a map
@@ -95,6 +100,7 @@ impl Checker {
 		known := self.program.symbol(found).meaning.as(.field) or_else {
 			type = program.Type_Id(0), index = 0, required = false};
 		if (known.type == program.Type_Id(0)) {
+			if (self.program.may_lack_member(held)) { return .err({}); }
 			refused := self.refuse(span, "L0363", source.say("`", self.program.type_name(held), "` has no field `", self.text(span), "`"));
 			self.note_near_member(held, span);
 			return .err(refused);
@@ -157,22 +163,25 @@ impl Checker {
 			held := program.Type_Id(0);
 			switch (self.type_or_value(id) or_return) {
 			case .type(named): held = named;
-			case .value(node): held = self.program.default_type(self.here.body.node(node).type);
+			case .value(node):
+				given := self.here.body.node(node).type;
+				held = self.program.default_type(given);
+				if (held == program.Type_Id(0)) { return .err(self.refuse_untyped_operand(id, name, given)); }
 			}
 			value := self.program.add_value(.type(held));
 			return self.supplied(call, {}, program.TYPE, value);
 		}
 		span, reported := self.tree().expr_span(id), self.reports.entries.len();
 		found := self.type_or_value(id);
-		// What was refused where it is written says nothing of what it has to be.
-		if (found.as(.err) != .none && self.lacking == program.Name_Id(0) && !self.has_reported(reported)) { return .err(self.refuse(span, "L0451", source.say("`", name, "` needs a type"))); }
-		switch (found or_return) {
+		if (self.lacking != program.Name_Id(0)) { return .err({}); }
+		switch (found or_else .value(program.Node_Id(0))) {
 		case .type(named):
 			if (self.program.underlying(named) == program.TYPE) { return .err(self.refuse(span, "L0451", source.say("`", self.program.type_name(named), "` exists only during compilation, so it has no `typeid`"))); }
 			self.has_storage(named, span) or_return;
 			value := self.program.add_value(.type(named));
 			return self.supplied(call, {}, program.TYPEID, value);
-		case .value: return .err(self.refuse(span, "L0451", source.say("`", name, "` needs a type")));
+		// What was refused where it is written says nothing of what it has to be.
+		case .value: return .err({} if self.has_reported(reported) else self.refuse(span, "L0451", source.say("`", name, "` needs a type")));
 		}
 	}
 }

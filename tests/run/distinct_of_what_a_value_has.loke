@@ -1,0 +1,12 @@
+package main;
+
+import "core:fmt";
+
+count: int = 4;
+Count :: distinct type_of(count);
+
+main :: proc() {
+	zero: Count = {};
+	pair: [2]Count = {Count(count), zero};
+	fmt.println(int(pair[0]), " ", int(pair[1]));
+}

@@ -411,7 +411,7 @@ impl Checker {
 		case .procedure(known):
 			signature := self.program.type(known.type).as(.procedure) or_else return;
 			starts = starts && known.parameters.count == 0 && (signature.result == program.Type_Id(0) || signature.result == program.I32);
-			starts = starts && !signature.inout && signature.convention == program.Name_Id(0);
+			starts = starts && !signature.inout && !self.program.is_foreign(signature.convention);
 		case: starts = false;
 		}
 		if (!starts) { self.reports.not_ported({}, "a program without a plain `main`"); }
@@ -515,7 +515,7 @@ impl Checker {
 		}
 		if (procedure.parameters.count > 0 || procedure.result != program.Type_Id(0) && !self.program.is_status(procedure.result)) {
 			_ = self.refuse(known.span, "L0615", "a test procedure takes no parameters and returns nothing or a fallible union such as `Status(E)`: `parses_digits :: proc() { ... }`");
-		} else if (procedure.inout || procedure.convention != program.Name_Id(0) || self.attribute_of(id, "export") != .none) {
+		} else if (procedure.inout || self.program.is_foreign(procedure.convention) || self.attribute_of(id, "export") != .none) {
 			_ = self.refuse(known.span, "L0615", "a test procedure is an ordinary `loke` procedure, called only by the test build");
 		}
 	}
@@ -536,7 +536,7 @@ impl Checker {
 		self.settle_ownership();
 		self.here.body.failed = self.here.body.failed || errors || self.here.failed && !literal.cut;
 		// What is missing from a body that is cut may be the `return`.
-		if (flow.passes && !literal.cut) { self.refuse_end(); }
+		if (flow.passes && !literal.cut) { self.refuse_end(literal.body); }
 		return true;
 	}
 
@@ -574,11 +574,11 @@ impl Checker {
 			self.here.result = signature.result;
 			self.here.is_generic_result = self.names_arguments(&literal);
 		}
-		unknown := program.Name_Id(0);
+		// What is asked of a value whose type is not ported may be wrong for `lokec` already.
+		unknown := self.program.gap_in(self.here.result);
 		foreach (parameter in syntax.part(self.program.symbol_lists[:], procedure.parameters)) {
 			self.here.locals.append({name = self.program.symbol(parameter).name, symbol = parameter});
-			// It drops one that it owns, whether or not it has a name for that.
-			if (unknown == program.Name_Id(0) && self.program.is_owned(parameter)) { unknown = self.program.gap_in(self.program.type_of(parameter)); }
+			if (unknown == program.Name_Id(0)) { unknown = self.program.gap_in(self.program.type_of(parameter)); }
 		}
 		if (unknown != program.Name_Id(0)) { _ = self.depends(unknown); }
 		return .some(literal);

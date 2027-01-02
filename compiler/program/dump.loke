@@ -505,7 +505,7 @@ impl Dump {
 		if (around.to != Type_Id(0)) { text = source.say(text, " to ", self.type(around.to)); }
 		if (around.copied) { text = source.say(text, " copied"); }
 		if (node.value != Value_Id(0)) { text = source.say(text, " = ", self.constant(node.value)); }
-		if (node.type == TYPE) { text = source.say("type ", self.constant(node.value)); }
+		if (node.type == TYPE && node.form.as(.discard) == .none) { text = source.say("type ", self.constant(node.value)); }
 		switch (node.form) {
 		case .symbol(symbol):  text = source.say(text, " is ", self.keys.symbol(symbol));
 		case .field(selected): text = source.say(text, " is ", self.keys.symbol(selected.field));

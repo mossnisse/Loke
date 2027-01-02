@@ -1,0 +1,7 @@
+package main;
+
+// design.md "or_else expression": what a syntax error leaves of the `return` after it says nothing of the success.
+main :: proc() {
+	found := Option(int).some(1);
+	text: string = found or_else return |;
+}

@@ -152,12 +152,12 @@ impl Checker {
 	@(private)
 	note_named_alike :: proc(self: inout, x, y: program.Type_Id) {
 		if (x == y || self.program.type_name(x) != self.program.type_name(y)) { return; }
-		first, second := self.program.nominal(x) or_else program.Nominal{}, self.program.nominal(y) or_else program.Nominal{};
-		if (first.symbol != program.Symbol_Id(0) && second.symbol != program.Symbol_Id(0)) {
-			if (first.symbol == second.symbol) { return; }
+		first, second := self.program.symbol((self.program.nominal(x) or_else {}).symbol), self.program.symbol((self.program.nominal(y) or_else {}).symbol);
+		if (first.name != program.Name_Id(0) && second.name != program.Name_Id(0)) {
+			if (first.span == second.span) { return; }
 			name := self.program.type_name(x);
-			self.reports.note(self.program.symbol(first.symbol).span, source.say("one `", name, "` is declared here"));
-			self.reports.note(self.program.symbol(second.symbol).span, source.say("the other `", name, "` is declared here"));
+			self.reports.note(first.span, source.say("one `", name, "` is declared here"));
+			self.reports.note(second.span, source.say("the other `", name, "` is declared here"));
 			return;
 		}
 		parts, others := self.program.named_in(x), self.program.named_in(y);

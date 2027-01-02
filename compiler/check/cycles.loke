@@ -20,7 +20,7 @@ impl Checker {
 			self.program.complete_endless(id);
 			self.has_endless = true;
 		}
-		self.program.settle_zeros(walk.endless[:]);
+		self.program.settle_endless(walk.endless[:]);
 		foreach (cycle in walk.cycles) { self.found_endless(cycle[:]); }
 	}
 
@@ -33,7 +33,7 @@ impl Checker {
 		self.found_endless(turned[:]);
 		self.has_endless = true;
 		foreach (id in cycle) { self.program.complete_endless(id); }
-		self.program.settle_zeros(cycle);
+		self.program.settle_endless(cycle);
 	}
 
 	// Says what is wrong with the types that hold themselves and were found before `lokec` measures those of
@@ -110,7 +110,13 @@ impl Checker {
 		foreach (id in cycle) {
 			known := self.program.nominal(id) or_else continue;
 			// A copy of one that owns something is a `Result`, whose making may be where `lokec` finds this.
-			if (known.template != program.Symbol_Id(0) || known.managed) { self.leave_unchecked(INSTANCE_ERROR); return; }
+			if (known.template != program.Symbol_Id(0) || known.managed) {
+				// The members of a type are settled before any package is checked.
+				around := exchange(inout self.here.package, self.program.symbol(self.declared_as(cycle[head])).package);
+				self.leave_unchecked(INSTANCE_ERROR);
+				self.here.package = around;
+				return;
+			}
 		}
 		names: strings.String_Builder = {};
 		names.append(first);
