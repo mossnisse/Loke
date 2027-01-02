@@ -1,0 +1,97 @@
+L0306
+@6:10
+unknown type `entry`
+L0209
+@6:21
+expected `;` after the declaration
+L0306
+@9:23
+unknown type `unknown`
+L0220
+@11:27
+parenthesise a type used as a conversion or an operand, or pass it as an argument
+L0306
+@11:39
+unknown type `unknown`
+L0306
+@14:7
+unknown type `unknown`
+L0308
+@15:1
+1 name but 2 initialisers
+L0324
+@18:44
+global initialisation cycle involving `looped`
+L0341
+@21:15
+`count` is a mutable variable and cannot be read at compile time
+a `static_assert` condition is required at compile time
+L0355
+@21:15
+a condition must be `bool`, found `int`
+a number is compared, as in `value != 0`
+L0309
+@22:15
+this expression produces no value
+L0355
+@22:29
+a condition must be `bool`, found `type`
+L0341
+@25:16
+`value` has no compile-time value
+a `static_assert` condition is required at compile time
+L0355
+@25:16
+a condition must be `bool`, found `int`
+a number is compared, as in `value != 0`
+L0341
+@26:16
+`value` has no compile-time value
+a `static_assert` condition is required at compile time
+L0368
+@28:11
+`break` is only valid inside a loop
+a `case` ends where the next one begins, so a `switch` needs none
+L0313
+@29:2
+this expression statement has no effect
+L0306
+@33:22
+unknown type `unknown`
+L0409
+@41:2
+`Thing` already has a member `plain`
+L0306
+@41:23
+unknown type `unknown`
+L0409
+@42:2
+`Thing` already has a member `plain`
+L0306
+@42:12
+unknown type `unknown`
+L0306
+@43:10
+unknown type `unknown`
+L0315
+@44:12
+unknown name `unknown`
+L0306
+@45:23
+unknown type `Thing.Missing`: `Thing` has no associated type `Missing`
+L0371
+@51:18
+no parameter named `all`
+it takes `first`
+L0363
+@54:6
+`broken` belongs to the type `Thing`, not to a value of it
+it is written `Thing.broken`
+L0363
+@55:6
+`Sized` belongs to the type `Thing`, not to a value of it
+it is written `Thing.Sized`
+L0363
+@56:2
+`failing` belongs to the type `Thing`, not to a value of it
+it is written `Thing.failing`

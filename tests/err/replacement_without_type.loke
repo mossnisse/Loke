@@ -1,0 +1,9 @@
+package main;
+
+main :: proc() {
+	list: [dynamic]int = {};
+	given := unknown;
+	// Neither has what it gives back a type.
+	taken := exchange(inout list, given);
+	taken = 1;
+}

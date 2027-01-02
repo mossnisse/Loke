@@ -305,7 +305,12 @@ impl Program {
 		known := self.nominal(id) or_else return;
 		known.endless, known.settled, known.zeroed, known.keyed, known.comparable = true, true, true, true, true;
 		known.layout = Layout{size = 0, align = 1};
-		foreach (held in self.parts(id)) { known.managed = known.managed || self.is_managed(held); }
+		known.only_moved = known.traits.only_moved;
+		foreach (held in self.parts(id)) {
+			known.managed = known.managed || self.is_managed(held);
+			known.only_moved = known.only_moved || self.is_only_moved(held);
+		}
+		known.managed = known.managed || known.only_moved;
 		self.replace(id, known);
 	}
 
@@ -411,17 +416,22 @@ impl Program {
 		return held != Type_Id(0) && (self.waits(held) || self.waits(other));
 	}
 
-	/// The type whose members are being settled that `id` is, or holds or owns a value of, or none.
-	unsettled_part :: proc(self: ^, id: Type_Id) -> Option(Type_Id) {
+	/// The type whose members are being settled that `id` is, or holds a value of, or none; or owns one of,
+	/// which is none where only what is laid `inside` counts. Those that are `listed` have their members.
+	unsettled_part :: proc(self: ^, id: Type_Id, listed: []Type_Id, inside: bool) -> Option(Type_Id) {
 		held := [dynamic]Type_Id{id};
 		for (at := 0; at < held.len(); at += 1) {
 			if (case .some(known) = self.nominal(held[at])) {
 				// What is made where it is named is settled with what declares it.
-				if (!known.settled && known.symbol != Symbol_Id(0) && known.template == Symbol_Id(0)) { return .some(held[at]); }
+				is_declared := known.symbol != Symbol_Id(0) && known.template == Symbol_Id(0);
+				if (is_declared && !known.settled && known.unported == Name_Id(0) && !slice.contains(listed, held[at])) { return .some(held[at]); }
 			}
-			one, other := self.held_by(held[at]);
 			parts := self.parts(held[at]);
-			parts.append(one, other);
+			owns := self.type(held[at]).as(.dynamic_array) != .none || self.type(held[at]).as(.map) != .none || self.type(held[at]).as(.box) != .none;
+			if (!inside || !owns) {
+				one, other := self.held_by(held[at]);
+				parts.append(one, other);
+			}
 			foreach (part in parts) { if (!slice.contains(held[:], part)) { held.append(part); } }
 		}
 		return .none;

@@ -123,6 +123,7 @@ impl Checker {
 		self.check_written(place, self.here.body.node(place).span, "the destination of an `exchange`") or_return;
 		value := self.expression(written[1].value, held) or_return;
 		value = self.value_into(value, held, .Exchange) or_return;
+		if (self.is_typeless(value)) { return .err({}); }
 		if (self.is_place(value) && self.program.is_managed(self.here.body.node(value).type)) {
 			known := self.here.body.node(value);
 			return .err(self.refuse(known.span, "L0501", source.say(

@@ -1,0 +1,16 @@
+package main;
+
+// A procedure whose name is taken is still one that needs a body.
+first :: proc() {}
+first :: proc() ---;
+first :: proc() where true {}
+
+// What an element of a `foreach` is or has is known while the program runs.
+main :: proc() {
+	foreach (x in 0 ..< 3) { LAST :: x; }
+	maybe: Option(int) = .some(1);
+	if (case .some(held) = maybe) { HELD :: held; }
+	pointer := (^missing)(..absent);
+}
+
+boxed: Box(.some(1)) = {};

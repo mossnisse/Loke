@@ -1,0 +1,10 @@
+package main;
+
+import "core:fmt";
+
+// A `$` before a name in the type of a parameter binds nothing around it.
+apply :: proc(action: proc($count: int) -> int, value: int) -> int { return action(value); }
+
+main :: proc() {
+	fmt.println(apply(proc(count: int) -> int { return count + 1; }, 2));
+}

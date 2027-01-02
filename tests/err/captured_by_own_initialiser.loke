@@ -1,0 +1,8 @@
+package main;
+
+// That a literal cannot capture what it is the value of is said once, in a call too.
+main :: proc() {
+	again := proc() { again(); };
+	value := proc() { _ = value; };
+	itself := itself;
+}

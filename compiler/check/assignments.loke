@@ -7,6 +7,9 @@ import "../syntax";
 
 // Assignments (design.md "Assignment statements").
 
+@(private)
+DESTINATION :: "an assignment destination";
+
 impl Checker {
 	assignment :: proc(self: inout, op: syntax.Kind, operator_at: u32, left, right: syntax.Range, span: source.Span) -> Checked(program.Statement) {
 		if (op == .Assign && right.count == 1 && left.count > 1) { return self.parts_assigned(left, self.tree().expr_list(right)[0], span); }
@@ -43,14 +46,15 @@ impl Checker {
 			return .ok({discarded, given});
 		}
 		if (self.is_discard(target)) { return .err(self.joined_operand(op, program.VOID, value, sign_at(span, at, op), false).as(.err) or_else {}); }
-		found := self.destination(target, .Insert if op == .Assign else .Place);
-		if (case .err = found) {
-			// The value may have errors of its own, and `lokec` still says what a copy of it costs.
-			given := self.effect(value) or_return;
-			self.here.owns = self.here.owns || self.is_place(given) && self.program.clone_may_allocate(self.here.body.node(given).type);
-		}
+		found := self.expression(target, use = .Insert if op == .Assign else .Place);
+		if (found.as(.err) != .none) { self.check_unassigned(value, false) or_return; }
 		place := found or_return;
 		held := self.here.body.node(place).type;
+		if (!self.is_assignable(place)) {
+			refused := self.refuse_write(place, DESTINATION);
+			self.check_unassigned(value, self.program.is_only_moved(held)) or_return;
+			return .err(refused);
+		}
 		if (op == .Assign) {
 			given := self.kept(value, held, .Assign, .Assignment) or_return;
 			self.note_owed(program.Symbol_Id(0), given);
@@ -60,13 +64,26 @@ impl Checker {
 		return .ok({place, operand});
 	}
 
+	// Checks the `value` for a destination that is refused, and whose type is `only_moved` or not. It may have
+	// errors of its own, and `lokec` still says what a copy of it costs, or that there is none.
+	@(private)
+	check_unassigned :: proc(self: inout, value: syntax.Expr_Id, only_moved: bool) -> Status(Refused) {
+		named := self.named(value) or_else program.Symbol_Id(0);
+		if (self.program.symbol(named).meaning == .refused && self.is_variable(named)) { self.here.owns = true; }
+		given := self.effect(value) or_return;
+		self.note_unheld(given);
+		held := self.here.body.node(given).type;
+		self.here.owns = self.here.owns || self.is_place(given) && (only_moved || self.program.clone_may_allocate(held) || self.program.is_only_moved(held));
+		return;
+	}
+
 	// Whether `target` is the `_` of `_ = value;`.
 	is_discard :: proc(self: ^, target: syntax.Expr_Id) -> bool { return self.tree().expr(target).as(.name) != .none && self.text(self.tree().expr_span(target)) == "_"; }
 
 	// The place `target`, which an assignment writes.
 	destination :: proc(self: inout, target: syntax.Expr_Id, use: Use) -> Checked(program.Node_Id) {
 		place := self.expression(target, use = use) or_return;
-		if (!self.is_assignable(place)) { return .err(self.refuse_write(place, "an assignment destination")); }
+		if (!self.is_assignable(place)) { return .err(self.refuse_write(place, DESTINATION)); }
 		return place;
 	}
 

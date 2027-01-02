@@ -110,6 +110,7 @@ impl Checker {
 		operand, member := self.tree().expr(callee).as(.selector) or_else return .none;
 		if (self.text(member) == "") {
 			if (operand != syntax.Expr_Id(0) || expected == program.Type_Id(0)) { return .none; }
+			if (case .err(refused) = self.check_what_is_spread(arguments)) { return .some(.err(refused)); }
 			span := self.tree().expr_span(callee);
 			of := self.unnamed({span = span, syntax = callee}, operand, expected) or_else return .none;
 			return .some(.err(self.refuse_called({callee = callee, span = span, member = member}, of, int(arguments.count))));
@@ -119,14 +120,16 @@ impl Checker {
 			if (self.package_at(operand) != .none || !self.names_type(operand)) { return .none; }
 			switch (self.named_type(operand)) {
 			case .ok(named):    owner = named;
-			case .err(refused): return .some(.err(refused));
+			case .err(refused): return .some(.err(self.check_what_is_spread(arguments).as(.err) or_else refused));
 			}
 		}
 		if (case .some(index) = self.variant_at(owner, member)) {
+			if (case .err(refused) = self.check_what_is_spread(arguments)) { return .some(.err(refused)); }
 			if (self.payload_of(owner, u32(index)) == program.VOID) { return .some(.err(self.refuse_payload(node.span, owner, member))); }
 			return .some(self.made_variant(node, owner, u32(index), self.tree().expr_span(callee), arguments));
 		}
 		if (operand == syntax.Expr_Id(0)) {
+			if (case .err(refused) = self.check_what_is_spread(arguments)) { return .some(.err(refused)); }
 			span := self.tree().expr_span(callee);
 			switch (self.contextual({span = span, syntax = callee}, member, owner)) {
 			case .err(refused): return .some(.err(refused));
@@ -153,8 +156,8 @@ impl Checker {
 
 	/// The variant at `index` of `owner`, which is called by its name at `named`, with the value `payload`.
 	constructed :: proc(self: inout, node: program.Node, owner: program.Type_Id, index: u32, named: source.Span, payload: program.Node_Id) -> program.Node_Id {
-		held := self.here.body.node(payload).value;
-		value := self.program.add_value(.variant({index, held})) if held != program.Value_Id(0) else program.Value_Id(0);
+		value := self.here.body.node(payload).value;
+		if (value != program.Value_Id(0) && !self.is_refused(value)) { value = self.program.add_value(.variant({index, value})); }
 		return self.add(node, owner, .construct({owner, index, named, payload}), value);
 	}
 

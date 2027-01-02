@@ -214,10 +214,9 @@ impl Checker {
 		evaluated: [dynamic]program.Statement_Id = {};
 		foreach (at in 0 ..< int(range.count)) {
 			value := self.tree().expr_list(range)[at];
-			failed := exchange(inout self.here.failed, false);
+			reported := self.reports.entries.len();
 			made := self.effect(value);
-			clean := !self.here.failed;
-			self.here.failed = failed || !clean;
+			clean := !self.reports.failed(reported);
 			// One that names something with an error is as idle as any other.
 			result := made or_else program.Node_Id(0);
 			if (clean && !self.tree().is_mistaken(value) && !self.has_effect(value, result)) { self.refuse_idle(value, result); }

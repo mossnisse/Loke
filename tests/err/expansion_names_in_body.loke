@@ -1,0 +1,9 @@
+package main;
+
+// What a static `foreach` binds is of the scope of its body, where a loop has one of its own around that.
+main :: proc() {
+	foreach ($step in 0 ..< 1) { step :: 1; }
+	foreach ($step in 0 ..< 1) { { step :: 1; } }
+	foreach (step in 0 ..< 1) { step := 1; }
+	foreach ($step in 0 ..< 1) { size := size_of($step); }
+}

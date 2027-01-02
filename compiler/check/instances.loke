@@ -13,6 +13,9 @@ MAX_DEPTH :: 64;
 @(private)
 MAX_INSTANCES :: 32768;
 
+@(private)
+CALLED :: "this call as a type";
+
 impl Checker {
 	// `Record(int, string)`: the instance, made where it is first named.
 	applied_type :: proc(self: inout, span: source.Span, callee: syntax.Expr_Id, written: syntax.Range) -> Checked(program.Type_Id) {
@@ -72,21 +75,21 @@ impl Checker {
 	@(private)
 	refuse_application :: proc(self: inout, span: source.Span, callee: syntax.Expr_Id, written: syntax.Range) -> Refused {
 		if (self.refuse_handle(callee, written, true)) { return {}; }
-		if (self.tree().expr(callee).as(.name) == .none || self.here.written.mistaken) { return self.lacks(span, "this call as a type"); }
+		if (self.tree().expr(callee).as(.name) == .none || self.here.written.mistaken) { return self.lacks(span, CALLED); }
 		at := self.tree().expr_span(callee);
 		symbol := self.lookup(at, .Type) or_else return {};
 		if (case .some(refused) = self.refuse_undefined(at, symbol)) { return refused; }
 		switch (self.known(symbol, at) or_else return {}) {
 		case .refused:  return {};
-		case .template: return self.lacks(span, "this call as a type");
+		case .template: return self.lacks(span, CALLED);
 		case .type:     return self.refuse(span, "L0306", source.say("`", self.text(at), "` is not generic, so it takes no arguments"));
 		case .procedure(known):
 			result := (self.program.type(known.type).as(.procedure) or_else return {}).result;
-			if (result == program.TYPE) { return self.lacks(span, "this call as a type"); }
+			if (result == program.TYPE) { return self.lacks(span, CALLED); }
 			returned := "nothing" if result == program.Type_Id(0) else source.say("`", self.program.type_name(result), "`");
 			return self.refuse(span, "L0306", source.say("this call does not compute a type: it returns ", returned));
 		case .builtin(supplied):
-			if (supplied.which == .Type_Of) { return self.lacks(span, "this call as a type"); }
+			if (supplied.which == .Type_Of) { return self.lacks(span, CALLED); }
 			return self.refuse_type(at, .builtin(supplied));
 		case .constant(known):
 			if (known.type == program.TYPE) { return self.refuse(span, "L0306", source.say("`", self.text(at), "` is not generic, so it takes no arguments")); }

@@ -282,11 +282,26 @@ impl Checker {
 		}
 		if (!self.program.takes(parameter.type, node.type)) { return .ok(.some(BUILT_IN) if self.is_constant_procedure_for(argument.node, parameter.type) else .none); }
 		if (self.program.is_unfixed(node.type)) {
-			if (node.value == program.Value_Id(0)) { return .err(self.lacks(node.span, "an argument without a type that is no constant")); }
-			if (self.represented(node.value, node.type, parameter.type, false) == .none) { return .ok(.none); }
+			if (!self.parts_fit(argument.node, parameter.type)) { return .ok(.none); }
 			return .ok(.some(OF_ITS_KIND if self.keeps_kind(node.type, parameter.type) else BUILT_IN));
 		}
 		return .ok(.some(ADJUST if self.program.weakens(node.type, parameter.type) else BUILT_IN));
+	}
+
+	// Whether each constant that the value `id` is made of is representable as a `target`, where its type is not
+	// fixed.
+	@(private)
+	parts_fit :: proc(self: inout, id: program.Node_Id, target: program.Type_Id) -> bool {
+		node := self.here.body.node(id);
+		if (!self.program.is_unfixed(node.type)) { return true; }
+		if (node.value != program.Value_Id(0)) { return self.represented(node.value, node.type, target, false) != .none; }
+		switch (node.form) {
+		case .conditional(then, _, otherwise): return self.parts_fit(then, target) && self.parts_fit(otherwise, target);
+		case .unary(unary):                    return self.parts_fit(unary.operand, target);
+		case .binary(op, _, left, right):
+			return is_comparison(op) || self.parts_fit(left, target) && (op == .Shl || op == .Shr || self.parts_fit(right, target));
+		case: return true;
+		}
 	}
 
 	// Whether a constant without a type stays of its kind as a `target`.
@@ -317,6 +332,9 @@ impl Checker {
 			if (case .argument(_, wanted, _) = misfit) { if (wanted == program.Type_Id(0) || self.program.is_broken(wanted)) { return {}; } }
 		}
 		foreach (one in all) { if (one.misfit == .some(.generic)) { return self.lacks(span, "why a generic procedure does not take the arguments"); } }
+		foreach (one in all) {
+			if (!self.program.symbol(one.procedure).span.is_some()) { return self.lacks(span, "where a procedure is declared that the language gives a type"); }
+		}
 		refused := self.refuse(span, "L0392", source.say(described, " does not take these arguments") if all.len() == 1 else source.say("no overload of ", described, " applies to these arguments"));
 		foreach (one in all) {
 			misfit := one.misfit.clone() or_else continue;

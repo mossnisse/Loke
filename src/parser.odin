@@ -2840,6 +2840,9 @@ parse_foreach_binding :: proc(p: ^Parser) -> Foreach_Binding {
 			errorf(p.c, span_of(p, amp), "L0247", "a writable binding is written `&mut name`")
 		}
 	}
+	// What is said of a binding without a name is said where that would be.
+	at := span_of(p, current(p))
+	binding.name.span = Span{at.file, at.lo, at.lo}
 	if name, ok := expect(p, .Ident, "L0247", "a binding name"); ok {
 		binding.name = name_of(p, name)
 	}

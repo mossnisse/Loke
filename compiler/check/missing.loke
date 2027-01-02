@@ -80,7 +80,7 @@ impl Checker {
 		first := program.Type_Id(0);
 		switch (meaning) {
 		case .procedure(procedure): if (self.program.parameters_of(procedure.type).len() > 0) { first = self.program.parameters_of(procedure.type)[0].type; }
-		case .constant, .type:
+		case .constant, .type, .refused:
 		case .group, .template: return .some(self.lacks(span, "a generic member or a group that belongs to a type"));
 		case: return .none;
 		}
@@ -166,7 +166,7 @@ impl Checker {
 	@(private)
 	note_free_procedure :: proc(self: inout, held: program.Type_Id, member: source.Span, operand: syntax.Expr_Id) {
 		found := self.found(member);
-		if (found == program.Symbol_Id(0)) { return; }
+		if (found == program.Symbol_Id(0) || self.is_settling(found)) { return; }
 		procedure := (self.known(found, member) or_else return).as(.procedure) or_else return;
 		parameters := self.program.parameters_of(procedure.type);
 		if (parameters.len() == 0) { return; }

@@ -1,0 +1,37 @@
+L0425
+@9:13
+`Option(int).some` takes its payload as one unnamed value
+L0315
+@9:15
+unknown name `first`
+L0425
+@10:7
+`Option(int)` has no variant `lost`
+it has `none`, `some`
+L0315
+@10:15
+unknown name `second`
+L0425
+@11:28
+`Option(int).some` takes its payload as one unnamed value
+L0315
+@11:30
+unknown name `third`
+L0385
+@12:16
+`.some` names an enum's member or a union's variant, and `int` is neither
+L0315
+@12:24
+unknown name `fourth`
+L0320
+@13:19
+`Colour` is not callable
+L0315
+@13:26
+unknown name `fifth`
+L0385
+@14:2
+nothing here says what type `.some` belongs to; write it first, as in `Type.some`
+L0315
+@14:10
+unknown name `sixth`

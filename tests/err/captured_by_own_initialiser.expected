@@ -1,0 +1,11 @@
+L0374
+@5:20
+`again` belongs to an enclosing procedure; a procedure literal cannot capture it
+capture it after the signature: `capture(again)` copies it, `capture(&again)` borrows it, and `capture(&mut again)` lets the body write it
+L0374
+@6:24
+`value` belongs to an enclosing procedure; a procedure literal cannot capture it
+capture it after the signature: `capture(value)` copies it, `capture(&value)` borrows it, and `capture(&mut value)` lets the body write it
+L0500
+@7:12
+`itself` cannot be used in the declaration that introduces it: it has no value yet

@@ -217,7 +217,8 @@ impl Program {
 			if (self.is_uninit(id)) { return true; }
 			foreach (field in self.fields(id)) {
 				known := self.symbol(field).meaning.as(.field) or_else continue;
-				if (known.required || !self.has_zero(known.type)) { return false; }
+				// A type that was refused does not say that there is none.
+				if (known.required || known.type != Type_Id(0) && !self.has_zero(known.type)) { return false; }
 			}
 			return true;
 		case .union(known): return known.traits.zero && self.has_zero(self.type_of(self.members(id)[0]));
@@ -297,7 +298,7 @@ impl Program {
 	is_owned :: proc(self: ^, id: Symbol_Id) -> bool {
 		symbol := self.symbol(id);
 		switch (symbol.meaning) {
-		case .variable:         return symbol.place != .file && symbol.storage == .Automatic;
+		case .variable, .refused: return symbol.place != .file && symbol.storage == .Automatic;
 		case .binding(known):   return known.how == .Owned;
 		case .parameter(known): return known.mode == .Move;
 		case:                   return false;

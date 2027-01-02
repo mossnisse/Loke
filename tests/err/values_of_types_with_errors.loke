@@ -1,0 +1,16 @@
+package main;
+
+Part :: struct { inner: missing }
+
+take :: proc(part: Part) {}
+lend :: proc(all: ..^Part) {}
+
+// That a type has an error does not say that it has no zero value.
+main :: proc() {
+	take(nil);
+	lend(.some(1));
+	lend({});
+}
+
+// A key that is refused leaves the value beside it alone.
+Keyed :: map[proc(a: lost)]absent;

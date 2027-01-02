@@ -175,6 +175,7 @@ impl Checker {
 		if (case .some(site) = self.site(id)) { tree = site.tree; }
 		place := self.program.symbol(id).place;
 		there := Location{package = self.program.symbol(id).package, tree = tree, subject = place.as(.member) or_else program.Type_Id(0)};
+		if (case .some(subject) = self.strays.find(id)) { there.subject = subject^; }
 		if (case .some(known) = self.enclosed.find(id)) {
 			there.locals = known^.clone();
 			there.captured, there.outer = known.len(), known.len();

@@ -1,0 +1,76 @@
+L0614
+@15:40
+cannot take the address of `parts`: it is reached through a packed struct
+L0614
+@16:19
+cannot borrow `parts`: it is reached through a packed struct
+L0614
+@17:19
+cannot borrow `parts`: it is reached through a packed struct
+L0614
+@19:8
+cannot take the address of `packets`: it is reached through a packed struct
+L0614
+@20:7
+cannot take the address of `packets`: it is reached through a packed struct
+L0614
+@21:34
+cannot take the address of `packets`: it is reached through a packed struct
+L0614
+@22:7
+cannot borrow `packets`: it is reached through a packed struct
+L0614
+@27:63
+cannot take the address of `size`: it is reached through a packed struct
+L0614
+@27:83
+cannot slice `parts`: it is reached through a packed struct
+L0614
+@28:49
+cannot take the address of `size`: it is reached through a packed struct
+L0614
+@29:53
+cannot take the address of `size`: it is reached through a packed struct
+L0457
+@30:20
+`indexed()` over `[2]Packet` is a read-only view, so it cannot be iterated by reference
+apply `indexed()` to a mutable view instead, such as `values[mut :].indexed()` for an array or `items.slice().indexed()` for a `Small_Array`
+L0614
+@34:16
+cannot bind `parts` with `&mut`: it is reached through a packed struct
+L0614
+@35:19
+cannot bind `size` with `&mut`: it is reached through a packed struct
+L0614
+@40:29
+cannot take the address of `size`: it is reached through a packed struct
+L0614
+@41:25
+cannot take the address of `body`: it is reached through a packed struct
+L0358
+@41:33
+a case binding names storage the subject still owns and cannot be an assignment destination; bind it with `&mut` for a mutable payload
+L0614
+@42:24
+cannot take the address of `body`: it is reached through a packed struct
+L0614
+@46:36
+cannot take the address of `size`: it is reached through a packed struct
+L0614
+@46:57
+cannot take the address of `size`: it is reached through a packed struct
+L0614
+@53:40
+cannot bind `body` with `&mut`: it is reached through a packed struct
+L0614
+@53:72
+cannot bind `body` with `&mut`: it is reached through a packed struct
+L0614
+@54:39
+cannot bind `size` with `&mut`: it is reached through a packed struct
+L0225
+@55:30
+expected a name after `.`
+L0315
+@55:54
+unknown name `carried`

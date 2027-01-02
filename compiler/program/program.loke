@@ -132,8 +132,9 @@ Meaning :: union {
 	type: Type_Id,
 	constant: (type: Type_Id, value: Value_Id),
 	variable: Type_Id,
-	/// What a loop or a `case` binds, where that is no variable.
-	binding: (type: Type_Id, how: Bound),
+	/// What a loop or a `case` binds, where that is no variable. It is a copy of the field that is `packed`, if
+	/// that is not zero, as that may be misaligned.
+	binding: (type: Type_Id, how: Bound, packed: Name_Id),
 	/// `default` is what an argument left out is.
 	parameter: (mode: syntax.Parameter_Mode, type: Type_Id, default: Value_Id),
 	/// One that is `required` has no zero, whatever its type has. One that is not `public` is named only

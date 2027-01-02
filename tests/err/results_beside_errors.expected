@@ -1,0 +1,17 @@
+L0306
+@7:19
+unknown type `missing`
+L0698
+@11:2
+`kept` holds a `Result(int, string)` that is never used: inspect it, or discard it with `_ = ...`
+L0315
+@11:25
+unknown name `absent`
+did you mean `assert`?
+L0425
+@14:19
+`Side` has no variant ``
+it has `left`, `right`
+L0225
+@14:20
+expected a name after `.`

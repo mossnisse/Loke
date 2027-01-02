@@ -1,0 +1,11 @@
+L0310
+@7:14
+`nil` is not a value of `dyn Formattable`
+a `dyn Formattable` always has a value; one that may be absent is an `Option(dyn Formattable)`
+L0385
+@8:14
+`.red` names an enum's member or a union's variant, and `dyn Formattable` is neither
+L0424
+@9:14
+`dyn Formattable` has no zero value, so it cannot be produced by `{}`
+construct the value explicitly, or provide a zero variant (an enum member represented by 0, or a union's `@(zero=first_variant)`)

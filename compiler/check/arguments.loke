@@ -78,7 +78,8 @@ impl Checker {
 	@(private)
 	finished :: proc(self: inout, node: program.Node, called: ^Called, arguments: []program.Node_Id, order: []u32) -> Checked(program.Node_Id) {
 		signature := self.program.type(called.type).as(.procedure) or_else return .err({});
-		if (signature.refused) { return .err({}); }
+		// `lokec` finds what the result was to be in the declaration, which a value does not have.
+		if (signature.refused && called.symbol != program.Symbol_Id(0)) { return .err({}); }
 		result := signature.result;
 		if (result == program.Type_Id(0)) { result = program.VOID; }
 		values := program.listed(inout self.here.body.node_lists, arguments);
@@ -173,8 +174,8 @@ impl Checker {
 		_ = self.refuse(argument.span, "L0371", source.say("no parameter named `", name, "`"));
 		near, names := source.near_name(name), "";
 		foreach (symbol in syntax.part(self.program.symbol_lists[:], parameters)) {
-			if (symbol == program.Symbol_Id(0)) { continue; }
 			known := self.program.name_of(symbol);
+			if (known == "") { continue; }
 			near.consider(known);
 			names = source.say(names, ", " if names != "" else "", "`", known, "`");
 		}

@@ -1,0 +1,12 @@
+package main;
+
+import "core:nope";
+
+// An import that failed says enough of a value with its name, and of no type.
+value: nope = 1;
+
+main :: proc() {
+	_ = nope;
+	nope.call();
+	pointer: ^nope = nil;
+}

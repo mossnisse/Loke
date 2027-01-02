@@ -1,0 +1,21 @@
+package main;
+
+// The type of a constant is laid out where the constant is checked, which that of a record cannot be
+// while it is read (design.md "Built-in procedures").
+
+Node :: struct { next: FIRST, count: int }
+FIRST : Node : 1;
+
+Row :: struct { cells: [size_of(Table)]int }
+Table :: struct { row: Row }
+
+// What a container owns is laid out elsewhere.
+List :: struct { items: [size_of([dynamic]List)]int }
+Tree :: struct { leaves: [size_of(Branch)]int }
+Branch :: struct { trees: [dynamic]Tree }
+
+main :: proc() {
+	// The field has no type, and so no error of its own.
+	next := FIRST.next;
+	count: string = FIRST.count;
+}

@@ -28,6 +28,15 @@ impl Checker {
 		return .err({}) if self.program.is_broken(found) else .ok(found);
 	}
 
+	// The type `id` of a part of another type, of which the errors are said as if it stood alone.
+	@(private)
+	inner_type :: proc(self: inout, id: syntax.Expr_Id) -> Checked(program.Type_Id) {
+		around := exchange(inout self.here.written, {});
+		found := self.written_type(id);
+		self.here.written = around;
+		return found;
+	}
+
 	// The type `id` of something else that is declared with it, which may have errors of its own
 	// beside that: a distinct type is one for `lokec` with an error in it too.
 	type_of_declaration :: proc(self: inout, id: syntax.Expr_Id) -> Checked(program.Type_Id) {
@@ -103,8 +112,11 @@ impl Checker {
 			held := self.written_type(element) or_return;
 			if (length == syntax.Expr_Id(0)) { return .err(self.refuse(span, "L0384", "`[?]T` takes its length from a composite literal, so it is not a type on its own")); }
 			reported, at := self.reports.entries.len(), self.tree().expr_span(length);
+			// The types in it have errors of their own.
+			around := exchange(inout self.here.written, {});
 			counted := self.count(length, "an array length", "L0384");
-			if (counted.as(.err) != .none && self.has_reported(reported) && self.reports.entries[reported].span == at && self.names_type(length)) {
+			self.here.written = around;
+			if (counted.as(.err) != .none && self.has_reported(reported) && self.reports.entries[self.reports.entries.len() - 1].span == at && (self.names_type(length) || self.names_distinct(length))) {
 				self.reports.note({}, "a map is written `map[Key]Value`");
 			}
 			count := counted or_return;
@@ -113,6 +125,7 @@ impl Checker {
 			return made;
 		case .map(key, value):
 			found := self.written_type(key);
+			if (self.program.is_broken(found or_else program.Type_Id(0))) { found = .err({}); }
 			if (found.as(.err) != .none && self.tree().expr(value).as(.name) == .none) {
 				reported := self.reports.entries.len();
 				_ = self.written_type(value);
@@ -121,6 +134,8 @@ impl Checker {
 			keys, values := found or_return, self.written_type(value) or_return;
 			return self.map_type(span, keys, values);
 		case .distinct(of):
+			// To `lokec` it is a type all the same where the parser found none for it to be.
+			if (self.tree().is_mistaken(of)) { return .err(self.lacks(span, "what a syntax error leaves of a distinct type")); }
 			// Each that is written in place is another type.
 			held := self.wrapped(span, of) or_return;
 			place: program.Place = .within(self.here.within) if self.here.within != program.Symbol_Id(0) else .body;
@@ -143,14 +158,26 @@ impl Checker {
 		case .generic(name):
 			// What it stands for in an instance.
 			symbol := self.found(name);
-			if (symbol == program.Symbol_Id(0)) { return .err(self.refuse(span, "L0437", source.say("`$", self.text(name), "` is not bound here"))); }
-			return self.denoted(self.program.symbol(symbol).meaning);
+			held := self.denoted(self.program.symbol(symbol).meaning);
+			if (held == program.Type_Id(0)) { return .err(self.refuse(span, "L0437", source.say("`$", self.text(name), "` is not bound here"))); }
+			return held;
 		case .call(callee, arguments):
+			if (self.tree().is_mistaken(id)) { return .err(self.lacks(span, CALLED)); }
 			if (case .some(name) = self.builtin_type(callee)) { return self.applied_builtin(span, name, arguments); }
 			return self.applied_type(span, callee, arguments);
 		case .struct, .union, .enum, .interface: return .err(self.lacks(span, "a declaration of a type in place"));
+		// The parser said what is wrong.
+		case .error, .missing: return .err({});
 		case: return .err(self.lacks(span, "this kind of type"));
 		}
+	}
+
+	// Whether `id` names what is declared as a distinct type, which is one for `lokec` with an error in it too.
+	@(private)
+	names_distinct :: proc(self: inout, id: syntax.Expr_Id) -> bool {
+		named := self.named(id) or_else return false;
+		site := self.site(named) or_else return false;
+		return self.declared_value(&site).as(.distinct) != .none;
 	}
 
 	// The type that `symbol` stands for where it is written at `span`.
@@ -212,7 +239,7 @@ impl Checker {
 
 	// What a `distinct` at `span` wraps, which is a type that has a name.
 	wrapped :: proc(self: inout, span: source.Span, of: syntax.Expr_Id) -> Checked(program.Type_Id) {
-		held := self.written_type(of) or_return;
+		held := self.inner_type(of) or_return;
 		known := self.program.nominal(held) or_else return held;
 		if (known.symbol != program.Symbol_Id(0)) { return held; }
 		_ = self.can_hold(held) or_return;
@@ -299,7 +326,7 @@ impl Checker {
 		refused := false;
 		foreach (at in 0 ..< int(fields.count)) {
 			group := syntax.part(self.tree().fields[:], fields)[at];
-			held := self.written_type(group.type) or_else program.Type_Id(0);
+			held := self.inner_type(group.type) or_else program.Type_Id(0);
 			if (held == program.Type_Id(0)) {
 				// `(a, b)` written for a value is a record type of two types.
 				if (!refused && group.names.count == 0 && self.reports.last_is_in(span)) {
@@ -367,7 +394,7 @@ impl Checker {
 			}
 			held := program.VOID;
 			if (variant.value != syntax.Expr_Id(0)) {
-				held = or_refused(self.written_type(variant.value), inout refused);
+				held = or_refused(self.inner_type(variant.value), inout refused);
 				if (held == program.Type_Id(0)) { continue; }
 			} else if (self.is_declared_type(variant.name)) {
 				text := self.text(variant.name);
@@ -453,6 +480,7 @@ impl Checker {
 		case .call(callee, _): return self.builtin_type(callee) != .none || self.template_at(callee) != program.Symbol_Id(0);
 		case .name, .selector:
 			symbol := self.named(id) or_else return false;
+			if (self.site(symbol) == .none && self.program.symbol(symbol).meaning == .unsettled) { return false; }
 			meaning := self.known(symbol, self.tree().expr_span(id)) or_else return false;
 			return self.denoted(meaning) != program.Type_Id(0);
 		case: return false;
@@ -464,6 +492,8 @@ impl Checker {
 		symbol := self.named(id) or_else return program.Symbol_Id(0);
 		// The type of a variable may be what asks.
 		if (!self.is_constant(symbol)) { return program.Symbol_Id(0); }
+		// What is being settled has no arguments yet, and is refused as a type.
+		if (self.is_settling(symbol)) { return program.Symbol_Id(0); }
 		meaning := self.settled(symbol, self.tree().expr_span(id)) or_else return program.Symbol_Id(0);
 		if (case .template = meaning) { return symbol if self.procedure_literal(symbol) == .none else program.Symbol_Id(0); }
 		return program.Symbol_Id(0);

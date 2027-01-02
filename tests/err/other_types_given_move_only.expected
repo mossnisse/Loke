@@ -1,0 +1,37 @@
+L0310
+@11:18
+cannot initialise `Ticket` with `int`
+L0503
+@11:18
+`Ticket` is move-only, so this binding cannot copy it; write `move(number)` to transfer ownership instead
+L0310
+@13:11
+cannot assign `int` to `Ticket`
+L0503
+@13:11
+`Ticket` is move-only, so this assignment cannot copy it; write `move(number)` to transfer ownership instead
+L0310
+@14:11
+cannot assign `int` to `Ticket`
+L0310
+@15:25
+cannot initialise `Ticket` with `int`
+L0310
+@16:16
+cannot assign `int` to `Ticket`
+L0503
+@16:16
+`Ticket` is move-only, so this assignment cannot copy it; write `move(number)` to transfer ownership instead
+L0310
+@18:15
+cannot assign `int` to `Ticket`
+L0503
+@18:15
+`Ticket` is move-only, so this assignment cannot copy it; write `move(number)` to transfer ownership instead
+L0310
+@20:10
+cannot assign `Ticket` to `Option(Ticket)`
+`Option(Ticket)` holds it as `.some(value)`
+L0503
+@20:10
+`Option(Ticket)` is move-only, so this assignment cannot copy it; write `move(second)` to transfer ownership instead

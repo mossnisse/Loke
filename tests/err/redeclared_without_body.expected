@@ -1,0 +1,32 @@
+L0304
+@5:1
+`first` is already declared in this scope
+`first` is declared here
+L0630
+@5:10
+only a foreign declaration ends with `---`; a procedure declared here needs a body
+L0304
+@6:1
+`first` is already declared in this scope
+`first` is declared here
+L0433
+@6:23
+a `where` clause needs a generic parameter in scope; use `if` or `assert` for a runtime precondition
+L0341
+@10:35
+`x` is a mutable variable and cannot be read at compile time
+a constant initialiser is required at compile time
+L0341
+@12:42
+`held` is a mutable variable and cannot be read at compile time
+a constant initialiser is required at compile time
+L0306
+@13:15
+unknown type `missing`
+L0315
+@13:26
+unknown name `absent`
+did you mean `assert`?
+L0385
+@16:12
+nothing here says what type `.some` belongs to; write it first, as in `Type.some`

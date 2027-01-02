@@ -201,8 +201,8 @@ impl Checker {
 	@(private)
 	check_list :: proc(self: inout, attributes: syntax.Range, position: Position, scope: Scope = .Global, storage: syntax.Storage = .Automatic) {
 		list := syntax.part(self.tree().attribute_lists[:], attributes).clone();
-		// A body that is checked more than once says it once.
-		foreach (attribute in list) { if (self.reports.are_at(attribute.span)) { return; } }
+		// A body that is checked more than once says it once. What the parser says of one is something else.
+		foreach (attribute in list) { if (self.reports.are_at(attribute.span, "L0249")) { return; } }
 		seen: [dynamic]string = {};
 		foreach (attribute in list) { self.check_one(&attribute, position, scope, storage, inout seen); }
 		// design.md "Exported names".

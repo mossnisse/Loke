@@ -157,7 +157,7 @@ impl Checker {
 				made.append(self.program.add_value(.boolean(holds or_else return .ok(program.Value_Id(0)))));
 			} else { made.append(self.calculated(op, x, y, lane, sign) or_return); }
 		}
-		return self.lanes(made[:]);
+		return self.made_of(made[:]);
 	}
 
 	/// The constant `value` of the type `vector` after `op`, lane by lane.
@@ -167,14 +167,7 @@ impl Checker {
 			lane := self.part_of(value, vector, at);
 			made.append(self.applied_alone(op, lane, self.program.part_type(vector, at), sign) or_return);
 		}
-		return self.lanes(made[:]);
-	}
-
-	// The constant of a vector with these lanes.
-	@(private)
-	lanes :: proc(self: inout, parts: []program.Value_Id) -> program.Value_Id {
-		listed := program.listed(inout self.program.value_lists, parts);
-		return self.program.add_value(.aggregate(listed));
+		return self.made_of(made[:]);
 	}
 
 	/// The constant `id`, of type `from`, as a vector of `count` lanes: each lane of another as one of
@@ -192,7 +185,7 @@ impl Checker {
 			value := self.represented(id, from, of, written) or_return;
 			foreach (_ in 0 ..< count) { made.append(value); }
 		}
-		return .some(self.lanes(made[:]));
+		return .some(self.made_of(made[:]));
 	}
 
 	// ----------------------------------------------------------- lanes --

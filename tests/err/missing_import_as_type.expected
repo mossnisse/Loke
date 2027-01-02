@@ -1,0 +1,9 @@
+L0327
+@3:1
+cannot find package `core:nope`
+L0306
+@6:8
+unknown type `nope`
+L0306
+@11:12
+unknown type `nope`

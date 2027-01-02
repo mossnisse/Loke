@@ -1,0 +1,21 @@
+L0315
+@4:9
+unknown name `absent`
+did you mean `assert`?
+L0306
+@5:26
+unknown type `missing`
+L0364
+@7:1
+`Chain` contains itself by value: Chain -> Chain
+an owned value of its own type is held through a box, as in `Option(Box(Chain))`
+L0423
+@7:3
+`@(align=N)` needs a value
+L0306
+@11:19
+`size_of` is a procedure, not a type
+L0384
+@12:25
+an array length must be a constant integer
+a map is written `map[Key]Value`

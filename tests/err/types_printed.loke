@@ -1,0 +1,11 @@
+package main;
+
+import "core:fmt";
+
+Point :: struct { x: int }
+
+// A type is no value that a running program has.
+main :: proc() {
+	fmt.println(int);
+	fmt.println([]Point, Point);
+}

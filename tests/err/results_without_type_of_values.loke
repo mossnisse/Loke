@@ -1,0 +1,16 @@
+package main;
+
+lost :: proc(x: int) -> missing { return x; }
+
+Holder :: struct { made: proc(x: int) -> int }
+
+// The declaration of a procedure says that its result is refused, and a value of it does not.
+main :: proc() {
+	direct := lost(1);
+	value := lost;
+	value(1);
+	first := value(1);
+	second: int = 1 + value(2);
+	holder: Holder;
+	third := holder.made(1);
+}

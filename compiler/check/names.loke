@@ -38,7 +38,7 @@ impl Checker {
 		found := self.found(span);
 		if (found != program.Symbol_Id(0)) { return found; }
 		if (case .some(why) = self.unsaid(span)) { return .err(self.lacks(span, why)); }
-		if (self.is_left_out(span)) { return .err({}); }
+		if (wanted == .Value && self.is_left_out(span)) { return .err({}); }
 		text := self.text(span);
 		switch (wanted) {
 		case .Value:
@@ -94,6 +94,7 @@ impl Checker {
 		case .binding(known):  return self.add(node, known.type, .symbol(symbol));
 		case .parameter(known):
 			held := known.type;
+			if (held == program.Type_Id(0)) { return .err({}); }
 			if (known.mode == .Variadic) { held = self.program.shaped(.slice({false, held})); }
 			return self.add(node, held, .symbol(symbol));
 		case .constant(known):
@@ -107,7 +108,7 @@ impl Checker {
 		case .procedure(known):
 			_ = self.settled(symbol, node.span) or_return;
 			self.warn_deprecated(symbol, node.span);
-			if (self.program.is_broken(known.type)) { return .err({}); }
+			if (self.program.is_broken(known.type)) { return .err(self.lacks(node.span, "a value of a procedure with an error in its declaration")); }
 			held := self.program.lending(known.type);
 			return self.add(node, held, .symbol(symbol));
 		case .template:
@@ -124,7 +125,9 @@ impl Checker {
 	// A type where a value may be written, of which a program has none that runs (design.md "`type` and
 	// `typeid`").
 	type_value :: proc(self: inout, node: program.Node) -> Checked(program.Node_Id) {
+		reported := self.reports.entries.len();
 		named := self.named_type(node.syntax) or_return;
+		if (self.has_reported(reported)) { return .err({}); }
 		value := self.program.add_value(.type(named));
 		return self.add(node, program.TYPE, .denoted, value);
 	}

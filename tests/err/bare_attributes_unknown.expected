@@ -1,0 +1,26 @@
+L0249
+@4:2
+expected `(` to open the attribute group
+an attribute is written in parentheses: `@(tset)`
+L0606
+@4:2
+unknown attribute `@(tset)`
+did you mean `test`?
+L0249
+@7:2
+expected `(` to open the attribute group
+an attribute is written in parentheses: `@(test)`
+L0607
+@7:2
+`@(test)` cannot appear on a struct declaration
+L0249
+@10:2
+expected `(` to open the attribute group
+an attribute is written in parentheses: `@(public)`
+L0249
+@10:10
+expected `(` to open the attribute group
+an attribute is written in parentheses: `@(public)`
+L0609
+@10:10
+`@(public)` is written more than once here

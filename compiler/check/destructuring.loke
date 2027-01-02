@@ -30,7 +30,10 @@ impl Checker {
 		if (declaration.type != syntax.Expr_Id(0)) {
 			return .err(self.refuse_written_parts(span));
 		}
-		if (what != "") { self.fold(value, what) or_return; }
+		if (what != "") {
+			self.fold(value, what) or_return;
+			if (self.is_refused(self.here.body.node(value).value)) { return .err({}); }
+		}
 		fields := self.fields_taken(value, symbols.len(), "L0308", "bound by a destructuring declaration") or_return;
 		foreach (symbol, at in symbols.indexed()) { if (symbol != program.Symbol_Id(0)) { self.program.settle(symbol, .variable(self.program.type_of(fields[at]))); } }
 		if (what != "") { return value; }
@@ -101,7 +104,10 @@ impl Checker {
 			targets.append(or_no_node(made, inout refused));
 			refused = self.copied_field(value, fields[at], !discards, .Assignment).as(.err) != .none || refused;
 		}
-		if (refused) { return .err({}); }
+		if (refused) {
+			self.note_unheld(value);
+			return .err({});
+		}
 		self.check_replaced(targets[:]);
 		places := program.listed(inout self.here.body.node_lists, targets[:]);
 		return .ok(.assign_parts({places, value}));

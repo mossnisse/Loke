@@ -1,0 +1,12 @@
+L0220
+@5:6
+parenthesise a type used as a conversion or an operand, or pass it as an argument
+L0306
+@5:15
+`count` is a parameter, not a type
+L0220
+@6:11
+parenthesise a type used as a conversion or an operand, or pass it as an argument
+L0306
+@6:20
+unknown type `unknown`

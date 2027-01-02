@@ -1,0 +1,4 @@
+package main;
+
+// A body is checked where only the result of the procedure is broken by a syntax error.
+main :: proc ->() { missing; }

@@ -1,0 +1,9 @@
+package main;
+
+main :: proc() {
+	count := 3;
+	foreach (&mut value in count) {}
+	foreach (&mut value in 1.5) {}
+	foreach (&mut value in main) {}
+	foreach (value in count) {}
+}
