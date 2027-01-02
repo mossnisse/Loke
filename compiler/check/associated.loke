@@ -7,6 +7,9 @@ import "../syntax";
 
 // The types that `impl` blocks give to others (design.md "Methods and implementation blocks").
 
+@(private)
+MEMBERS :: "how the members of a type that is declared in place go together";
+
 impl Checker {
 	/// The type `operand.member`, which is written at `span`, where the operand is no package.
 	@(private)
@@ -51,15 +54,16 @@ impl Checker {
 				field := syntax.part(self.tree().fields[:], definition.members)[at];
 				_ = self.written_type(field.type);
 			}
+			if (definition.members.count > 1) { self.leave_unchecked(MEMBERS); }
 		case .union(definition):
 			if (definition.generics.count > 0) { return false; }
 			_ = self.refuse(span, "L0717", "a `union` type is declared, `Name :: union { ... }`, not written in place");
 			self.reports.note(span, "a union written in place is an anonymous union, `(a: int | b: bool)`");
-			foreach (at in 0 ..< int(definition.members.count)) {
-				payload := syntax.part(self.tree().variants[:], definition.members)[at].value;
-				if (payload != syntax.Expr_Id(0)) { _ = self.written_type(payload); }
-			}
-		case .enum:      _ = self.refuse(span, "L0717", "an `enum` type is declared, `Name :: enum { ... }`, not written in place");
+			refused := false;
+			_ = self.variants(definition.members, "a variant", inout refused);
+		case .enum:
+			_ = self.refuse(span, "L0717", "an `enum` type is declared, `Name :: enum { ... }`, not written in place");
+			self.leave_unchecked(MEMBERS);
 		case .interface: _ = self.refuse(span, "L0717", "an `interface` is declared, `Name :: interface(...) { ... }`, not written in place");
 		case: return false;
 		}

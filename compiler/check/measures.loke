@@ -117,6 +117,8 @@ impl Checker {
 	// laid out in it, it is said of the declaration of that, and once.
 	can_be_measured :: proc(self: inout, held: program.Type_Id, span: source.Span) -> Checked(bool) {
 		of := self.program.unsettled_part(held, self.incomplete[:], true) or_else return true;
+		// A syntax error may be what makes it lead to itself.
+		if (self.tree().damaged) { return .err(self.lacks(span, OWN_DEFINITION)); }
 		known := self.program.nominal(of) or_else return .err({});
 		if (self.program.is_enum(of)) { return .err(self.lacks(span, "the size of an enum in its own definition")); }
 		if (slice.contains(self.unsized[:], of)) { return .err(self.lacks(span, OWN_DEFINITION)); }

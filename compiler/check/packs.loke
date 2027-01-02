@@ -54,9 +54,9 @@ impl Checker {
 			return .ok(self.here.body.wrap(of, held, .spread(of)));
 		}
 		if (argument.mode == .Inout) { return .err(self.refuse(argument.span, "L0370", "a variadic argument is passed by value, so it cannot be `inout`")); }
-		if (self.is_for_refused(argument, element)) { return .err({}); }
-		if (self.program.type(element).as(.dyn) != .none) { return self.viewed(argument, element); }
 		lent := self.program.lent_as(element);
+		if (lent == program.Type_Id(0) && self.is_for_refused(argument, element)) { return .err({}); }
+		if (self.program.type(element).as(.dyn) != .none) { return self.viewed(argument, element); }
 		wanted := element if lent == program.Type_Id(0) else lent;
 		node := argument.node;
 		if (node == program.Node_Id(0)) { node = self.expression(argument.value, wanted) or_return; }

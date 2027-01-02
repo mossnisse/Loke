@@ -126,6 +126,7 @@ impl Checker {
 			return made;
 		case .map(key, value):
 			found := self.written_type(key);
+			if (self.program.is_broken(found or_else program.Type_Id(0))) { found = .err({}); }
 			if (found.as(.err) != .none && self.tree().expr(value).as(.name) == .none) {
 				reported := self.reports.entries.len();
 				_ = self.written_type(value);

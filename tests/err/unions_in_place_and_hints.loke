@@ -1,0 +1,14 @@
+package main;
+
+Shape :: struct { size: int }
+
+impl Shape {
+	Side :: union { int, left, left, right: missing }
+}
+
+// The method that is not there has the name of the variable, which is no procedure to call instead.
+main :: proc() {
+	shape: Shape = {};
+	area := shape.area(1);
+	first, second := shape;
+}

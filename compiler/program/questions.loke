@@ -248,7 +248,8 @@ impl Program {
 			if (self.is_uninit(id)) { return true; }
 			foreach (field in self.fields(id)) {
 				known := self.symbol(field).meaning.as(.field) or_else continue;
-				if (known.required || !self.has_zero(known.type)) { return false; }
+				// A type that was refused does not say that there is none.
+				if (known.required || known.type != Type_Id(0) && !self.has_zero(known.type)) { return false; }
 			}
 			return true;
 		case .union(known): return known.traits.zero && self.has_zero(self.type_of(self.members(id)[0]));

@@ -99,7 +99,8 @@ impl Checker {
 		meanings: [dynamic]program.Meaning = {};
 		foreach (at in 0 ..< given) {
 			value := self.tree().expr_list(declaration.values)[at];
-			keeps := at < count && symbols[at] != program.Symbol_Id(0);
+			// What is not one for each name is copied into none.
+			keeps := given == count && symbols[at] != program.Symbol_Id(0);
 			made := self.initial_value(span, value, wanted, purpose, declaration.constant, keeps);
 			meanings.append(self.initial_meaning(made, declaration.constant, wanted));
 			values.append(or_no_node(made, inout refused));
