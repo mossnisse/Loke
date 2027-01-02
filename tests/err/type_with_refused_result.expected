@@ -1,0 +1,21 @@
+L0220
+@3:11
+expected an expression
+L0306
+@5:33
+unknown type `Nowhere`
+L0373
+@7:14
+`untyped int` cannot be converted to `proc()`
+L0210
+@8:26
+expected a type
+L0373
+@9:14
+`untyped int` cannot be converted to `proc(int)`
+L0309
+@14:9
+this expression produces no value
+L0309
+@14:18
+this expression produces no value

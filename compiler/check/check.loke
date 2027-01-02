@@ -36,6 +36,7 @@ check_program :: proc(
 	checker.program.supply_build();
 	checker.declare(order[:]);
 	foreach (id in order) { checker.place_members(id); }
+	foreach (id in order) { checker.check_conditions(id); }
 	checker.refuse_misplaced();
 	foreach (id in order) {
 		if (!runs || !checker.program.is_bundled(id)) { checker.package(id); }
@@ -77,8 +78,10 @@ declare_program :: proc(
 		checker.program.packages[at].items = move(kept);
 		checker.program.packages[at].imports = move(imports);
 	}
+	checker.program.supply_build();
 	checker.declare(packages[:]);
 	foreach (id in packages) {
+		checker.check_conditions(id);
 		foreach (item in checker.program.package(id).items.clone()) {
 			if (trees[int(item.tree)].stmt(item.statement).as(.impl) == .none) { continue; }
 			unsaid := checker.program.names.intern("the members of an `impl` block");
@@ -99,6 +102,9 @@ Local :: struct { name: program.Name_Id, symbol: program.Symbol_Id, named, lent:
 /// marks it alone, and then nothing stands of what it reported. It is numbers, as a `Trial` is.
 @(private)
 Unit :: struct { lacking: program.Name_Id, number, reporting: u32, reported: int }
+
+@(private)
+ASKED_CYCLE :: "a cycle that the condition of a `when` may have met first";
 
 @(private)
 INSTANCE_ERROR :: "the notes on an error in an instance";
@@ -345,15 +351,9 @@ impl Checker {
 		// that other packages asked for are settled.
 		foreach (symbol in declared) { if (self.defines(symbol)) { _ = self.known(symbol, self.program.symbol(symbol).span); } }
 		self.report_endless();
-		foreach (symbol in declared) {
-			if (symbol == program.Symbol_Id(0)) { continue; }
-			_ = self.known(symbol, self.program.symbol(symbol).span);
-			self.check_test(symbol);
-			self.check_reserved(symbol);
-			self.check_keys_of(symbol);
-			self.check_written_type(symbol);
-			self.check_body(symbol);
-		}
+		// The assertions come last, which says who asks first for an evaluation that fails.
+		foreach (symbol in declared) { if (!self.asserts(symbol)) { self.check_declared(symbol); } }
+		foreach (symbol in declared) { if (self.asserts(symbol)) { self.check_declared(symbol); } }
 		foreach (symbol in declared) {
 			self.mark_missing_body(symbol, self.program.gap_of(symbol));
 		}
@@ -362,6 +362,20 @@ impl Checker {
 		self.answer_later();
 		self.leave_odd_keys();
 		self.expose(id);
+	}
+
+	@(private)
+	asserts :: proc(self: ^, id: program.Symbol_Id) -> bool { return self.program.symbol(id).place == .assertion; }
+
+	@(private)
+	check_declared :: proc(self: inout, id: program.Symbol_Id) {
+		if (id == program.Symbol_Id(0)) { return; }
+		_ = self.known(id, self.program.symbol(id).span);
+		self.check_test(id);
+		self.check_reserved(id);
+		self.check_keys_of(id);
+		self.check_written_type(id);
+		self.check_body(id);
 	}
 
 	// Whether the declaration `id` is of a type, a procedure, or what else has more to it than a value.
@@ -566,14 +580,13 @@ impl Checker {
 		if (literal.body == syntax.Stmt_Id(0)) { return .none; }
 		span := self.tree().expr_span(written);
 		self.here.body = program.new_body(id, span);
-		if (self.is_usable(procedure.type, span).as(.err) != .none) {
+		signature := self.program.type(procedure.type).as(.procedure) or_return;
+		if (!signature.refused && self.is_usable(procedure.type, span).as(.err) != .none) {
 			self.bodies[id] = .skipped;
 			return .none;
 		}
-		if (case .procedure(signature) = self.program.type(procedure.type)) {
-			self.here.result = signature.result;
-			self.here.is_generic_result = self.names_arguments(&literal);
-		}
+		self.here.result = signature.result;
+		self.here.is_generic_result = self.names_arguments(&literal);
 		unknown := program.Name_Id(0);
 		foreach (parameter in syntax.part(self.program.symbol_lists[:], procedure.parameters)) {
 			self.here.locals.append({name = self.program.symbol(parameter).name, symbol = parameter});

@@ -64,7 +64,7 @@ impl Checker {
 			outcome := self.element_value(element.value, of, returned) if taken.key == program.Node_Id(0)
 				else self.kept(element.value, of, .Initialise, .Repeated if size > 1 else .Literal);
 			value := outcome or_else program.Node_Id(0);
-			refused = refused || value == program.Node_Id(0);
+			refused = refused || value == program.Node_Id(0) || self.is_typeless(value);
 			constant = constant && self.here.body.node(value).value != program.Value_Id(0);
 			if (taken.high > i64(MOST_SLOTS)) { return .err(self.lacks(element.span, "an element that far on in an array")); }
 			made.append({field = u32(taken.low), count = u32(size), at = taken.key, value = value});
@@ -180,7 +180,7 @@ impl Checker {
 		return self.add(node, target, .sequence(listed));
 	}
 
-	// One with an element that is refused is a value all the same.
+	// One with an element that is refused is a value all the same, which no run gets past.
 	@(private)
 	list_literal :: proc(self: inout, node: program.Node, target, of: program.Type_Id, elements: []syntax.Element) -> Checked(program.Node_Id) {
 		self.copies(of);
@@ -193,7 +193,7 @@ impl Checker {
 				reported = true;
 				continue;
 			}
-			value := self.element_value(element.value, of, returned) or_else continue;
+			value := self.element_value(element.value, of, returned) or_else self.refused_node(element.span);
 			made.append({field = u32(at), count = 1, value = value});
 		}
 		listed := program.listed(inout self.here.body.elements, made[:]);
@@ -211,13 +211,20 @@ impl Checker {
 				_ = self.refuse(element.span, "L0376", source.say("a `", self.program.type_name(target), "` literal writes each entry as `key = value`"));
 				continue;
 			}
-			key := self.expression(element.key, keys) or_else continue;
-			key = self.value_into(key, keys, .Key) or_else continue;
-			if (self.is_typeless(key)) { continue; }
-			value := self.element_value(element.value, values, returned) or_else continue;
-			made.append({count = 1, at = key, value = value});
+			value := program.Node_Id(0);
+			key := self.key_value(element.key, keys) or_else value;
+			// A key with an error says enough of its entry.
+			if (key != value) { value = self.element_value(element.value, values, returned) or_else value; }
+			if (value == program.Node_Id(0)) { value = self.refused_node(element.span); }
+			made.append({count = 1, at = key if key != program.Node_Id(0) else value, value = value});
 		}
 		listed := program.listed(inout self.here.body.elements, made[:]);
 		return self.add(node, target, .entries(listed));
+	}
+
+	@(private)
+	key_value :: proc(self: inout, id: syntax.Expr_Id, keys: program.Type_Id) -> Checked(program.Node_Id) {
+		key := self.expression(id, keys) or_return;
+		return .err({}) if self.is_typeless(key) else self.value_into(key, keys, .Key);
 	}
 }

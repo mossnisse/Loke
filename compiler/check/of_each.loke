@@ -25,21 +25,16 @@ impl Checker {
 		arms: [dynamic]program.Step = {};
 		calls: [dynamic]Checked(program.Node_Id) = {};
 		foreach (index in 0 ..< self.program.members(held).len()) {
-			mentions, asides, reported := self.here.body.mentions.len(), self.here.body.asides.len(), self.reports.entries.len();
-			around := self.here.step;
-			self.here.step, self.here.diverges = self.program.add_step(u32(index) + 1, around), false;
+			begun, reported := self.begin_step(index), self.reports.entries.len();
+			self.here.diverges = false;
 			written := self.written_arguments(arguments);
 			written[at] = self.payload_given(spread.span, of, index);
 			made := self.call_with(node, callee, inout written, expected);
 			ends = ends && self.here.diverges;
-			self.here.step = around;
 			label := self.program.name_of(self.program.members(held)[index]).copy();
 			if (self.reports.entries.len() > reported) { self.reports.note_context(reported, spread.span, source.say("in the union argument expansion for `.", label, "`")); }
-			arms.append({
-				span = node.span, body = self.here.body.add_statement(.evaluate(made or_else program.Node_Id(0)), node.span),
-				mentions = {from = u32(mentions), count = u32(self.here.body.mentions.len() - mentions)},
-				asides = {from = u32(asides), count = u32(self.here.body.asides.len() - asides)},
-			});
+			done := self.here.body.add_statement(.evaluate(made or_else program.Node_Id(0)), node.span);
+			arms.append(self.end_step(begun, node.span, done));
 			calls.append(made);
 		}
 		self.here.diverges = before || ends;

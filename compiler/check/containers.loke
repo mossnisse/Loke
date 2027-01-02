@@ -223,11 +223,11 @@ impl Checker {
 		arguments := self.here.body.nodes_in(called.arguments).clone();
 		switch (self.program.name_of(id)) {
 		case "len":
-			// The length of an array is known, and only what has an effect is asked for it.
-			length := self.program.type(owner).as(.array) or_else return;
+			// The length of an array or a vector is known, and only what has an effect is asked for it.
+			if (self.program.type(owner).as(.array) == .none && self.program.type(owner).as(.simd) == .none) { return; }
 			receiver := self.here.body.node(self.here.body.bare(arguments[0]));
 			if (receiver.form.as(.symbol) == .none && receiver.value == program.Value_Id(0)) { return; }
-			self.here.body.nodes[int(made)].value = self.program.add_value(.integer(number.Integer.from_u64(length.count)));
+			self.here.body.nodes[int(made)].value = self.program.add_value(.integer(number.Integer.from_i64(i64(self.program.count_of_parts(owner)))));
 		case "resize", "try_resize": if (self.is_zero(arguments[1])) { return; }
 		case "append", "try_append":
 			// A lone slice is lent for the call, and its elements would be kept.

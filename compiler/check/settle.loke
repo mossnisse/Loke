@@ -1,6 +1,7 @@
 @(public)
 package check;
 
+import "../evaluate";
 import "../program";
 import "../source";
 import "../syntax";
@@ -76,6 +77,7 @@ impl Checker {
 	@(private)
 	refuse_cycle :: proc(self: inout, id: program.Symbol_Id, site: ^Site, span: source.Span) -> Refused {
 		name := self.program.name_of(id);
+		if (self.program.asked) { return self.lacks(span, ASKED_CYCLE); }
 		if (self.procedure_literal(id) != .none && self.is_constant(id)) { return self.refuse(span, "L0324", source.say("the signature of `", name, "` depends on itself")); }
 		declaration := self.trees[int(site.tree)].stmt(site.statement).as(.declaration) or_else return self.lacks(span, "a declaration in terms of itself");
 		return self.refuse(span, "L0324", source.say("constant" if declaration.constant else "global", " initialisation cycle involving `", name, "`"));
@@ -170,7 +172,7 @@ impl Checker {
 		foreach (at in int(declaration.names.count) ..< int(declaration.values.count)) {
 			self.here.body = program.new_body(id, span);
 			value := self.tree().expr_list(declaration.values)[at];
-			_ = self.initial_value(span, value, wanted, file_scope_value(declaration.constant), declaration.constant, false);
+			_ = self.initial_value(span, value, wanted, .some(file_scope_value(declaration.constant)), declaration.constant, false);
 		}
 	}
 
@@ -201,7 +203,6 @@ impl Checker {
 	settle_value :: proc(self: inout, id: program.Symbol_Id, constant: bool, value: syntax.Expr_Id, wanted: program.Type_Id) -> Status(Refused) {
 		// What the written type names is no part of the value.
 		self.here.body = program.new_body(id, self.tree().stmt_span(self.sites[id].statement));
-		what := file_scope_value(constant);
 		if (constant && wanted == program.Type_Id(0) && self.names_type(value)) {
 			reported := self.reports.entries.len();
 			named := self.named_type(value) or_return;
@@ -210,7 +211,7 @@ impl Checker {
 			self.program.settle(id, .constant({program.TYPE, denoted}));
 		} else {
 			// Not settled until it is computed, as a body that runs may ask for it.
-			node := self.initial_value(self.here.body.span, value, wanted, what, constant, false) or_return;
+			node := self.initial_value(self.here.body.span, value, wanted, .some(file_scope_value(constant)), constant, false) or_return;
 			known := self.here.body.node(node);
 			switch (self.program.values[int(known.value)]) {
 			case .refused:
@@ -291,4 +292,4 @@ impl Checker {
 
 // What the value of a constant or a variable at file scope has to be.
 @(private)
-file_scope_value :: proc(constant: bool) -> string { return "a constant initialiser" if constant else "a file-scope initializer"; }
+file_scope_value :: proc(constant: bool) -> evaluate.Purpose { return CONSTANT if constant else INITIALISER; }

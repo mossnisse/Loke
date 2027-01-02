@@ -1,0 +1,24 @@
+L0220
+@5:11
+expected an expression
+L0315
+@7:31
+unknown name `first`
+L0315
+@8:32
+unknown name `first`
+L0315
+@9:42
+unknown name `first`
+L0315
+@10:41
+unknown name `first`
+L0315
+@12:11
+unknown name `first`
+L0369
+@13:10
+a deferred statement cannot `return`
+L0315
+@17:30
+unknown name `first`

@@ -19,7 +19,33 @@ SHOWN_DEPTH :: 4;
 @(private)
 SHOWN_PARTS :: 8;
 
+/// What a step began with: how much the body had beside its statements, what of that was of the step
+/// around it, and that.
+@(private)
+Begun_Step :: struct { mentions, asides, around_asides: u32, around: u32 }
+
 impl Checker {
+	// Goes into the step for what is at `index` among those there is one for.
+	begin_step :: proc(self: inout, index: int) -> Begun_Step {
+		body := &mut self.here.body;
+		begun := Begun_Step{u32(body.mentions.len()), u32(body.asides.len()), body.step_asides, self.here.step};
+		body.step_asides = begun.asides;
+		self.here.step = self.program.add_step(u32(index) + 1, begun.around);
+		return begun;
+	}
+
+	// The step that has `done` for a body, and is over.
+	end_step :: proc(self: inout, begun: Begun_Step, span: source.Span, done: program.Statement_Id) -> program.Step {
+		body := &mut self.here.body;
+		body.step_asides = begun.around_asides;
+		self.here.step = begun.around;
+		return {
+			span = span, body = done,
+			mentions = {from = begun.mentions, count = u32(body.mentions.len()) - begun.mentions},
+			asides = {from = begun.asides, count = u32(body.asides.len()) - begun.asides},
+		};
+	}
+
 	@(private)
 	expansion :: proc(self: inout, span: source.Span, bindings: syntax.Range, iterable: syntax.Expr_Id, body: syntax.Stmt_Id, flow: inout Flow) -> Checked(program.Statement) {
 		names := self.enter();
@@ -52,22 +78,15 @@ impl Checker {
 		written := self.tree().stmt_span(body);
 		flow = FLOWS;
 		foreach (value, at in values.indexed()) {
-			mentions, asides := self.here.body.mentions.len(), self.here.body.asides.len();
+			begun := self.begin_step(at);
 			outer := self.enter();
-			around := self.here.step;
-			self.here.step = self.program.add_step(u32(at) + 1, around);
 			_ = self.bind_constants(bindings, element, value);
 			reported := self.reports.entries.len();
 			next := FLOWS;
 			done := self.step(body, inout next);
 			flow.then(next);
-			self.here.step = around;
 			self.leave(outer);
-			steps.append({
-				span = written, body = done,
-				mentions = {from = u32(mentions), count = u32(self.here.body.mentions.len() - mentions)},
-				asides = {from = u32(asides), count = u32(self.here.body.asides.len() - asides)},
-			});
+			steps.append(self.end_step(begun, written, done));
 			if (self.reports.entries.len() > reported) {
 				shown := self.element_text(value, element, 0);
 				self.reports.note_context(reported, span, source.say("in static expansion ", at, ", for `", shown, "`"));
@@ -140,7 +159,7 @@ impl Checker {
 		values: [dynamic]program.Value_Id = {};
 		if (case .range(of) = self.program.type(node.type)) {
 			self.fold_range(over, node);
-			whole := self.constant_of(over, "a static `foreach` range") or_return;
+			whole := self.constant_of(over, {what = "a static `foreach` range", code = "L0454"}) or_return;
 			from, to, closed := self.part_of(whole, node.type, 0), self.part_of(whole, node.type, 1), self.part_of(whole, node.type, 2);
 			low := self.integer(from);
 			count := self.integer(to) - low;
@@ -153,16 +172,32 @@ impl Checker {
 		}
 		own := self.program.underlying(node.type);
 		switch (self.program.type(own)) {
-		case .array(of, count):
-			whole := self.constant_of(over, "a static `foreach` iterable") or_return;
-			foreach (at in 0 ..< int(count)) { values.append(self.part_of(whole, own, at)); }
-			return .ok({move(values), of});
-		case .slice, .dynamic_array: return .err(self.lacks(node.span, "a static `foreach` over what is no array"));
+		case .array(of, _):       return self.parts_over(over, of);
+		case .slice(_, of):       return self.parts_over(over, of);
+		case .dynamic_array(of):  return self.parts_over(over, of);
 		case:
 			return .err(self.refuse(node.span, "L0454", source.say(
 				"a static `foreach` needs a compile-time array or slice, subrange, `Enum.values()`, range, or descriptor array, found `", self.program.type_name(node.type), "`",
 			)));
 		}
+	}
+
+	// Each element of type `of` that the array or slice `over` has, of which no more than those need to be
+	// constants.
+	@(private)
+	parts_over :: proc(self: inout, over: program.Node_Id, of: program.Type_Id) -> Checked((values: [dynamic]program.Value_Id, element: program.Type_Id)) {
+		node := self.here.body.node(over);
+		whole := node.value;
+		if (whole == program.Value_Id(0)) { whole = self.computed(over, {what = "a static `foreach` iterable", code = "L0454", parts = true}) or_return; }
+		if (self.is_refused(whole)) { return .err({}); }
+		own := self.program.underlying(node.type);
+		count := 0;
+		if (case .array(_, length) = self.program.type(own)) { count = int(length); } else {
+			if (case .aggregate(parts) = self.program.value(whole)^) { count = int(parts.count); }
+		}
+		values: [dynamic]program.Value_Id = {};
+		foreach (at in 0 ..< count) { values.append(self.part_of(whole, own, at)); }
+		return .ok({move(values), of});
 	}
 
 	// Gives the range `id`, which is the `node`, its value where that is one between two constants.

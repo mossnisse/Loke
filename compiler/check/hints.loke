@@ -77,10 +77,24 @@ impl Checker {
 			one := &self.program.unbound[at];
 			if (one.reported || one.file != span.file || one.name != name) { continue; }
 			self.reports.note(one.span, source.say(one.path, " gives this import no name; write one, as in `import ", name, " ", one.path, ";`"));
+			self.said_first(span);
 			if (self.trials == 0) { self.program.unbound[at].reported = true; }
 			return true;
 		}
 		return false;
+	}
+
+	// What is reported at `span` is so for the first use of a name alone, which may be in a body that is not
+	// checked, as its signature is not ported.
+	@(private)
+	said_first :: proc(self: inout, span: source.Span) {
+		foreach (at in 1 ..< self.program.symbols.len()) {
+			symbol := &self.program.symbols[at];
+			if (symbol.package == self.here.package && symbol.span.file == span.file && symbol.meaning.as(.unported) != .none) {
+				_ = self.lacks(span, "a name that something else may have used first");
+				return;
+			}
+		}
 	}
 
 	@(private)
@@ -230,6 +244,7 @@ impl Checker {
 		if (found == "") { return false; }
 		self.reports.note({}, source.say("a bundled package has that name: `import \"", found, "\";`"));
 		// The uses after this one need no report.
+		self.said_first(span);
 		if (self.trials == 0) { self.program.unbound.append({file = span.file, name = name.copy(), reported = true}); }
 		return true;
 	}

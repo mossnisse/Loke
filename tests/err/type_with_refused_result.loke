@@ -1,0 +1,16 @@
+package main;
+// The type of a procedure whose result has an error is that of one without a result.
+Broken :: );
+Task :: proc() -> Broken;
+Held :: struct { run: proc() -> Nowhere }
+
+MADE :: Task(1);
+short :: proc(x: int) -> 1 { return 1; }
+ONE :: short(1);
+
+run :: proc(task: Task, held: Held) -> int {
+	plain: proc() = task;
+	plain = held.run;
+	return task() + held.run();
+}
+main :: proc() {}

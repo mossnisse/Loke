@@ -82,16 +82,47 @@ impl Program {
 	/// The members of the type `id`, and of a range, which is no record, its fields.
 	members_or_fields :: proc(self: ^, id: Type_Id) -> []Symbol_Id { return self.fields(id) if self.type(id).as(.range) != .none else self.members(id); }
 
-	/// What the field of a record, or the element of an array or a vector, at `index` is.
+	/// What the field of a record, or the element of an array, a vector, or a slice, at `index` is.
 	part_type :: proc(self: ^, id: Type_Id, index: int) -> Type_Id {
 		own := self.underlying(id);
 		switch (self.type(own)) {
 		case .array(of, _): return of;
 		case .simd(of, _):  return of;
+		case .slice(_, of): return of;
 		case:               return self.type_of(self.fields(own)[index]);
 		}
 	}
 
+	/// How many values one of the record, array, or vector type `id` is made of.
+	count_of_parts :: proc(self: ^, id: Type_Id) -> int {
+		own := self.underlying(id);
+		switch (self.type(own)) {
+		case .array(_, count): return int(count);
+		case .simd(_, count):  return int(count);
+		case:                  return self.fields(own).len();
+		}
+	}
+
+	/// The type of a `[]mut T` with elements in the constant `id` of type `of`, or zero.
+	writable_view :: proc(self: ^, id: Value_Id, of: Type_Id) -> Type_Id {
+		switch (self.values[int(id)]) {
+		case .variant(held): return self.writable_view(held.payload, self.payload_type(of, held.index)) if held.payload != Value_Id(0) else Type_Id(0);
+		case .aggregate(parts):
+			if (parts.count == 0) { return Type_Id(0); }
+			if (case .slice(mutable, _) = self.type(self.underlying(of))) { if (mutable) { return of; } }
+			foreach (part, at in syntax.part(self.value_lists[:], parts).indexed()) {
+				found := self.writable_view(part, self.part_type(of, at));
+				if (found != Type_Id(0)) { return found; }
+			}
+			return Type_Id(0);
+		case: return Type_Id(0);
+		}
+	}
+
+	/// What the variant of that index of the union `id` carries, which is `VOID` for nothing.
+	payload_type :: proc(self: ^, id: Type_Id, index: u32) -> Type_Id { return self.type_of(self.members(self.underlying(id))[int(index)]); }
+
+	/// The field of the record `id` that is called `name`, or zero.
 	field_named :: proc(self: ^, id: Type_Id, name: Name_Id) -> Symbol_Id {
 		foreach (field in self.fields(id)) { if (self.symbol(field).name == name) { return field; } }
 		return Symbol_Id(0);

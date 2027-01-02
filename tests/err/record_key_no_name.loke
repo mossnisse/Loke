@@ -1,0 +1,7 @@
+package main;
+Pair :: struct { a, b: int }
+main :: proc() {
+	first := Pair{1 = 6, 7};
+	second := Pair{6, 1 = 7};
+	third := Pair{1 = 6, a = 7};
+}

@@ -1,0 +1,207 @@
+@(public)
+package evaluate;
+
+import "../number";
+import "../program";
+import "../source";
+import "../syntax";
+import "core:math";
+
+// Loops. A step of a `foreach` binds its names to where the element is that it traverses, or to a value of
+// its own where there is no such place (design.md "foreach statement").
+
+/// What one step of a `foreach` hands over: an element, and how often it was numbered. `numbers` is how
+/// many of those are around the part that is looked at.
+@(private)
+Step :: struct { element: Cell, index: int, numbers: u32, span: source.Span }
+
+impl Machine {
+	@(private)
+	loop :: proc(self: inout, span: source.Span, initial: program.Statement_Id, condition: program.Node_Id, post, body: program.Statement_Id) -> Run(Flow) {
+		if (initial != program.Statement_Id(0)) {
+			flow := self.statement(initial) or_return;
+			if (flow != .On) { return .ok(flow); }
+		}
+		for (;;) {
+			self.step(span) or_return;
+			if (condition != program.Node_Id(0)) {
+				test := self.value(condition) or_return;
+				if (!test.truth()) { return .ok(.On); }
+			}
+			flow := self.block(body) or_return;
+			if (flow == .Return) { return .ok(flow); }
+			if (flow == .Break) { return .ok(.On); }
+			if (post != program.Statement_Id(0)) {
+				left := self.statement(post) or_return;
+				if (left != .On) { return .ok(left); }
+			}
+		}
+	}
+
+	// ------------------------------------------------------- foreach --
+
+	// The `foreach` at `id`, which goes over what `over` is.
+	@(private)
+	traversal :: proc(self: inout, id: program.Statement_Id, span: source.Span, over: program.Node_Id) -> Run(Flow) {
+		switch (self.shape(self.node(over).type)) {
+		case .range:                 return self.over_range(id, span, over);
+		case .basic:                 return self.over_text(id, span, over);
+		case .array, .slice, .dynamic_array: return self.over_elements(id, span, over);
+		case .map:                   return .err(self.fail(span, "L0593", "a map cannot be iterated at compile time: its iteration order is unspecified"));
+		case:                        return .err(self.fail(span, "L0341", "this `foreach` has no compile-time meaning"));
+		}
+	}
+
+	// The elements are traversed where they are, which nothing else writes meanwhile, or else in the value
+	// that `over` is, of which what it was read from may be written.
+	@(private)
+	over_elements :: proc(self: inout, id: program.Statement_Id, span: source.Span, over: program.Node_Id) -> Run(Flow) {
+		_, _, _, reversed, lent, _, _ := self.body().statements[int(id)].as(.foreach) or_else return .err({});
+		stored := self.is_stored(over);
+		row := Row{};
+		if (!self.is_view(self.node(over).type) && (self.writes_elements(id) || lent && stored)) {
+			cell := self.place(over) or_return;
+			row = self.storage.at(cell).row();
+		} else { row = ((self.value(over) if stored else self.owned(over)) or_return).row(); }
+		foreach (index in 0 ..< row.len()) {
+			at := row.len() - 1 - index if reversed else index;
+			flow := self.step_of(id, span, row.at(at), index) or_return;
+			if (flow != .On) { return .ok(.On if flow == .Break else flow); }
+		}
+		return .ok(.On);
+	}
+
+	// Whether the loop binds a name that its body writes an element through.
+	@(private)
+	writes_elements :: proc(self: ^, id: program.Statement_Id) -> bool {
+		loop := self.body().statements[int(id)].as(.foreach) or_else return false;
+		foreach (at in 0 ..< int(loop.leaves.count)) {
+			leaf := syntax.part(self.body().leaves[:], loop.leaves)[at];
+			if (self.stands_for(leaf.symbol, .Element_Place)) { return true; }
+		}
+		return false;
+	}
+
+	// Whether the name `symbol` is bound so.
+	stands_for :: proc(self: ^, symbol: program.Symbol_Id, how: program.Bound) -> bool {
+		bound := self.known().symbol(symbol).meaning.as(.binding) or_else return false;
+		return bound.how == how;
+	}
+
+	// Counts from the low end, so that a range up to the last value of a type needs none beyond it.
+	@(private)
+	over_range :: proc(self: inout, id: program.Statement_Id, span: source.Span, over: program.Node_Id) -> Run(Flow) {
+		low, high, closed := Held{}, Held{}, false;
+		if (case .range(op, first, last) = self.bare(over).form) {
+			low = self.value(first) or_return;
+			high = self.value(last) or_return;
+			closed = op == .Range_Incl;
+		} else {
+			held := self.value(over) or_return;
+			if (held.row().len() != 3) { return .err(self.fail(self.node(over).span, "L0341", "this range has no compile-time meaning")); }
+			low, high, closed = self.ends(held);
+		}
+		first := self.storage.integer(low);
+		length := self.storage.integer(high) - first;
+		if (closed) { length = length + number.Integer.from_i64(1); }
+		// No run comes to the end of a longer one.
+		count := 0 if length.sign() < 0 else length.to_i64() or_else MAX_STEPS;
+		reversed := (self.body().statements[int(id)].as(.foreach) or_else return .err({})).reversed;
+		for (index: i64 = 0; index < count; index += 1) {
+			offset := number.Integer.from_i64(index);
+			if (reversed) { offset = length - offset - number.Integer.from_i64(1); }
+			element := self.storage.integer_of(low.type, first + offset);
+			cell := self.held(element) or_return;
+			flow := self.step_of(id, span, cell, int(index)) or_return;
+			if (flow != .On) { return .ok(.On if flow == .Break else flow); }
+		}
+		return .ok(.On);
+	}
+
+	// What the range `held` holds, and whether its high end is in it.
+	ends :: proc(self: ^, held: Held) -> (low, high: Held, closed: bool) {
+		row := held.row();
+		return {self.storage.at(row.at(0)), self.storage.at(row.at(1)), self.storage.at(row.at(2)).truth()};
+	}
+
+	// A text, by its runes (design.md "String iteration").
+	@(private)
+	over_text :: proc(self: inout, id: program.Statement_Id, span: source.Span, over: program.Node_Id) -> Run(Flow) {
+		text := self.value(over) or_return;
+		at, index := 0, 0;
+		for (case .some(found) = rune_at(self.storage.text(text), at)) {
+			element := self.storage.integer_of(program.RUNE, number.Integer.from_i64(i64(found.value)));
+			cell := self.held(element) or_return;
+			flow := self.step_of(id, span, cell, index) or_return;
+			if (flow != .On) { return .ok(.On if flow == .Break else flow); }
+			at += found.width;
+			index += 1;
+		}
+		return .ok(.On);
+	}
+
+	// One step, whose names end with it.
+	@(private)
+	step_of :: proc(self: inout, id: program.Statement_Id, span: source.Span, element: Cell, index: int) -> Run(Flow) {
+		self.step(span) or_return;
+		_, _, ordinals, _, _, leaves, body := self.body().statements[int(id)].as(.foreach) or_else return .err({});
+		locals := self.locals.len();
+		foreach (at in 0 ..< int(leaves.count)) {
+			leaf := syntax.part(self.body().leaves[:], leaves)[at];
+			if (leaf.symbol == program.Symbol_Id(0)) { continue; }
+			cell := self.bound_to({element, index, ordinals, span}, leaf) or_return;
+			self.locals.append({leaf.symbol, cell});
+		}
+		flow := self.block(body) or_return;
+		program.cut(inout self.locals, locals);
+		return .ok(.On if flow == .Continue else flow);
+	}
+
+	// What the name `leaf` is bound to: the element or a part of it, its number, or a record of both.
+	@(private)
+	bound_to :: proc(self: inout, step: Step, leaf: program.Leaf) -> Run(Cell) {
+		path: [dynamic]u32 = {};
+		path.append(..syntax.part(self.body().orders[:], leaf.path));
+		numbers, at := step.numbers, 0;
+		for (numbers > 0 && at < path.len()) {
+			if (path[at] == 1) { return self.held({program.INT, .integer(i64(step.index))}); }
+			numbers -= 1;
+			at += 1;
+		}
+		if (numbers > 0) {
+			whole := self.numbered({step.element, step.index, numbers, step.span}, self.known().type_of(leaf.symbol)) or_return;
+			return self.held(whole);
+		}
+		cell := step.element;
+		foreach (index in path[at:]) { cell = self.storage.at(cell).row().at(int(index)); }
+		return .ok(cell);
+	}
+
+	// The record `of` what a step hands over and its number, with the address of what it only lends where
+	// its field is one.
+	@(private)
+	numbered :: proc(self: inout, step: Step, of: program.Type_Id) -> Run(Held) {
+		made := self.storage.reserve(2) or_return;
+		held := self.known().part_type(of, 0);
+		first := Held{};
+		if (step.numbers > 1) {
+			first = self.numbered({step.element, step.index, step.numbers - 1, step.span}, held) or_return;
+		} else if (held != self.storage.at(step.element).type && self.shape(held).as(.pointer) != .none) {
+			first = {held, .pointer(step.element)};
+		} else { first = self.storage.copied(self.storage.at(step.element)) or_return; }
+		self.storage.put(made.at(0), first);
+		self.storage.put(made.at(1), {program.INT, .integer(i64(step.index))});
+		return .ok({of, .parts(made)});
+	}
+}
+
+/// The rune at the byte `at` of `text` and how many bytes it takes, or none at the end. A byte that is in
+/// no rune is U+FFFD.
+@(private)
+rune_at :: proc(text: []u8, at: int) -> Option((value: rune, width: int)) {
+	if (at >= text.len()) { return .none; }
+	foreach (width in 1 ..= math.min(4, text.len() - at)) {
+		if (case .some(known) = string_view.from_utf8(text[at:at + width])) { foreach (r in known) { return .some({r, width}); } }
+	}
+	return .some({'\uFFFD', 1});
+}

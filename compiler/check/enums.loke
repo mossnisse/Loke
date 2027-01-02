@@ -17,7 +17,7 @@ impl Checker {
 			traits := self.traits_of(made);
 			traits.backed = true;
 			self.program.note_traits(made, traits);
-			if (case .ok(named) = self.type_of_declaration(backing)) { holds = named; }
+			if (self.tree().expr(backing) != .error) { holds = self.type_of_declaration(backing) or_else holds; }
 			if (self.lacking != program.Name_Id(0)) { return .err({}); }
 			if (!self.program.is_class(self.program.underlying(holds), .Integer)) {
 				_ = self.refuse(self.tree().expr_span(backing), "L0380", "an enum's backing type must be an integer type");
@@ -75,13 +75,11 @@ impl Checker {
 	enum_value :: proc(self: inout, id: syntax.Expr_Id, holds: program.Type_Id, bits: u32, signed: bool) -> Checked(number.Integer) {
 		span := self.tree().expr_span(id);
 		node := self.expression(id, holds) or_return;
-		value := self.here.body.node(node).value;
-		if (value == program.Value_Id(0)) { value = self.computed(node, "an enum member's value") or_return; }
+		value := self.constant_of(node, {what = "an enum member's value", code = "L0380"}) or_return;
 		if (case .integer(written) = self.program.values[int(value)]) {
 			if (written.fits(int(bits), signed)) { return written.clone(); }
 			return .err(self.refuse(span, "L0352", source.say(written.to_text(), " is not representable by `", self.program.type_name(holds), "`")));
 		}
-		if (self.is_refused(value)) { return .err({}); }
 		return .err(self.refuse(span, "L0380", "an enum member's value must be a constant integer"));
 	}
 

@@ -13,7 +13,6 @@ Panic :: enum { Unwind, Abort }
 Settings :: struct {
 	build:        program.Build,
 	defines:      [dynamic]string,
-	cpu:          source.Cpu,
 	panic:        Panic,
 	debug_info:   bool,
 	/// Of the `source.TARGET_NAMES`.
@@ -50,7 +49,7 @@ impl Settings {
 		flag, value := argument[:ends], argument[ends + 1:];
 		switch (flag) {
 		case "-panic":     self.panic = member(flag, value, Panic) or_else return .Wrong;
-		case "-cpu":       self.cpu = source.Cpu.from_int(choice(flag, value, source.CPU_NAMES[:]) or_else return .Wrong) or_else return .Wrong;
+		case "-cpu":       self.build.cpu = source.Cpu.from_int(choice(flag, value, source.CPU_NAMES[:]) or_else return .Wrong) or_else return .Wrong;
 		case "-target":    self.target = source.TARGET_NAMES[choice(flag, value, source.TARGET_NAMES[:]) or_else return .Wrong];
 		case "-opt":       self.build.optimization = member(flag, value, program.Optimization) or_else return .Wrong;
 		case "-log-level": self.build.log_level = member(flag, value, program.Log_Level) or_else return .Wrong;

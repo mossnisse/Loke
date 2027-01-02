@@ -22,7 +22,7 @@ impl Checker {
 	type_or_value :: proc(self: inout, id: syntax.Expr_Id) -> Checked(Operand) {
 		if (self.names_type(id)) { return .ok(.type(self.named_type(id) or_return)); }
 		node := self.expression(id) or_return;
-		self.here.body.asides.append(node);
+		self.here.body.keep_aside(node);
 		known := self.here.body.node(node);
 		if (known.type == program.TYPE) { if (case .type(named) = self.program.value(known.value)^) { return .ok(.type(named)); } }
 		return .ok(.value(node));

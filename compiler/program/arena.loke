@@ -25,7 +25,7 @@ impl Program {
 		self.export(at, "Arena", .type(arena));
 		self.export(at, "Failure_Policy", .type(policy));
 
-		first, computed := self.add_value(.integer({})), self.add_value(.computed);
+		first, computed := self.add_value(.integer({})), self.add_value(.computed(0));
 		buffer := self.shaped(.slice({true, U8}));
 		chosen := self.parameter(arena, "policy", policy, first);
 		handed := self.parameter(arena, "buffer", buffer, Value_Id(0));

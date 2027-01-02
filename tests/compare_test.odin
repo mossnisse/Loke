@@ -156,36 +156,35 @@ takes_inputs_to_format_as_lokec :: proc(t: ^testing.T, other: string) {
 }
 
 // The compiler at `other` loads the packages of a program, and chooses the branches of its file-scope
-// `when`s, as `lokec` does, and where it cannot tell yet it makes nothing of it.
+// `when`s, as `lokec` does.
 @(private = "file")
 loads_as_lokec :: proc(t: ^testing.T, other: string) {
 	ROOT :: COMPARE_DIR + "/loaded"
-	// `reports` is the code of the first error, or "" for none. `lacking` is that `other` has no
-	// answer yet.
-	Case :: struct { source: string, options: []string, reports: string, lacking: bool }
+	// `reports` is the code of the first error, or "" for none.
+	Case :: struct { source: string, options: []string, reports: string }
 	_, printed, _, _ := exec(os.Process_Desc{command = []string{compiler_path(), "-version"}}, context.temp_allocator)
 	release := strings.fields(string(printed), context.temp_allocator)[1]
 	GONE :: ` { import "gone"; }`
 	TEXT :: `when (build_config(X, "") != "")` + GONE
 	cases := []Case {
 		// A `-define` is a boolean, an integer, or any other text.
-		{TEXT, {"-define:X=\u00e9"}, "L0327", false}, {TEXT, {"-define:X=2nd"}, "L0327", false}, {TEXT, {"-define:X=-"}, "L0327", false},
-		{TEXT, {"-define:X=0x"}, "L0327", false}, {TEXT, {"-define:X=_1"}, "L0327", false}, {TEXT, {"-define:X="}, "", false}, {TEXT, {}, "", false},
-		{TEXT, {"-define:X=0x1f"}, "L0388", true}, {TEXT, {"-define:X=true"}, "L0388", true},
-		{"when (build_config(X, 0) == 0x1F)" + GONE, {"-define:X=3_1"}, "L0327", false},
-		{"when (build_config(X, 0) == 31)" + GONE, {"-define:X=0x1_f"}, "L0327", false},
-		{"when (build_config(X, 0) < 0)" + GONE, {"-define:X=-5"}, "L0327", false},
-		{"when (build_config(X, 0) > 18446744073709551616)" + GONE, {"-define:X=99999999999999999999"}, "L0327", false},
-		{"when (build_config(inout X, false)) { }", {}, "L0370", true}, {"when (build_config(X, ..true)) { }", {}, "L0370", true},
-		{fmt.tprintf(`when (LOKE_VERSION == "%s")%s`, release, GONE), {}, "L0327", false}, {`when (LOKE_VERSION == "")` + GONE, {}, "", false},
+		{TEXT, {"-define:X=\u00e9"}, "L0327"}, {TEXT, {"-define:X=2nd"}, "L0327"}, {TEXT, {"-define:X=-"}, "L0327"},
+		{TEXT, {"-define:X=0x"}, "L0327"}, {TEXT, {"-define:X=_1"}, "L0327"}, {TEXT, {"-define:X="}, ""}, {TEXT, {}, ""},
+		{TEXT, {"-define:X=0x1f"}, "L0388"}, {TEXT, {"-define:X=true"}, "L0388"},
+		{"when (build_config(X, 0) == 0x1F)" + GONE, {"-define:X=3_1"}, "L0327"},
+		{"when (build_config(X, 0) == 31)" + GONE, {"-define:X=0x1_f"}, "L0327"},
+		{"when (build_config(X, 0) < 0)" + GONE, {"-define:X=-5"}, "L0327"},
+		{"when (build_config(X, 0) > 18446744073709551616)" + GONE, {"-define:X=99999999999999999999"}, "L0327"},
+		{"when (build_config(inout X, false)) { }", {}, "L0370"}, {"when (build_config(X, ..true)) { }", {}, "L0370"},
+		{fmt.tprintf(`when (LOKE_VERSION == "%s")%s`, release, GONE), {}, "L0327"}, {`when (LOKE_VERSION == "")` + GONE, {}, ""},
 		// What hides a build constant: an import by its own name too, but nothing that is not there.
-		{`when (LOKE_DEBUG) { import "LOKE_DEBUG"; }`, {}, "L0337", true},
-		{`when (LOKE_DEBUG) { import "a/LOKE_DEBUG/"; }`, {}, "L0337", true},
-		{"when (false) { LOKE_DEBUG :: 1; } when (!LOKE_DEBUG)" + GONE, {}, "L0327", false},
-		{`when (false) { import "LOKE_DEBUG"; } when (!LOKE_DEBUG)` + GONE, {}, "L0327", false},
+		{`when (LOKE_DEBUG) { import "LOKE_DEBUG"; }`, {}, "L0337"},
+		{`when (LOKE_DEBUG) { import "a/LOKE_DEBUG/"; }`, {}, "L0337"},
+		{"when (false) { LOKE_DEBUG :: 1; } when (!LOKE_DEBUG)" + GONE, {}, "L0327"},
+		{`when (false) { import "LOKE_DEBUG"; } when (!LOKE_DEBUG)` + GONE, {}, "L0327"},
 		// An import path is text that the host reads to its end.
-		{`import "dep\x00ignored";`, {}, "L0329", false}, {`import "\x00";`, {}, "L0329", false}, {`import "dep/\xFF";`, {}, "L0329", false},
-		{`import "dep";`, {}, "", false},
+		{`import "dep\x00ignored";`, {}, "L0329"}, {`import "\x00";`, {}, "L0329"}, {`import "dep/\xFF";`, {}, "L0329"},
+		{`import "dep";`, {}, ""},
 	}
 	remove_tree(ROOT)
 	files := [?]struct { name, text: string } {
@@ -206,32 +205,29 @@ loads_as_lokec :: proc(t: ^testing.T, other: string) {
 	INPUT :: ROOT + "/main.loke"
 	for one in cases {
 		ensure(os.write_entire_file(INPUT, transmute([]u8)fmt.tprintf("package main;\n%s\nmain :: proc() {{ }}\n", one.source)) == nil)
-		agree_on(t, other, INPUT, one.source, one.options, one.reports, one.lacking)
+		agree_on(t, other, INPUT, one.source, one.options, one.reports)
 	}
-	agree_on(t, other, ROOT + "/provider.loke", "provider", {}, "L0658", false)
-	agree_on(t, other, ROOT + "/src/app", "root", {"-collection:app=" + ROOT + "/src"}, "", false)
-	agree_on(t, other, ROOT + "/project/main.loke", "project", {}, "L0398", false)
-	agree_on(t, other, ROOT + "/zero/main.loke", "zero", {}, "L0399", false)
+	agree_on(t, other, ROOT + "/provider.loke", "provider", {}, "L0658")
+	agree_on(t, other, ROOT + "/src/app", "root", {"-collection:app=" + ROOT + "/src"}, "")
+	agree_on(t, other, ROOT + "/project/main.loke", "project", {}, "L0398")
+	agree_on(t, other, ROOT + "/zero/main.loke", "zero", {}, "L0399")
 
-	agree_on :: proc(t: ^testing.T, other, input, name: string, options: []string, reports: string, lacking: bool) {
+	agree_on :: proc(t: ^testing.T, other, input, name: string, options: []string, reports: string) {
 		said: [2]string
 		for compiler, at in ([2]string{compiler_path(), other}) {
 			command := make([dynamic]string, context.temp_allocator)
 			append(&command, compiler, input, "-dump-checked", "-collection", "base=base", "-collection", "core=core")
 			append(&command, ..options)
-			_, dumped, errors, err := exec(os.Process_Desc{command = command[:]}, context.temp_allocator)
+			_, _, errors, err := exec(os.Process_Desc{command = command[:]}, context.temp_allocator)
 			testing.expectf(t, err == nil, "%v cannot be run", command)
 			// A dump that lacks something ends with what, and says so of the program too.
 			text := string(errors)
 			if ends := strings.index(text, "not ported in part: "); ends >= 0 { text = text[:ends] }
 			said[at] = text
-			if at == 1 && lacking {
-				testing.expectf(t, strings.contains(string(dumped), "a `when` that"), "%s %v is answered:\n%s", name, options, string(dumped))
-			}
 		}
 		expected := said[0] == "" if reports == "" else strings.has_prefix(said[0], fmt.tprintf("error[%s]", reports))
 		testing.expectf(t, expected, "%s %v: `lokec` says:\n%s", name, options, said[0])
-		if !lacking { testing.expectf(t, said[0] == said[1], "%s %v:\n%s\nand not as `lokec`:\n%s", name, options, said[1], said[0]) }
+		testing.expectf(t, said[0] == said[1], "%s %v:\n%s\nand not as `lokec`:\n%s", name, options, said[1], said[0])
 	}
 }
 

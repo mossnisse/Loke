@@ -4,97 +4,444 @@ package evaluate;
 import "../number";
 import "../program";
 import "../syntax";
+import "core:math";
 
-/// A value while a body runs. A copy is a whole copy, but for text, which nothing changes.
+// What a run computes with, and where that is. A value is plain numbers and says of everything
+// larger where it lies, so that one can be copied, kept, and handed about freely, and the borrow
+// checker has nothing to follow through the procedures that do it.
+
+/// Where a value is held. Zero is nowhere.
+Cell :: distinct u32;
+
+/// Values in a row, with `room` for more behind them.
+Row :: struct { first: Cell, count, room: u32 }
+
+/// A value while a body runs.
+Held :: struct { type: program.Type_Id, is: Content }
+
 @(zero=missing)
-Held :: union {
-	/// Of a result that is not there.
+Content :: union {
+	/// Of what was moved away or never written, and what a variant without a payload carries.
 	missing,
+	/// The null address, no failure of an allocator, and the zero of each other type without a spelling.
+	nil,
 	boolean: bool,
-	integer: number.Integer,
-	text: string,
-	/// The fields of a record, in their order, or a key and then its value for each entry of a
-	/// map, in the order of insertion, which no program can see. One list serves for both, as
-	/// the borrow checker follows each that a value may hold through all it may be nested in.
-	parts: [dynamic]Held,
+	/// A rune as well, and a member of an enum.
+	integer: i64,
+	/// One beyond that, by its place among the storage's.
+	large: u32,
+	/// One of a type.
+	float: (pattern: u64, bits: u32),
+	/// A constant without a type, by its place.
+	exact: u32,
+	/// From one byte to another of a text, by its place.
+	text: (of, low, high: u32),
+	type: program.Type_Id,
+	procedure: program.Symbol_Id,
+	pointer: Cell,
+	/// The fields of a record, or the elements of an array or a vector, which keep their places when
+	/// it is written whole.
+	parts: Row,
+	/// What a dynamic array or a box owns, or the keys and the values of a map in turn.
+	contents: Row,
+	/// The elements that a slice views.
+	view: Row,
+	/// Nowhere is a payload that says nothing.
+	variant: (index: u32, payload: Cell),
 }
 
-/// Where a value is: in a slot of the machine, and from there the field of a record or the
-/// entry of a map at each step. It names no storage, so nothing that grows can move it.
-/// The first `owned` steps lead to the last entry of a map on the way.
-@(private)
-Place :: struct { slot: int, path: [dynamic]int, owned: int }
+/// What a run may hold in the Odin compiler, which counts most of what the program dropped.
+MAX_HELD :: 64 * 1024 * 1024;
 
-/// `{}` as a value of the type `id`, or none where a run has no such values.
+/// What a value takes there, and one that is kept as part of a constant.
 @(private)
-zero :: proc(known: ^program.Program, id: program.Type_Id) -> Option(Held) {
-	if (known.is_endless(id)) { return .none; }
-	switch (known.type(id)) {
-	case .map: return .some(.parts({}));
-	case .struct:
-		fields: [dynamic]Held = {};
-		foreach (field in known.fields(id)) { fields.append(zero(known, known.type_of(field)) or_return); }
-		return .some(.parts(move(fields)));
-	case .basic(basic):
-		switch (basic.class) {
-		case .Bool:                 return .some(.boolean(false));
-		case .Integer:              return .some(.integer({}));
-		case .String, .String_View: return .some(.text(""));
-		case:                       return .none;
-		}
-	case: return .none;
-	}
+HELD_SIZE :: 112;
+@(private)
+KEPT_SIZE :: 64;
+@(private)
+NUMBER_COST :: 96;
+/// More than the calls that may be in each other take there.
+@(private)
+CALLS_COST :: 1024 * 1024;
+
+/// Whether what a run holds fits in `MAX_HELD`, as far as the costs here say so, which are the most that
+/// each thing takes there.
+@(private)
+Room :: enum { Enough, Unsure, None }
+
+/// A constant that is stored, as an `as` where it has no type of its own.
+@(private)
+Named :: struct { of: program.Symbol_Id, as: program.Type_Id, cell: Cell }
+
+/// The values of a run.
+Storage :: struct {
+	@(private)
+	cells:    [dynamic]Held,
+	@(private)
+	integers: [dynamic]number.Integer,
+	@(private)
+	floats:   [dynamic]number.Float,
+	@(private)
+	texts:    [dynamic][dynamic]u8,
+	/// Where the text of a constant is among those.
+	@(private)
+	constants: map[program.Value_Id]u32,
+	/// Where each named constant is that something asked for the address of.
+	@(private)
+	named:    [dynamic]Named,
+	@(private)
+	spent:    int,
+	@(private)
+	room:     Room,
+	/// What the result takes that is kept, in which a value that several parts share is written out for
+	/// each, and a text is not.
+	@(private)
+	kept:       int,
+	@(private)
+	kept_texts: map[(of, low, high: u32)]bool,
 }
 
-/// The constant `id` of type `of`, or none where it has an error or a run has no such values.
-@(private)
-from_constant :: proc(known: ^program.Program, id: program.Value_Id, of: program.Type_Id) -> Option(Held) {
-	switch (known.values[int(id)]) {
-	case .boolean(value): return .some(.boolean(value));
-	case .integer(value): return .some(.integer(value.clone()));
-	case .text(value):    return .some(.text(value));
-	case .zero:           return zero(known, of);
-	case .aggregate(parts):
-		if (known.type(of).as(.struct) == .none) { return .none; }
-		fields: [dynamic]Held = {};
-		foreach (part, at in syntax.part(known.value_lists[:], parts).indexed()) {
-			fields.append(from_constant(known, part, known.type_of(known.fields(of)[at])) or_return);
-		}
-		return .some(.parts(move(fields)));
-	case .missing, .float, .bytes, .type, .nil, .variant, .procedure, .refused, .computed, .computed_apart, .located, .unknown: return .none;
-	}
-}
+impl Row {
+	/// Where its value at `index` is.
+	at :: proc(self, index: int) -> Cell { return Cell(u32(self.first) + u32(index)); }
 
-/// The type of a map with entries in `held`, of type `of`, which no constant can be.
-@(private)
-map_within :: proc(known: ^program.Program, held: ^Held, of: program.Type_Id) -> Option(program.Type_Id) {
-	parts := held^.as(.parts) or_else return .none;
-	if (known.type(of).as(.map) != .none) { return .some(of) if parts.len() > 0 else .none; }
-	foreach (part, at in parts.indexed()) {
-		found := map_within(known, &part, known.type_of(known.fields(of)[at]));
-		if (found != .none) { return found; }
-	}
-	return .none;
+	len :: proc(self) -> int { return int(self.count); }
+
+	/// Those from `low` up to `high`.
+	part :: proc(self, low, high: int) -> Row { return {self.at(low), u32(high - low), u32(high - low)}; }
 }
 
 impl Held {
-	/// How many values it is made of, each of which takes storage of its own.
-	@(private)
-	size :: proc(self: ^) -> int {
-		count := 1;
-		if (case .parts(parts) = self^) { foreach (part in parts) { count += part.size(); } }
-		return count;
+	/// What it is made of, if that is a row of others.
+	row :: proc(self) -> Row {
+		switch (self.is) {
+		case .parts(row):    return row;
+		case .contents(row): return row;
+		case .view(row):     return row;
+		case:                return {};
+		}
 	}
 
-	/// Whether two numbers, texts, or truths are the same.
+	truth :: proc(self) -> bool { return self.is.as(.boolean) or_else false; }
+
+	/// Which variant of its union it is. A success that says nothing was never written.
+	variant :: proc(self) -> u32 { return (self.is.as(.variant) or_else {0, Cell(0)}).index; }
+
+	payload :: proc(self) -> Cell { return (self.is.as(.variant) or_else {0, Cell(0)}).payload; }
+}
+
+impl Storage {
+	/// A storage without values.
+	empty :: proc() -> Storage { return {cells = {{}}, texts = {{}}, spent = CALLS_COST}; }
+
+	at :: proc(self: ^, cell: Cell) -> Held { return self.cells[int(cell)]; }
+
+	put :: proc(self: inout, cell: Cell, held: Held) { self.cells[int(cell)] = held; }
+
 	@(private)
-	same :: proc(self: ^, other: ^Held) -> bool {
-		switch (self^) {
-		case .integer(value): if (case .integer(known) = other^) { return value == known; }
-		case .text(value):    if (case .text(known) = other^) { return value == known; }
-		case .boolean(value): if (case .boolean(known) = other^) { return value == known; }
+	spend :: proc(self: inout, bytes: int) {
+		self.spent += bytes;
+		if (self.spent > MAX_HELD && self.room == .Enough) { self.room = .Unsure; }
+	}
+
+	// Counts `bytes` of the result, if there is room for them.
+	@(private)
+	keep :: proc(self: inout, bytes: int) -> Status(Stopped) {
+		self.kept += bytes;
+		if (self.kept <= MAX_HELD) { return .ok; }
+		if (self.room == .Enough) { self.room = .None; }
+		return .err({});
+	}
+
+	// Cells for `count` values, if there is room for them.
+	@(private)
+	reserve :: proc(self: inout, count: int) -> Run(Row) {
+		if (count > MAX_HELD / HELD_SIZE) {
+			if (self.room == .Enough) { self.room = .None; }
+			return .err({});
+		}
+		self.spend(cost_of(count * HELD_SIZE));
+		if (self.room != .Enough) { return .err({}); }
+		first := Cell(self.cells.len());
+		self.cells.resize(self.cells.len() + count);
+		return {first, u32(count), u32(count)};
+	}
+
+	// A cell of its own for `held`.
+	@(private)
+	hold :: proc(self: inout, held: Held) -> Run(Cell) {
+		row := self.reserve(1) or_return;
+		self.put(row.first, held);
+		return row.first;
+	}
+
+	// `held` with everything in it once more, but for what a slice views, which a copy of it does too.
+	@(private)
+	copied :: proc(self: inout, held: Held) -> Run(Held) {
+		made := held;
+		switch (held.is) {
+		case .parts(row):    made.is = .parts(self.copied_row(row) or_return);
+		case .contents(row): made.is = .contents(self.copied_row(row) or_return);
+		case .variant(index, payload):
+			if (payload != Cell(0)) {
+				carried := self.copied(self.at(payload)) or_return;
+				made.is = .variant({index, self.hold(carried) or_return});
+			}
 		case:
+		}
+		return made;
+	}
+
+	@(private)
+	copied_row :: proc(self: inout, row: Row) -> Run(Row) {
+		made := self.reserve(row.len()) or_return;
+		foreach (index in 0 ..< row.len()) {
+			copy := self.copied(self.at(row.at(index))) or_return;
+			self.put(made.at(index), copy);
+		}
+		return made;
+	}
+
+	// Writes `held` to `cell`. The parts of a record or an array keep their places, so that one that
+	// was found before still names what the place holds (design.md "Evaluation order").
+	@(private)
+	store :: proc(self: inout, cell: Cell, held: Held) {
+		if (case .parts(there) = self.at(cell).is) {
+			if (case .parts(given) = held.is) {
+				if (there.count == given.count) {
+					foreach (index in 0 ..< there.len()) { self.store(there.at(index), self.at(given.at(index))); }
+					self.put(cell, {held.type, .parts(there)});
+					return;
+				}
+			}
+		}
+		self.put(cell, held);
+	}
+
+	// What is at `cell`, for the caller to write something else there.
+	@(private)
+	taken :: proc(self: inout, cell: Cell) -> Run(Held) {
+		held := self.at(cell);
+		row := held.is.as(.parts) or_else return held;
+		made := self.reserve(row.len()) or_return;
+		foreach (index in 0 ..< row.len()) {
+			part := self.taken(row.at(index)) or_return;
+			self.put(made.at(index), part);
+		}
+		return {held.type, .parts(made)};
+	}
+
+	// --------------------------------------------------- numbers, texts --
+
+	integer :: proc(self: ^, held: Held) -> number.Integer {
+		switch (held.is) {
+		case .integer(known): return number.Integer.from_i64(known);
+		case .large(at):      return self.integers[int(at)].clone();
+		case:                 return {};
+		}
+	}
+
+	// The integer `held` where it is one of 64 bits.
+	@(private)
+	small :: proc(self: ^, held: Held) -> Option(i64) { return self.integer(held).to_i64() if held.is.as(.large) != .none else .some(held.is.as(.integer) or_else 0); }
+
+	integer_of :: proc(self: inout, of: program.Type_Id, value: number.Integer) -> Held {
+		self.spend(NUMBER_COST + value.bit_width() / 4);
+		if (case .some(small) = value.to_i64()) { return {of, .integer(small)}; }
+		self.integers.append(value.clone());
+		return {of, .large(u32(self.integers.len() - 1))};
+	}
+
+	float :: proc(self: ^, held: Held) -> number.Float {
+		switch (held.is) {
+		case .float(pattern, bits): return number.Float.stored(pattern, int(bits));
+		case .exact(at):    return self.floats[int(at)].clone();
+		case:               return number.Float.of(0.0, 64);
+		}
+	}
+
+	float_of :: proc(self: inout, of: program.Type_Id, value: number.Float) -> Held {
+		if (!value.is_exact()) { return {of, .float({value.pattern, u32(value.bits)})}; }
+		self.floats.append(value.clone());
+		return {of, .exact(u32(self.floats.len() - 1))};
+	}
+
+	/// The bytes of a text, which need not be UTF-8.
+	text :: proc(self: ^, held: Held) -> []u8 {
+		of, low, high := held.is.as(.text) or_else return self.texts[0][:];
+		return self.texts[int(of)][int(low):int(high)];
+	}
+
+	text_of :: proc(self: inout, of: program.Type_Id, value: []u8) -> Held {
+		self.spend(cost_of(value.len()));
+		self.texts.append(joined(value, {}));
+		return {of, .text({u32(self.texts.len() - 1), 0, u32(value.len())})};
+	}
+
+	// The text of `held` from one byte to another as an `of`, if neither end is in a code point.
+	@(private)
+	part_of_text :: proc(self: ^, as: program.Type_Id, held: Held, low, high: int) -> Option(Held) {
+		of, first, _ := held.is.as(.text) or_return;
+		text := self.texts[int(of)][int(first):];
+		if (!is_boundary(text, low) || !is_boundary(text, high)) { return .none; }
+		return .some({as, .text({of, first + u32(low), first + u32(high)})});
+	}
+
+	// ------------------------------------------------------- constants --
+
+	// Where the constant `of` is stored, as an `as` where it has no type of its own. Every use of it that
+	// needs storage shares that (design.md "Materialization").
+	@(private)
+	place_of_constant :: proc(self: inout, known: ^program.Program, of: program.Symbol_Id, as: program.Type_Id) -> Run(Cell) {
+		foreach (made in self.named) { if (made.of == of && made.as == as) { return made.cell; } }
+		declared := known.symbol(of).meaning.as(.constant) or_else return .err({});
+		value := self.constant(known, declared.value, declared.type if as == program.Type_Id(0) else as) or_return;
+		cell := self.hold(value) or_return;
+		self.named.append({of, as, cell});
+		return cell;
+	}
+
+	/// Which named constant `cell` is in, stored as which type where it has none of its own, and the way to
+	/// it there, if it is in one.
+	way_to :: proc(self: ^, known: ^program.Program, cell: Cell) -> Option((of: program.Symbol_Id, as: program.Type_Id, path: [dynamic]u32)) {
+		foreach (made in self.named) {
+			path: [dynamic]u32 = {};
+			if (self.leads_to(known, made.cell, cell, inout path)) { return .some({made.of, made.as, move(path)}); }
+		}
+		return .none;
+	}
+
+	// Whether `to` is the value at `from` or a part that this holds in itself, which `path` then leads to.
+	@(private)
+	leads_to :: proc(self: ^, known: ^program.Program, from, to: Cell, path: inout [dynamic]u32) -> bool {
+		if (from == to) { return true; }
+		row := self.at(from).is.as(.parts) or_else return false;
+		if (to >= row.first && u32(to) < u32(row.first) + row.count) {
+			path.append(u32(to) - u32(row.first));
+			return true;
+		}
+		foreach (index in 0 ..< row.len()) {
+			path.append(u32(index));
+			if (self.leads_to(known, row.at(index), to, inout path)) { return true; }
+			_ = path.pop();
 		}
 		return false;
 	}
+
+	// What is at `index` of the constant `id`, of the record or array type `of`.
+	@(private)
+	constant_part :: proc(self: inout, known: ^program.Program, id: program.Value_Id, of: program.Type_Id, index: int) -> Run(Held) {
+		held := known.part_type(of, index);
+		parts := known.value(id)^.as(.aggregate) or_else return self.zero(known, held);
+		return self.constant(known, syntax.part(known.value_lists[:], parts)[index], held);
+	}
+
+	// The constant `id` of type `of`, if there is room for it.
+	@(private)
+	constant :: proc(self: inout, known: ^program.Program, id: program.Value_Id, of: program.Type_Id) -> Run(Held) {
+		switch (known.values[int(id)]) {
+		case .boolean(value):   return {of, .boolean(value)};
+		case .integer(value):
+			if (known.is_float(of)) {
+				made := number_as(known, .integer(value.clone()), program.UNFIXED_INT, of, false) or_else return .err({});
+				return self.float_of(of, made.as(.float) or_else return .err({}));
+			}
+			return {of, .integer(value.to_i64() or_else return self.integer_of(of, value))};
+		case .float(value):     return self.float_of(of, value);
+		case .type(named):      return {of, .type(named)};
+		case .procedure(named): return {of, .procedure(named)};
+		case .address(held):
+			cell := self.place_of_constant(known, held.of, held.as) or_return;
+			foreach (index in syntax.part(known.paths[:], held.path)) { cell = self.at(cell).row().at(int(index)); }
+			return {of, .pointer(cell)};
+		case .forged(pattern):  return self.integer_of(of, number.Integer.from_u128(u128(pattern)));
+		case .nil:              return {of, .nil};
+		case .zero:             return self.zero(known, of);
+		case .text, .bytes:
+			if (self.constants.find(id) == .none) {
+				self.texts.append(known.values[int(id)].to_bytes() or_else {});
+				self.constants[id] = u32(self.texts.len() - 1);
+			}
+			at := self.constants[id];
+			return {of, .text({at, 0, u32(self.texts[int(at)].len())})};
+		case .aggregate(parts):
+			made := self.reserve(int(parts.count)) or_return;
+			foreach (index in 0 ..< made.len()) {
+				part := self.constant(known, syntax.part(known.value_lists[:], parts)[index], known.part_type(of, index)) or_return;
+				self.put(made.at(index), part);
+			}
+			return {of, .view(made) if known.type(known.underlying(of)).as(.slice) != .none else .parts(made)};
+		case .variant(held):
+			if (held.payload == program.Value_Id(0)) { return {of, .variant({held.index, Cell(0)})}; }
+			carried := self.constant(known, held.payload, known.payload_type(of, held.index)) or_return;
+			return {of, .variant({held.index, self.hold(carried) or_return})};
+		case .missing, .refused, .computed, .computed_apart, .located, .unknown: return {type = of};
+		}
+	}
+
+	// The value that all zero bits are of the type `of`, whether or not the language gives it one, if
+	// there is room for it.
+	@(private)
+	zero :: proc(self: inout, known: ^program.Program, of: program.Type_Id) -> Run(Held) {
+		own := known.underlying(of);
+		switch (known.type(own)) {
+		case .basic(basic):
+			switch (basic.class) {
+			case .Bool:                 return {of, .boolean(false)};
+			case .Integer, .Rune:       return {of, .integer(0)};
+			case .Float:                return {of, .float({0, basic.bits})};
+			case .String, .String_View: return {of, .text({})};
+			case .Typeid:               return {of, .type(program.Type_Id(0))};
+			case .Type, .Void:          return {type = of};
+			case:                       return {of, .nil};
+			}
+		case .enum:                return {of, .integer(0)};
+		case .map, .dynamic_array: return {of, .contents({})};
+		case .box:                 return {type = of};
+		case .array(held, count):  return self.zeros(known, of, held, count);
+		case .simd(held, count):   return self.zeros(known, of, held, count);
+		case .struct, .range:
+			if (known.is_uninit(own)) { return {of, .parts(self.reserve(1) or_return)}; }
+			made := self.reserve(known.fields(own).len()) or_return;
+			foreach (index in 0 ..< made.len()) {
+				part := self.zero(known, known.type_of(known.fields(own)[index])) or_return;
+				self.put(made.at(index), part);
+			}
+			return {of, .parts(made)};
+		case .union(named):
+			if (!named.traits.zero) { return {of, .nil}; }
+			held := known.payload_type(own, 0);
+			if (held == program.VOID) { return {of, .variant({0, Cell(0)})}; }
+			carried := self.zero(known, held) or_return;
+			return {of, .variant({0, self.hold(carried) or_return})};
+		case: return {of, .nil};
+		}
+	}
+
+	@(private)
+	zeros :: proc(self: inout, known: ^program.Program, of, held: program.Type_Id, count: u64) -> Run(Held) {
+		made := self.reserve(int(math.min(count, MAX_HELD))) or_return;
+		foreach (index in 0 ..< made.len()) {
+			part := self.zero(known, held) or_return;
+			self.put(made.at(index), part);
+		}
+		return {of, .parts(made)};
+	}
 }
+
+// Whether a code point begins at the byte `at` of `text`, or that ends there.
+@(private)
+is_boundary :: proc(text: []u8, at: int) -> bool { return at == text.len() || text[at] & 0xc0 != 0x80; }
+
+// The bytes of two texts, one after the other.
+@(private)
+joined :: proc(left, right: []u8) -> [dynamic]u8 {
+	made: [dynamic]u8 = {};
+	made.append(..left);
+	made.append(..right);
+	return made;
+}
+
+// What a block of `bytes` takes at most.
+@(private)
+cost_of :: proc(bytes: int) -> int { return 64 + bytes + bytes / 4; }

@@ -28,6 +28,8 @@ Loaded :: struct {
 	implied: [IMPLIED.len()][dynamic]source.Span,
 	bound:   [IMPLIED.len()]bool,
 	imports: [dynamic]syntax.Stmt_Id,
+	/// The operators that it declares, in any branch.
+	operators: [dynamic]syntax.Operator,
 }
 
 impl Session {
@@ -118,10 +120,10 @@ impl Session {
 		id := self.program.add_package({name = name, key = move(key), files = files.clone()});
 		self.by_directory[move(directory)] = id;
 		foreach (file in files) {
-			self.loaded.append({package = id, file = file, implied = implied(&self.trees[int(file.tree)], &self.sources)});
+			self.loaded.append({package = id, file = file, implied = implied(&self.trees[int(file.tree)], &self.sources), operators = operators(&self.trees[int(file.tree)])});
 		}
 		self.settle_items(id);
-		if (self.undecided_dependency(id) != .none) { for (self.choose(id, at_once = true)) { } }
+		self.choose_at_once(id);
 		return id;
 	}
 
@@ -150,6 +152,7 @@ impl Session {
 					continue;
 				}
 				first, from, written = attribute.span, file.source, text[:at].copy();
+				self.provided = true;
 			}
 			if (!first.is_some()) { continue; }
 			switch (self.directory_named(written, .some(from))) {
@@ -167,10 +170,19 @@ impl Session {
 	discover :: proc(self: inout) -> bool {
 		_ = self.bind_imports();
 		if (!self.is_acyclic()) { return false; }
+		if (self.has_all_packages()) {
+			// What a package imports is decided by then, and no branch brings more of that.
+			foreach (id in self.program.order()) {
+				self.round += 1;
+				for (self.choose([1]program.Package_Id{id}[:], last = false)) { self.round += 1; }
+				_ = self.choose([1]program.Package_Id{id}[:], last = true);
+			}
+			return true;
+		}
 		for (;;) {
 			self.round += 1;
-			chosen := false;
-			foreach (at in 1 ..< self.program.packages.len()) { chosen = self.choose(program.Package_Id(at), at_once = false) || chosen; }
+			order := self.program.order();
+			chosen := self.choose(order[:], last = false);
 			known := self.program.packages.len() - 1;
 			found := self.bind_imports();
 			if (found && !self.is_acyclic()) {
@@ -181,12 +193,21 @@ impl Session {
 			}
 			if (!found && !chosen) { break; }
 		}
+		_ = self.choose(self.program.order()[:], last = true);
 		foreach (at in 1 ..< self.program.packages.len()) {
 			if (self.undecided_dependency(program.Package_Id(at)) != .none) {
 				self.program.unloaded = self.program.names.intern("a `when` that holds an import and asks for a declaration");
 			}
 		}
 		return true;
+	}
+
+	// Whether no branch of a `when` can lead to another package (compiler-architecture.md "Package preparation
+	// and source selection").
+	@(private)
+	has_all_packages :: proc(self: ^) -> bool {
+		foreach (at in 1 ..< self.program.packages.len()) { if (self.undecided_dependency(program.Package_Id(at)) != .none) { return false; } }
+		return !self.provided;
 	}
 
 	// Follows the imports that are part of the program so far, and whether there were more.
@@ -276,7 +297,7 @@ impl Session {
 		foreach (item in items) {
 			if (item.undecided || item.tree != file.file.tree) { continue; }
 			around := self.trees[int(item.tree)].stmt_span(item.statement);
-			foreach (use in file.implied[which]) { if (around.lo <= use.lo && use.lo < around.hi) { return .some(use); } }
+			foreach (use in file.implied[which]) { if (contains(around, use)) { return .some(use); } }
 		}
 		return .none;
 	}
@@ -293,7 +314,7 @@ impl Session {
 			foreach (inner in under) { if (tree.stmt(inner).as(.import) != .none) { return .some(around); } }
 			foreach (file in self.loaded[:]) {
 				if (file.file.tree != item.tree) { continue; }
-				foreach (uses in file.implied) { foreach (use in uses) { if (around.lo <= use.lo && use.lo < around.hi) { return .some(around); } } }
+				foreach (uses in file.implied) { foreach (use in uses) { if (contains(around, use)) { return .some(around); } } }
 			}
 		}
 		return .none;
@@ -355,6 +376,18 @@ impl Session {
 
 @(private)
 Visit :: enum { New, Open, Done }
+
+@(private)
+contains :: proc(around, inner: source.Span) -> bool { return around.file == inner.file && around.lo <= inner.lo && inner.lo < around.hi; }
+
+// Every operator that `tree` declares.
+@(private)
+operators :: proc(tree: ^syntax.Tree) -> [dynamic]syntax.Operator {
+	found: [dynamic]syntax.Operator = {};
+	foreach (expression in tree.exprs) { if (case .operator(symbol, _) = expression) { found.append(symbol); } }
+	foreach (statement in tree.stmts) { if (case .delegate(symbols) = statement) { found.append(..syntax.part(tree.operators[:], symbols)); } }
+	return found;
+}
 
 // Every use in `tree` of each of the `IMPLIED` packages, in source order.
 @(private)

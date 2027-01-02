@@ -92,7 +92,7 @@ impl Checker {
 			self.reports.note(declared, "a method that changes its value declares `self: inout`; a `^mut` parameter is an ordinary one");
 		} else if (first == owner || pointer.to == owner) {
 			self.reports.note(declared, source.say("a method's first parameter is `self`; this one is called as `", named, ".", text, "(...)`"));
-		// A type without a name of its own is selected from nowhere.
+			// A type without a name of its own is selected from nowhere.
 		} else if (self.program.nominal(owner) != .none) { self.reports.note({}, source.say("it is written `", named, ".", text, "`")); }
 		return .some(refused);
 	}

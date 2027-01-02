@@ -1,0 +1,28 @@
+// A body with a use after `move`, or of a variable without a value yet, does not run
+// at compile time, though its types are right and the call would not get there.
+package main;
+import "core:fmt";
+main :: proc() {
+	static_assert(allowed(3));
+	LENGTH :: started(false);
+	array: [LENGTH]int = {};
+	when (allowed(4)) { fmt.println(1); }
+}
+
+consume :: proc(xs: move [dynamic]int) {}
+
+started :: proc(late: bool) -> int {
+	length: int;
+	if (!late) { length = 3; }
+	return length;
+}
+
+allowed :: proc(n: int) -> bool {
+	if (n > 100) {
+		xs: [dynamic]int = {};
+		xs.append(1);
+		consume(move(xs));
+		fmt.println(xs[0]);
+	}
+	return true;
+}

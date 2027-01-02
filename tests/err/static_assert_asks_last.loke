@@ -1,0 +1,10 @@
+// Constants are settled before the assertions, whatever their order, so the constant
+// is the first to ask for an evaluation that fails.
+package main;
+static_assert(overflows(9));
+TOTAL :: twice(9);
+main :: proc() {}
+
+overflows :: proc(n: int) -> bool { return n + 9223372036854775807 > 3; }
+
+twice :: proc(n: int) -> bool { return overflows(n); }

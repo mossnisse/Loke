@@ -213,7 +213,6 @@ impl Checker {
 		}
 	}
 
-
 	@(private)
 	pair :: proc(self: inout, first: string_view, one: program.Type_Id, second: string_view, other: program.Type_Id) -> program.Type_Id {
 		members: [2]program.Member = {{name = self.program.names.intern(first), type = one}, {name = self.program.names.intern(second), type = other}};

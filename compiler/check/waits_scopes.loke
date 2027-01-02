@@ -1,0 +1,290 @@
+@(public)
+package check;
+
+import "../program";
+import "../source";
+import "../syntax";
+
+// What a condition waits for (waits.loke) in what has names of its own: procedures, declared types, and
+// statements. A wait ends the whole walk, so the names are taken back only where there is none.
+
+impl Search {
+	// ---------------------------------------------- procedures, types --
+
+	@(private)
+	procedure :: proc(self: inout, literal: syntax.Procedure) -> Status(Wait) {
+		captured: [dynamic]syntax.Capture = {};
+		captured.append(..syntax.part(self.here().captures[:], literal.captures));
+		// Each is evaluated where the literal is.
+		foreach (capture in captured) { self.settled(capture.value) or_return; }
+		bound := self.bound.len();
+		foreach (capture in captured) { self.bind(capture.name); }
+		following, owner, in_body := self.following, self.owner, self.in_body;
+		self.following, self.owner = true, program.Type_Id(0);
+		signature := self.here().expr(literal.signature).as(.signature) or_else {};
+		self.signature(signature) or_return;
+		conditions := self.expressions(literal.conditions);
+		self.all_settled(conditions[:]) or_return;
+		self.in_body = true;
+		self.statement(literal.body) or_return;
+		program.cut(inout self.bound, bound);
+		self.following, self.owner, self.in_body = following, owner, in_body;
+		return;
+	}
+
+	// The `$` names first, as one may be in an earlier type. The name of a plain parameter is in no type,
+	// only in a default and in the body.
+	@(private)
+	signature :: proc(self: inout, signature: syntax.Signature) -> Status(Wait) {
+		count := int(signature.parameters.count);
+		foreach (at in 0 ..< count) {
+			parameter := self.parameter(signature, at);
+			foreach (each in 0 ..< int(parameter.names.count)) {
+				name := syntax.part(self.here().parameter_names[:], parameter.names)[each];
+				if (name.inferred) { self.bind(name.span); }
+			}
+			self.bind_generics(parameter.type);
+			self.bind_generics(parameter.default);
+		}
+		foreach (at in 0 ..< count) { self.settled(self.parameter(signature, at).type) or_return; }
+		if (signature.result != 0) { self.settled(self.here().results[int(signature.result)].type) or_return; }
+		foreach (at in 0 ..< count) {
+			parameter := self.parameter(signature, at);
+			operand := Told{kind = .Container, type = program.Type_Id(0)};
+			if (parameter.mode != .Variadic) { operand = self.operand_of_type(parameter.type) or_return; }
+			foreach (each in 0 ..< int(parameter.names.count)) {
+				name := syntax.part(self.here().parameter_names[:], parameter.names)[each];
+				self.bind(name.span, .some(operand));
+			}
+		}
+		foreach (at in 0 ..< count) { self.settled(self.parameter(signature, at).default) or_return; }
+		return;
+	}
+
+	@(private)
+	parameter :: proc(self: ^, signature: syntax.Signature, at: int) -> syntax.Parameter { return syntax.part(self.here().parameters[:], signature.parameters)[at]; }
+
+	// Binds the `$` names that the type `id` has in it.
+	@(private)
+	bind_generics :: proc(self: inout, id: syntax.Expr_Id) {
+		if (case .generic(name) = self.here().expr(id)) { self.bind(name); }
+		foreach (part in self.here().children(id)) { self.bind_generics(part); }
+	}
+
+	// A type that is declared with members.
+	@(private)
+	definition :: proc(self: inout, id: syntax.Expr_Id) -> Status(Wait) {
+		bound, following, owner := self.bound.len(), self.following, self.owner;
+		self.following, self.owner = true, program.Type_Id(0);
+		switch (self.here().expr(id)) {
+		case .struct(written):
+			self.head(written) or_return;
+			foreach (at in 0 ..< int(written.members.count)) { self.settled(syntax.part(self.here().fields[:], written.members)[at].type) or_return; }
+		case .union(written):
+			self.head(written) or_return;
+			foreach (at in 0 ..< int(written.members.count)) { self.settled(syntax.part(self.here().variants[:], written.members)[at].value) or_return; }
+		case .enum(backing, members):
+			self.settled(backing) or_return;
+			foreach (at in 0 ..< int(members.count)) { self.settled(syntax.part(self.here().variants[:], members)[at].value) or_return; }
+		case .interface(written):
+			self.head(written) or_return;
+			foreach (at in 0 ..< int(written.members.count)) { self.requirement(syntax.part(self.here().requirements[:], written.members)[at]) or_return; }
+		case:
+		}
+		program.cut(inout self.bound, bound);
+		self.following, self.owner = following, owner;
+		return;
+	}
+
+	// The parameters of a generic type, and what it asks of them.
+	@(private)
+	head :: proc(self: inout, written: syntax.Definition) -> Status(Wait) {
+		generics: [dynamic]syntax.Field = {};
+		generics.append(..syntax.part(self.here().fields[:], written.generics));
+		foreach (generic in generics) {
+			foreach (at in 0 ..< int(generic.names.count)) { self.bind(self.here().names(generic.names)[at]); }
+		}
+		foreach (generic in generics) { self.settled(generic.type) or_return; }
+		conditions := self.expressions(written.conditions);
+		return self.all_settled(conditions[:]);
+	}
+
+	// What an interface asks for, whose bindings are values in its expression alone.
+	@(private)
+	requirement :: proc(self: inout, asked: syntax.Requirement) -> Status(Wait) {
+		switch (asked.form) {
+		case .slot(slot):
+			// The compiler gives these two to what a hook leaves copyable.
+			text := self.text(slot.name);
+			if ((text == "try_clone" || text == "clone") && self.pending.holds_hook(&self.checker.program, self.origin)) { return .err(.hook(text)); }
+			return self.settled(slot.type);
+		case .expression(written):
+			bound := self.bound.len();
+			bindings: [dynamic]syntax.Interface_Binding = {};
+			bindings.append(..syntax.part(self.here().bindings[:], written.bindings));
+			foreach (binding in bindings) { self.settled(binding.type) or_return; }
+			self.settled(written.result) or_return;
+			foreach (binding in bindings) {
+				foreach (at in 0 ..< int(binding.names.count)) { self.bind(self.here().names(binding.names)[at], .some({})); }
+			}
+			self.settled(written.expression) or_return;
+			program.cut(inout self.bound, bound);
+			return;
+		}
+	}
+
+	// ------------------------------------------------------ statements --
+
+	@(private)
+	statements :: proc(self: inout, range: syntax.Range) -> Status(Wait) {
+		foreach (at in 0 ..< int(range.count)) { self.statement(self.here().stmt_list(range)[at]) or_return; }
+		return;
+	}
+
+	// What a statement binds ends with it, but for what it declares, and for what the branch of a `when`
+	// does that stands in its place.
+	@(private)
+	statement :: proc(self: inout, id: syntax.Stmt_Id) -> Status(Wait) {
+		bound := self.bound.len();
+		lasts := false;
+		switch (self.here().stmt(id)) {
+		case .declaration(declared):
+			self.declaration(declared) or_return;
+			lasts = true;
+		case .error(partial):
+			self.statement(partial) or_return;
+			lasts = true;
+		case .when(condition, then, otherwise):
+			self.branches(condition, then, otherwise) or_return;
+			lasts = true;
+		case .expressions(range):
+			listed := self.expressions(range);
+			self.all_settled(listed[:]) or_return;
+		case .assign(op, _, left, right): self.assignment(op, left, right) or_return;
+		case .if(initial, condition, then, otherwise):
+			self.statement(initial) or_return;
+			self.settled(condition) or_return;
+			self.statement(then) or_return;
+			self.statement(otherwise) or_return;
+		case .for(_, initial, condition, post, body):
+			self.statement(initial) or_return;
+			self.settled(condition) or_return;
+			self.statement(post) or_return;
+			self.statement(body) or_return;
+		case .foreach(bindings, iterable, body):
+			self.settled(iterable) or_return;
+			self.iteration(iterable) or_return;
+			self.bind_elements(bindings);
+			self.statement(body) or_return;
+		case .switch(initial, subject, cases):
+			self.statement(initial) or_return;
+			self.settled(subject) or_return;
+			foreach (at in 0 ..< int(cases.count)) { self.arm(subject, syntax.part(self.here().cases[:], cases)[at]) or_return; }
+		case .defer(_, deferred): self.statement(deferred) or_return;
+		case .return(_, value):   self.settled(value) or_return;
+		case .parallel(executor, body):
+			self.settled(executor) or_return;
+			self.statement(body) or_return;
+		case .spawn(_, call):     self.settled(call) or_return;
+		case .block(range):       self.statements(range) or_return;
+		// The names of members are reached through the type, and hide nothing.
+		case .impl(_, members):
+			foreach (at in 0 ..< int(members.count)) {
+				member := self.here().stmt_list(members)[at];
+				if (self.here().stmt(member).as(.declaration) == .none) { continue; }
+				self.statement(member) or_return;
+				program.cut(inout self.bound, bound);
+			}
+		case:
+		}
+		if (!lasts) { program.cut(inout self.bound, bound); }
+		return;
+	}
+
+	@(private)
+	declaration :: proc(self: inout, declared: syntax.Declaration) -> Status(Wait) {
+		first := self.bound.len();
+		names := int(declared.names.count);
+		foreach (at in 0 ..< names) { self.bind(self.here().names(declared.names)[at], .some({})); }
+		self.settled(declared.type) or_return;
+		self.settled(declared.via) or_return;
+		given := Type_At{declared.type, self.home, self.tree};
+		values := self.expressions(declared.values);
+		foreach (value in values) { self.value(value, given) or_return; }
+		if (declared.constant) { return; }
+		// In a scope of its own `x := x` reads the outer `x`, but that is bound above already, so what is known
+		// of the new one comes last.
+		of_all := self.operand_of_type(declared.type) or_return;
+		foreach (at in 0 ..< names) {
+			operand := of_all;
+			if (declared.type == syntax.Expr_Id(0) && values.len() == names) { operand = self.operand(values[at]) or_return; }
+			self.bound[first + at].operand = .some(operand);
+		}
+		return;
+	}
+
+	@(private)
+	assignment :: proc(self: inout, op: syntax.Kind, left, right: syntax.Range) -> Status(Wait) {
+		targets, values := self.expressions(left), self.expressions(right);
+		self.all_settled(targets[:]) or_return;
+		self.all_settled(values[:]) or_return;
+		foreach (target in targets) {
+			if (case .index(operand, _) = self.here().expr(target)) { self.operation([1]syntax.Kind{.Assign}[:], [1]syntax.Expr_Id{operand}[:]) or_return; }
+		}
+		if (op == .Assign || targets.len() != 1 || values.len() != 1) { return; }
+		return self.operation([2]syntax.Kind{op, syntax.plain_operator(op)}[:], [2]syntax.Expr_Id{targets[0], values[0]}[:]);
+	}
+
+	@(private)
+	bind_elements :: proc(self: inout, bindings: syntax.Range) {
+		foreach (at in 0 ..< int(bindings.count)) {
+			binding := syntax.part(self.here().loop_bindings[:], bindings)[at];
+			if (binding.group.count == 0) { self.bind(binding.span); } else { self.bind_elements(binding.group); }
+		}
+	}
+
+	// An arm of a `switch`, whose values may be compared with the subject.
+	@(private)
+	arm :: proc(self: inout, subject: syntax.Expr_Id, arm: syntax.Case) -> Status(Wait) {
+		bound := self.bound.len();
+		values := self.expressions(arm.values);
+		self.all_settled(values[:]) or_return;
+		if (subject != syntax.Expr_Id(0)) {
+			foreach (value in values) { self.operation([2]syntax.Kind{.Eq_Eq, .Lt}[:], [2]syntax.Expr_Id{subject, value}[:]) or_return; }
+		}
+		self.statements(arm.statements) or_return;
+		program.cut(inout self.bound, bound);
+		return;
+	}
+
+	// A `when` in a body, where only the branch that is chosen is checked, whose names stay. Where its
+	// condition has no answer here, either is possible, and both are read, each apart.
+	@(private)
+	branches :: proc(self: inout, condition: syntax.Expr_Id, then, otherwise: syntax.Stmt_Id) -> Status(Wait) {
+		// Its body was checked on the way to another condition.
+		if (self.here().expr_span(condition) in self.checker.program.unchosen) { return; }
+		self.settled(condition) or_return;
+		answer := self.answered(condition) or_return;
+		bound := self.bound.len();
+		if (answer != .some(false)) { self.branch(then) or_return; }
+		if (answer == .none) { program.cut(inout self.bound, bound); }
+		if (answer != .some(true)) { self.branch(otherwise) or_return; }
+		if (answer == .none) { program.cut(inout self.bound, bound); }
+		return;
+	}
+
+	@(private)
+	branch :: proc(self: inout, id: syntax.Stmt_Id) -> Status(Wait) {
+		if (case .block(range) = self.here().stmt(id)) { return self.statements(range); }
+		return self.statement(id);
+	}
+
+	// What the condition of such a `when` comes to, unless it reads a name that the walk bound, as one that
+	// depends on a generic parameter does.
+	@(private)
+	answered :: proc(self: inout, condition: syntax.Expr_Id) -> Result(Option(bool), Wait) {
+		if (self.reads_bound(condition)) { return .ok(.none); }
+		self.checker.stand_at(self.home, self.tree);
+		return .ok(self.checker.tried_condition(condition) or_else return .err(.unknown));
+	}
+}

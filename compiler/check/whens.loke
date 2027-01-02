@@ -1,0 +1,365 @@
+@(public)
+package check;
+
+import "../program";
+import "../source";
+import "../syntax";
+import "core:slice";
+import "core:strings";
+
+// Which branch of a `when` at file scope is part of the program, where the condition asks for what the
+// program declares (design.md "when statement"). Each round declares what the program has so far, and
+// answers the conditions that wait for nothing that an undecided `when` may bring; what it settled is
+// then forgotten, as the next round has more.
+
+/// What a `when` at file scope brings. One that is refused, or that nothing can answer, brings neither.
+Branch :: enum { First, Second, Neither }
+
+/// A `when` at file scope that is answered, in the tree of that index. One that `stands` has a condition that
+/// the program is checked for.
+Chosen :: struct { package: program.Package_Id, tree: u32, statement: syntax.Stmt_Id, branch: Branch, stands: bool }
+
+/// A type, or a value of one.
+@(private)
+Typed :: struct { type: program.Type_Id, is_value: bool }
+
+/// What the branches of the undecided `when`s may declare, and what is part of the program and waits for
+/// that itself, each in its package.
+@(private)
+Pending :: struct {
+	names:     map[Possible]bool,
+	/// The members that `impl` blocks may give.
+	members:   map[Possible]bool,
+	operators: map[(package: program.Package_Id, op: syntax.Kind)]bool,
+	converts:  map[program.Package_Id]bool,
+	/// Those with a hook in an `impl` block that decides how a type is copied or dropped.
+	hooks:     map[program.Package_Id]bool,
+}
+
+/// A `when` that is not decided yet.
+@(private)
+Undecided :: struct { package: program.Package_Id, tree: u32, statement: syntax.Stmt_Id }
+
+/**
+	Answers the undecided `when`s of the `packages` that can be, of the program as it is so far. With `last`,
+	which is when nothing more can be, it reports each of the others instead, unless there is one that
+	this compiler cannot tell of.
+*/
+choose_branches :: proc(
+	sources: ^source.Sources, trees: []syntax.Tree, known: inout program.Program, packages: []program.Package_Id, last: bool, reports: inout source.Diagnostics,
+) -> [dynamic]Chosen {
+	order := known.order();
+	checker := Checker{sources = sources, trees = trees, program = known.undeclared()};
+	undecided := checker.take_undecided(order[:]);
+	checker.program.supply_build();
+	checker.declare(order[:]);
+	foreach (id in order) { checker.place_members(id); }
+	pending := checker.undecided_names(order[:], undecided[:]);
+	chosen: [dynamic]Chosen = {};
+	foreach (one in undecided) {
+		if (!slice.contains(packages, one.package)) { continue; }
+		condition := checker.condition_of(one.tree, one.statement);
+		waits := checker.waits_for(&pending, one.package, one.tree, [1]syntax.Expr_Id{condition}[:], syntax.Expr_Id(0));
+		checker.stand_at(one.package, one.tree);
+		switch (waits) {
+		case .ok:
+			if (last) { return {}; }
+			answer := checker.tried_condition(condition) or_else continue;
+			branch := Branch.Neither;
+			if (case .some(taken) = answer) { branch = .First if taken else .Second; }
+			chosen.append({one.package, one.tree, one.statement, branch, true});
+		case .err(wait):
+			if (!last) { continue; }
+			if (wait.as(.unknown) != .none) { return {}; }
+			checker.refuse_waiting(one.statement, wait);
+			chosen.append({one.package, one.tree, one.statement, .Neither, false});
+		}
+	}
+	if (last) { reports.entries.append(..checker.reports.entries[:]); }
+	known.unchosen = exchange(inout checker.program.unchosen, {});
+	return chosen;
+}
+
+impl Pending {
+	// Whether an `impl` block in a branch may give a type a member called `name`, where the package `from`
+	// sees it: in that or in one it imports.
+	@(private)
+	may_give :: proc(self: ^, known: ^program.Program, from: program.Package_Id, name: program.Name_Id) -> bool {
+		if (self.members.len() == 0) { return false; }
+		foreach (id in known.reached(from)) { if ({id, name} in self.members) { return true; } }
+		return false;
+	}
+
+	// The same of the operator `op`, of a conversion, and of a lifecycle hook.
+	@(private)
+	may_operate :: proc(self: ^, known: ^program.Program, from: program.Package_Id, op: syntax.Kind) -> bool {
+		if (self.operators.len() == 0) { return false; }
+		foreach (id in known.reached(from)) { if ({id, op} in self.operators) { return true; } }
+		return false;
+	}
+
+	@(private)
+	may_convert :: proc(self: ^, known: ^program.Program, from: program.Package_Id) -> bool { return reaches(known, from, &self.converts); }
+
+	@(private)
+	holds_hook :: proc(self: ^, known: ^program.Program, from: program.Package_Id) -> bool { return reaches(known, from, &self.hooks); }
+}
+
+@(private)
+reaches :: proc(known: ^program.Program, from: program.Package_Id, these: ^map[program.Package_Id]bool) -> bool {
+	if (these.len() == 0) { return false; }
+	foreach (id in known.reached(from)) { if (id in these^) { return true; } }
+	return false;
+}
+
+impl Checker {
+	// Takes the `when`s that are undecided out of the `packages`.
+	@(private)
+	take_undecided :: proc(self: inout, packages: []program.Package_Id) -> [dynamic]Undecided {
+		taken: [dynamic]Undecided = {};
+		foreach (id in packages) {
+			items: [dynamic]program.Item = {};
+			foreach (item in self.program.package(id).items) { if (item.undecided) { taken.append({id, item.tree, item.statement}); } else { items.append(item); } }
+			self.program.packages[int(id)].items = move(items);
+		}
+		return taken;
+	}
+
+	@(private)
+	condition_of :: proc(self: ^, tree: u32, statement: syntax.Stmt_Id) -> syntax.Expr_Id {
+		return (self.trees[int(tree)].stmt(statement).as(.when) or_else return syntax.Expr_Id(0)).condition;
+	}
+
+	// The conditions of the `when`s at file scope of the package `id` that asked for what is declared. They are
+	// checked again, as what they run is part of the program, and so is what is wrong with them.
+	check_conditions :: proc(self: inout, id: program.Package_Id) {
+		foreach (one in self.program.package(id).conditions.clone()) {
+			self.stand_at(id, one.tree);
+			unit := self.begin_unit();
+			_ = self.when_condition(self.condition_of(one.tree, one.statement));
+			lacked := self.end_unit(unit);
+			if (lacked != program.Name_Id(0)) { self.leave_package(lacked); }
+		}
+	}
+
+	// Goes to file scope in the tree `tree` of the package `at`, where expressions are a body of their own.
+	@(private)
+	stand_at :: proc(self: inout, at: program.Package_Id, tree: u32) { self.here = {package = at, tree = tree, body = program.new_body(program.Symbol_Id(0), {})}; }
+
+	// Whether the `conditions` that the package `id` has in the tree `at` wait for nothing, in which the `$`
+	// names of `subject` are bound.
+	@(private)
+	waits_for :: proc(self: inout, pending: ^Pending, id: program.Package_Id, at: u32, conditions: []syntax.Expr_Id, subject: syntax.Expr_Id) -> Status(Wait) {
+		walk := Search{checker = &mut self, pending = pending, origin = id, home = id, tree = at};
+		walk.bind_generics(subject);
+		return walk.all_settled(conditions);
+	}
+
+	// The type that `id` denotes or that its value has, in the package `at`, if it has one, or none where this
+	// compiler cannot tell. Its errors are not for here.
+	@(private)
+	tried_type :: proc(self: inout, at: program.Package_Id, tree: u32, id: syntax.Expr_Id) -> Option(Option(Typed)) {
+		self.stand_at(at, tree);
+		reported, unit := self.reports.entries.len(), self.begin_unit();
+		found := self.type_of_either(id);
+		lacked := self.end_unit(unit);
+		program.cut(inout self.reports.entries, reported);
+		return .some(found) if lacked == program.Name_Id(0) else .none;
+	}
+
+	@(private)
+	type_of_either :: proc(self: inout, id: syntax.Expr_Id) -> Option(Typed) {
+		if (case .some(named) = self.named(id)) {
+			// These have no type but where they are used.
+			switch (self.settled(named, self.tree().expr_span(id)) or_else return .none) {
+			case .template, .group, .builtin, .package: return .none;
+			case:
+			}
+		}
+		if (self.names_type(id)) { return .some({self.named_type(id) or_else return .none, false}); }
+		value := self.expression(id) or_else return .none;
+		held := self.here.body.node(value).type;
+		return .some({held, true}) if held != program.Type_Id(0) else .none;
+	}
+
+	// What the condition of a `when` here is, if it is not refused, or none where this compiler cannot tell.
+	@(private)
+	tried_condition :: proc(self: inout, id: syntax.Expr_Id) -> Option(Option(bool)) {
+		reported, unit := self.reports.entries.len(), self.begin_unit();
+		answer := Option(bool).none;
+		if (case .ok(node) = self.when_condition(id)) { answer = .some(self.boolean(self.here.body.node(node).value)); }
+		lacked := self.end_unit(unit);
+		program.cut(inout self.reports.entries, reported);
+		return .some(answer) if lacked == program.Name_Id(0) else .none;
+	}
+
+	// Where the generic declaration is that `id` names in the package `at`.
+	@(private)
+	generic_at :: proc(self: inout, at: program.Package_Id, tree: u32, id: syntax.Expr_Id) -> Option(Site) {
+		named := self.site_named(at, &self.trees[int(tree)], id) or_return;
+		return .some(named.site) if self.is_generic(&named.site) else .none;
+	}
+
+	// ----------------------------------------- what is not decided yet --
+
+	@(private)
+	undecided_names :: proc(self: inout, packages: []program.Package_Id, undecided: []Undecided) -> Pending {
+		made := Pending{};
+		foreach (one in undecided) {
+			self.here = {package = one.package, tree = one.tree};
+			under: [dynamic]syntax.Stmt_Id = {};
+			self.tree().items_under(one.statement, inout under);
+			foreach (inner in under) { self.note_branch(inner, inout made); }
+		}
+		foreach (id in packages) {
+			// One that reaches no undecided `when` waits for nothing.
+			reached := self.program.reached(id);
+			waits := false;
+			foreach (one in undecided) { waits = waits || slice.contains(reached[:], one.package); }
+			if (waits) { foreach (item in self.program.package(id).items.clone()) { self.note_waiting(id, item, inout made); } }
+		}
+		return made;
+	}
+
+	// Adds what `item` brings into the package here if it is chosen.
+	@(private)
+	note_branch :: proc(self: inout, item: syntax.Stmt_Id, pending: inout Pending) {
+		here := self.here.package;
+		switch (self.tree().stmt(item)) {
+		case .impl(_, members):
+			foreach (member in self.tree().stmt_list(members).clone()) {
+				self.note_operator(member, inout pending);
+				switch (self.tree().stmt(member)) {
+				case .declaration(declared):
+					foreach (span in self.tree().names(declared.names).clone()) {
+						name := self.name(span);
+						pending.members[{here, name}] = true;
+					}
+				case .delegate(symbols): foreach (symbol in syntax.part(self.tree().operators[:], symbols)) { pending.operators[{here, symbol.kind}] = true; }
+				case:
+				}
+			}
+			return;
+		case .declaration: self.note_operator(item, inout pending);
+		case:
+		}
+		names: map[string]bool = {};
+		self.tree().names_declared(self.sources, item, inout names);
+		foreach (text, _ in names) {
+			name := self.program.names.intern(text);
+			pending.names[{here, name}] = true;
+		}
+	}
+
+	// Adds the operator or the hook that the declaration `item` is, if it is one.
+	@(private)
+	note_operator :: proc(self: ^, item: syntax.Stmt_Id, pending: inout Pending) {
+		here := self.here.package;
+		declared := self.tree().stmt(item).as(.declaration) or_else return;
+		foreach (value in self.tree().expr_list(declared.values)) {
+			switch (self.tree().expr(value)) {
+			case .operator(symbol, _): pending.operators[{here, symbol.kind}] = true;
+			case .hook(role, _):       if (self.text(role) == "convert") { pending.converts[here] = true; } else { pending.hooks[here] = true; }
+			case:
+			}
+		}
+	}
+
+	// Adds what the `item` of the package `id` has that waits for a branch itself: an operator whose signature
+	// does, all of an `impl` block whose subject does, and a hook whose conditions do.
+	@(private)
+	note_waiting :: proc(self: inout, id: program.Package_Id, item: program.Item, pending: inout Pending) {
+		self.here = {package = id, tree = item.tree};
+		switch (self.tree().stmt(item.statement)) {
+		case .declaration: if (self.signature_waits(item.statement, syntax.Expr_Id(0), &pending)) { self.note_operator(item.statement, inout pending); }
+		case .impl(subject, members):
+			if (self.waits_on_branch([1]syntax.Expr_Id{subject}[:], syntax.Expr_Id(0), &pending)) {
+				self.note_branch(item.statement, inout pending);
+				return;
+			}
+			foreach (member in self.tree().stmt_list(members).clone()) { if (self.signature_waits(member, subject, &pending)) { self.note_operator(member, inout pending); } }
+		case:
+		}
+	}
+
+	// Whether the declaration `item` is of an operator whose signature waits for a branch, or of a lifecycle hook
+	// whose conditions do.
+	@(private)
+	signature_waits :: proc(self: inout, item: syntax.Stmt_Id, subject: syntax.Expr_Id, pending: ^Pending) -> bool {
+		declared := self.tree().stmt(item).as(.declaration) or_else return false;
+		if (declared.values.count != 1) { return false; }
+		written, is_hook := syntax.Expr_Id(0), false;
+		switch (self.tree().expr(self.tree().expr_list(declared.values)[0])) {
+		case .operator(_, value): written = value;
+		case .hook(role, value):
+			if (self.text(role) == "convert") { return false; }
+			written, is_hook = value, true;
+		case: return false;
+		}
+		literal := self.tree().expr(written).as(.procedure) or_else return !is_hook && self.waits_on_branch([1]syntax.Expr_Id{written}[:], subject, pending);
+		asked: [dynamic]syntax.Expr_Id = {};
+		asked.append(..self.tree().expr_list(literal.conditions));
+		if (!is_hook) { asked.append(literal.signature); }
+		return self.waits_on_branch(asked[:], subject, pending);
+	}
+
+	// Whether any of `asked` waits for what a branch may declare. A name that none may is an error that is
+	// reported where the declaration is checked.
+	@(private)
+	waits_on_branch :: proc(self: inout, asked: []syntax.Expr_Id, subject: syntax.Expr_Id, pending: ^Pending) -> bool {
+		at, tree := self.here.package, self.here.tree;
+		waits := false;
+		if (case .err(wait) = self.waits_for(pending, at, tree, asked, subject)) {
+			waits = true;
+			if (case .name(missing) = wait) {
+				waits = false;
+				name := self.program.names.intern(missing[strings.last_index(missing, ".") or_else -1 + 1:]);
+				foreach (id in self.program.reached(at)) { waits = waits || {id, name} in pending.names; }
+			}
+		}
+		self.here = {package = at, tree = tree};
+		return waits;
+	}
+
+	// -------------------------------------------------------- refusals --
+
+	// Reports the `when` here that nothing can answer, as it waits for what only a branch may hold.
+	@(private)
+	refuse_waiting :: proc(self: inout, statement: syntax.Stmt_Id, wait: Wait) {
+		span := self.tree().expr_span(self.condition_of(self.here.tree, statement));
+		switch (wait) {
+		case .member(missing):
+			_ = self.refuse(span, "L0389", source.say("this `when` condition needs `", missing, "`, which an `impl` block in a `when` not selected may declare"));
+		case .hook(missing):
+			asks := missing == "is_copyable" || missing == "try_clone" || missing == "clone";
+			_ = self.refuse(span, "L0389", source.say(
+				"this `when` condition ", "asks" if asks else "runs a body that uses", " `", missing, "`, whose ", "answer" if asks else "copies and drops",
+				" a lifecycle hook in an `impl` block in a `when` not selected may change",
+			));
+		case .operator(missing):
+			_ = self.refuse(span, "L0389", source.say("this `when` condition may use `", missing, "`, which a `when` not selected may declare"));
+		case .name(missing):  self.refuse_unnamed(statement, span, missing);
+		case .unknown:
+		}
+	}
+
+	@(private)
+	refuse_unnamed :: proc(self: inout, statement: syntax.Stmt_Id, span: source.Span, missing: string) {
+		under: [dynamic]syntax.Stmt_Id = {};
+		self.tree().items_under(statement, inout under);
+		foreach (item in under) {
+			if (self.tree().stmt(item).as(.import) == .none) { continue; }
+			names: map[string]bool = {};
+			self.tree().names_declared(self.sources, item, inout names);
+			if (!(missing in names)) { continue; }
+			_ = self.refuse(span, "L0337", source.say("this `when` condition needs `", missing, "`, which only its own branch imports"));
+			self.reports.note(self.tree().stmt_span(item), "imported here, inside the branch this condition selects");
+			return;
+		}
+		name := self.program.names.intern(missing);
+		known := self.program.declared(self.here.package, name) != program.Symbol_Id(0) || self.program.declared(program.Package_Id(0), name) != program.Symbol_Id(0);
+		if (known) {
+			_ = self.refuse(span, "L0389", source.say("`", missing, "` is predeclared, but a `when` branch may declare it, so this `when` condition cannot be answered"));
+		} else { _ = self.refuse(span, "L0389", source.say("`", missing, "` is not declared, so this `when` condition cannot be answered")); }
+	}
+}

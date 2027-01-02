@@ -244,6 +244,8 @@ Body :: struct {
 	mentions:        [dynamic]Mention,
 	/// What stands in a written type, as the length of an array does.
 	asides:          [dynamic]Node_Id,
+	/// From which of those on they are of the step that is being checked.
+	step_asides:     u32,
 
 	// What ranges are of.
 	node_lists:      [dynamic]Node_Id,
@@ -275,6 +277,13 @@ impl Body {
 	add :: proc(self: inout, node: Node) -> Node_Id {
 		self.nodes.append(node);
 		return Node_Id(self.nodes.len() - 1);
+	}
+
+	/// Keeps the node `id` for what stands in a written type, once in each step however often that is asked
+	/// for.
+	keep_aside :: proc(self: inout, id: Node_Id) {
+		foreach (known in self.asides[int(self.step_asides):]) { if (self.node(known).span == self.node(id).span) { return; } }
+		self.asides.append(id);
 	}
 
 	add_statement :: proc(self: inout, statement: Statement, span: source.Span) -> Statement_Id {

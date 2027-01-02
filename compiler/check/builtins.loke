@@ -138,7 +138,9 @@ impl Checker {
 			made := self.condition(argument.value) if at < message else self.message(argument.value, true) if at == message else self.printed(argument.value);
 			switch (made) {
 			case .ok(node): passed.append(node);
-			case .err:      refused = true;
+			case .err:
+				refused = true;
+				passed.append(self.refused_node(argument.span));
 			}
 			// The rest is only for a condition that does not hold.
 			if (at < message) { diverges = self.here.diverges; }
@@ -188,7 +190,7 @@ impl Checker {
 			}
 		}
 		condition := tested or_return;
-		value := self.constant_of(condition, "a `static_assert` condition") or_return;
+		value := self.constant_of(condition, ASSERTION) or_return;
 		if (self.program.is_class(self.here.body.node(condition).type, .Bool) && !self.boolean(value)) {
 			if (self.tree().expr(written[0].value).as(.call) != .none) { return .err(self.lacks(call.node.span, "an assertion of an interface that is not met")); }
 			_ = self.refuse(call.node.span, "L0387", source.say("static assertion failed", said));
@@ -215,7 +217,7 @@ impl Checker {
 				}
 				if (basic.class != .Integer && basic.class != .Rune && basic.class != .Bool) { continue; }
 			}
-			value := self.constant_of(side, "a `static_assert` condition") or_else continue;
+			value := self.constant_of(side, ASSERTION) or_else continue;
 			text := self.shown(value, node.type);
 			written := self.excerpt(node.syntax);
 			if (!strings.ends_with(written, text)) { self.reports.note({}, source.say("`", written, "` is `", text, "`")); }
@@ -233,17 +235,6 @@ impl Checker {
 			}
 		}
 		return source.say(self.integer(value));
-	}
-
-	// The value of `id`, which `what` needs while compiling. The node has it from then on.
-	constant_of :: proc(self: inout, id: program.Node_Id, what: string) -> Checked(program.Value_Id) {
-		if (self.here.body.node(id).value == program.Value_Id(0)) {
-			known := self.computed(id, what) or_return;
-			self.here.body.nodes[int(id)].value = known;
-		}
-		value := self.here.body.node(id).value;
-		if (self.is_refused(value)) { return .err({}); }
-		return value;
 	}
 
 	// ------------------------------------------------------- printing --

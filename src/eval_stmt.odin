@@ -449,6 +449,10 @@ eval_foreach :: proc(ev: ^Evaluator, s: ^Stmt_Foreach) -> Eval_Flow {
 	case .Protocol:
 		return eval_protocol_foreach(ev, s)
 	}
+	if any_error_reported(ev.k.c) {
+		ev.failed = true // what it goes over has an error of its own
+		return .Fail
+	}
 	eval_fail(ev, s.span, "L0341", "this `foreach` has no compile-time meaning")
 	return .Fail
 }

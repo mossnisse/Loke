@@ -1,0 +1,200 @@
+@(public)
+package check;
+
+import "../program";
+import "../source";
+import "../syntax";
+
+// What a condition waits for (waits.loke) where it uses an operator. That is found by its symbol and its
+// operands, without a name to wait for, so one that the operands may have a declared one of waits while a
+// branch may declare that (design.md "Operator lookup and overload resolution"). What one that is found
+// reads is not looked at, as this compiler runs none at compile time.
+
+impl Search {
+	// Each of `symbols` is the operator, or may stand in for it.
+	@(private)
+	operation :: proc(self: inout, symbols: []syntax.Kind, operands: []syntax.Expr_Id) -> Status(Wait) {
+		of_elements := symbols[0] == .Lbracket || symbols[0] == .Colon || symbols[0] == .Assign;
+		declared := false;
+		foreach (operand in operands) {
+			known := self.operand(operand) or_return;
+			declared = declared || known.kind == .Unknown || known.kind == .Container && !of_elements;
+		}
+		if (!declared) { return; }
+		foreach (symbol in symbols) {
+			if (self.pending.may_operate(&self.checker.program, self.origin, symbol)) {
+				return .err(.operator(source.say("operator(", syntax.Operator{span = {}, kind = symbol}.text(), ")")));
+			}
+		}
+		return;
+	}
+
+	@(private)
+	binary :: proc(self: inout, op: syntax.Kind, left, right: syntax.Expr_Id) -> Status(Wait) {
+		both := [2]syntax.Expr_Id{left, right};
+		switch (op) {
+		case .And_And, .Or_Or: return;
+		case .In:
+			self.operation([1]syntax.Kind{.In}[:], both[:]) or_return;
+			// A map compares the key with its own, and a range orders it.
+			return self.operation([2]syntax.Kind{.Eq_Eq, .Lt}[:], both[:1]);
+		case .Not_Eq:              return self.operation([2]syntax.Kind{op, .Eq_Eq}[:], both[:]);
+		case .Gt, .Lt_Eq, .Gt_Eq:  return self.operation([2]syntax.Kind{op, .Lt}[:], both[:]);
+		case:                      return self.operation([1]syntax.Kind{op}[:], both[:]);
+		}
+	}
+
+	// `callee(argument)`, which may be a conversion that a type declares.
+	@(private)
+	conversion :: proc(self: inout, callee, argument: syntax.Expr_Id) -> Status(Wait) {
+		if (case .some(known) = self.type_called(callee) or_return) {
+			if (known.is_value || self.checker.program.is_builtin(known.type)) { return; }
+		} else {
+			if (!self.names_bound_type(callee)) { return; }
+			given := self.operand(argument) or_return;
+			if (given.kind == .Scalar) { return; }
+		}
+		if (self.pending.may_convert(&self.checker.program, self.origin)) { return .err(.operator("hook(convert)")); }
+		return;
+	}
+
+	// Whether `callee` may be a type that only an instance knows, as `T`, `T.Element`, or `Box(T)` is in the
+	// body of a generic procedure.
+	@(private)
+	names_bound_type :: proc(self: inout, callee: syntax.Expr_Id) -> bool {
+		switch (self.here().expr(callee)) {
+		case .name:
+			bound := self.bound_at(self.here().expr_span(callee)) or_else return false;
+			return (bound.operand or_else return true).type == program.TYPE;
+		case .selector(operand, _): return self.names_bound_type(operand);
+		case .call(inner, _):       return self.is_generic_type(inner) && self.reads_bound(callee);
+		case .conditional(then, _, otherwise): return self.names_bound_type(then) || self.names_bound_type(otherwise);
+		case: return false;
+		}
+	}
+
+	@(private)
+	is_generic_type :: proc(self: inout, id: syntax.Expr_Id) -> bool {
+		home, tree := self.home, self.tree;
+		named := self.checker.generic_at(home, tree, id) or_else return false;
+		switch (self.checker.declared_value(&named)) {
+		case .struct, .union: return true;
+		case:                 return false;
+		}
+	}
+
+	// A loop over a value that is no built-in sequence calls its `iter`, and the `next` of what that gives
+	// (design.md "Iteration protocol").
+	@(private)
+	iteration :: proc(self: inout, iterable: syntax.Expr_Id) -> Status(Wait) {
+		over := self.operand(iterable) or_return;
+		if (over.kind != .Unknown || over.type != program.Type_Id(0) && self.checker.program.is_builtin(over.type)) { return; }
+		iter, next := self.checker.program.names.intern("iter"), self.checker.program.names.intern("next");
+		if (over.type != program.Type_Id(0) && self.member_of(over.type, iter) != program.Symbol_Id(0)) {
+			return .err(.unknown);
+		}
+		foreach (name in [2]program.Name_Id{iter, next}) {
+			if (!self.pending.may_give(&self.checker.program, self.origin, name)) { continue; }
+			return .err(.member(source.say(self.written(iterable), ".", self.checker.program.names.text(name))));
+		}
+		return;
+	}
+
+	// -------------------------------------------------------- operands --
+
+	// What `id` is as an operand, once what it reads is there. Only what reads no name that the walk bound
+	// can be checked, and of the rest what is written says.
+	@(private)
+	operand :: proc(self: inout, id: syntax.Expr_Id) -> Result(Told, Wait) {
+		scalar := Told{kind = .Scalar, type = program.Type_Id(0)};
+		switch (self.here().expr(id)) {
+		case .literal: return .ok(scalar);
+		case .range:   return .ok({.Container, program.Type_Id(0)});
+		case .name:    if (case .some(bound) = self.bound_at(self.here().expr_span(id))) { return .ok(bound.operand or_else {}); }
+		case .composite(spelled, _): if (spelled != syntax.Expr_Id(0)) { return self.operand_of_type(spelled); }
+		case .unary(op, _, operand): if (op != .Amp) { return self.operand(operand); }
+		case .binary(op, _, left, right):
+			switch (op) {
+			case .And_And, .Or_Or, .In, .Eq_Eq, .Not_Eq, .Lt, .Lt_Eq, .Gt, .Gt_Eq: return .ok(scalar);
+			case: if (self.are_scalars(left, right) or_return) { return .ok(scalar); }
+			}
+		case .conditional(then, _, otherwise): if (self.are_scalars(then, otherwise) or_return) { return .ok(scalar); }
+		case .call(callee, _):
+			switch (self.builtin_at(callee)) {
+			case .some(which): if (which == .Size_Of || which == .Align_Of || which == .Offset_Of || which == .Is_Copyable) { return .ok(scalar); }
+			case .none:
+			}
+			if (case .some(called) = self.type_called(callee) or_return) {
+				known := &self.checker.program;
+				if (!called.is_value) { return .ok(self.operand_of(called.type)); }
+				return .ok(self.operand_of((known.type(known.underlying(called.type)).as(.procedure) or_else return .ok({})).result));
+			}
+		case:
+		}
+		known := (self.typed(id) or_return) or_else return .ok({});
+		return .ok(self.operand_of(known.type) if known.is_value else {});
+	}
+
+	@(private)
+	are_scalars :: proc(self: inout, first, second: syntax.Expr_Id) -> Result(bool, Wait) {
+		left := self.operand(first) or_return;
+		if (left.kind != .Scalar) { return .ok(false); }
+		right := self.operand(second) or_return;
+		return .ok(right.kind == .Scalar);
+	}
+
+	// What a value is of the type that `id` writes.
+	@(private)
+	operand_of_type :: proc(self: inout, id: syntax.Expr_Id) -> Result(Told, Wait) {
+		switch (self.here().expr(id)) {
+		case .missing: return .ok({});
+		case .slice_type, .array, .dynamic_array, .map, .c_pointer: return .ok({.Container, program.Type_Id(0)});
+		case:
+		}
+		known := (self.typed(id) or_return) or_else return .ok({});
+		return .ok(self.operand_of(known.type) if !known.is_value else {});
+	}
+
+	@(private)
+	operand_of :: proc(self: ^, of: program.Type_Id) -> Told {
+		if (of == program.Type_Id(0) || !self.checker.program.is_builtin(of)) { return {.Unknown, of}; }
+		known := &self.checker.program;
+		switch (known.type(known.underlying(of))) {
+		case .array, .slice, .dynamic_array, .map, .c_pointer: return {.Container, of};
+		case .basic(basic):
+			switch (basic.class) {
+			case .Bool, .Integer, .Float, .Rune, .String, .String_View, .Cstring_View: return {.Scalar, of};
+			case: return {.Unknown, of};
+			}
+		case: return {.Unknown, of};
+		}
+	}
+
+	// ----------------------------------------------- asking the checker --
+
+	// The type of a callee, but for a member's.
+	@(private)
+	type_called :: proc(self: inout, callee: syntax.Expr_Id) -> Result(Option(Typed), Wait) {
+		if (case .selector(operand, _) = self.here().expr(callee)) { if (self.package_at(operand) == .none) { return .ok(.none); } }
+		return self.typed(callee);
+	}
+
+	// The type that `id` denotes or that its value has, if it has one and reads no name that the walk bound,
+	// which the checker knows nothing of.
+	@(private)
+	typed :: proc(self: inout, id: syntax.Expr_Id) -> Result(Option(Typed), Wait) {
+		if (self.reads_bound(id)) { return .ok(.none); }
+		return .ok(self.checker.tried_type(self.home, self.tree, id) or_else return .err(.unknown));
+	}
+
+	@(private)
+	reads_bound :: proc(self: inout, id: syntax.Expr_Id) -> bool {
+		switch (self.here().expr(id)) {
+		case .name:    return self.bound_at(self.here().expr_span(id)) != .none;
+		case .generic: return true;
+		case:
+		}
+		foreach (part in self.here().children(id)) { if (self.reads_bound(part)) { return true; } }
+		return false;
+	}
+}

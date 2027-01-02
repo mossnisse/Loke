@@ -32,6 +32,8 @@ Value :: union {
 	/// Text that is not UTF-8, as an escape can spell it, with the rune of its number for each byte.
 	bytes: string,
 	type: Type_Id,
+	/// A `typeid` that was made of this number, which no type has yet.
+	forged: u64,
 	/// The zero of a type that is made of others, each part of which is zero too.
 	zero,
 	/// The null address, and the zero of each other type without parts that has no spelling.
@@ -41,13 +43,17 @@ Value :: union {
 	/// What a union is, and its payload, which is zero where that has none.
 	variant: (index: u32, payload: Value_Id),
 	procedure: Symbol_Id,
+	/// Where the constant `of` is stored, as an `as` where it has no type of its own, or the part of it
+	/// that `path` leads to, as `Program.paths` (design.md "Materialization").
+	address: (of: Symbol_Id, as: Type_Id, path: Range),
 	/// That of a declaration which was refused, and of what is made of one. Only what is
 	/// reported may hold one.
 	refused,
-	/// What each call makes that leaves an argument out, where its default is none of these.
-	computed,
+	/// What each call makes that leaves an argument out, where its default is none of these. That is the
+	/// value of the one of `Program.defaults` that is at the index.
+	computed: u32,
 	/// The same, which reads what that call passes to the parameters before.
-	computed_apart,
+	computed_apart: u32,
 	/// Where that call is (design.md "`caller_location()`").
 	located,
 	/// That of a default which this compiler cannot tell.
@@ -192,6 +198,8 @@ Package :: struct {
 	/// The same in source order, with the members of `impl` and `foreign` blocks, and with each
 	/// `static_assert`. Zero stands for a name that declares nothing.
 	declared: [dynamic]Symbol_Id,
+	/// The `when`s whose conditions the program itself had to answer, decided or refused.
+	conditions: [dynamic]Item,
 	/// What was not checked of it that no declaration and no body shows, and is not ported, or zero.
 	unported: Name_Id,
 }
@@ -204,11 +212,15 @@ Program :: struct {
 	packages:        [dynamic]Package,
 	values:          [dynamic]Value,
 	bodies:          [dynamic]Body,
+	/// The defaults of parameters that no constant is, each as the value of a body of its procedure's.
+	defaults:        [dynamic]Body,
 
 	// What ranges are of.
 	symbol_lists:    [dynamic]Symbol_Id,
 	type_lists:      [dynamic]Type_Id,
 	value_lists:     [dynamic]Value_Id,
+	/// The index of each field or element on the way into a constant.
+	paths:           [dynamic]u32,
 	@(private)
 	steps:           [dynamic]Expanded_Step,
 	parameter_types: [dynamic]Parameter_Type,
@@ -259,6 +271,10 @@ Program :: struct {
 	unbound:         [dynamic]Unbound,
 	/// Why it may have more packages than there are, or zero.
 	unloaded:        Name_Id,
+	/// A `when` at file scope asked for what is declared, so that some of that was settled before the rest.
+	asked:           bool,
+	/// The conditions of the `when`s in a body that were refused then, which `lokec` gives no branch again.
+	unchosen:        map[source.Span]bool,
 }
 
 /// A member of a type that no program declares: the `len` of a map, how a value prints, and
@@ -272,11 +288,11 @@ Own_Member :: enum { Length, Format, Copy }
 Gaps :: enum { All, Own, Run }
 
 /// How long each table was, which `restore` goes back to.
-Mark :: struct { types, symbols, values, bodies, symbol_lists, type_lists, value_lists, parameter_types, contributions, waiting: int }
+Mark :: struct { types, symbols, values, bodies, defaults, symbol_lists, type_lists, value_lists, paths, parameter_types, contributions, waiting: int }
 
 /// A program without packages.
 empty :: proc() -> Program {
-	made := Program{types = {.missing}, symbols = {{}}, packages = {{}}, values = {.missing}, bodies = {{}}, names = {texts = {""}}, build = default_build()};
+	made := Program{types = {.missing}, symbols = {{}}, packages = {{}}, values = {.missing}, bodies = {{}}, defaults = {{}}, names = {texts = {""}}, build = default_build()};
 	foreach (basic, at in BASICS[:].indexed()) {
 		made.types.append(.basic({basic.class, basic.unfixed, basic.signed, basic.bits}));
 		if (!basic.hidden) { made.predeclare(basic.name, .type(Type_Id(at + 1))); }
@@ -292,6 +308,18 @@ empty :: proc() -> Program {
 }
 
 impl Program {
+	/// The same packages before anything of them is declared.
+	undeclared :: proc(self: ^) -> Program {
+		made := empty();
+		made.names = self.names.clone();
+		foreach (known in self.packages[1:]) {
+			made.packages.append({name = known.name, key = known.key.clone(), files = known.files.clone(), imports = known.imports.clone(), items = known.items.clone()});
+		}
+		made.build, made.root, made.runtime, made.unbound = self.build.clone(), self.root, self.runtime, self.unbound.clone();
+		made.unchosen = self.unchosen.clone();
+		return made;
+	}
+
 	symbol :: proc(self: ^, id: Symbol_Id) -> Symbol { return self.symbols[int(id)]; }
 
 	name_of :: proc(self: ^, id: Symbol_Id) -> string_view { return self.names.text(self.symbols[int(id)].name); }
@@ -354,8 +382,8 @@ impl Program {
 
 	mark :: proc(self: ^) -> Mark {
 		return {
-			types = self.types.len(), symbols = self.symbols.len(), values = self.values.len(), bodies = self.bodies.len(),
-			symbol_lists = self.symbol_lists.len(), type_lists = self.type_lists.len(), value_lists = self.value_lists.len(),
+			types = self.types.len(), symbols = self.symbols.len(), values = self.values.len(), bodies = self.bodies.len(), defaults = self.defaults.len(),
+			symbol_lists = self.symbol_lists.len(), type_lists = self.type_lists.len(), value_lists = self.value_lists.len(), paths = self.paths.len(),
 			parameter_types = self.parameter_types.len(), contributions = self.contributions.len(),
 			waiting = self.waiting.len(),
 		};
@@ -391,9 +419,11 @@ impl Program {
 		cut(inout self.symbols, mark.symbols);
 		cut(inout self.values, mark.values);
 		cut(inout self.bodies, mark.bodies);
+		cut(inout self.defaults, mark.defaults);
 		cut(inout self.symbol_lists, mark.symbol_lists);
 		cut(inout self.type_lists, mark.type_lists);
 		cut(inout self.value_lists, mark.value_lists);
+		cut(inout self.paths, mark.paths);
 		cut(inout self.parameter_types, mark.parameter_types);
 		cut(inout self.waiting, mark.waiting);
 	}
@@ -432,7 +462,7 @@ impl Program {
 	/// The default of the parameter `id` that a call gets a copy of its own of.
 	is_apart :: proc(self: ^, id: Symbol_Id) -> bool {
 		known := self.symbol(id).meaning.as(.parameter) or_else return false;
-		return self.value(known.default)^ == .computed_apart || self.value(known.default)^ == .located;
+		return self.value(known.default)^.as(.computed_apart) != .none || self.value(known.default)^ == .located;
 	}
 
 	/// Whether `id` is the `len` that a map has from the compiler.
@@ -531,6 +561,15 @@ impl Program {
 		seen.resize(self.packages.len());
 		order: [dynamic]Package_Id = {};
 		foreach (index in 1 ..< self.packages.len()) { self.visit(Package_Id(index), inout seen, inout order); }
+		return order;
+	}
+
+	/// The package `from` and every one that it imports, itself or by way of others.
+	reached :: proc(self: ^, from: Package_Id) -> [dynamic]Package_Id {
+		seen: [dynamic]bool = {};
+		seen.resize(self.packages.len());
+		order: [dynamic]Package_Id = {};
+		self.visit(from, inout seen, inout order);
 		return order;
 	}
 

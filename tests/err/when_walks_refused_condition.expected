@@ -1,0 +1,16 @@
+L0344
+@4:6
+`p` cannot be called at compile time: its body has errors
+a constant initialiser is required at compile time
+L0365
+@5:6
+this procedure can end without returning a value
+L0324
+@5:39
+constant initialisation cycle involving `C`
+L0315
+@6:35
+unknown name `later`
+L0389
+@7:23
+`later` is not declared, so this `when` condition cannot be answered

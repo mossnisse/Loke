@@ -1,0 +1,395 @@
+@(public)
+package check;
+
+import "../program";
+import "../source";
+import "../syntax";
+
+// What the condition of a `when` at file scope still waits for, which is a declaration that a branch of
+// a `when` not decided yet may hold (design.md "when statement"). Whatever evaluating the condition
+// would read is read, the bodies of called procedures among it, and the first thing missing ends that.
+
+/// What is missing, as an error names it.
+@(private)
+Wait :: union {
+	name: string,
+	/// One that an `impl` block in a branch may give a type.
+	member: string,
+	operator: string,
+	/// The use of a type whose copies or drops a hook in a branch may change.
+	hook: string,
+	/// This compiler cannot tell.
+	unknown,
+}
+
+/// What is known of the type of an operand: whether it is one without operators of its own, and then
+/// whether it has elements. Zero is a type that is not known.
+@(private)
+Told :: struct { kind: Told_Kind, type: program.Type_Id }
+
+@(private)
+Told_Kind :: enum { Unknown, Scalar, Container }
+
+/// A name that a declaration on the way binds for itself, and of one of a value what that is.
+@(private)
+Bound :: struct { name: program.Name_Id, operand: Option(Told) }
+
+/// A type and where it is written, or no type.
+@(private)
+Type_At :: struct { id: syntax.Expr_Id, home: program.Package_Id, tree: u32 }
+
+@(private)
+Search :: struct {
+	checker: ^mut Checker,
+	pending: ^Pending,
+	/// The package of the condition, which cannot see what those that import it declare.
+	origin:  program.Package_Id,
+	home:    program.Package_Id,
+	tree:    u32,
+	/// The type whose members a procedure group there is of, or zero.
+	owner:   program.Type_Id,
+	/// Beyond the condition itself, where a name that nothing may declare is for the checker to report.
+	following: bool,
+	in_body: bool,
+	seen:    map[program.Symbol_Id]bool,
+	bound:   [dynamic]Bound,
+	/// Those of `bound` from here on are in reach.
+	visible: int,
+}
+
+impl Search {
+	@(private)
+	here :: proc(self: ^) -> ^syntax.Tree { return &self.checker.trees[int(self.tree)]; }
+
+	@(private)
+	text :: proc(self: ^, span: source.Span) -> string { return self.checker.text(span).copy(); }
+
+	@(private)
+	written :: proc(self: ^, id: syntax.Expr_Id) -> string { span := self.here().expr_span(id); return self.text(span); }
+
+	@(private)
+	expressions :: proc(self: ^, range: syntax.Range) -> [dynamic]syntax.Expr_Id {
+		listed: [dynamic]syntax.Expr_Id = {};
+		listed.append(..self.here().expr_list(range));
+		return listed;
+	}
+
+	@(private)
+	all_settled :: proc(self: inout, ids: []syntax.Expr_Id) -> Status(Wait) {
+		foreach (id in ids) { self.settled(id) or_return; }
+		return;
+	}
+
+	/// Whether all that `id` depends on is there. Only what is looked up counts, so neither the field of a
+	/// selector nor one that a literal names.
+	settled :: proc(self: inout, id: syntax.Expr_Id) -> Status(Wait) {
+		span := self.here().expr_span(id);
+		switch (self.here().expr(id)) {
+		case .name:                          return self.bare_name(span);
+		case .generic(name):                 self.bind(name); return;
+		case .selector(operand, member):     return self.selected(operand, member);
+		case .call(callee, arguments):       return self.called(callee, arguments);
+		case .composite(spelled, elements):     return self.literal(spelled, elements, {});
+		case .procedure_group(names):        return self.group(names);
+		case .procedure(literal):            return self.procedure(literal);
+		case .signature(signature):
+			bound := self.bound.len();
+			self.signature(signature) or_return;
+			program.cut(inout self.bound, bound);
+			return;
+		case .struct, .union, .enum, .interface: return self.definition(id);
+		case:
+		}
+		parts := self.here().children(id);
+		self.all_settled(parts[:]) or_return;
+		switch (self.here().expr(id)) {
+		case .binary(op, _, left, right): return self.binary(op, left, right);
+		case .unary(op, _, operand):      if (op != .Amp) { return self.operation([1]syntax.Kind{op}[:], [1]syntax.Expr_Id{operand}[:]); }
+		case .index(operand, _):          return self.operation([1]syntax.Kind{.Lbracket}[:], [1]syntax.Expr_Id{operand}[:]);
+		case .slice(_, operand, _, _):    return self.operation([1]syntax.Kind{.Colon}[:], [1]syntax.Expr_Id{operand}[:]);
+		case:
+		}
+		return;
+	}
+
+	// ----------------------------------------------------------- names --
+
+	@(private)
+	name :: proc(self: inout, span: source.Span) -> program.Name_Id { return self.checker.name(span); }
+
+	@(private)
+	bind :: proc(self: inout, span: source.Span, operand := Option(Told).none) {
+		name := self.name(span);
+		self.bound.append({name, operand});
+	}
+
+	// The innermost name there that is written at `span`, if a declaration on the way binds that.
+	@(private)
+	bound_at :: proc(self: inout, span: source.Span) -> Option(Bound) {
+		name := self.name(span);
+		for (at := self.bound.len() - 1; at >= self.visible; at -= 1) { if (self.bound[at].name == name) { return .some(self.bound[at]); } }
+		return .none;
+	}
+
+	// What the name at `span` stands for at file scope or, without a declaration, in every package.
+	@(private)
+	found :: proc(self: inout, span: source.Span) -> program.Symbol_Id {
+		name := self.name(span);
+		own := self.checker.program.declared(self.home, name);
+		return own if own != program.Symbol_Id(0) else self.checker.program.declared(program.Package_Id(0), name);
+	}
+
+	// The package that `id` names, if it does.
+	@(private)
+	package_at :: proc(self: inout, id: syntax.Expr_Id) -> Option(program.Package_Id) {
+		if (self.here().expr(id).as(.name) == .none) { return .none; }
+		span := self.here().expr_span(id);
+		if (self.bound_at(span) != .none) { return .none; }
+		symbol := self.found(span);
+		return self.checker.program.symbol(symbol).meaning.as(.package);
+	}
+
+	// Whether a branch may declare the name at `span`, which none may of a literal (design.md "Predeclared
+	// names").
+	@(private)
+	may_declare :: proc(self: inout, span: source.Span) -> bool {
+		if (self.checker.is_reserved(span)) { return false; }
+		name := self.name(span);
+		return {self.home, name} in self.pending.names;
+	}
+
+	@(private)
+	bare_name :: proc(self: inout, span: source.Span) -> Status(Wait) {
+		if (self.bound_at(span) != .none) { return; }
+		name := self.name(span);
+		own := self.checker.program.declared(self.home, name);
+		if (own != program.Symbol_Id(0)) { return self.symbol(own); }
+		known := self.found(span);
+		if (self.may_declare(span) || known == program.Symbol_Id(0) && !self.following) { return .err(.name(self.text(span))); }
+		// What a predeclared name declares, as `Ordered` does the `<` that it asks for.
+		return self.symbol(known);
+	}
+
+	// `member` of the package `target`, which is called as `alias` is written.
+	@(private)
+	exported :: proc(self: inout, target: program.Package_Id, alias, member: source.Span) -> Status(Wait) {
+		name := self.name(member);
+		symbol := self.checker.program.declared(target, name);
+		if (symbol != program.Symbol_Id(0)) { return self.symbol(symbol); }
+		if (self.following && !({target, name} in self.pending.names)) { return; }
+		return .err(.name(source.say(self.text(alias), ".", self.text(member))));
+	}
+
+	// What `id` declares, read where that is. It sees nothing of what the way here binds, and what it
+	// binds itself ends with it.
+	@(private)
+	symbol :: proc(self: inout, id: program.Symbol_Id) -> Status(Wait) {
+		site := self.checker.site(id) or_else return;
+		if (self.in_body && self.may_have_hook(&site) && self.pending.holds_hook(&self.checker.program, self.origin)) {
+			return .err(.hook(self.checker.program.name_of(id).copy()));
+		}
+		if (id in self.seen) { return; }
+		self.seen[id] = true;
+		home, tree, owner, following, visible := self.home, self.tree, self.owner, self.following, self.visible;
+		bound := self.bound.len();
+		known := self.checker.program.symbol(id);
+		self.home, self.tree = known.package, site.tree;
+		self.owner = known.place.as(.member) or_else program.Type_Id(0);
+		self.following, self.visible = true, bound;
+		self.statement(site.statement) or_return;
+		program.cut(inout self.bound, bound);
+		self.home, self.tree, self.owner, self.following, self.visible = home, tree, owner, following, visible;
+		return;
+	}
+
+	// Whether what is declared at `site` is a type of its own that may have a lifecycle hook.
+	@(private)
+	may_have_hook :: proc(self: ^, site: ^Site) -> bool {
+		switch (self.checker.declared_value(site)) {
+		case .struct, .union, .distinct: return true;
+		case:                            return false;
+		}
+	}
+
+	// A procedure group: which of its members a call runs is not known before what they read is there, so
+	// all of them are read. One that is a member has those of its type, and any other what is in reach.
+	@(private)
+	group :: proc(self: inout, names: syntax.Range) -> Status(Wait) {
+		foreach (at in 0 ..< int(names.count)) {
+			span := self.here().names(names)[at];
+			if (self.owner == program.Type_Id(0)) {
+				self.bare_name(span) or_return;
+				continue;
+			}
+			name := self.name(span);
+			member := self.member_of(self.owner, name);
+			if (member != program.Symbol_Id(0)) {
+				self.symbol(member) or_return;
+			} else if (self.pending.may_give(&self.checker.program, self.origin, name)) {
+				return .err(.member(source.say(self.checker.program.type_name(self.owner), ".", self.text(span))));
+			}
+		}
+		return;
+	}
+
+	@(private)
+	member_of :: proc(self: inout, of: program.Type_Id, name: program.Name_Id) -> program.Symbol_Id {
+		self.checker.here.package = self.home;
+		return self.checker.member_of(of, name);
+	}
+
+	// ------------------------------------------------------- selectors --
+
+	@(private)
+	selected :: proc(self: inout, operand: syntax.Expr_Id, member: source.Span) -> Status(Wait) {
+		if (case .some(target) = self.package_at(operand)) { return self.exported(target, self.here().expr_span(operand), member); }
+		self.settled(operand) or_return;
+		text := self.text(member);
+		if (operand == syntax.Expr_Id(0) || text == "") { return; }
+		if (text == "sort" || text == "reverse_sort") { self.operation([1]syntax.Kind{.Lt}[:], [1]syntax.Expr_Id{operand}[:]) or_return; }
+		return self.member(operand, member);
+	}
+
+	// What the member declares that `operand.member` is, once the operand is there. One that is not found
+	// waits while a branch may give any type one of that name, and so does one of what is not known.
+	@(private)
+	member :: proc(self: inout, operand: syntax.Expr_Id, member: source.Span) -> Status(Wait) {
+		name := self.name(member);
+		if (case .some(known) = self.typed(operand) or_return) {
+			if (known.is_value && self.selects_field(known.type, name)) { return; }
+			found := self.member_of(known.type, name);
+			if (found == program.Symbol_Id(0) && known.is_value) {
+				if (case .some(reached) = self.reached(known.type)) { found = self.member_of(reached, name); }
+			}
+			if (found != program.Symbol_Id(0)) { return self.symbol(found); }
+		}
+		if (!self.pending.may_give(&self.checker.program, self.origin, name)) { return; }
+		return .err(.member(source.say(self.written(operand), ".", self.text(member))));
+	}
+
+	// What a value of the pointer or box type `of` leads to.
+	@(private)
+	reached :: proc(self: ^, of: program.Type_Id) -> Option(program.Type_Id) {
+		known := &self.checker.program;
+		switch (known.type(known.underlying(of))) {
+		case .pointer(_, to): return .some(to);
+		case .box(content):   return .some(content);
+		case:                 return .none;
+		}
+	}
+
+	// Whether `name` of a value of the type `of` is a field, which is found before a member (design.md
+	// "Methods and implementation blocks").
+	@(private)
+	selects_field :: proc(self: ^, of: program.Type_Id, name: program.Name_Id) -> bool {
+		to := self.reached(of) or_else of;
+		known := &self.checker.program;
+		record := known.underlying(to);
+		return known.field_named(record, name) != program.Symbol_Id(0);
+	}
+
+	// ----------------------------------------------------------- calls --
+
+	@(private)
+	called :: proc(self: inout, callee: syntax.Expr_Id, arguments: syntax.Range) -> Status(Wait) {
+		which := self.builtin_at(callee);
+		// A copy that the answer counts may run a hook in a branch.
+		if (which == .some(.Is_Copyable) && self.pending.holds_hook(&self.checker.program, self.origin)) { return .err(.hook("is_copyable")); }
+		is_supplied := self.names_supplied(callee);
+		if (!is_supplied) { self.settled(callee) or_return; } else {
+			span := self.here().expr_span(callee);
+			if (self.may_declare(span)) { return .err(.name(self.text(span))); }
+		}
+		foreach (at in 0 ..< int(arguments.count)) {
+			// The name of a key, or of a field.
+			if (at == 0 && which == .some(.Build_Config) || at == 1 && which == .some(.Offset_Of)) { continue; }
+			self.settled(syntax.part(self.here().arguments[:], arguments)[at].value) or_return;
+		}
+		if (is_supplied || which != .none || arguments.count != 1) { return; }
+		return self.conversion(callee, syntax.part(self.here().arguments[:], arguments)[0].value);
+	}
+
+	// Whether `callee` names a generic type that no package declares (design.md "Predeclared names").
+	@(private)
+	names_supplied :: proc(self: inout, callee: syntax.Expr_Id) -> bool {
+		if (self.here().expr(callee).as(.name) == .none) { return false; }
+		span := self.here().expr_span(callee);
+		text := self.text(span);
+		return (text == "Simd" || text == "Range" || text == "Box") && self.bound_at(span) == .none && self.found(span) == program.Symbol_Id(0);
+	}
+
+	// The built-in procedure that `callee` names, if it does.
+	@(private)
+	builtin_at :: proc(self: inout, callee: syntax.Expr_Id) -> Option(program.Builtin) {
+		if (self.here().expr(callee).as(.name) == .none) { return .none; }
+		span := self.here().expr_span(callee);
+		if (self.bound_at(span) != .none) { return .none; }
+		symbol := self.found(span);
+		return .some((self.checker.program.symbol(symbol).meaning.as(.builtin) or_return).which);
+	}
+
+	// -------------------------------------------------------- literals --
+
+	// A literal of the type that it writes, or else of what its place gives it.
+	@(private)
+	literal :: proc(self: inout, spelled: syntax.Expr_Id, elements: syntax.Range, given: Type_At) -> Status(Wait) {
+		self.settled(spelled) or_return;
+		is_written := spelled != syntax.Expr_Id(0);
+		own := Type_At{spelled, self.home, self.tree} if is_written else given;
+		shape := self.shape(own, is_written) or_return;
+		keyed := shape.keyed || self.here().is_sequence(spelled);
+		foreach (at in 0 ..< int(elements.count)) {
+			element := syntax.part(self.here().elements[:], elements)[at];
+			if (keyed || self.here().expr(element.key).as(.name) == .none) { self.settled(element.key) or_return; }
+			self.value(element.value, shape.element) or_return;
+		}
+		return;
+	}
+
+	// A value whose place has the type `given`, which a literal without one takes.
+	@(private)
+	value :: proc(self: inout, id: syntax.Expr_Id, given: Type_At) -> Status(Wait) {
+		if (case .composite(spelled, elements) = self.here().expr(id)) { if (spelled == syntax.Expr_Id(0)) { return self.literal(spelled, elements, given); } }
+		return self.settled(id);
+	}
+
+	// Whether the keys of a literal of the type `of` are values, where those of a record name fields, and the
+	// type that its elements take from it. That is read off the syntax, through the names it is declared
+	// under, and only of a type written in the condition itself that says nothing is the type asked for.
+	@(private)
+	shape :: proc(self: inout, of: Type_At, is_written: bool) -> Result((keyed: bool, element: Type_At), Wait) {
+		at := of;
+		// A name may lead to itself.
+		for (steps := 0; steps < 64; steps += 1) { at = self.behind(at, steps == 0) or_else break; }
+		tree := &self.checker.trees[int(at.tree)];
+		switch (tree.expr(at.id)) {
+		case .missing, .struct:       return .ok({false, {}});
+		case .array(_, element):      return .ok({true, {element, at.home, at.tree}});
+		case .slice_type(_, element): return .ok({true, {element, at.home, at.tree}});
+		case .dynamic_array(element): return .ok({true, {element, at.home, at.tree}});
+		case .map(_, value):          return .ok({true, {value, at.home, at.tree}});
+		case:
+		}
+		if (!is_written || self.following) { return .ok({false, {}}); }
+		known := (self.typed(of.id) or_return) or_else return .ok({false, {}});
+		return .ok({!known.is_value && !self.checker.program.is_record(known.type), {}});
+	}
+
+	// What the type `at` is written as where it is another name for that, or `distinct`.
+	@(private)
+	behind :: proc(self: inout, at: Type_At, is_first: bool) -> Option(Type_At) {
+		tree := &self.checker.trees[int(at.tree)];
+		if (case .distinct(of) = tree.expr(at.id)) { return .some({of, at.home, at.tree}); }
+		if (tree.expr(at.id).as(.name) == .none) { return .none; }
+		span := tree.expr_span(at.id);
+		// A bound name is one of the declaration that is being read.
+		if (is_first && self.bound_at(span) != .none) { return .none; }
+		name := self.name(span);
+		symbol := self.checker.program.declared(at.home, name);
+		site := self.checker.site(symbol) or_return;
+		declaration := self.checker.trees[int(site.tree)].stmt(site.statement).as(.declaration) or_return;
+		if (site.name >= declaration.values.count) { return .none; }
+		value := self.checker.trees[int(site.tree)].expr_list(declaration.values)[int(site.name)];
+		return .some({value, self.checker.program.symbol(symbol).package, site.tree});
+	}
+}

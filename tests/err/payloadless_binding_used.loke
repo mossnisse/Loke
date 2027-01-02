@@ -1,0 +1,12 @@
+// A name bound to a variant that carries nothing has the type `Unit`.
+package main;
+Shape :: union { dot, line, box: int }
+Pair :: struct { a: int, b: i8 }
+main :: proc() {
+	s: Shape = .dot;
+	switch (s) {
+	case .line(v): p := Pair{v, 1};
+	case .box(v): q := v + 1;
+	case .dot(a, b): r: int = a; t: int = b;
+	}
+}

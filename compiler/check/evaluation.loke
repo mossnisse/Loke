@@ -3,22 +3,65 @@ package check;
 
 import "../evaluate";
 import "../program";
+import "../source";
+import "../syntax";
 import "core:slice";
 
 // Constants that a body has to run for (design.md "Compile-time procedure evaluation").
 
+/// What needs a constant, as an error says, and the code of one that nothing else says the reason of.
+@(private)
+CONSTANT :: evaluate.Purpose{what = "a constant initialiser", code = "L0311"};
+@(private)
+INITIALISER :: evaluate.Purpose{what = "a file-scope initializer", code = "L0325"};
+@(private)
+ASSERTION :: evaluate.Purpose{what = "a `static_assert` condition", code = "L0387"};
+@(private)
+CONDITION :: evaluate.Purpose{what = "a `when` condition", code = "L0389"};
+
+/// What needs the initial value of a variable in a body to be constant, if its `storage` does.
+@(private)
+lasting :: proc(storage: syntax.Storage) -> Option(evaluate.Purpose) {
+	switch (storage) {
+	case .Automatic:    return .none;
+	case .Static:       return .some({what = "a `static` initializer", code = "L0506"});
+	case .Thread_Local: return .some({what = "a `thread_local` initializer", code = "L0506"});
+	}
+}
+
 impl Checker {
-	/// The value of the node `id` of the body here, which `what` needs at compile time.
-	computed :: proc(self: inout, id: program.Node_Id, what: string) -> Checked(program.Value_Id) {
+	/// The value of the node `id` of the body here, which has it from then on.
+	constant_of :: proc(self: inout, id: program.Node_Id, purpose: evaluate.Purpose) -> Checked(program.Value_Id) {
+		if (self.here.body.node(id).value == program.Value_Id(0)) {
+			known := self.computed(id, purpose) or_return;
+			self.here.body.nodes[int(id)].value = known;
+		}
+		value := self.here.body.node(id).value;
+		if (self.is_refused(value)) { return .err({}); }
+		return value;
+	}
+
+	/// Refuses the constant `id` where it views elements that could be written, as its storage is only read.
+	refuse_writable :: proc(self: inout, id: program.Node_Id) {
+		node := self.here.body.node(id);
+		view := self.program.writable_view(node.value, node.type);
+		if (view == program.Type_Id(0)) { return; }
+		name := self.program.type_name(view);
+		_ = self.refuse(node.span, "L0705", source.say("a constant's storage is read-only, so its value cannot hold the `", name, "` that would write it; use a read-only slice, or a variable"));
+	}
+
+	/// What a run at compile time makes of the node `id` of the body here.
+	computed :: proc(self: inout, id: program.Node_Id, purpose: evaluate.Purpose) -> Checked(program.Value_Id) {
 		node := self.here.body.node(id);
 		// It has no value, which its declaration says.
 		if (self.program.is_endless(node.type)) { return .err({}); }
-		// Bodies are checked while it runs, each in the place of this one.
-		root := exchange(inout self.here.body, program.Body{});
-		outcome := evaluate.value_of((dyn mut evaluate.Bodies)(&mut self), &root, id, what);
-		self.here.body = move(root);
+		if (node.type == program.VOID) { return .err(self.lacks(node.span, "a call without a result as a value")); }
+		// Bodies are checked while it runs, each in the place of this one, which may be for another run.
+		around := exchange(inout self.program.bodies[0], exchange(inout self.here.body, {}));
+		outcome := evaluate.value_of((dyn mut evaluate.Bodies)(&mut self), id, purpose);
+		self.here.body = exchange(inout self.program.bodies[0], move(around));
 		switch (outcome) {
-		case .ok(held): return self.kept_constant(&held, node.type);
+		case .ok(held, storage): return self.kept_constant(&storage, held);
 		case .err(failure):
 			if (failure.message == "") { return .err({}); }
 			if (failure.code == "") { return .err(self.lacks(failure.span, failure.message)); }
@@ -28,24 +71,43 @@ impl Checker {
 		}
 	}
 
-	kept_constant :: proc(self: inout, held: ^evaluate.Held, of: program.Type_Id) -> program.Value_Id {
-		switch (held^) {
-		case .missing:        return self.program.add_value(.missing);
-		case .boolean(value): return self.program.add_value(.boolean(value));
-		case .integer(value): return self.program.add_value(.integer(value.clone()));
-		case .text(value):    return self.program.add_value(.text(value));
-		case .parts(parts):
-			// No map but an empty one gets here.
-			if (self.program.type(of).as(.map) != .none) { return self.program.add_value(.zero); }
-			kept: [dynamic]program.Value_Id = {};
-			foreach (part, at in parts.indexed()) {
-				field := self.program.fields(of)[at];
-				declared := self.program.type_of(field);
-				kept.append(self.kept_constant(&part, declared));
+	// `held` among the program's constants, which each part of it is as well.
+	@(private)
+	kept_constant :: proc(self: inout, storage: ^evaluate.Storage, held: evaluate.Held) -> program.Value_Id {
+		made := program.Value.missing;
+		switch (held.is) {
+		case .missing:           made = .missing;
+		case .pointer(cell):
+			if (case .some(of, as, path) = storage.way_to(&self.program, cell)) {
+				from := u32(self.program.paths.len());
+				self.program.paths.append(..path[:]);
+				made = .address({of, as, {from = from, count = u32(path.len())}});
 			}
-			listed := program.listed(inout self.program.value_lists, kept[:]);
-			return self.program.add_value(.aggregate(listed));
+		case .nil:               made = .nil;
+		case .boolean(value):    made = .boolean(value);
+		case .integer, .large:
+			value := storage.integer(held);
+			made = .forged(u64(value.pattern(64))) if self.program.is_class(self.program.underlying(held.type), .Typeid) else .integer(value);
+		case .float, .exact:     made = .float(storage.float(held));
+		case .text:              made = program.Value.of_bytes(storage.text(held));
+		case .type(named):       made = .type(named);
+		case .procedure(named):  made = .procedure(named);
+		// Only an empty one is a constant, and of another each element may be.
+		case .contents(row):     made = .aggregate(self.kept_row(storage, row)) if row.len() > 0 else .zero;
+		case .parts(row):        made = .aggregate(self.kept_row(storage, row));
+		case .view(row):         made = .aggregate(self.kept_row(storage, row));
+		case .variant(index, payload):
+			carried := self.kept_constant(storage, storage.at(payload)) if payload != evaluate.Cell(0) else program.Value_Id(0);
+			made = .variant({index, carried});
 		}
+		return self.program.add_value(move(made));
+	}
+
+	@(private)
+	kept_row :: proc(self: inout, storage: ^evaluate.Storage, row: evaluate.Row) -> program.Range {
+		kept: [dynamic]program.Value_Id = {};
+		foreach (at in 0 ..< row.len()) { kept.append(self.kept_constant(storage, storage.at(row.at(at)))); }
+		return program.listed(inout self.program.value_lists, kept[:]);
 	}
 
 	// ------------------------------------------- what `evaluate` asks for --
@@ -63,7 +125,7 @@ impl Checker {
 		self.check_body(id);
 		if (case .some(state) = self.bodies.find(id)) {
 			switch (state^) {
-			case .checking:  return .unfinished;
+			case .checking:  return .not_ported(ASKED_CYCLE) if self.program.asked else .unfinished;
 			case .clean(at): return .ready(at);
 			case .failed:    return .failed;
 			case .skipped:   return .not_ported("a call at compile time of a procedure whose signature has an error");

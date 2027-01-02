@@ -1,0 +1,9 @@
+L0344
+@7:27
+`allowed` cannot be called at compile time: its body has errors
+a `where` bound is required at compile time
+while instantiating `show(int)`
+L0500
+@22:15
+`xs` cannot be used here: it has already been moved
+`xs` is moved here; write `xs.clone()` instead to keep it

@@ -97,8 +97,8 @@ impl Checker {
 		named, given := self.tree().expr_span(written[0].value), self.tree().expr_span(written[1].value);
 		if (self.tree().expr(written[0].value).as(.name) == .none) { return .err(self.refuse(named, "L0388", "`build_config` needs a name")); }
 		node := self.expression(written[1].value) or_return;
-		value := self.constant_of(node, "a `build_config` default") or_return;
-		self.here.body.asides.append(node);
+		value := self.constant_of(node, {what = "a `build_config` default", code = "L0388"}) or_return;
+		self.here.body.keep_aside(node);
 		held := self.here.body.node(node).type;
 		kind := "";
 		switch (self.program.value(value)^) {

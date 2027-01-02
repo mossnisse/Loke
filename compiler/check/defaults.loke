@@ -28,12 +28,13 @@ impl Checker {
 			_ = self.end_unit(unit);
 			return .err({});
 		}
-		known := self.here.body.node(made or_else program.Node_Id(0));
+		node := made or_else program.Node_Id(0);
+		held := self.here.body.node(node).type;
 		lacked := self.end_unit(unit);
 		if (lacked != program.Name_Id(0)) { return .err(self.depends(lacked)); }
-		if (known.type == program.Type_Id(0)) { return .ok({program.Type_Id(0), program.Value_Id(0)}); }
-		value := self.default_value(parameter, known);
-		return .ok({known.type, value});
+		if (held == program.Type_Id(0)) { return .ok({held, program.Value_Id(0)}); }
+		value := self.default_value(id, parameter, node);
+		return .ok({held, value});
 	}
 
 	// Settles the defaults of `id` whose types are written, each with the parameters before it in reach.
@@ -65,12 +66,9 @@ impl Checker {
 		made := self.expression(one.parameter.default, one.type);
 		if (case .ok(node) = made) { if (one.type != program.Type_Id(0)) { made = self.value_into(node, one.type, .Pass); } }
 		self.here.in_default = false;
-		value := program.Value_Id(0);
-		if (case .ok(node) = made) {
-			known := self.here.body.node(node);
-			value = self.default_value(&one.parameter, known);
-		}
 		self.note_omitted();
+		value := program.Value_Id(0);
+		if (case .ok(node) = made) { value = self.default_value(id, &one.parameter, node); }
 		if (self.applied.find(id) != .none) { self.only_plain_errors(unit); }
 		lacked := self.end_unit(unit);
 		if (lacked == program.Name_Id(0)) { return value; }
@@ -101,22 +99,27 @@ impl Checker {
 		return false;
 	}
 
-	// What the default of `parameter` is for a call that is checked before it.
+	// What the default of `parameter` is for a call that is checked before it, which nothing runs yet.
 	default_expected :: proc(self: inout, parameter: ^syntax.Parameter) -> program.Value_Id {
 		if (self.names_any(parameter.default, "caller_location")) { return self.program.add_value(.unknown); }
-		return self.program.add_value(.computed_apart if self.is_apart(parameter) else .computed);
+		return self.program.add_value(.computed_apart(0) if self.is_apart(parameter) else .computed(0));
 	}
 
-	// What the default `node` is for a call.
+	// What the default `id` of a parameter of `procedure` is for a call.
 	@(private)
-	default_value :: proc(self: inout, parameter: ^syntax.Parameter, node: program.Node) -> program.Value_Id {
+	default_value :: proc(self: inout, procedure: program.Symbol_Id, parameter: ^syntax.Parameter, id: program.Node_Id) -> program.Value_Id {
+		node := self.here.body.node(id);
 		if (self.names_any(parameter.default, "caller_location")) {
 			if (case .builtin(called) = node.form) { if (called.which == .Caller_Location) { return self.program.add_value(.located); } }
 			// What is folded from that may be wrong for one call and not for another.
 			return self.program.add_value(.unknown);
 		}
-		if (self.is_apart(parameter)) { return self.program.add_value(.computed_apart); }
-		return node.value if node.value != program.Value_Id(0) else self.program.add_value(.computed);
+		apart := self.is_apart(parameter);
+		if (!apart && node.value != program.Value_Id(0)) { return node.value; }
+		self.here.body.value = id;
+		self.program.defaults.append(exchange(inout self.here.body, program.new_body(procedure, parameter.span)));
+		index := u32(self.program.defaults.len() - 1);
+		return self.program.add_value(.computed_apart(index) if apart else .computed(index));
 	}
 
 	// Whether `lokec` makes the default again for each call, which it does where that has the name of a

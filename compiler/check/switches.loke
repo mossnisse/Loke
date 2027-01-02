@@ -113,7 +113,9 @@ impl Checker {
 			foreach (value in self.tree().expr_list(one.values).clone()) {
 				switch (self.case_value(value, held, inout seen)) {
 				case .ok(node): values.append(node);
-				case .err:      seen.unnamed = true;
+				case .err:
+					seen.unnamed = true;
+					values.append(self.refused_node(self.tree().expr_span(value)));
 				}
 			}
 			inside := FLOWS;
@@ -394,12 +396,19 @@ impl Checker {
 		if (count == 0) { return .ok({{}, {}}); }
 		types: [dynamic]program.Type_Id = {};
 		fields: [dynamic]u32 = {};
+		refused := false;
 		// A field that may be misaligned is bound as a copy (design.md "`@(packed)`").
 		packed: [dynamic]program.Name_Id = {};
 		if (nodes.len() == 1) {
 			index := self.here.body.node(nodes[0]).form.as(.variant) or_else return .err({});
 			payload := self.payload_of(held, index);
 			if (payload == program.VOID) {
+				refused = true;
+				if (count == 1) {
+					unit := self.known(self.program.of_runtime("Unit"), pattern.names[0].span) or_return;
+					types.append(self.denoted(unit));
+					packed.append(program.Name_Id(0));
+				}
 				_ = self.refuse(pattern.names[0].span, "L0426", source.say("the payloadless variant `.", self.variant_name(held, index), "` has nothing to bind"));
 			} else if (count == 1) {
 				types.append(payload);
@@ -428,7 +437,7 @@ impl Checker {
 			locals.append(symbol);
 			if (at < types.len() && !subject.is_lent) { self.copies(types[at]); }
 		}
-		if (types.len() < count) { return .err({}); }
+		if (refused || types.len() < count) { return .err({}); }
 		listed := program.listed(inout self.here.body.locals, locals[:]);
 		return .ok({listed, program.listed(inout self.here.body.orders, fields[:])});
 	}

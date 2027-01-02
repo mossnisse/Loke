@@ -496,33 +496,10 @@ impl Checker {
 // Whether the type that `id` writes binds a `$` name.
 @(private)
 has_generic :: proc(tree: ^syntax.Tree, id: syntax.Expr_Id) -> bool {
-	switch (tree.expr(id)) {
-	case .generic:                 return true;
-	case .pointer(_, to):          return has_generic(tree, to);
-	case .c_pointer(to):           return has_generic(tree, to);
-	case .slice_type(_, element):  return has_generic(tree, element);
-	case .dynamic_array(element):  return has_generic(tree, element);
-	case .array(length, element):  return has_generic(tree, length) || has_generic(tree, element);
-	case .map(key, value):         return has_generic(tree, key) || has_generic(tree, value);
-	case .distinct(of):            return has_generic(tree, of);
-	case .dyn(_, viewed):          return has_generic(tree, viewed);
-	case .call(callee, arguments):
-		if (has_generic(tree, callee)) { return true; }
-		foreach (argument in syntax.part(tree.arguments[:], arguments)) { if (has_generic(tree, argument.value)) { return true; } }
-		return false;
-	case .signature(signature):
-		if (signature.result != 0 && has_generic(tree, tree.results[int(signature.result)].type)) { return true; }
-		// A `$` before a name in it is one of that type, and binds nothing around it.
-		foreach (parameter in syntax.part(tree.parameters[:], signature.parameters)) { if (has_generic(tree, parameter.type)) { return true; } }
-		return false;
-	case .record(fields):
-		foreach (field in syntax.part(tree.fields[:], fields)) { if (has_generic(tree, field.type)) { return true; } }
-		return false;
-	case .anonymous_union(variants):
-		foreach (variant in syntax.part(tree.variants[:], variants)) { if (has_generic(tree, variant.value)) { return true; } }
-		return false;
-	case: return false;
-	}
+	// A `$` before a name in a signature is one of that type, and binds nothing around it.
+	if (tree.expr(id).as(.generic) != .none) { return true; }
+	foreach (part in tree.children(id)) { if (has_generic(tree, part)) { return true; } }
+	return false;
 }
 
 @(private)

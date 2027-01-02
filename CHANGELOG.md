@@ -1435,6 +1435,8 @@ checklist.
 
 ### Fixed
 
+- A positional element of a record literal after a key that is no name, as `7` in `Pair{1 = 6, 7}`, is the `L0372`
+  that it follows a keyed one. It said that `Pair` has 0 fields (`L0376`).
 - A declaration of several names with `---`, as `first, second: int = ---;`, is the `L0308` that it has too few
   initialisers. It made the compiler, and the language server, crash.
 - What is wrong with a by-reference `foreach` whose binding has no name, as in `foreach (&mut , i in
@@ -1448,6 +1450,11 @@ checklist.
 - `-copy-cost=N` and `-test-jobs=N` refuse a count too large for the compiler to hold. It wrapped, so that
   `-copy-cost=18446744073709551616` warned of every copy. They take decimal digits alone, and no longer `0x200`,
   `+5`, or `_`, which no document mentioned.
+- A constant that was refused is not reported again (`L0341`) wherever its value is read, where the condition
+  of a `when` at file scope asked for it, or where a `foreach` that runs at compile time goes over it.
+- A constant may name a procedure whose body asks for that constant, as [Constant declarations](docs/design.md#constant-declarations)
+  says that they may be in any order. With `later :: down;`, a `down` that calls `later` was `L0344` where it came first, and
+  `L0324` where `later` did.
 - A foreign file that is named both by a relative and by an absolute path is linked once, as
   [Foreign system](docs/design.md#foreign-system) says. An assembly source named so was assembled twice, and the
   link failed with its names defined twice.

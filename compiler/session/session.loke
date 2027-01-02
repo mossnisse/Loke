@@ -5,6 +5,7 @@
 @(public)
 package session;
 
+import "../check";
 import "../llvm";
 import "../program";
 import "../source";
@@ -40,12 +41,15 @@ Session :: struct {
 	unreadable:   [dynamic]string,
 	@(private)
 	loaded:       [dynamic]Loaded,
-	/// Of each `when` at file scope that is decided, whether its first branch is part of the
-	/// program, and from which round on.
+	/// Of each `when` at file scope that is decided, which branch is part of the program, and from
+	/// which round on.
 	@(private)
-	choices:      map[When](first: bool, round: u32),
+	choices:      map[When](branch: check.Branch, round: u32),
 	@(private)
 	round:        u32,
+	/// The root says which package an allocator or a logger comes from.
+	@(private)
+	provided:     bool,
 }
 
 impl Session {

@@ -9,9 +9,9 @@ import "core:strings";
 // What a procedure takes and returns (design.md "Procedure type"), of a declaration, of an instance
 // of a generic one, and of a type that is written.
 
-/// The parameters of a signature so far, and whether a type is `refused`, which is zero there.
+/// The parameters of a signature so far, and whether a type is `refused`, which is zero there, or the result is.
 @(private)
-Taken :: struct { symbols: [dynamic]program.Symbol_Id, types: [dynamic]program.Parameter_Type, defaults: [dynamic]Default, refused: bool }
+Taken :: struct { symbols: [dynamic]program.Symbol_Id, types: [dynamic]program.Parameter_Type, defaults: [dynamic]Default, refused, has_no_result: bool }
 
 impl Checker {
 	// What is wrong with how the procedure `literal` at `span` is declared, whatever its signature says.
@@ -36,7 +36,7 @@ impl Checker {
 		first, taken := self.here.locals.len(), Taken{};
 		found := self.signature(id, literal, inout taken);
 		known := found or_else {type = program.Type_Id(0), parameters = {}};
-		if (known.type == program.Type_Id(0) || taken.refused && self.lacking != program.Name_Id(0)) {
+		if (known.type == program.Type_Id(0) || (taken.refused || taken.has_no_result) && self.lacking != program.Name_Id(0)) {
 			if (self.lacking == program.Name_Id(0)) { self.program.settle(id, .refused); }
 			self.settle_defaults(id, &taken, first);
 			return .err({});
@@ -44,8 +44,9 @@ impl Checker {
 		signature := self.tree().expr(literal.signature).as(.signature) or_else return .err({});
 		diverges := signature.result != 0 && self.tree().results[int(signature.result)].form == .Diverges;
 		self.program.settle(id, .procedure({known.type, known.parameters, diverges}));
-		// With an error in it a call is still checked, and the body is not.
-		if (self.has_reported(reported) || taken.refused || self.program.is_broken(known.type)) { self.bodies[id] = .skipped; }
+		// With an error in it a call is still checked, and the body is not, but for a result that the
+		// parser refused.
+		if (self.has_reported(reported) || taken.refused || !taken.has_no_result && self.program.is_broken(known.type)) { self.bodies[id] = .skipped; }
 		self.settle_defaults(id, &taken, first);
 		return;
 	}
@@ -57,7 +58,8 @@ impl Checker {
 		// The lengths in its types are of nodes.
 		self.here.body = program.new_body(id, self.tree().expr_span(literal.signature));
 		outer, reported := self.here.locals.len(), self.reports.entries.len();
-		known := self.signature_start(&signature, self.here.convention, self.literal_span(id), inout taken.refused);
+		known := self.signature_start(&signature, self.here.convention, self.literal_span(id));
+		taken.has_no_result = known.refused;
 		is_foreign := self.here.convention != program.Name_Id(0);
 		foreach (at in 0 ..< int(signature.parameters.count)) {
 			parameter := syntax.part(self.tree().parameters[:], signature.parameters)[at];
@@ -84,7 +86,6 @@ impl Checker {
 				before: [dynamic]Local = {};
 				before.append(..self.here.locals[outer:]);
 				program.cut(inout self.here.locals, outer);
-				if (self.tree().is_mistaken(parameter.type)) { _ = self.lacks(parameter.span, "what a syntax error leaves of a parameter"); }
 				found := self.written_type(parameter.type);
 				self.here.locals.append(..before[:]);
 				written = or_refused(found, inout taken.refused);
@@ -102,7 +103,7 @@ impl Checker {
 					if (written == program.Type_Id(0) || self.program.underlying(written) == program.TYPE) {
 						if (written != program.Type_Id(0)) { _ = self.has_storage(written, parameter.span); }
 						taken.refused = true;
-						fallback = self.program.add_value(.computed);
+						fallback = self.program.add_value(.computed(0));
 						self.take_refused(&parameter, first, fallback, inout taken) or_return;
 						continue;
 					}
@@ -210,8 +211,9 @@ impl Checker {
 
 	// `proc(int) -> bool` where a type is written, which is at `span`.
 	signature_type :: proc(self: inout, span: source.Span, signature: ^syntax.Signature) -> Checked(program.Type_Id) {
-		refused := false;
-		known := self.signature_start(signature, program.Name_Id(0), span, inout refused);
+		known := self.signature_start(signature, program.Name_Id(0), span);
+		// The type is that of no result, once the error is reported.
+		refused := exchange(inout known.refused, false) && self.lacking != program.Name_Id(0) || signature.convention.is_some() && known.convention == program.Name_Id(0);
 		// What is wrong with it is said once. An instance has types of its own to look at.
 		first := self.trials > 0 || self.is_shared() || !(span in self.signed);
 		if (self.trials == 0) { self.signed[span] = true; }
@@ -255,13 +257,11 @@ impl Checker {
 
 	// What the signature at `span` says but for its parameters, of what is called as `convention` says
 	// unless it is written.
-	signature_start :: proc(self: inout, signature: ^syntax.Signature, convention: program.Name_Id, span: source.Span, refused: inout bool) -> program.Signature {
+	signature_start :: proc(self: inout, signature: ^syntax.Signature, convention: program.Name_Id, span: source.Span) -> program.Signature {
 		known := program.Signature{convention = convention};
 		if (signature.result != 0) {
 			written := self.tree().results[int(signature.result)];
-			if (self.tree().is_mistaken(written.type)) { _ = self.lacks(span, "what a syntax error leaves of a result"); }
 			if (written.form != .Diverges) { known.result = or_refused(self.written_type(written.type), inout known.refused); }
-			refused = refused || known.refused;
 			known.inout = written.form == .Inout;
 		}
 		if (signature.convention.is_some()) { known.convention = self.convention(span, strings.trim(self.text(signature.convention), "\"")); }

@@ -1095,14 +1095,15 @@ eval_ident :: proc(ev: ^Evaluator, v: ^Expr_Ident) -> (Eval_Value, bool) {
 	}
 	#partial switch symbol.kind {
 	case .Const, .Enum_Member:
-		if symbol.const_value.kind == .Invalid && ev.k.c.error_count > 0 {
+		if symbol.const_value.kind == .Invalid && any_error_reported(ev.k.c) {
 			// Its own error is reported, and is why nothing here has a value.
 			ev.failed = true
 			return {}, false
 		}
 		return value_from_const(ev, symbol.const_value, unconverted_type(v))
 	case .Proc:
-		if !ensure_proc_typed_for_eval(ev.k, v.symbol) {
+		// Naming one takes its type alone, and its body may name what is evaluated here.
+		if symbol.proc_type == INVALID_TYPE && !ensure_proc_typed_for_eval(ev.k, v.symbol) {
 			return {}, eval_fail(ev, v.span, "L0344", "`%s` cannot be evaluated: its declaration is still being checked", v.name)
 		}
 		return Eval_Value{constant = procedure_const(v.symbol), type = unconverted_type(v)}, true

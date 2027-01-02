@@ -27,6 +27,12 @@ impl Checker {
 		return signature.inout;
 	}
 
+	// Whether the result that is written was refused, which was said there.
+	has_no_result :: proc(self: ^) -> bool {
+		signature := self.program.type(self.program.type_of(self.here.body.owner)).as(.procedure) or_else return false;
+		return signature.refused;
+	}
+
 	// What `return value;` returns, or zero where there is no result.
 	returning :: proc(self: inout, span: source.Span, is_inout: bool, value: syntax.Expr_Id) -> Checked(program.Node_Id) {
 		if (self.here.defers != .none) { return .err(self.refuse(span, "L0369", "a deferred statement cannot `return`")); }
@@ -38,7 +44,7 @@ impl Checker {
 			return .err(self.refuse_empty(span));
 		}
 		if (result == program.Type_Id(0)) {
-			if (self.tree().is_mistaken(value)) { return .err({}); }
+			if (self.tree().is_mistaken(value) || self.has_no_result()) { return .err({}); }
 			return .err(self.refuse(span, "L0326", "this procedure returns nothing"));
 		}
 		if (is_inout != self.returns_place()) {

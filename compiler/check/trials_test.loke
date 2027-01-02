@@ -173,7 +173,7 @@ a_trial_checks_a_body_and_keeps_nothing_else :: proc() {
 	for (;;) {
 		trial := checker.begin();
 		checker.speculate(0);
-		if (case .ok(call) = checker.call_in("NUMBER")) { _ = checker.computed(call, "a constant initialiser"); }
+		if (case .ok(call) = checker.call_in("NUMBER")) { _ = checker.computed(call, CONSTANT); }
 		_ = checker.settled(fine, {});
 		if (checker.bodies.find(fine) == .none) { checker.demands.append(.body(fine)); }
 		checker.speculate(1);
@@ -190,7 +190,7 @@ a_trial_checks_a_body_and_keeps_nothing_else :: proc() {
 	// Used again: the body is not checked again, and its error is not reported again.
 	checker.check_body(broken);
 	again := checker.call_in("NUMBER");
-	if (case .ok(call) = again) { _ = checker.computed(call, "a constant initialiser"); } else { assert(false); }
+	if (case .ok(call) = again) { _ = checker.computed(call, CONSTANT); } else { assert(false); }
 	assert(checker.reported("L0310") == 1 && checker.reported("L0344") == 1);
 	assert(checker.program.mark().bodies == plain.program.mark().bodies);
 }

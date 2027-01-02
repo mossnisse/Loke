@@ -1,0 +1,205 @@
+@(public)
+package evaluate;
+
+import "../program";
+import "../source";
+import "../syntax";
+
+// Statements, which are run as they are written.
+
+/// What an assignment writes to. An entry of a map that is to be made is made then, for its `key`.
+@(private)
+Destination :: struct { cell: Cell, inserts: bool, key: Held }
+
+impl Machine {
+	// The statements of the block `id`, and then what they deferred, newest first.
+	block :: proc(self: inout, id: program.Statement_Id) -> Run(Flow) {
+		range := self.body().statements[int(id)].as(.block) or_else return .ok(.On);
+		locals, deferred := self.locals.len(), self.deferred.len();
+		flow := self.sequence(range) or_return;
+		failing := flow == .Return && .some(self.frame().result.variant()) == self.failure_of(self.result_type());
+		for (self.deferred.len() > deferred) {
+			last := self.deferred.pop() or_else break;
+			if (!last.on_failure || failing) { _ = self.statement(last.statement) or_return; }
+		}
+		program.cut(inout self.locals, locals);
+		return .ok(flow);
+	}
+
+	@(private)
+	sequence :: proc(self: inout, range: program.Range) -> Run(Flow) {
+		flow := Flow.On;
+		for (at := 0; at < int(range.count) && flow == .On; at += 1) {
+			flow = self.statement(syntax.part(self.body().statement_lists[:], range)[at]) or_return;
+		}
+		return .ok(flow);
+	}
+
+	// How the statement `id` leaves, which an expression in it may decide (`leave`).
+	statement :: proc(self: inout, id: program.Statement_Id) -> Run(Flow) {
+		locals := self.locals.len();
+		flow := Flow.On;
+		switch (self.executed(id)) {
+		case .ok(left): flow = left;
+		case .err:
+			at := self.frames.len() - 1;
+			flow = exchange(inout self.frames[at].leaving, .On);
+			// One that stops the run leaves the frames as they were.
+			if (flow == .On || self.has_failed()) { return .err({}); }
+		}
+		if (!self.declares(id)) { program.cut(inout self.locals, locals); }
+		return .ok(flow);
+	}
+
+	// Whether what the statement `id` declares stays to the end of the block, as what stands in a `when` does.
+	@(private)
+	declares :: proc(self: ^, id: program.Statement_Id) -> bool {
+		switch (self.body().statements[int(id)]) {
+		case .declare, .declare_via, .declare_parts, .when: return true;
+		case:                                               return false;
+		}
+	}
+
+	@(private)
+	executed :: proc(self: inout, id: program.Statement_Id) -> Run(Flow) {
+		span := self.body().statement_spans[int(id)];
+		self.step(span) or_return;
+		statement := self.body().statements[int(id)];
+		switch (statement) {
+		case .missing:
+		case .declare(symbols, values):        self.declare(symbols, values) or_return;
+		case .declare_via(symbols, values, _): self.declare(symbols, values) or_return;
+		case .declare_parts(symbols, value):   self.declare_parts(symbols, value) or_return;
+		case .define(symbols, _, _):           self.define(span, symbols) or_return;
+		case .assign_parts(targets, value):    self.assign_parts(targets, value) or_return;
+		case .assign(op, at, targets, values):
+			if (op == .Assign) { self.assign(targets, values) or_return; } else { self.assign_result(op, at, targets, values) or_return; }
+		case .evaluate(value): _ = self.value(value) or_return;
+		case .block:           return self.block(id);
+		case .if(initial, condition, then, otherwise):
+			if (initial != program.Statement_Id(0)) {
+				flow := self.statement(initial) or_return;
+				if (flow != .On) { return .ok(flow); }
+			}
+			test := self.value(condition) or_return;
+			if (test.truth()) { return self.block(then); }
+			if (otherwise != program.Statement_Id(0)) { return self.statement(otherwise); }
+		case .for(initial, condition, post, body): return self.loop(span, initial, condition, post, body);
+		case .foreach(loop):   return self.traversal(id, span, loop.over);
+		case .switch:          return self.selection(id);
+		case .expanded(_, steps):
+			foreach (at in 0 ..< int(steps.count)) {
+				flow := self.block(syntax.part(self.body().steps[:], steps)[at].body) or_return;
+				if (flow != .On) { return .ok(flow); }
+			}
+		// It stands for what is in its branch.
+		case .when(_, _, branch):
+			chosen := branch;
+			for (case .when(_, _, next) = self.body().statements[int(chosen)]) { chosen = next; }
+			return self.sequence(self.body().statements[int(chosen)].as(.block) or_else {});
+		case .defer(on_failure, deferred): self.deferred.append({deferred, on_failure});
+		case .return(value):   self.returned(value) or_return; return .ok(.Return);
+		case .break:    return .ok(.Break);
+		case .continue: return .ok(.Continue);
+		}
+		return .ok(.On);
+	}
+
+	// Leaves the result of the call here, which for one that gives a place is where that is as well.
+	@(private)
+	returned :: proc(self: inout, value: program.Node_Id) -> Status(Stopped) {
+		if (value == program.Node_Id(0)) { return; }
+		at := self.frames.len() - 1;
+		if (self.node(value).form.as(.borrow) != .none) {
+			place := self.place(value) or_return;
+			self.frames[at].place = place;
+		}
+		result := (self.owned(value) if self.frames[at].place == Cell(0) else self.storage.copied(self.storage.at(self.frames[at].place))) or_return;
+		self.frames[at].result = result;
+		return;
+	}
+
+	// What lasts from one call to another is no business of a run, and the rest is read where it is named.
+	@(private)
+	define :: proc(self: inout, span: source.Span, symbols: program.Range) -> Status(Stopped) {
+		foreach (at in 0 ..< int(symbols.count)) {
+			symbol := syntax.part(self.body().locals[:], symbols)[at];
+			switch (self.known().symbol(symbol).storage) {
+			case .Automatic:
+			case .Static:       return .err(self.fail(span, "L0341", "a `static` local has no compile-time meaning"));
+			case .Thread_Local: return .err(self.fail(span, "L0341", "a `thread_local` local has no compile-time meaning"));
+			}
+		}
+		return;
+	}
+
+	@(private)
+	declare :: proc(self: inout, symbols, values: program.Range) -> Status(Stopped) {
+		foreach (at in 0 ..< int(values.count)) {
+			value, symbol := self.body().nodes_in(values)[at], syntax.part(self.body().locals[:], symbols)[at];
+			if (value == program.Node_Id(0) && symbol == program.Symbol_Id(0)) { continue; }
+			// What `---` leaves is not said, and zero here.
+			is_written := value != program.Node_Id(0) && self.node(value).form != .unset;
+			held := (self.owned(value) if is_written else self.storage.zero(self.known(), self.known().type_of(symbol))) or_return;
+			if (symbol == program.Symbol_Id(0)) { continue; }
+			cell := self.held(held) or_return;
+			self.locals.append({symbol, cell});
+		}
+		return;
+	}
+
+	// The values, then where each goes, and then the writes (design.md "Evaluation order").
+	@(private)
+	assign :: proc(self: inout, targets, values: program.Range) -> Status(Stopped) {
+		made: [dynamic]Held = {};
+		foreach (at in 0 ..< int(values.count)) {
+			value := self.owned(self.body().nodes_in(values)[at]) or_return;
+			made.append(value);
+		}
+		return self.write(targets, made[:]);
+	}
+
+	// Writes each of `made` to its place.
+	@(private)
+	write :: proc(self: inout, targets: program.Range, made: []Held) -> Status(Stopped) {
+		destinations: [dynamic]Destination = {};
+		foreach (at in 0 ..< int(targets.count)) {
+			destination := self.destination(self.body().nodes_in(targets)[at]) or_return;
+			destinations.append(destination);
+		}
+		foreach (destination, at in destinations.indexed()) {
+			cell := destination.cell;
+			if (destination.inserts) { cell = self.entry_for(cell, destination.key) or_return; }
+			held := self.storage.at(cell).type;
+			self.storage.store(cell, {held if held != program.Type_Id(0) else made[at].type, made[at].is});
+		}
+		return;
+	}
+
+	@(private)
+	destination :: proc(self: inout, id: program.Node_Id) -> Run(Destination) {
+		node := self.node(id);
+		if (case .entry(found) = node.form) {
+			if (found.inserts) {
+				cell := self.carrier(found.of) or_return;
+				key := self.owned(found.key) or_return;
+				return .ok({cell, true, key});
+			}
+		}
+		if (node.form == .discard) { self.step(node.span) or_return; }
+		cell := (self.held({}) if node.form == .discard else self.place(id)) or_return;
+		return .ok({cell = cell});
+	}
+
+	// `target op= value`, which reads the target after the value is there.
+	@(private)
+	assign_result :: proc(self: inout, op: syntax.Kind, at: u32, targets, values: program.Range) -> Status(Stopped) {
+		target := self.body().nodes_in(targets)[0];
+		cell := self.place(target) or_return;
+		operand := self.value(self.body().nodes_in(values)[0]) or_return;
+		sign := source.Span{file = self.node(target).span.file, lo = at, hi = at + u32(syntax.spelling(op).len())};
+		result := self.operated(syntax.plain_operator(op), self.storage.at(cell), operand, self.node(target).type, sign) or_return;
+		self.storage.store(cell, result);
+		return;
+	}
+}

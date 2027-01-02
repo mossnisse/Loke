@@ -1,0 +1,9 @@
+package main;
+// The condition of `p` is refused on the way to that of the `when`, so its branches are not read
+// again, and the name that is missing is `later`.
+C :: p(1);
+p :: proc(x: int) -> int { when (N >= C) { return Held{x}.x; } else { return C; } }
+q :: proc(x: int) -> int { return later(x); }
+when (N >= 2) { when (C + q(1) >= 1) { Held :: struct { x: int } } else { later :: proc(x: int) -> int { return x; } } }
+when (LOKE_OS == .Windows || LOKE_OS != .Windows) { N :: 2; }
+main :: proc() {}

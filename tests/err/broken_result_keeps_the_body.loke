@@ -1,0 +1,22 @@
+package main;
+
+// The parser said what is wrong with the result, and the bodies are still checked. What they return
+// is not, as there is nothing to compare it with.
+Broken :: );
+
+nothing :: proc() -> Broken { first(); return second(); }
+inside :: proc() -> []Broken { first(); }
+named :: proc() -> (x: Broken, y: int) { first(); }
+place :: proc(a: int) -> inout Broken { first(); return a; }
+deferring :: proc(f: proc() -> int) -> Broken {
+	errdefer first();
+	defer { return; }
+	return;
+}
+outer :: proc() -> Broken {
+	inner := proc() -> Broken { first(); };
+}
+// That of a parameter keeps a body from being checked.
+taking :: proc(a: Broken) { first(); }
+
+main :: proc() { _ = nothing(); inside().len(); }

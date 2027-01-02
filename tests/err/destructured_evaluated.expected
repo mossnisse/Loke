@@ -1,0 +1,14 @@
+L0319
+@6:45
+division by zero
+a file-scope initializer is required at compile time
+in `divided`, called here
+a `static` initializer is required at compile time
+in `divided`, called here
+a `thread_local` initializer is required at compile time
+in `divided`, called here
+L0341
+@14:17
+`x` is a mutable variable and cannot be read at compile time
+a `static` initializer is required at compile time
+evaluation stopped here

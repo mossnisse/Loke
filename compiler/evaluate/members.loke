@@ -1,0 +1,188 @@
+@(public)
+package evaluate;
+
+import "../program";
+import "../source";
+
+// Calls of the members that the compiler gives to containers and to what has a length (design.md "Dynamic
+// arrays", "Maps"; standard-library.md "Sorting slices"). Capacity and the order of a map are no part of a
+// container here.
+
+impl Machine {
+	@(private)
+	member :: proc(self: inout, node: program.Node, called: Called) -> Run(Held) {
+		given, name := self.nodes(called.arguments), self.name(called.procedure);
+		cell := self.receiver(given[0], self.is_mutated(called.procedure)) or_return;
+		if (name == "len") {
+			subject := self.storage.at(cell);
+			count := self.storage.text(subject).len() if subject.is.as(.text) != .none else subject.row().len();
+			return .ok({program.INT, .integer(i64(count / 2 if self.shape(subject.type).as(.map) != .none else count))});
+		}
+		if (name == "cap") {
+			return .err(self.fail(node.span, "L0595", "`cap` has no compile-time meaning: a capacity is a property of an allocation, and there is none here"));
+		}
+		held := [3]Held{{}, {}, {}};
+		if (self.mode_of(called.type, given.len() - 1) != .Variadic) {
+			foreach (step in 1 ..< given.len()) {
+				at := int(self.body().orders[int(called.order.from) + step]) if called.order.count > 0 else step;
+				held[at] = self.owned(given[at]) or_return;
+			}
+		}
+		if (self.shape(self.storage.at(cell).type).as(.map) != .none) { return self.of_map(node, name, given, cell, held[1], held[2]); }
+		return self.of_sequence(node, name, cell, given[:], held[1], held[2]);
+	}
+
+	// Where the container is that the argument `id` is, or what it says of one that is not `written`. A
+	// call through a value passes a pointer to it (design.md "Receiver forms").
+	@(private)
+	receiver :: proc(self: inout, id: program.Node_Id, written: bool) -> Run(Cell) {
+		if (written) { return self.place(self.lent(id)); }
+		value := self.value(id) or_return;
+		if (case .pointer(cell) = value.is) { return .ok(cell); }
+		return self.held(value);
+	}
+
+	// What a call lends for the argument `id`.
+	@(private)
+	lent :: proc(self: ^, id: program.Node_Id) -> program.Node_Id {
+		borrowed := self.node(id).form.as(.borrow) or_else return id;
+		return borrowed.of;
+	}
+
+	// Whether the member `procedure` writes its receiver.
+	@(private)
+	is_mutated :: proc(self: ^, procedure: program.Symbol_Id) -> bool {
+		of := self.known().type_of(procedure);
+		return self.mode_of(of, 0) == .Inout;
+	}
+
+	@(private)
+	of_sequence :: proc(self: inout, node: program.Node, name: string, cell: Cell, given: []program.Node_Id, first, second: Held) -> Run(Held) {
+		row := self.storage.at(cell).row();
+		switch (name) {
+		case "allocator": return self.storage.zero(self.known(), program.ALLOCATOR);
+		case "append", "try_append":
+			added := self.packed(given[1]) or_return;
+			elements: [dynamic]Held = {};
+			foreach (at in 0 ..< added.len()) { elements.append(self.storage.at(added.at(at))); }
+			self.splice(cell, row.len(), 0, elements[:]) or_return;
+		case "insert", "try_insert":
+			at := self.count(first, self.node(given[1]).span) or_return;
+			if (at > row.len()) { return .err(self.out_of_range(node.span, at)); }
+			self.splice(cell, at, 0, []Held{second}) or_return;
+		case "pop":
+			if (row.len() == 0) { return .ok(self.failed(node.type)); }
+			last := self.storage.at(row.at(row.len() - 1));
+			self.cut_to(cell, row.len() - 1);
+			return self.succeeded(node.type, last);
+		case "remove", "remove_unordered":
+			at := self.count(first, self.node(given[1]).span) or_return;
+			if (at >= row.len()) { return .err(self.out_of_range(node.span, at)); }
+			taken := self.storage.at(row.at(at));
+			if (name == "remove") { self.splice(cell, at, 1, []Held{}) or_return; } else {
+				// The last moves into the hole.
+				self.storage.put(row.at(at), self.storage.at(row.at(row.len() - 1)));
+				self.cut_to(cell, row.len() - 1);
+			}
+			return .ok(taken);
+		case "clear": self.cut_to(cell, 0);
+		case "resize", "try_resize":
+			size := self.count(first, self.node(given[1]).span) or_return;
+			if (size <= row.len()) { self.cut_to(cell, size); } else { self.grow(cell, size) or_return; }
+		case "reserve", "try_reserve", "shrink", "try_shrink": _ = self.count(first, self.node(given[1]).span) or_return;
+		case "swap":
+			left := self.count(first, self.node(given[1]).span) or_return;
+			right := self.count(second, self.node(given[2]).span) or_return;
+			foreach (at in [2]int{left, right}) { if (at >= row.len()) { return .err(self.out_of_range(node.span, at)); } }
+			taken := self.storage.taken(row.at(left)) or_return;
+			self.storage.store(row.at(left), self.storage.at(row.at(right)));
+			self.storage.store(row.at(right), taken);
+		case "split_at_mut":
+			at := self.count(first, self.node(given[1]).span) or_return;
+			if (at > row.len()) {
+				return .err(self.fail(node.span, "L0361", source.say("split index ", at, " is out of range for length ", row.len())));
+			}
+			of := self.storage.at(cell).type;
+			made := self.storage.reserve(2) or_return;
+			self.storage.put(made.at(0), {of, .view(row.part(0, at))});
+			self.storage.put(made.at(1), {of, .view(row.part(at, row.len()))});
+			return .ok({node.type, .parts(made)});
+		case: return .err(self.lacks(node.span, source.say("`", name, "` at compile time")));
+		}
+		return self.allocated(node.type);
+	}
+
+	@(private)
+	of_map :: proc(self: inout, node: program.Node, name: string, given: []program.Node_Id, cell: Cell, key, value: Held) -> Run(Held) {
+		switch (name) {
+		case "allocator": return self.storage.zero(self.known(), program.ALLOCATOR);
+		case "clear":     self.cut_to(cell, 0);
+		case "reserve", "try_reserve", "shrink", "try_shrink":
+			_ = self.count(key, self.node(given[1]).span) or_return;
+		case "find", "find_mut", "lookup_value", "remove":
+			there := (self.found(self.storage.at(cell), key) or_return) or_else return .ok(self.failed(node.type));
+			if (name == "lookup_value") {
+				copy := self.storage.copied(self.storage.at(there)) or_return;
+				return self.succeeded(node.type, copy);
+			}
+			if (name != "remove") { return self.succeeded(node.type, {self.carried_by(node.type), .pointer(there)}); }
+			taken := self.storage.at(there);
+			at := int(u32(there) - u32(self.storage.at(cell).row().first)) - 1;
+			self.splice(cell, at, 2, []Held{}) or_return;
+			return self.succeeded(node.type, taken);
+		case "find_or_insert", "try_find_or_insert", "try_insert":
+			there := Cell(0);
+			if (case .some(known) = self.found(self.storage.at(cell), key) or_return) {
+				there = known;
+				// Only this one changes an entry that is there.
+				if (name == "try_insert") { self.storage.put(there, value); }
+			} else {
+				self.splice(cell, self.storage.at(cell).row().len(), 0, []Held{key, value}) or_return;
+				row := self.storage.at(cell).row();
+				there = row.at(row.len() - 1);
+			}
+			if (name == "find_or_insert") { return .ok({node.type, .pointer(there)}); }
+			if (name == "try_find_or_insert") { return self.succeeded(node.type, {self.carried_by(node.type), .pointer(there)}); }
+		case: return .err(self.lacks(node.span, source.say("`", name, "` at compile time")));
+		}
+		return self.allocated(node.type);
+	}
+
+	// What an operation that may allocate answers, which there is never too little storage for: nothing, or
+	// a success that says so.
+	@(private)
+	allocated :: proc(self: inout, of: program.Type_Id) -> Run(Held) {
+		if (self.failure_of(of) == .none) { return .ok({type = program.VOID}); }
+		unit := self.storage.zero(self.known(), self.known().unit()) or_return;
+		return self.succeeded(of, unit);
+	}
+
+	@(private)
+	out_of_range :: proc(self: inout, span: source.Span, at: int) -> Stopped { return self.fail(span, "L0361", source.say("index ", at, " is out of range")); }
+
+	// An argument that counts elements.
+	count :: proc(self: inout, value: Held, span: source.Span) -> Run(int) {
+		if (case .some(known) = self.storage.small(value)) { if (known >= 0) { return .ok(int(known)); } }
+		return .err(self.fail(span, "L0343", "a container count cannot be negative"));
+	}
+
+	// Leaves the first `count` elements of the container at `cell`.
+	@(private)
+	cut_to :: proc(self: inout, cell: Cell, count: int) {
+		container := self.storage.at(cell);
+		row := container.row();
+		row.count = u32(count);
+		self.storage.put(cell, {container.type, .contents(row)});
+	}
+
+	// Appends zeros to the dynamic array at `cell` until it has `count` elements.
+	@(private)
+	grow :: proc(self: inout, cell: Cell, count: int) -> Status(Stopped) {
+		held := self.shape(self.storage.at(cell).type).as(.dynamic_array) or_else return .err({});
+		for (self.storage.at(cell).row().len() < count) {
+			zero := self.storage.zero(self.known(), held) or_return;
+			self.splice(cell, self.storage.at(cell).row().len(), 0, []Held{zero}) or_return;
+		}
+		return;
+	}
+}

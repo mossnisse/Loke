@@ -37,13 +37,9 @@ impl Tree {
 		case .move(of):                         return {of};
 		case .composite(held, elements):
 			all := [dynamic]Expr_Id{held};
-			has_fields := true;
-			switch (self.expr(held)) {
-			case .array, .slice_type, .dynamic_array, .map: has_fields = false;
-			case:
-			}
+			keyed := self.is_sequence(held);
 			foreach (element in part(self.elements[:], elements)) {
-				if (!has_fields || self.expr(element.key).as(.name) == .none) { all.append(element.key); }
+				if (keyed || self.expr(element.key).as(.name) == .none) { all.append(element.key); }
 				all.append(element.value);
 			}
 			return all;
@@ -63,6 +59,14 @@ impl Tree {
 			foreach (variant in part(self.variants[:], variants)) { all.append(variant.value); }
 			return all;
 		case .missing, .error, .literal, .name, .procedure, .procedure_group, .type, .generic, .struct, .union, .enum, .interface: return {};
+		}
+	}
+
+	/// Whether `id` writes a type whose literals have values for keys.
+	is_sequence :: proc(self: ^, id: Expr_Id) -> bool {
+		switch (self.expr(id)) {
+		case .array, .slice_type, .dynamic_array, .map: return true;
+		case:                                           return false;
 		}
 	}
 }

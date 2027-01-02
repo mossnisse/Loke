@@ -1,0 +1,11 @@
+L0344
+@6:12
+`length` cannot be called at compile time: its body has errors
+a constant initialiser is required at compile time
+L0310
+@9:34
+a `string` constant is not a value of `int`
+L0387
+@26:1
+static assertion failed
+`in_branch(2)` is `1`

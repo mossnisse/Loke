@@ -199,46 +199,17 @@ impl Checker {
 		return .err(self.refuse(span, "L0688", source.say("an `unsafe.transmute` ", side, " type must be bitwise-copyable: `", self.program.type_name(held), "` ", why)));
 	}
 
-	// The constant scalar `of` of type `given`, as the value of type `target` that is stored so, or zero
-	// where that is only known at run time.
+	// The constant `of` of type `given`, as the scalar of type `target` that is stored so, or zero where
+	// that is only known at run time.
 	@(private)
 	stored_as :: proc(self: inout, of: program.Node_Id, given, target: program.Type_Id, span: source.Span) -> Checked(program.Value_Id) {
 		constant := self.here.body.node(of).value;
-		own := self.program.underlying(target);
-		if (constant == program.Value_Id(0) || !self.is_scalar(own)) { return program.Value_Id(0); }
-		if (!self.is_scalar(self.program.underlying(given))) { return .err(self.lacks(span, "the bits of a constant that is no number")); }
-		width := int(self.program.layout(given).size) * 8;
-		pattern: u128 = 0;
-		switch (self.program.value(constant)^) {
-		case .integer(known): pattern = known.pattern(width);
-		case .boolean(known): pattern = 1 if known else 0;
-		case .float(known):   pattern = u128(known.pattern_at(width));
-		case: return .err(self.lacks(span, "the bits of a constant that is no number"));
-		}
-		made := number.Integer.from_u128(pattern);
-		if (self.program.is_float(own)) { return self.program.add_value(.float(number.Float.stored(u64(pattern), width))); }
-		if (self.program.is_class(own, .Bool)) {
-			if (pattern < 2) { return self.program.add_value(.boolean(pattern == 1)); }
-			return .err(self.refuse_pattern(target, span));
-		}
-		bits := self.program.bits_of(own);
-		value := self.program.add_value(.integer(made.wrap(bits.bits, bits.signed)));
-		if (self.program.is_enum(own) && self.program.member_with(own, value) == .none) { return .err(self.refuse_pattern(target, span)); }
-		return value;
-	}
-
-	@(private)
-	refuse_pattern :: proc(self: inout, target: program.Type_Id, span: source.Span) -> Refused {
-		return self.refuse(span, "L0688", source.say("this bit pattern is not a valid `", self.program.type_name(target), "`"));
-	}
-
-	// Whether one of the type `own` is a number, a `bool`, or the member of an enum.
-	@(private)
-	is_scalar :: proc(self: ^, own: program.Type_Id) -> bool {
-		if (self.program.is_enum(own)) { return true; }
-		switch (self.program.class_of(own) or_else return false) {
-		case .Integer, .Rune, .Float, .Bool: return true;
-		case:                                return false;
+		if (constant == program.Value_Id(0)) { return constant; }
+		switch (evaluate.transmuted(&self.program, constant, given, target)) {
+		case .ok(held, storage): return self.kept_constant(&storage, held);
+		case .err(why):
+			if (why != .Invalid) { return program.Value_Id(0); }
+			return .err(self.refuse(span, "L0688", source.say("this bit pattern is not a valid `", self.program.type_name(target), "`")));
 		}
 	}
 }

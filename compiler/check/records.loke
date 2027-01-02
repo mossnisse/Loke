@@ -248,14 +248,13 @@ impl Checker {
 	alignment :: proc(self: inout, written: ^syntax.Attribute) -> Checked(u32) {
 		if (written.value == syntax.Expr_Id(0)) { return .err(self.refuse(written.span, "L0423", "`@(align=N)` needs a value")); }
 		node := self.expression(written.value, program.INT) or_return;
-		if (self.here.body.node(node).value == program.Value_Id(0)) { self.here.body.nodes[int(node)].value = self.computed(node, "an alignment") or_return; }
-		switch (self.program.values[int(self.here.body.node(node).value)]) {
+		value := self.constant_of(node, {what = "an alignment", code = "L0423"}) or_return;
+		switch (self.program.values[int(value)]) {
 		case .integer(number):
 			wide := number.to_i64() or_else 0;
 			if (wide > 0 && wide <= LARGEST_ALIGNMENT && wide & (wide - 1) == 0) { return u32(wide); }
 			return .err(self.refuse(written.span, "L0423", source.say("`@(align=", number.to_text(), ")` must be a power of two between 1 and ", LARGEST_ALIGNMENT)));
-		case .refused: return .err({});
-		case:          return .err(self.refuse(written.span, "L0423", "`@(align=N)` needs a constant integer"));
+		case: return .err(self.refuse(written.span, "L0423", "`@(align=N)` needs a constant integer"));
 		}
 	}
 

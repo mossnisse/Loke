@@ -120,7 +120,7 @@ impl Checker {
 	refuse_lanes :: proc(self: inout, op: syntax.Kind, right: program.Node_Id, vector: program.Type_Id, sign: source.Span) -> Status(Refused) {
 		shifts := op == .Shl || op == .Shr;
 		if (!shifts && op != .Slash && op != .Percent) { return; }
-		foreach (at in 0 ..< self.count_of_parts(vector)) {
+		foreach (at in 0 ..< self.program.count_of_parts(vector)) {
 			known := self.integer_lane(right, vector, at) or_else continue;
 			if (shifts && known.sign() < 0) {
 				return .err(self.refuse(self.here.body.node(right).span, "L0356", source.say("a shift count cannot be negative, found ", known, " in lane ", at)));
@@ -149,7 +149,7 @@ impl Checker {
 	@(private)
 	combined_lanes :: proc(self: inout, op: syntax.Kind, left, right: program.Value_Id, vector: program.Type_Id, sign: source.Span) -> Checked(program.Value_Id) {
 		made: [dynamic]program.Value_Id = {};
-		foreach (at in 0 ..< self.count_of_parts(vector)) {
+		foreach (at in 0 ..< self.program.count_of_parts(vector)) {
 			lane := self.program.part_type(vector, at);
 			x, y := self.part_of(left, vector, at), self.part_of(right, vector, at);
 			if (is_comparison(op)) {
@@ -163,7 +163,7 @@ impl Checker {
 	/// The constant `value` of the type `vector` after `op`, lane by lane.
 	applied_to_lanes :: proc(self: inout, op: syntax.Kind, value: program.Value_Id, vector: program.Type_Id, sign: source.Span) -> Checked(program.Value_Id) {
 		made: [dynamic]program.Value_Id = {};
-		foreach (at in 0 ..< self.count_of_parts(vector)) {
+		foreach (at in 0 ..< self.program.count_of_parts(vector)) {
 			lane := self.part_of(value, vector, at);
 			made.append(self.applied_alone(op, lane, self.program.part_type(vector, at), sign) or_return);
 		}

@@ -1,0 +1,365 @@
+@(public)
+package evaluate;
+
+import "../number";
+import "../program";
+import "../source";
+import "../syntax";
+import "core:math";
+
+// What operators and conversions make of values. What they make of numbers is in constants.loke, which
+// checking folds by too.
+
+impl Machine {
+	binary :: proc(self: inout, node: program.Node, op: syntax.Kind, at: u32, left, right: program.Node_Id) -> Run(Held) {
+		if (op == .And_And || op == .Or_Or) {
+			test := self.value(left) or_return;
+			if (test.truth() == (op == .Or_Or)) { return .ok({node.type, .boolean(op == .Or_Or)}); }
+			test = self.value(right) or_return;
+			return .ok({node.type, test.is});
+		}
+		first := self.operand(left, right) or_return;
+		second := self.value(right) or_return;
+		if (op == .In) {
+			held := self.contained(first, second) or_return;
+			return .ok({program.BOOL, .boolean(held)});
+		}
+		sign := source.Span{file = node.span.file, lo = at, hi = at + u32(syntax.spelling(op).len())};
+		return self.operated(op, first, second, node.type, sign);
+	}
+
+	// Whether `value` is a key of the map `within`, or in that range.
+	@(private)
+	contained :: proc(self: inout, value, within: Held) -> Run(bool) {
+		if (self.shape(within.type).as(.range) == .none) { return .ok((self.found(within, value) or_return) != .none); }
+		low, high, closed := self.ends(within);
+		return .ok((self.within(value, low, high, closed) or_return) or_else false);
+	}
+
+	// `first op second`, of type `of`, for the operator at `sign`.
+	operated :: proc(self: inout, op: syntax.Kind, first, second: Held, of: program.Type_Id, sign: source.Span) -> Run(Held) {
+		if (self.is_vector(of)) { return self.operated_by_lane(op, first, second, of, sign); }
+		if (is_comparison(op)) {
+			if (case .some(answer) = self.compared(op, first, second) or_return) { return .ok({of, .boolean(answer)}); }
+			return .err(self.fail(sign, "L0341", "this comparison has no compile-time meaning"));
+		}
+		switch (first.is) {
+		case .text:
+			both := joined(self.storage.text(first), self.storage.text(second));
+			return .ok(self.storage.text_of(of, both[:]));
+		case .boolean(left): return .ok({of, .boolean(calculated_bool(op, left, second.truth()))});
+		case .float, .exact:
+			left, right := self.storage.float(first), self.storage.float(second);
+			return self.settled_float(calculated_float(op, left, right), of, sign);
+		case:
+			left, right := self.storage.integer(first), self.storage.integer(second);
+			return self.settled(calculated(self.known(), op, left, right, of), of, sign);
+		}
+	}
+
+	// The same of vectors, of which either may be a scalar for each lane (design.md "Lane-wise operators").
+	@(private)
+	operated_by_lane :: proc(self: inout, op: syntax.Kind, first, second: Held, of: program.Type_Id, sign: source.Span) -> Run(Held) {
+		made := self.storage.reserve(self.known().count_of_parts(of)) or_return;
+		lane := self.known().part_type(of, 0);
+		foreach (at in 0 ..< made.len()) {
+			result := self.operated(op, self.lane(first, at), self.lane(second, at), lane, sign) or_return;
+			self.storage.put(made.at(at), result);
+		}
+		return .ok({of, .parts(made)});
+	}
+
+	// The lane `at` of `value`, which is in each of them if it is none.
+	@(private)
+	lane :: proc(self: ^, value: Held, at: int) -> Held { return self.storage.at(value.row().at(at)) if is_row(value) else value; }
+
+	// `value` in each lane of a vector of type `of`.
+	@(private)
+	splat :: proc(self: inout, value: Held, of: program.Type_Id) -> Run(Held) {
+		made := self.storage.reserve(self.known().count_of_parts(of)) or_return;
+		foreach (at in 0 ..< made.len()) { self.storage.put(made.at(at), {self.known().part_type(of, at), value.is}); }
+		return .ok({of, .parts(made)});
+	}
+
+	// `op value`, of type `of`.
+	applied :: proc(self: inout, op: syntax.Kind, value: Held, of: program.Type_Id, sign: source.Span) -> Run(Held) {
+		if (op == .Plus) { return .ok({of, value.is}); }
+		switch (value.is) {
+		case .parts(row):
+			made := self.storage.reserve(row.len()) or_return;
+			foreach (at in 0 ..< row.len()) {
+				lane := self.applied(op, self.storage.at(row.at(at)), self.known().part_type(of, at), sign) or_return;
+				self.storage.put(made.at(at), lane);
+			}
+			return .ok({of, .parts(made)});
+		case .boolean(known): return .ok({of, .boolean(!known)});
+		case .float, .exact:
+			held := self.storage.float(value);
+			return .ok(self.storage.float_of(of, -held if op == .Minus else held.clone()));
+		case:
+			held := self.storage.integer(value);
+			return self.settled(applied(self.known(), op, held, of), of, sign);
+		}
+	}
+
+	@(private)
+	settled :: proc(self: inout, outcome: Result(number.Integer, Fault), of: program.Type_Id, sign: source.Span) -> Run(Held) {
+		switch (outcome) {
+		case .ok(value):  return .ok(self.storage.integer_of(of, value));
+		case .err(fault): return .err(self.stopped_by(fault, of, sign));
+		}
+	}
+
+	@(private)
+	settled_float :: proc(self: inout, outcome: Result(number.Float, Fault), of: program.Type_Id, sign: source.Span) -> Run(Held) {
+		switch (outcome) {
+		case .ok(value):  return .ok(self.storage.float_of(of, value));
+		case .err(fault): return .err(self.stopped_by(fault, of, sign));
+		}
+	}
+
+	@(private)
+	stopped_by :: proc(self: inout, fault: Fault, of: program.Type_Id, sign: source.Span) -> Stopped {
+		said := fault.said(self.known(), of);
+		return self.stop(sign, said.code, said.message, []source.Note{});
+	}
+
+	// ---------------------------------------------------- comparisons --
+
+	// Whether `first op second` holds, or none where that is not known while compiling (design.md
+	// "Comparison operators"). Each part takes a step.
+	compared :: proc(self: inout, op: syntax.Kind, first, second: Held) -> Run(Option(bool)) {
+		if (self.known().has_own_operator(first.type)) { return .err(self.lacks(self.origin, "an `==` that a program declares, at compile time")); }
+		if (case .pointer = first.is) { return .ok(self.same_place(op, first, second)); }
+		if (case .pointer = second.is) { return .ok(self.same_place(op, first, second)); }
+		if (case .variant(index, payload) = first.is) {
+			if (second.variant() != index) { return .ok(.some(op == .Not_Eq)); }
+			if (payload == Cell(0)) { return .ok(.some(op == .Eq_Eq)); }
+			return self.compared_rows(op, {payload, 1, 1}, {second.payload(), 1, 1});
+		}
+		if (is_row(first) && is_row(second)) { return self.compared_rows(op, first.row(), second.row()); }
+		if (case .text = first.is) {
+			self.steps_over(self.origin, math.min(self.storage.text(first).len(), self.storage.text(second).len())) or_return;
+			return .ok(.some(holds(op, order_of_bytes(self.storage.text(first), self.storage.text(second)))));
+		}
+		return .ok(self.ordered(op, first, second));
+	}
+
+	// Parts are compared up to the first two that differ. One that cannot be told from its counterpart
+	// leaves that open, unless later ones differ.
+	@(private)
+	compared_rows :: proc(self: inout, op: syntax.Kind, first, second: Row) -> Run(Option(bool)) {
+		equality := op == .Eq_Eq || op == .Not_Eq;
+		if (first.count != second.count) { return .ok(.some(op == .Not_Eq) if equality else .none); }
+		known := true;
+		foreach (at in 0 ..< first.len()) {
+			self.step(self.origin) or_return;
+			left, right := self.storage.at(first.at(at)), self.storage.at(second.at(at));
+			if (case .some(same) = self.compared(.Eq_Eq, left, right) or_return) {
+				if (same) { continue; }
+				if (equality) { return .ok(.some(op == .Not_Eq)); }
+				return self.compared(.Lt, left, right) if op == .Lt || op == .Lt_Eq else self.compared(.Lt, right, left);
+			}
+			if (!equality) { return .ok(.none); }
+			known = false;
+		}
+		return .ok(.some(op == .Eq_Eq || op == .Lt_Eq || op == .Gt_Eq) if known else .none);
+	}
+
+	// Of two that have no parts.
+	@(private)
+	ordered :: proc(self: ^, op: syntax.Kind, first, second: Held) -> Option(bool) {
+		switch (first.is) {
+		case .boolean(known): return only_equal(op, known == second.is.as(.boolean) or_return);
+		// A type has no number yet, but for none, which is zero (design.md "`type` and `typeid`").
+		case .type(known):
+			other := second.is.as(.type) or_else return only_equal(op, false) if known == program.Type_Id(0) else .none;
+			return only_equal(op, known == other);
+		case .procedure(known): return only_equal(op, known == second.is.as(.procedure) or_return);
+		case .float, .exact:
+			right := self.storage.float(second);
+			// What is no number is unequal to all, itself among them.
+			order := self.storage.float(first).compared(right) or_else return .some(op == .Not_Eq);
+			return .some(holds(op, order));
+		// The null address is before any other, and no failure before each.
+		case .nil: return .some(holds(op, 0 if second.is == .nil else -1));
+		case .integer, .large:
+			if (case .type = second.is) { return self.ordered(op, second, first); }
+			if (second.is == .nil) { return .some(holds(op, 1)); }
+			return .some(holds(op, number.compare(self.storage.integer(first), self.storage.integer(second))));
+		case: return .none;
+		}
+	}
+
+	@(private)
+	same_place :: proc(self: ^, op: syntax.Kind, first, second: Held) -> Option(bool) {
+		left, right := first.is.as(.pointer) or_else Cell(0), second.is.as(.pointer) or_else Cell(0);
+		if (left == Cell(0) || right == Cell(0)) { return only_equal(op, left == right); }
+		left, right = self.first_part(left), self.first_part(right);
+		if (left == right) { return only_equal(op, true); }
+		// Where a payload begins, and what shares its address with something of no size, only the layout says.
+		if (self.is_sizeless(left) || self.is_sizeless(right) || self.begins(left, right) || self.begins(right, left)) { return .none; }
+		return only_equal(op, false);
+	}
+
+	// The innermost part that begins where `cell` does.
+	@(private)
+	first_part :: proc(self: ^, cell: Cell) -> Cell {
+		held := self.storage.at(cell);
+		if (case .parts(row) = held.is) {
+			foreach (at in 0 ..< row.len()) { if (!self.is_sizeless(row.at(at))) { return self.first_part(row.at(at)); } }
+		}
+		return cell;
+	}
+
+	@(private)
+	is_sizeless :: proc(self: ^, cell: Cell) -> bool {
+		held := self.storage.at(cell);
+		return held.is.as(.parts) != .none && self.known().layout(held.type).size == 0;
+	}
+
+	// Whether `part` is where the payload begins of the union at `cell`.
+	@(private)
+	begins :: proc(self: ^, cell, part: Cell) -> bool {
+		payload := self.storage.at(cell).payload();
+		if (payload == Cell(0)) { return false; }
+		inner := self.first_part(payload);
+		return inner == part || self.begins(inner, part);
+	}
+
+	// ---------------------------------------------------- conversions --
+
+	// The value of `id` as `node` has it, which is made of it without being written so.
+	converted :: proc(self: inout, id: program.Node_Id, node: program.Node) -> Run(Held) {
+		from := self.node(id).type;
+		if (case .pointer(mutable, to) = self.shape(node.type)) {
+			// A box is lent as the address of what it owns.
+			if (!mutable && self.is_box(from) && !self.is_box(to)) {
+				cell := self.in_box(id, node.span) or_return;
+				return .ok({node.type, .pointer(cell)});
+			}
+		}
+		value := self.value(id) or_return;
+		return self.as_type(value, from, node.type, node.span);
+	}
+
+	// `value`, which is a `from`, where an `into` is asked for that it is without a word.
+	as_type :: proc(self: inout, value: Held, from, into: program.Type_Id, span: source.Span) -> Run(Held) {
+		if (from == into) { return .ok(value); }
+		if (self.known().type(into).as(.dyn) != .none) { return .err(self.fail(span, "L0341", "a `dyn` view has no compile-time value")); }
+		if (self.known().widens(from, into)) { return .ok(self.widened(value, from, into)); }
+		if (self.is_view(into) && is_row(value)) { return .ok({into, .view(value.row())}); }
+		if (self.is_vector(into) && !is_row(value)) { return self.splat(value, into); }
+		return .ok({into, value.is});
+	}
+
+	@(private)
+	widened :: proc(self: ^, value: Held, from, into: program.Type_Id) -> Held {
+		known := self.known();
+		index := known.widened(known.underlying(from), known.underlying(into), int(value.variant())) or_else 0;
+		return {into, .variant({u32(index), value.payload()})};
+	}
+
+	// `T(value)`, where the value of `id` is converted as a program does when it runs (design.md "Type
+	// conversion").
+	conversion :: proc(self: inout, node: program.Node, id: program.Node_Id) -> Run(Held) {
+		value := self.value(id) or_return;
+		from := self.node(id).type;
+		if (self.known().underlying(from) == self.known().underlying(node.type)) { return .ok({node.type, value.is}); }
+		if (self.known().widens(from, node.type)) { return .ok(self.widened(value, from, node.type)); }
+		if (self.is_view(node.type) && is_row(value)) { return .ok({node.type, .view(value.row())}); }
+		if (self.is_vector(node.type)) { return self.converted_lanes(node, value, from); }
+		switch (value.is) {
+		case .pointer, .procedure:
+			known := self.known();
+			if (known.is_address(known.underlying(node.type))) { return .ok({node.type, value.is}); }
+			return .err(self.fail(node.span, "L0341", "a pointer's address cannot be observed at compile time"));
+		case .text, .nil, .type, .boolean: return .ok({node.type, value.is});
+		case .integer, .large:
+			if (case .some(made) = self.number_in(value, from, node.type)) { return .ok(made); }
+			if (self.known().is_integral(node.type)) {
+				held, name := self.storage.integer(value), self.known().type_name(node.type);
+				return .err(self.fail(node.span, "L0712", source.say("the value ", held, " does not fit `", name, "`; `math.wrap` keeps its low bits")));
+			}
+		case .float, .exact: if (case .some(made) = self.number_in(value, from, node.type)) { return .ok(made); }
+		case: return .err(self.lacks(node.span, "this conversion at compile time"));
+		}
+		return .err(self.fail(node.span, "L0341", "this conversion has no compile-time value"));
+	}
+
+	// `unsafe.transmute` of the value of `id`, where a vector and an array of the same have the same lanes.
+	transmuted :: proc(self: inout, node: program.Node, id: program.Node_Id) -> Run(Held) {
+		from := self.node(id).type;
+		if (self.are_alike(from, node.type)) {
+			value := self.owned(id) or_return;
+			return .ok({node.type, value.is});
+		}
+		value := self.value(id) or_return;
+		why := Unread.Unstored;
+		switch (self.storage.transmuted(self.known(), value, from, node.type)) {
+		case .ok(made):    return .ok(made);
+		case .err(unread): why = unread;
+		}
+		given, asked := self.known().type_name(from), self.known().type_name(node.type);
+		return .err(self.fail(node.span, "L0688", source.say("this bit pattern is not a valid `", asked, "`") if why == .Invalid
+			else source.say("`unsafe.transmute` reads the padding of `", given, "` into `", asked, "`, and padding has no compile-time value") if why == .Padding
+			else source.say("`unsafe.transmute` has no compile-time meaning from `", given, "` to `", asked, "`")));
+	}
+
+	// Whether one is a vector and the other an array of the same.
+	@(private)
+	are_alike :: proc(self: ^, first, second: program.Type_Id) -> bool {
+		switch (self.shape(first)) {
+		case .array(of, count): return self.shape(second).as(.simd) == .some({of, count});
+		case .simd(of, count):  return self.shape(second).as(.array) == .some({of, count});
+		case:                   return false;
+		}
+	}
+
+	// The same of a vector, lane by lane, or of a scalar for each.
+	@(private)
+	converted_lanes :: proc(self: inout, node: program.Node, value: Held, from: program.Type_Id) -> Run(Held) {
+		made := self.storage.reserve(self.known().count_of_parts(node.type)) or_return;
+		given, into := self.known().part_type(from, 0) if is_row(value) else from, self.known().part_type(node.type, 0);
+		foreach (at in 0 ..< made.len()) {
+			lane := self.number_in(self.lane(value, at), given, into) or_else return .err(self.fail(node.span, "L0341", "this conversion has no compile-time value"));
+			self.storage.put(made.at(at), lane);
+		}
+		return .ok({node.type, .parts(made)});
+	}
+
+	// The scalar `value`, converted to the type `into`, if that has such a value.
+	@(private)
+	number_in :: proc(self: inout, value: Held, from, into: program.Type_Id) -> Option(Held) {
+		given := Number.integer({});
+		switch (value.is) {
+		case .integer, .large: given = .integer(self.storage.integer(value));
+		case .float, .exact:   given = .float(self.storage.float(value));
+		case:                  return .some({into, value.is});
+		}
+		switch (number_as(self.known(), given, from, into, true) or_return) {
+		case .integer(known): return .some(self.storage.integer_of(into, known));
+		case .float(known):   return .some(self.storage.float_of(into, known));
+		}
+	}
+}
+
+@(private)
+is_comparison :: proc(op: syntax.Kind) -> bool {
+	switch (op) {
+	case .Eq_Eq, .Not_Eq, .Lt, .Lt_Eq, .Gt, .Gt_Eq: return true;
+	case: return false;
+	}
+}
+
+@(private)
+is_row :: proc(held: Held) -> bool {
+	switch (held.is) {
+	case .parts, .contents, .view: return true;
+	case: return false;
+	}
+}
+
+// What `op` says of two that have no order.
+@(private)
+only_equal :: proc(op: syntax.Kind, same: bool) -> Option(bool) { return .some(same == (op == .Eq_Eq)) if op == .Eq_Eq || op == .Not_Eq else .none; }

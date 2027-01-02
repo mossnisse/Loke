@@ -1,0 +1,18 @@
+// A constant may name a procedure whose body asks for that constant, whichever of the two is
+// declared first (design.md "Constant declarations").
+package main;
+import "core:fmt";
+
+down :: proc(n: int) -> int {
+	if (n == 0) { return 0; }
+	next := later;
+	return next(n - 1) + 2;
+}
+later :: down;
+
+earlier :: up;
+up :: proc(n: int) -> int { return 0 if n == 0 else earlier(n - 1) + 3; }
+
+SIX :: later(3);
+
+main :: proc() { fmt.println(SIX, earlier(3), down(4)); }

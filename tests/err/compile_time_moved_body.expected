@@ -1,0 +1,20 @@
+L0344
+@6:16
+`allowed` cannot be called at compile time: its body has errors
+a `static_assert` condition is required at compile time
+L0344
+@7:12
+`started` cannot be called at compile time: its body has errors
+a constant initialiser is required at compile time
+L0344
+@9:8
+`allowed` cannot be called at compile time: its body has errors
+a `when` condition is required at compile time
+L0500
+@17:9
+`length` cannot be used here: it has no value yet on some of the paths that reach this point
+`length` is declared here without one; `= {}` starts it as the zero value
+L0500
+@25:15
+`xs` cannot be used here: it has already been moved
+`xs` is moved here; write `xs.clone()` instead to keep it

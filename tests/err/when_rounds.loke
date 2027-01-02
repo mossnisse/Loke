@@ -1,0 +1,23 @@
+// What an earlier round of `when`s at file scope declared stands before what a
+// later one does, wherever that is written, as a member of a type does too
+// (design.md "when statement"). A branch that may declare an operator keeps each
+// condition that compares such operands waiting, those on the build among them.
+package main;
+
+Record :: struct { x: int }
+
+when (FIRST == 1) { impl Record { value :: proc() -> int { return 2; } } }
+when (true) {
+	FIRST :: 1;
+	impl Record { value :: proc() -> int { return 1; } }
+}
+static_assert(Record.value() == 1);
+
+when (FIRST == 1) { LAST :: 2; }
+LAST :: 1;
+static_assert(LAST == 1);
+
+when (LOKE_OS == .Windows) { SYSTEM :: 1; } else { SYSTEM :: 2; }
+when (Missing.x == 1) { same :: operator(==) proc(a, b: Record) -> bool { return true; } }
+
+main :: proc() {}

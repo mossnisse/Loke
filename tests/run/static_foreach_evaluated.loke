@@ -1,0 +1,31 @@
+// A static `foreach` goes over what a call at compile time makes, whose elements
+// may be constants where the container is none, and runs at compile time itself.
+package main;
+
+import "core:fmt";
+
+squares :: proc(n: int) -> [dynamic]int {
+	made: [dynamic]int = {};
+	for (i := 0; i < n; i += 1) { made.append(i * i); }
+	return made;
+}
+
+until :: proc(last: int) -> int {
+	total := 0;
+	foreach ($i in 0..<4) { total += i; }
+	foreach ($value in [2]int{5, 6}) { if (value == last) { return total; } total += value; }
+	return 0;
+}
+
+LIMIT :: until(6);
+
+main :: proc() {
+	foreach ($square in squares(4)) {
+		room: [square + 1]int = {};
+		fmt.println(room.len());
+	}
+	foreach ($none in squares(0)) { fmt.println(none); }
+	foreach ($value in [3]int{LIMIT, 2, until(5)}) { fmt.println(value); }
+	foreach ($i in 0..<until(5)) { fmt.println(i); }
+	fmt.println(until(6) == LIMIT);
+}
