@@ -278,11 +278,25 @@ impl Storage {
 		return {of, .integer(value)};
 	}
 
+	// An integer that an operation made.
+	@(private)
+	made_integer :: proc(self: inout, of: program.Type_Id, value: i64) -> Held {
+		self.spend(NUMBER_COST + 64 / 4);
+		return {of, .integer(value)};
+	}
+
 	integer_of :: proc(self: inout, of: program.Type_Id, value: number.Integer) -> Held {
+		if (case .some(small) = value.to_i64()) { return self.made_integer(of, small); }
 		self.spend(NUMBER_COST + value.bit_width() / 4);
-		if (case .some(small) = value.to_i64()) { return {of, .integer(small)}; }
 		self.integers.append(value.clone());
 		return {of, .large(u32(self.integers.len() - 1))};
+	}
+
+	// The integer `held` and `by` more.
+	@(private)
+	moved :: proc(self: inout, held: Held, by: i64) -> Held {
+		if (case .integer(known) = held.is) { if (case .some(sum) = math.checked_add(known, by)) { return self.made_integer(held.type, sum); } }
+		return self.integer_of(held.type, self.integer(held) + number.Integer.from_i64(by));
 	}
 
 	float :: proc(self: ^, held: Held) -> number.Float {

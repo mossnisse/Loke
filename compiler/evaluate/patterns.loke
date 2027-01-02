@@ -17,12 +17,15 @@ impl Machine {
 			if (flow != .On) { return .ok(flow); }
 		}
 		if (self.names_variants(chosen.cases)) { return self.by_variant(chosen.subject, chosen.cases); }
-		writes, otherwise := false, program.Statement_Id(0);
-		foreach (arm in self.cases(chosen.cases)) { foreach (value in self.nodes(arm.values)) { writes = writes || !self.is_calm(value); } }
-		subject := (self.owned(chosen.subject) if writes else self.value(chosen.subject)) or_return;
-		foreach (arm in self.cases(chosen.cases)) {
+		subject := self.value(chosen.subject) or_return;
+		// What a case writes meanwhile changes no part of it.
+		if ((is_row(subject) || subject.payload() != Cell(0)) && self.writes_in_cases(chosen.cases)) { subject = self.storage.copied(subject) or_return; }
+		otherwise := program.Statement_Id(0);
+		foreach (index in 0 ..< int(chosen.cases.count)) {
+			arm := self.arm(chosen.cases, index);
 			if (arm.values.count == 0) { otherwise = arm.body; }
-			foreach (value in self.nodes(arm.values)) {
+			foreach (at in 0 ..< int(arm.values.count)) {
+				value := self.body().nodes_in(arm.values)[at];
 				if (self.matches(subject, value) or_return) { return self.block(arm.body); }
 			}
 		}
@@ -30,10 +33,15 @@ impl Machine {
 	}
 
 	@(private)
-	cases :: proc(self: ^, range: program.Range) -> [dynamic]program.Case {
-		listed: [dynamic]program.Case = {};
-		listed.append(..syntax.part(self.body().cases[:], range));
-		return listed;
+	arm :: proc(self: ^, cases: program.Range, index: int) -> program.Case { return syntax.part(self.body().cases[:], cases)[index]; }
+
+	@(private)
+	writes_in_cases :: proc(self: ^, cases: program.Range) -> bool {
+		foreach (index in 0 ..< int(cases.count)) {
+			values := self.arm(cases, index).values;
+			foreach (value in self.nodes(values)) { if (!self.is_calm(value)) { return true; } }
+		}
+		return false;
 	}
 
 	@(private)
@@ -45,9 +53,11 @@ impl Machine {
 
 	@(private)
 	names_variants :: proc(self: ^, cases: program.Range) -> bool {
-		foreach (arm in self.cases(cases)) {
-			values := self.nodes(arm.values);
-			if (values.len() > 0) { return self.node(values[0]).form.as(.variant) != .none; }
+		foreach (index in 0 ..< int(cases.count)) {
+			values := self.arm(cases, index).values;
+			if (values.count == 0) { continue; }
+			first := self.body().nodes_in(values)[0];
+			return self.node(first).form.as(.variant) != .none;
 		}
 		return false;
 	}
@@ -86,13 +96,12 @@ impl Machine {
 			cell := self.place(of) or_return;
 			subject = self.storage.at(cell);
 		} else { subject = self.value(of) or_return; }
-		chosen := Option(program.Case).none;
-		foreach (arm in self.cases(cases)) {
-			if (chosen != .none && (chosen or_else return .err({})).values.count > 0) { break; }
-			if (arm.values.count == 0) { chosen = .some(arm); }
-			foreach (value in self.nodes(arm.values)) { if (self.node(value).form.as(.variant) == .some(subject.variant())) { chosen = .some(arm); } }
+		arm := program.Case{};
+		for (index := 0; index < int(cases.count) && arm.values.count == 0; index += 1) {
+			next := self.arm(cases, index);
+			if (next.values.count == 0) { arm = next; }
+			foreach (value in self.nodes(next.values)) { if (self.node(value).form.as(.variant) == .some(subject.variant())) { arm = next; } }
 		}
-		arm := chosen or_else return .ok(.On);
 		locals := self.locals.len();
 		foreach (at in 0 ..< int(arm.locals.count)) {
 			symbol := syntax.part(self.body().locals[:], arm.locals)[at];
@@ -113,9 +122,10 @@ impl Machine {
 
 	@(private)
 	writes_payload :: proc(self: ^, cases: program.Range) -> bool {
-		foreach (arm in self.cases(cases)) {
-			foreach (at in 0 ..< int(arm.locals.count)) {
-				symbol := syntax.part(self.body().locals[:], arm.locals)[at];
+		foreach (index in 0 ..< int(cases.count)) {
+			locals := self.arm(cases, index).locals;
+			foreach (at in 0 ..< int(locals.count)) {
+				symbol := syntax.part(self.body().locals[:], locals)[at];
 				if (self.stands_for(symbol, .Payload_Place)) { return true; }
 			}
 		}

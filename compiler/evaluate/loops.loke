@@ -101,16 +101,15 @@ impl Machine {
 			if (held.row().len() != 3) { return .err(self.fail(self.node(over).span, "L0341", "this range has no compile-time meaning")); }
 			low, high, closed = self.ends(held);
 		}
-		first := self.storage.integer(low);
-		length := self.storage.integer(high) - first;
+		length := self.storage.integer(high) - self.storage.integer(low);
 		if (closed) { length = length + number.Integer.from_i64(1); }
 		// No run comes to the end of a longer one.
 		count := 0 if length.sign() < 0 else length.to_i64() or_else MAX_STEPS;
 		reversed := (self.body().statements[int(id)].as(.foreach) or_else return .err({})).reversed;
+		// The last one, of an empty range in a type that may have no such value.
+		if (reversed) { low = self.storage.integer_of(low.type, self.storage.integer(low) + length - number.Integer.from_i64(1)); }
 		for (index: i64 = 0; index < count; index += 1) {
-			offset := number.Integer.from_i64(index);
-			if (reversed) { offset = length - offset - number.Integer.from_i64(1); }
-			element := self.storage.integer_of(low.type, first + offset);
+			element := self.storage.moved(low, -index if reversed else index);
 			cell := self.held(element) or_return;
 			flow := self.step_of(id, span, cell, int(index)) or_return;
 			if (flow != .On) { return .ok(.On if flow == .Break else flow); }

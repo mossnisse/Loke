@@ -281,8 +281,16 @@ impl Machine {
 		return self.held({self.node(id).type, .view(made)});
 	}
 
-	// The elements that the argument `id` for a variadic parameter is of, each a copy.
+	@(private)
 	packed :: proc(self: inout, id: program.Node_Id) -> Run(Row) {
+		all := self.listed(id) or_return;
+		made := self.storage.reserve(all.len()) or_return;
+		foreach (element, at in all.indexed()) { self.storage.put(made.at(at), element); }
+		return .ok(made);
+	}
+
+	// The elements that the argument `id` for a variadic parameter is of, each a copy.
+	listed :: proc(self: inout, id: program.Node_Id) -> Run([dynamic]Held) {
 		all: [dynamic]Held = {};
 		node := self.node(id);
 		if (case .pack(values) = node.form) {
@@ -292,9 +300,7 @@ impl Machine {
 				all.append(element);
 			}
 		} else { self.spread(id, node.type, inout all) or_return; }
-		made := self.storage.reserve(all.len()) or_return;
-		foreach (element, at in all.indexed()) { self.storage.put(made.at(at), element); }
-		return .ok(made);
+		return .ok(move(all));
 	}
 
 	@(private)
@@ -313,13 +319,13 @@ impl Machine {
 	// Where the body of `procedure` is among the program's, which the call at `span` is to run.
 	callable :: proc(self: inout, span: source.Span, procedure: program.Symbol_Id) -> Run(int) {
 		answer := self.bodies.body(procedure);
+		if (case .ready(index) = answer) { if (self.frames.len() <= MAX_CALLS) { return .ok(index); } }
 		name := self.name(procedure);
 		if (answer == .unfinished) {
 			return .err(self.fail(span, "L0344", source.say("`", name, "` cannot be called at compile time: its body is still being checked")));
 		}
 		if (case .not_ported(what) = answer) { return .err(self.lacks(span, what)); }
 		if (self.frames.len() > MAX_CALLS) { return .err(self.fail(span, "L0342", source.say("compile-time evaluation exceeded a call depth of ", MAX_CALLS))); }
-		if (case .ready(index) = answer) { return .ok(index); }
 		return .err(self.fail(span, "L0344", source.say("`", name, "` cannot be called at compile time: its body has errors")));
 	}
 

@@ -62,10 +62,9 @@ impl Machine {
 		switch (name) {
 		case "allocator": return self.storage.zero(self.known(), program.ALLOCATOR);
 		case "append", "try_append":
-			added := self.packed(given[1]) or_return;
-			elements: [dynamic]Held = {};
-			foreach (at in 0 ..< added.len()) { elements.append(self.storage.at(added.at(at))); }
-			self.splice(cell, row.len(), 0, elements[:]) or_return;
+			added := self.listed(given[1]) or_return;
+			self.storage.spend(cost_of(added.len() * HELD_SIZE));
+			self.splice(cell, row.len(), 0, added[:]) or_return;
 		case "insert", "try_insert":
 			at := self.count(first, self.node(given[1]).span) or_return;
 			if (at > row.len()) { return .err(self.out_of_range(node.span, at)); }

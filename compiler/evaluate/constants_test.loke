@@ -68,3 +68,29 @@ a_shift_goes_no_further_than_its_type :: proc() {
 	assert(result(.Shl, 1, LONGEST_SHIFT + 1, program.UNFIXED_INT) == "+1048577");
 	assert(result(.Shr, 1, -1, program.INT) == "--1");
 }
+
+@(test)
+two_of_64_bits_are_as_any_others :: proc() {
+	known := program.empty();
+	OPERATORS :: [14]syntax.Kind{.Plus, .Minus, .Star, .Slash, .Percent, .Plus_Wrap, .Minus_Wrap, .Star_Wrap, .Amp, .Pipe, .Tilde, .Amp_Tilde, .Shl, .Shr};
+	operands: [dynamic]i64 = {};
+	foreach (shift in [8]i64{0, 7, 8, 15, 31, 32, 62, 63}) { foreach (by in [3]i64{-1, 0, 1}) { operands.append((1 << shift) +% by, 0 -% ((1 << shift) +% by)); } }
+	answered := 0;
+	foreach (of in 1 ..< u32(program.ALLOCATOR_ERROR)) {
+		held := program.Type_Id(of);
+		bits, signed := known.bits_of(held);
+		if (!known.is_integer(held) || bits == 0) { continue; }
+		foreach (left in operands) {
+			foreach (right in operands) {
+				if (!fits(left, bits, signed) || !fits(right, bits, signed)) { continue; }
+				foreach (op in OPERATORS) {
+					made := calculated_small(&known, op, left, right, held) or_else continue;
+					answered += 1;
+					exact := calculated(&known, op, number.Integer.from_i64(left), number.Integer.from_i64(right), held).as(.ok) or_else number.Integer{};
+					assert(exact.to_i64() == .some(made), "another result", left, right, made);
+				}
+			}
+		}
+	}
+	assert(answered > 10_000, "answered only", answered);
+}

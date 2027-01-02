@@ -52,6 +52,11 @@ impl Machine {
 			left, right := self.storage.float(first), self.storage.float(second);
 			return self.settled_float(calculated_float(op, left, right), of, sign);
 		case:
+			if (case .integer(left) = first.is) {
+				if (case .integer(right) = second.is) {
+					if (case .some(made) = calculated_small(self.known(), op, left, right, of)) { return .ok(self.storage.made_integer(of, made)); }
+				}
+			}
 			left, right := self.storage.integer(first), self.storage.integer(second);
 			return self.settled(calculated(self.known(), op, left, right, of), of, sign);
 		}
@@ -184,6 +189,7 @@ impl Machine {
 		// The null address is before any other, and no failure before each.
 		case .nil: return .some(holds(op, 0 if second.is == .nil else -1));
 		case .integer, .large:
+			if (case .integer(left) = first.is) { if (case .integer(right) = second.is) { return .some(holds(op, 0 if left == right else -1 if left < right else 1)); } }
 			if (case .type = second.is) { return self.ordered(op, second, first); }
 			if (second.is == .nil) { return .some(holds(op, 1)); }
 			return .some(holds(op, number.compare(self.storage.integer(first), self.storage.integer(second))));
@@ -332,6 +338,14 @@ impl Machine {
 	@(private)
 	number_in :: proc(self: inout, value: Held, from, into: program.Type_Id) -> Option(Held) {
 		given := Number.integer({});
+		if (case .integer(small) = value.is) {
+			bits, signed := self.known().bits_of(into);
+			if (self.known().is_integral(into)) {
+				if (bits > 0 && fits(small, bits, signed)) { return .some(self.storage.made_integer(into, small)); }
+			} else if (bits > 0 && self.known().is_float(into) && small >= -EXACT_IN_F64 && small <= EXACT_IN_F64) {
+				return .some(self.storage.float_of(into, number.Float.of(f64(small), bits)));
+			}
+		}
 		switch (value.is) {
 		case .integer, .large: given = .integer(self.storage.integer(value));
 		case .float, .exact:   given = .float(self.storage.float(value));
@@ -343,6 +357,10 @@ impl Machine {
 		}
 	}
 }
+
+/// An `f64` holds every integer up to this one.
+@(private)
+EXACT_IN_F64: i64 : 1 << 53;
 
 @(private)
 is_comparison :: proc(op: syntax.Kind) -> bool {
