@@ -2,6 +2,7 @@
 package session;
 
 import "../check";
+import "../evaluate";
 import "../number";
 import "../program";
 import "../source";
@@ -295,9 +296,7 @@ compared :: proc(op: syntax.Kind, left, right: Known) -> Option(Known) {
 		switch (op) {
 		case .And_And: return .some(.boolean(first && second));
 		case .Or_Or:   return .some(.boolean(first || second));
-		case .Eq_Eq:   return .some(.boolean(first == second));
-		case .Not_Eq:  return .some(.boolean(first != second));
-		case:          return .none;
+		case:          return .some(.boolean((first == second) == (op == .Eq_Eq))) if op == .Eq_Eq || op == .Not_Eq else .none;
 		}
 	}
 	if (case .text(first) = left) {
@@ -306,15 +305,7 @@ compared :: proc(op: syntax.Kind, left, right: Known) -> Option(Known) {
 		return .none;
 	}
 	order := order_of(left, right) or_else return .none;
-	switch (op) {
-	case .Eq_Eq:  return .some(.boolean(order == 0));
-	case .Not_Eq: return .some(.boolean(order != 0));
-	case .Lt:     return .some(.boolean(order < 0));
-	case .Lt_Eq:  return .some(.boolean(order <= 0));
-	case .Gt:     return .some(.boolean(order > 0));
-	case .Gt_Eq:  return .some(.boolean(order >= 0));
-	case:         return .none;
-	}
+	return .some(.boolean(evaluate.holds(op, order))) if evaluate.is_comparison(op) else .none;
 }
 
 // Below zero, zero, or above it as `left` is less than, equal to, or greater than `right`, where

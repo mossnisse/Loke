@@ -177,9 +177,14 @@ holds :: proc(op: syntax.Kind, order: int) -> bool {
 	}
 }
 
-order_of_text :: proc(left, right: string_view) -> int { return 0 if left == right else -1 if left < right else 1; }
+is_comparison :: proc(op: syntax.Kind) -> bool {
+	switch (op) {
+	case .Eq_Eq, .Not_Eq, .Lt, .Lt_Eq, .Gt, .Gt_Eq: return true;
+	case:                                           return false;
+	}
+}
 
-/// The same of text that need not be UTF-8.
+/// How two texts are ordered, as `holds` takes it. They need not be UTF-8.
 order_of_bytes :: proc(left, right: []u8) -> int {
 	foreach (at in 0 ..< math.min(left.len(), right.len())) { if (left[at] != right[at]) { return -1 if left[at] < right[at] else 1; } }
 	return left.len() - right.len();

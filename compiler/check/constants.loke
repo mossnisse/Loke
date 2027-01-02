@@ -137,10 +137,10 @@ impl Checker {
 			case .integer(y): return .order(x.compared_to(y) or_else return .unordered);
 			case:             return .unknown;
 			}
-		case .text(x):
-			if (case .text(y) = second^) { return .order(evaluate.order_of_text(x, y)); }
-			return self.order_of_bytes(left, right);
-		case .bytes:        return self.order_of_bytes(left, right);
+		case .text, .bytes:
+			x := self.program.value(left)^.to_bytes() or_else return .unknown;
+			y := second^.to_bytes() or_else return .unknown;
+			return .order(evaluate.order_of_bytes(x[:], y[:]));
 		case .boolean(x):   return .order(0) if x == (second^.as(.boolean) or_else return .unknown) else .unequal;
 		// A type has no number yet, but for none, which is zero (design.md "`type` and `typeid`").
 		case .type(x):
@@ -164,13 +164,6 @@ impl Checker {
 		case .variant, .aggregate, .zero: return .parts;
 		case .missing, .refused, .computed, .computed_apart, .located, .unknown: return .unknown;
 		}
-	}
-
-	@(private)
-	order_of_bytes :: proc(self: ^, left, right: program.Value_Id) -> Order {
-		x := self.program.value(left)^.to_bytes() or_else return .unknown;
-		y := self.program.value(right)^.to_bytes() or_else return .unknown;
-		return .order(evaluate.order_of_bytes(x[:], y[:]));
 	}
 
 	// A part that cannot be told from its counterpart leaves that open, unless others differ.

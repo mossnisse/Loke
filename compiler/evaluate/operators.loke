@@ -38,7 +38,7 @@ impl Machine {
 
 	// `first op second`, of type `of`, for the operator at `sign`.
 	operated :: proc(self: inout, op: syntax.Kind, first, second: Held, of: program.Type_Id, sign: source.Span) -> Run(Held) {
-		if (self.is_vector(of)) { return self.operated_by_lane(op, first, second, of, sign); }
+		if (self.known().is_vector(of)) { return self.operated_by_lane(op, first, second, of, sign); }
 		if (is_comparison(op)) {
 			if (case .some(answer) = self.compared(op, first, second) or_return) { return .ok({of, .boolean(answer)}); }
 			return .err(self.fail(sign, "L0341", "this comparison has no compile-time meaning"));
@@ -255,7 +255,7 @@ impl Machine {
 		if (self.known().type(into).as(.dyn) != .none) { return .err(self.fail(span, "L0341", "a `dyn` view has no compile-time value")); }
 		if (self.known().widens(from, into)) { return .ok(self.widened(value, from, into)); }
 		if (self.is_view(into) && is_row(value)) { return .ok({into, .view(value.row())}); }
-		if (self.is_vector(into) && !is_row(value)) { return self.splat(value, into); }
+		if (self.known().is_vector(into) && !is_row(value)) { return self.splat(value, into); }
 		return .ok({into, value.is});
 	}
 
@@ -274,7 +274,7 @@ impl Machine {
 		if (self.known().underlying(from) == self.known().underlying(node.type)) { return .ok({node.type, value.is}); }
 		if (self.known().widens(from, node.type)) { return .ok(self.widened(value, from, node.type)); }
 		if (self.is_view(node.type) && is_row(value)) { return .ok({node.type, .view(value.row())}); }
-		if (self.is_vector(node.type)) { return self.converted_lanes(node, value, from); }
+		if (self.known().is_vector(node.type)) { return self.converted_lanes(node, value, from); }
 		switch (value.is) {
 		case .pointer, .procedure:
 			known := self.known();
@@ -361,14 +361,6 @@ impl Machine {
 /// An `f64` holds every integer up to this one.
 @(private)
 EXACT_IN_F64: i64 : 1 << 53;
-
-@(private)
-is_comparison :: proc(op: syntax.Kind) -> bool {
-	switch (op) {
-	case .Eq_Eq, .Not_Eq, .Lt, .Lt_Eq, .Gt, .Gt_Eq: return true;
-	case: return false;
-	}
-}
 
 @(private)
 is_row :: proc(held: Held) -> bool {
