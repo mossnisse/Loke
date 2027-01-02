@@ -1,0 +1,19 @@
+L0717
+@6:10
+a `union` type is declared, `Name :: union { ... }`, not written in place
+a union written in place is an anonymous union, `(a: int | b: bool)`
+L0422
+@6:18
+`int` is a type, so it cannot name a payloadless variant; a variant carrying it is written `name: int`
+L0422
+@6:29
+`left` is already a variant of this union
+L0306
+@6:42
+unknown type `missing`
+L0363
+@12:10
+`Shape` has no field or member `area`
+L0308
+@13:19
+`Shape` has 1 field, so it fills 1 binding, not 2

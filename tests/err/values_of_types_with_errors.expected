@@ -1,0 +1,13 @@
+L0306
+@3:25
+unknown type `missing`
+L0310
+@10:7
+`nil` is not a value of `Part`
+the zero value of `Part` is written `{}`
+L0385
+@11:7
+`.some` names an enum's member or a union's variant, and `Part` is neither
+L0306
+@16:22
+unknown type `lost`

@@ -84,6 +84,7 @@ impl Checker {
 				before: [dynamic]Local = {};
 				before.append(..self.here.locals[outer:]);
 				program.cut(inout self.here.locals, outer);
+				if (self.tree().is_mistaken(parameter.type)) { _ = self.lacks(parameter.span, "what a syntax error leaves of a parameter"); }
 				found := self.written_type(parameter.type);
 				self.here.locals.append(..before[:]);
 				written = or_refused(found, inout taken.refused);
