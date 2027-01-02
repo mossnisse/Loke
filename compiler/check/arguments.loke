@@ -88,6 +88,9 @@ impl Checker {
 		values := program.listed(inout self.here.body.node_lists, arguments);
 		steps := program.listed(inout self.here.body.orders, order);
 		if (called.symbol == program.Symbol_Id(0)) { return self.add(node, result, .invoke({called.callee, values, steps})); }
+		if (case .provided(owner) = self.program.symbol(called.symbol).place) {
+			if (self.trials == 0) { _ = self.program.contribute(owner, .Supplied, self.program.symbol(called.symbol).name); }
+		}
 		return self.add(node, result, .call({called.symbol, values, steps}));
 	}
 

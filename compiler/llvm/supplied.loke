@@ -1,0 +1,41 @@
+@(public)
+package llvm;
+
+import "../program";
+import "../source";
+
+// The members that the compiler gives to types of its own, as the `len` of a slice.
+
+/// How many elements a container has room for.
+@(private)
+CAPACITY :: 2;
+
+impl Emitter {
+	@(private)
+	supplied_member :: proc(self: inout, name: string, id: program.Symbol_Id) -> string {
+		of := self.program.symbol(id).place.as(.provided) or_else return "";
+		switch (self.program.name_of(id)) {
+		case "len": return self.measure(name, of, LENGTH);
+		case "cap": return self.measure(name, of, CAPACITY);
+		case:
+			self.lacks(source.say("the member `", self.program.name_of(id), "` of a `", self.program.type_name(of), "`"));
+			return "";
+		}
+	}
+
+	// The member of the value at `index`, or what the type says for itself.
+	@(private)
+	measure :: proc(self: inout, name: string, of: program.Type_Id, index: int) -> string {
+		shape := self.shape(of);
+		self.begin("define internal i64 ", name, "(ptr %arg0)");
+		own := self.program.underlying(of);
+		measured := Value{};
+		if (self.program.type(own).as(.array) != .none || self.program.type(own).as(.simd) != .none) { measured = word(self.program.count_of_parts(own)); }
+		else {
+			value := self.load(shape, "%arg0");
+			measured = self.extract(value, index, I64);
+		}
+		self.returns(measured);
+		return self.finish(defers = false);
+	}
+}

@@ -73,7 +73,11 @@ impl Emitter {
 		case .symbol(symbol): return node.value == program.Value_Id(0) && self.program.symbol(symbol).meaning.as(.procedure) == .none;
 		case .field(selected): return self.is_somewhere(selected.of);
 		case .weaken(of):      return self.is_somewhere(of);
-		case .entry, .element, .dereference, .record: return true;
+		case .element(found):
+			held := self.program.type(self.program.underlying(self.node(found.of).type));
+			return held.as(.array) == .none && held.as(.simd) == .none || self.is_somewhere(found.of);
+		case .call, .invoke: return self.is_place(id);
+		case .entry, .dereference, .record: return true;
 		case: return false;
 		}
 	}

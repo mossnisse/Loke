@@ -277,11 +277,11 @@ Program :: struct {
 	unchosen:        map[source.Span]bool,
 }
 
-/// A member of a type that no program declares: the `len` of a map, how a value prints, and
-/// how a record is copied.
-Contribution :: struct { of: Type_Id, member: Own_Member }
+/// A member of a type that no program declares: what is `.Supplied` by its name, as the `len` of a map is,
+/// how a value prints, and how a record is copied.
+Contribution :: struct { of: Type_Id, member: Own_Member, name: Name_Id }
 
-Own_Member :: enum { Length, Format, Copy }
+Own_Member :: enum { Supplied, Format, Copy }
 
 /// Where a mark counts: anywhere, in the program's own packages and not in those that come with the
 /// compiler, or in those and every body there is, which are all that run.
@@ -361,8 +361,8 @@ impl Program {
 	}
 
 	/// Notes that something asks for `member` of the type `of`, and whether that is new.
-	contribute :: proc(self: inout, of: Type_Id, member: Own_Member) -> bool {
-		key := Contribution{of, member};
+	contribute :: proc(self: inout, of: Type_Id, member: Own_Member, name := Name_Id(0)) -> bool {
+		key := Contribution{of, member, name};
 		if (key in self.contributed) { return false; }
 		self.contributed[key] = true;
 		self.contributions.append(key);

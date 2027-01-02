@@ -14,7 +14,7 @@ import "core:strings";
 /// What a definition is of: a procedure with a body, a member that no program declares, or
 /// the table by which a borrowed interface value calls those of its type.
 @(private)
-Item_Kind :: enum { Procedure, Length, Format, Try_Clone, Clone, Witness }
+Item_Kind :: enum { Procedure, Supplied, Format, Try_Clone, Clone, Witness }
 
 /// `id` is that of the procedure's symbol, or of the type.
 @(private)
@@ -171,7 +171,9 @@ impl Emitter {
 		foreach (made in self.program.contributions) {
 			prefix := source.say("@loke.i.", self.spelling(made.of), ".");
 			switch (made.member) {
-			case .Length: self.list({.Length, u32(made.of)}, source.say(prefix, "len"));
+			case .Supplied:
+				symbol := self.program.provided_as(made.of, made.name) or_else continue;
+				self.list({.Supplied, u32(symbol)}, source.say(prefix, escaped(self.program.names.text(made.name), dots = true)));
 			case .Format: self.list({.Format, u32(made.of)}, source.say(prefix, "format"));
 			case .Copy:
 				self.list({.Try_Clone, u32(made.of)}, source.say(prefix, "try_clone"));
@@ -203,8 +205,7 @@ impl Emitter {
 	/// The name of a procedure or of a variable at file scope.
 	global :: proc(self: inout, symbol: program.Symbol_Id) -> string {
 		if (case .some(known) = self.variables.find(symbol)) { return known^; }
-		// Of the members that no program declares, only a length is called by name.
-		if (case .provided(of) = self.program.symbol(symbol).place) { return self.item(.Length, u32(of)); }
+		if (case .provided = self.program.symbol(symbol).place) { return self.item(.Supplied, u32(symbol)); }
 		return self.item(.Procedure, u32(symbol));
 	}
 
@@ -236,7 +237,7 @@ impl Emitter {
 		of := program.Type_Id(item.id);
 		switch (item.kind) {
 		case .Procedure: return self.procedure(name, self.items[slot].body);
-		case .Length:    return self.length_member(name, of);
+		case .Supplied:  return self.supplied_member(name, program.Symbol_Id(item.id));
 		case .Format:    return self.format_member(name, of);
 		case .Try_Clone: return self.try_clone_member(name, of);
 		case .Clone:     return self.clone_member(name, of);

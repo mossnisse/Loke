@@ -10,7 +10,6 @@ impl Emitter {
 	@(private)
 	called :: proc(self: inout, procedure: program.Symbol_Id, arguments, order: program.Range) -> Value {
 		known := self.program.symbol(procedure).meaning.as(.procedure) or_else {};
-		if (!self.program.is_written(procedure)) { self.lacks("a call of such a procedure"); }
 		callee := self.global(procedure);
 		result := self.call_of(known.type, callee, arguments, order);
 		if (!known.diverges) { return result; }
@@ -157,16 +156,6 @@ impl Emitter {
 	}
 
 	// ------------------------------------ members no program declares --
-
-	@(private)
-	length_member :: proc(self: inout, name: string, of: program.Type_Id) -> string {
-		shape := self.shape(of);
-		self.begin("define internal i64 ", name, "(ptr %arg0)");
-		value := self.load(shape, "%arg0");
-		length := self.extract(value, LENGTH, I64);
-		self.returns(length);
-		return self.finish(defers = false);
-	}
 
 	// How a value of a predeclared type prints (standard-library.md "Printed forms").
 	@(private)

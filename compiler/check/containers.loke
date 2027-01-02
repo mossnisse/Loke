@@ -107,9 +107,9 @@ impl Checker {
 		made := self.program.provide(owner, name, types[:], result, named[:]);
 		// What is put in is copied there.
 		if (member.receiver == .Inout) { foreach (of in self.contents(owner)) { self.copies(of); } }
-		if (member.name == "len" && self.program.type(owner).as(.map) != .none && self.trials == 0) {
-			self.copies(owner);
-			_ = self.program.contribute(owner, .Length);
+		if (self.trials == 0 && (member.name == "len" || member.name == "cap")) {
+			if (self.program.type(owner).as(.map) != .none) { self.copies(owner); }
+			_ = self.program.contribute(owner, .Supplied, name);
 		}
 		return made;
 	}
