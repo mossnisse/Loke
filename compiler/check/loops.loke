@@ -60,7 +60,7 @@ impl Checker {
 		// Of every other container the elements are storage of their own.
 		if (self.program.type(subject).as(.array) != .none) { yield.packed = self.packed_field(header.over); }
 		if (self.program.type(subject).as(.array) != .none) { _ = self.lends_constant(header.over); }
-		element := self.traversed(subject, header.over) or_return;
+		element := self.traversed(subject);
 		if (case .some(at) = by_reference) {
 			self.can_be_written(header, element, at, self.tree().expr_span(iterable)) or_return;
 			yield.mode = .Mutable;
@@ -199,12 +199,11 @@ impl Checker {
 		return refused;
 	}
 
-	// What the traversal of `over`, which is a `subject`, yields at each step.
+	// What the traversal of a `subject` yields at each step.
 	@(private)
-	traversed :: proc(self: inout, subject: program.Type_Id, over: program.Node_Id) -> Checked(program.Type_Id) {
+	traversed :: proc(self: inout, subject: program.Type_Id) -> program.Type_Id {
 		switch (self.program.type(subject)) {
-		case .array(of, _):
-			return of;
+		case .array(of, _):      return of;
 		case .slice(_, of):      return of;
 		case .dynamic_array(of): return of;
 		case .range(of):         return of;
@@ -212,7 +211,6 @@ impl Checker {
 		case:                    return program.RUNE;
 		}
 	}
-
 
 	@(private)
 	pair :: proc(self: inout, first: string_view, one: program.Type_Id, second: string_view, other: program.Type_Id) -> program.Type_Id {

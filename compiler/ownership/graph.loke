@@ -37,12 +37,12 @@ Event_Kind :: enum {
 	Panic_Point,
 }
 
-/// `written` is whether a `move` says that it ends the local, and `returned` that a `return`
-/// does which takes it into its result. `target` is the place of an `.Assign`.
 /// What the program writes that does it.
 @(private)
 Verb :: enum { Used, Moved, Dropped, Exchanged }
 
+/// `returned` says that a `return` ends the local which takes it into its result. `target` is the place
+/// of an `.Assign`.
 @(private)
 Event :: struct {
 	kind:      Event_Kind,
