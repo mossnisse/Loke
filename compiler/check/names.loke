@@ -108,7 +108,7 @@ impl Checker {
 		case .procedure(known):
 			_ = self.settled(symbol, node.span) or_return;
 			self.warn_deprecated(symbol, node.span);
-			if (self.program.is_broken(known.type)) { return .err({}); }
+			if (self.program.is_broken(known.type)) { return .err(self.lacks(node.span, "a value of a procedure with an error in its declaration")); }
 			held := self.program.lending(known.type);
 			return self.add(node, held, .symbol(symbol));
 		case .template:

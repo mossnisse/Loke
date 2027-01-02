@@ -1,0 +1,14 @@
+package main;
+
+// What is wrong with an alignment is said beside what is wrong with the fields.
+@(align=absent)
+Loose :: struct { inner: missing }
+
+@(align)
+Chain :: struct { next: Chain }
+
+// A distinct type with an error in it is a type all the same.
+Count :: distinct size_of(int);
+Row :: struct { cells: [Count]int }
+
+main :: proc() {}
