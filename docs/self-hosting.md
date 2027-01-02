@@ -38,9 +38,9 @@ milestone has shipped.
 | 0 | [Groundwork](#0-groundwork) | | Built, and its check passes on Windows and Linux; to pass in CI on both |
 | 1 | [Thin slice](#1-thin-slice) | | [Built](#built-so-far) and [measured](#what-the-slice-measured), and its check passes on Windows and Linux; to pass in CI on both |
 | 2 | [Source and syntax](#2-source-and-syntax) | 9,800 | [Built](#what-was-ported), and its check passes on Windows; to pass in CI on both |
-| 3 | [Checking, generics, and evaluation](#3-checking-generics-and-evaluation) | 39,600 | [Steps 1 and 2](#steps-1-and-2) of 6 built, compared on Windows |
+| 3 | [Checking, generics, and evaluation](#3-checking-generics-and-evaluation) | 39,600 | [Steps 1 and 2](#steps-1-and-2), and [3 and 4](#steps-3-and-4), of 6 built, compared on Windows |
 | 4 | [Ownership](#4-ownership) | 5,300 | Not started |
-| 5 | [Emission and the first self-build](#5-emission-and-the-first-self-build) | 13,900 | Not started |
+| 5 | [Emission and the first self-build](#5-emission-and-the-first-self-build) | 13,900 | [The toolchain driver](#the-toolchain-driver) built; the emitter not started |
 | 6 | [Borrow analysis](#6-borrow-analysis) | 27,500 | Not started |
 | 7 | [Sessions, tools, and the language server](#7-sessions-tools-and-the-language-server) | 11,500 | Not started |
 | 8 | [Switch](#8-switch) | | Not started |
@@ -785,8 +785,8 @@ prevent the compile-time call (`L0344`) even though that branch never runs.
 
 #### Steps 1 and 2
 
-Built, and compared on Windows. Over the corpus of 6,035 cases nothing differs. 183 of its 2,745 runs of
-`check` are answered completely, and 71,934 of the 984,445 entries of the checked dumps have a mark.
+Built, and compared on Windows. When they were, nothing differed over the corpus of 6,035 cases. 183 of its 2,745
+runs of `check` were answered completely, and 71,934 of the 984,445 entries of the checked dumps had a mark.
 
 - **A mark is of a declaration, a body, or a package.** Each is settled as a unit. Where that needs
   something not ported, its reports are withdrawn, and what depends on it gets a mark as well, so nothing is
@@ -817,27 +817,49 @@ Built, and compared on Windows. Over the corpus of 6,035 cases nothing differs. 
   `loads_as_lokec` in [compare_test.odin](../tests/compare_test.odin) has such programs now. Add one there for
   each rule that no program of the corpus reaches.
 
-These still have a mark:
-
-- private names, and the hints for unknown ones;
-- a type that contains itself;
-- operators, hooks, requirements of interfaces, `dyn proc`, and `where`;
-- `@(intrinsic)`, `@(fieldwise_copy)`, and the value of `@(stack_size)`;
-- C-variadic calls, and attributes on parameters of generic procedures;
-- the entry checks of `main`;
-- [defaults in a written procedure type](open-questions.md#a-default-in-a-written-procedure-type);
-- calls of a procedure whose own declaration has an error, and some types with several errors;
-- foreign and exported declarations in a build, which the emitter does not write yet.
-
-Checking `check` costs `lokec` 56 µs a line, of the 60 allowed, and all packages 45. Step 3 adds to
-`check`, so it has to split the package or find what is slow. A line more costs the compiler in Loke 13 µs to a
-checked dump, 0.92 to 0.98 of what it costs `lokec`. That ratio was 1.7 while each import asked the file system
-again for the true path of its directory, which takes most of a millisecond. Measure it after each part, with
-many files.
+A line more cost the compiler in Loke 13 µs to a checked dump, 0.92 to 0.98 of what it costs `lokec`. That ratio
+was 1.7 while each import asked the file system again for the true path of its directory, which takes most of a
+millisecond. Measure it after each part, with many files.
 
 One difference is known and left. A package on another Windows drive than the program, in no collection, is
 called by a digest of its path. Where that has a small letter outside ASCII the two digests differ, as `lokec`
 folds case by the table of Windows (`dir_key` in [paths.odin](../src/paths.odin)).
+
+#### Steps 3 and 4
+
+Built, and compared on Windows. Over the corpus of 6,391 cases nothing differs. 1,178 of its 2,878 runs of `check` are
+answered completely, and 58,293 of the 1,019,031 entries of the checked dumps have a mark.
+
+- **`check` is split by subject**, into files of at most some 600 lines, as four sessions wrote in it at once. They
+  merged each other's branches every few hours, which kept the conflicts small.
+- **Random programs found what the corpus does not show.** Of those that were used, tokens changed in dense programs
+  written by hand found most: 19 differences in the first 4,000. Most were errors that were left out without a mark, as
+  a place that fails and neither reports nor marks is silent. Look for those first in a review.
+- **Running a body uses the checked tree that there is.** Steps are counted as in `lokec`, so a limit is met at the same
+  one. Values are held as plain numbers, and constants are folded by the same procedures in
+  [evaluate](../compiler/evaluate/machine.loke) and in `check`.
+- **A body may be checked while another runs.** The one that is open is put aside, and is back when the run ends
+  (`computed` in [evaluation.loke](../compiler/check/evaluation.loke)).
+- **What a use after a move prevents is tested.** `L0500` keeps a call from running at compile time
+  ([compile_time_moved_body](../tests/err/compile_time_moved_body.loke)). The variant that the check above asks for is
+  [where_predicate_keeps_moved_body](../tests/err/where_predicate_keeps_moved_body.loke), and has a mark until step 5.
+
+These still have a mark:
+
+- hooks, declared operators, interfaces, `where`, and calls of generic procedures, which are step 5;
+- `dyn`, captures, the iteration protocol, formatting, and reflection, which are step 6;
+- a run over what has an error, a cycle that the condition of a `when` may have met first, and the limits of stack
+  and storage where the count is unsure, as the order of what `lokec` says cannot be told there;
+- a constant that takes a record apart, and a `type` as part of another type;
+- a procedure whose own declaration has an error, where it is called or is one of several;
+- [defaults in a written procedure type](open-questions.md#a-default-in-a-written-procedure-type);
+- the value of `@(stack_size)`, the entry checks of `main`, and foreign and exported declarations in a build.
+
+Checking `check` costs `lokec` 41 µs a line, of the 60 allowed. It was 56 after step 2, and rose as the package grew.
+What grew with the package was `lokec`'s borrow analysis: it settled mutually recursive bodies over and
+over, and searched each member table from its start. It settles such a group once now, before those that call it, so
+ten times as many methods cost no more a line. Each field of `Checker` that owns memory still adds about 0.07 µs to
+every line of the package, so keep them few.
 
 ### 4. Ownership
 
@@ -878,10 +900,23 @@ compiler's own source with the Odin compiler.
 directories and compare their IR and executables byte for byte. Every `run/`,
 `trap/`, `obj/`, and `layout/` case must pass.
 
+#### The toolchain driver
+
+Built ahead of the emitter, as it needs only the IR of the slice: the options and what they say, settings of a project,
+foreign files, resources, the runtime with its cache, objects, libraries, and the link
+([build](../compiler/build/build.loke) and [lokec](../compiler/lokec/main.loke)). On Windows, 120 of 120 combinations of
+options make the same files as `lokec` from the slice's programs, and an earlier state of it did on Linux.
+
+- Left are `-g`, which is the emitter's, and running tests, which is [milestone 7](#7-sessions-tools-and-the-language-server).
+- The two compilers share the cache of the runtime's objects, so a change of its key belongs in both.
+- Two differences are known. A quoted entry of `PATH` is understood by the one in Loke alone, and a path that is not
+  UTF-8 is printed with U+FFFD, where `lokec` prints its bytes.
+
 ### 6. Borrow analysis
 
 Port the normalized input, the solver, summaries, and effects, in the order one
-body, calls, globals, then tasks. It comes last because the Odin side changes
+body, calls, globals, then tasks. Settle each group of mutually recursive bodies before those that call it, as `lokec`
+does; the slice's `of_program` in [summaries.loke](../compiler/borrow/summaries.loke) does not yet. It comes last because the Odin side changes
 most, and because by now a compiler that builds itself exercises
 everything below it.
 
